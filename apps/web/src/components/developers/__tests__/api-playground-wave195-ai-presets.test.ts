@@ -9,9 +9,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 
 import ApiPlaygroundClient, {
+  acceptExecutedPlaygroundResponseState,
   buildPlaygroundShareUrl,
   buildPlaygroundSnippets,
   createInitialPlaygroundResponseState,
+  executePlaygroundRequest,
   findMatchingPlaygroundPreset,
   parsePlaygroundUrlState,
   type ApiPresetEndpoint,
@@ -465,7 +467,72 @@ describe('ApiPlaygroundClient Wave 195 AI/agent presets and 21-tool copy (#6042)
           `POST curl snippet must use --data-raw for ${preset.id}`
         );
       }
+      if (preset.id === 'ai-digest-markdown') {
+        assert.ok(
+          snippets.curlSnippet.includes('Accept: text/markdown'),
+          'ai-digest-markdown curl snippet must request text/markdown'
+        );
+        assert.ok(
+          snippets.fetchSnippet.includes('await res.text()') &&
+            !snippets.fetchSnippet.includes('.json()'),
+          'ai-digest-markdown fetch snippet must read res.text() without .json()'
+        );
+        assert.ok(
+          snippets.pythonSnippet.includes('res.text') &&
+            !snippets.pythonSnippet.includes('.json()'),
+          'ai-digest-markdown python snippet must read res.text without .json()'
+        );
+      }
     }
+  });
+
+  test('executePlaygroundRequest preserves text/markdown media type and textarea edits mark history mutation', async () => {
+    const mdSample = '# Rate AI Market Digest\n\n- Verified deals ready\n';
+    let seenAccept: string | null = null;
+    const outcome = await executePlaygroundRequest({
+      method: 'GET',
+      customPath:
+        '/api/v1/rate/ai-digest?format=markdown&category=smartphones&limit=5&locale=en',
+      requestBody: '',
+      invalidPathMessage: 'Invalid path',
+      connectErrorMessage: 'Connect error',
+      fetchImpl: async (_input, init) => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        seenAccept = headers?.Accept ?? null;
+        return new Response(mdSample, {
+          status: 200,
+          headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+        });
+      },
+    });
+    assert.equal(seenAccept, 'text/markdown');
+    assert.equal(outcome.statusCode, 200);
+    assert.equal(outcome.responseMediaType, 'text/markdown');
+    assert.equal(outcome.responseJson, mdSample);
+
+    const accepted = acceptExecutedPlaygroundResponseState(
+      WAVE195_PRESETS,
+      'GET',
+      '/api/v1/rate/ai-digest?format=markdown&category=smartphones&limit=5&locale=en',
+      outcome
+    );
+    assert.equal(accepted.responseDownloadSlug, 'ai-digest-markdown');
+    assert.equal(accepted.responseMediaType, 'text/markdown');
+
+    const playgroundSrc = fs.readFileSync(
+      path.join(webRoot, 'src/components/developers/ApiPlaygroundClient.tsx'),
+      'utf8'
+    );
+    assert.match(
+      playgroundSrc,
+      /onChange=\{\(e\) => \{\s*hasUserMutatedRef\.current = true;\s*setRequestBody\(sanitizePlaygroundRequestBody\(e\.target\.value\)\);\s*\}\}/,
+      'request body textarea onChange must mark hasUserMutatedRef.current = true'
+    );
+    assert.match(
+      playgroundSrc,
+      /a\.download = isMarkdown\s*\?\s*`rate-api-\$\{responseDownloadSlug\}\.md`\s*:\s*`rate-api-\$\{responseDownloadSlug\}\.json`;/,
+      'download handler must save Markdown responses with .md extension'
+    );
   });
 
   test('SSR renders exact pressed pill and description for every Wave 195 preset across vi and en', () => {

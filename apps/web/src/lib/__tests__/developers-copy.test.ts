@@ -968,10 +968,9 @@ const selectedPresetState = selectPresetPlaygroundResponseState(
 );
 assert.equal(selectedPresetState.responseDownloadSlug, 'platform-stats');
 assert.equal(selectedPresetState.responseJson, null);
-assert.ok(
-  playgroundSrc.includes(
-    'a.download = `rate-api-${responseDownloadSlug}.json`;'
-  ),
+assert.match(
+  playgroundSrc,
+  /a\.download = isMarkdown\s*\?\s*`rate-api-\$\{responseDownloadSlug\}\.md`\s*:\s*`rate-api-\$\{responseDownloadSlug\}\.json`;/,
   'handleDownloadResponseJson names the file after responseDownloadSlug'
 );
 

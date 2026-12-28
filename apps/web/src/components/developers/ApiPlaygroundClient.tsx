@@ -343,10 +343,13 @@ export function sanitizePlaygroundOutcomeType(
   return null;
 }
 
+export type PlaygroundResponseMediaType = 'application/json' | 'text/markdown';
+
 export interface PlaygroundRequestResult {
   statusCode: number;
   latencyMs: number | null;
   responseJson: string;
+  responseMediaType?: PlaygroundResponseMediaType;
   outcomeType?: PlaygroundOutcomeType;
   aborted?: boolean;
 }
@@ -356,6 +359,7 @@ export interface PlaygroundAcceptedResponseState {
   latencyMs: number | null;
   responseJson: string | null;
   responseDownloadSlug: string;
+  responseMediaType?: PlaygroundResponseMediaType | null;
   outcomeType?: PlaygroundOutcomeType | null;
 }
 
@@ -706,6 +710,18 @@ function isLosslessBoundedJsonSource(
   return true;
 }
 
+function isMarkdownPlaygroundPath(safePath: string): boolean {
+  try {
+    const parsed = new URL(safePath, 'https://rate.vn');
+    if (parsed.pathname !== '/api/v1/rate/ai-digest') return false;
+    return (
+      parsed.searchParams.get('format')?.trim().toLowerCase() === 'markdown'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function buildPlaygroundSnippets(options: {
   method: 'GET' | 'POST';
   customPath: string;
@@ -720,6 +736,14 @@ export function buildPlaygroundSnippets(options: {
     sanitizePlaygroundApiPath(safeCustomPath) ?? '/api/v1/rate/products';
 
   if (safeMethod !== 'POST') {
+    if (isMarkdownPlaygroundPath(safeSnippetPath)) {
+      return {
+        safeSnippetPath,
+        curlSnippet: `curl -X GET "https://rate.vn${safeSnippetPath}" \\\n  -H "Accept: text/markdown"`,
+        fetchSnippet: `const res = await fetch("https://rate.vn${safeSnippetPath}", {\n  headers: { Accept: "text/markdown" },\n});\nconst data = await res.text();`,
+        pythonSnippet: `import requests\n\nres = requests.get(\n    "https://rate.vn${safeSnippetPath}",\n    headers={"Accept": "text/markdown"},\n    timeout=15,\n)\nprint(res.status_code, res.text)`,
+      };
+    }
     return {
       safeSnippetPath,
       curlSnippet: `curl -X GET "https://rate.vn${safeSnippetPath}" \\\n  -H "Accept: application/json"`,
@@ -1460,6 +1484,7 @@ export function acceptExecutedPlaygroundResponseState(
   const rawStatus = readSafeOwnProp(outcome, 'statusCode');
   const rawLatency = readSafeOwnProp(outcome, 'latencyMs');
   const rawJson = readSafeOwnProp(outcome, 'responseJson');
+  const rawMediaType = readSafeOwnProp(outcome, 'responseMediaType');
   const rawOutcomeType = readSafeOwnProp(outcome, 'outcomeType');
   return {
     statusCode: sanitizePlaygroundStatusCode(rawStatus, 500),
@@ -1471,6 +1496,10 @@ export function acceptExecutedPlaygroundResponseState(
     responseDownloadSlug: targetPath
       ? resolvePlaygroundDownloadSlug(matched, targetPath)
       : 'endpoint',
+    responseMediaType:
+      rawMediaType === 'text/markdown' || rawMediaType === 'application/json'
+        ? rawMediaType
+        : null,
     outcomeType:
       sanitizePlaygroundOutcomeType(rawOutcomeType) ?? 'http_response',
   };
@@ -1992,11 +2021,15 @@ export async function executePlaygroundRequest(options: {
 
   try {
     const start = now();
+    const acceptHeader =
+      safeMethod === 'GET' && isMarkdownPlaygroundPath(targetPath)
+        ? 'text/markdown'
+        : 'application/json';
     const fetchInit: RequestInit = {
       method: safeMethod,
       redirect: 'error',
       headers: {
-        Accept: 'application/json',
+        Accept: acceptHeader,
         ...(safeMethod === 'POST'
           ? { 'Content-Type': 'application/json' }
           : {}),
@@ -2132,6 +2165,10 @@ export async function executePlaygroundRequest(options: {
       };
     }
 
+    const parsedMediaType =
+      typeof contentType === 'string'
+        ? (contentType.split(';')[0]?.trim().toLowerCase() ?? '')
+        : '';
     return {
       statusCode,
       latencyMs: elapsed,
@@ -2140,6 +2177,10 @@ export async function executePlaygroundRequest(options: {
         statusCode,
         contentType
       ),
+      responseMediaType:
+        parsedMediaType === 'text/markdown' && readResult.text.trim().length > 0
+          ? 'text/markdown'
+          : 'application/json',
       outcomeType: 'http_response',
     };
   } catch (err) {
@@ -2896,7 +2937,13 @@ export default function ApiPlaygroundClient({
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [
-    { statusCode, latencyMs, responseJson, responseDownloadSlug },
+    {
+      statusCode,
+      latencyMs,
+      responseJson,
+      responseDownloadSlug,
+      responseMediaType,
+    },
     setAcceptedResponse,
   ] = useState<PlaygroundAcceptedResponseState>(() =>
     createInitialPlaygroundResponseState(
@@ -3168,14 +3215,19 @@ export default function ApiPlaygroundClient({
     let anchor: HTMLAnchorElement | null = null;
     let appended = false;
     try {
+      const isMarkdown = responseMediaType === 'text/markdown';
       const blob = new Blob([responseJson], {
-        type: 'application/json;charset=utf-8;',
+        type: isMarkdown
+          ? 'text/markdown;charset=utf-8;'
+          : 'application/json;charset=utf-8;',
       });
       url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       anchor = a;
       a.href = url;
-      a.download = `rate-api-${responseDownloadSlug}.json`;
+      a.download = isMarkdown
+        ? `rate-api-${responseDownloadSlug}.md`
+        : `rate-api-${responseDownloadSlug}.json`;
       document.body.appendChild(a);
       appended = true;
       a.click();
@@ -3477,9 +3529,10 @@ export default function ApiPlaygroundClient({
                 id={`${fieldId}-request-body`}
                 rows={6}
                 value={requestBody}
-                onChange={(e) =>
-                  setRequestBody(sanitizePlaygroundRequestBody(e.target.value))
-                }
+                onChange={(e) => {
+                  hasUserMutatedRef.current = true;
+                  setRequestBody(sanitizePlaygroundRequestBody(e.target.value));
+                }}
                 className="w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface p-[12px] font-mono text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 placeholder='{"userConsentOptIn": true, ...}'
               />
