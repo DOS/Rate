@@ -3061,7 +3061,7 @@ export default function ApiPlaygroundClient({
           id: 'merchants-directory',
           method: 'GET',
           title: t('pgPreset28Title'),
-          path: '/api/v1/rate/merchants/directory?platform=shopee&officialOnly=true&limit=5',
+          path: '/api/v1/rate/merchants/directory?platform=shopee&official=true&limit=5',
           description: t('pgPreset28Desc'),
         },
       ]),

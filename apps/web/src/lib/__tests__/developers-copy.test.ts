@@ -211,6 +211,8 @@ const mcpFlatKeys = [
   'pgPreset26Desc',
   'pgPreset27Title',
   'pgPreset27Desc',
+  'pgPreset28Title',
+  'pgPreset28Desc',
   'pgCopyMarkdownBtn',
   'pgCopyMarkdownDone',
   'pgDownloadMarkdownBtn',
@@ -390,6 +392,8 @@ for (const locale of ['vi'] as const) {
     'pgPreset26Desc',
     'pgPreset27Title',
     'pgPreset27Desc',
+    'pgPreset28Title',
+    'pgPreset28Desc',
     'pgCopyMarkdownBtn',
     'pgCopyMarkdownDone',
     'pgDownloadMarkdownBtn',
@@ -412,6 +416,22 @@ for (const locale of ['vi'] as const) {
       `${locale}.developers.mcpTools.${toolKey} must be localized`
     );
   }
+}
+
+// DOS/Rate#6200: pgPreset28Desc documents canonical /merchants/directory query params.
+for (const locale of ['vi', 'en'] as const) {
+  const desc = String(messages[locale]!.pgPreset28Desc);
+  assert.ok(
+    desc.includes(
+      '(q, platform, official, risk, seeding, sort, offset, limit)'
+    ),
+    `${locale}.developers.pgPreset28Desc must list canonical params (q, platform, official, risk, seeding, sort, offset, limit): ${desc}`
+  );
+  assert.equal(
+    desc.includes('officialOnly'),
+    false,
+    `${locale}.developers.pgPreset28Desc must use canonical official instead of officialOnly alias`
+  );
 }
 
 // DOS/Rate#2080: developers.ep22Summary and MCP tool copy stay category-agnostic.
@@ -1080,7 +1100,7 @@ for (const locale of ['vi', 'en'] as const) {
     ['cURL'],
     `${locale}: custom path keeps cURL snippet mode pill pressed`
   );
-  for (let i = 1; i <= 27; i++) {
+  for (let i = 1; i <= 28; i++) {
     assert.equal(
       editedPathHtml.includes(String(messages[locale]![`pgPreset${i}Desc`])),
       false,
