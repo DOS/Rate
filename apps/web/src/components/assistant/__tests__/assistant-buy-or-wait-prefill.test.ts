@@ -32,6 +32,7 @@ import {
 import AssistantSidebar, {
   applyBuyOrWaitWatchTarget,
   isBuyOrWaitTargetWatched,
+  resolveBuyOrWaitMasterSlug,
 } from '../AssistantSidebar';
 import {
   getWatchlist,
@@ -743,5 +744,74 @@ describe('AssistantActionCard inline Buy-or-Wait rendering and hygiene', () => {
         (globalThis as { window?: unknown }).window = prevWindow;
       }
     }
+  });
+
+  it('resolves cited Item variant slugs strictly before fetching Buy-or-Wait advice', async () => {
+    // Non-variant citations resolve directly with zero network calls.
+    const direct = await resolveBuyOrWaitMasterSlug({
+      slug: 'iphone-17-pro',
+      categorySlug: 'smartphones',
+      locale: 'en',
+      fetchImpl: async () => {
+        throw new Error('should not fetch for non-variant slug');
+      },
+    });
+    assert.equal(direct, 'iphone-17-pro');
+
+    // Variant citations resolve the exact master slug from /api/v1/rate/products/<slug>?v=<variant>.
+    let seenUrl = '';
+    const resolved = await resolveBuyOrWaitMasterSlug({
+      slug: 'iphone-17-pro',
+      categorySlug: 'smartphones',
+      variantKey: '512gb',
+      locale: 'vi',
+      fetchImpl: async (input) => {
+        seenUrl = String(input);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              selected_variant: '512gb',
+              product: {
+                slug: 'iphone-17-pro-512gb',
+                entity_type: 'product',
+              },
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      },
+    });
+    assert.equal(
+      seenUrl,
+      '/api/v1/rate/products/iphone-17-pro?locale=vi&v=512gb'
+    );
+    assert.equal(resolved, 'iphone-17-pro-512gb');
+
+    // Mismatched variant response fails closed (never falls back to base slug).
+    const mismatch = await resolveBuyOrWaitMasterSlug({
+      slug: 'iphone-17-pro',
+      categorySlug: 'smartphones',
+      variantKey: '512gb',
+      locale: 'en',
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              selected_variant: '256gb',
+              product: { slug: 'iphone-17-pro-256gb' },
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        ),
+    });
+    assert.equal(mismatch, null);
   });
 });

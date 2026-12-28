@@ -3071,6 +3071,80 @@ function readWatchlistTargetMap(): Map<string, number> {
   return out;
 }
 
+export async function resolveBuyOrWaitMasterSlug(params: {
+  readonly slug: string;
+  readonly categorySlug: string;
+  readonly variantKey?: string;
+  readonly locale: 'vi' | 'en';
+  readonly knownResolvedSlug?: string;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<string | null> {
+  const safeSlug = sanitizeWatchlistSlug(params.slug);
+  if (!safeSlug) return null;
+  const rawVariant =
+    typeof params.variantKey === 'string'
+      ? params.variantKey.trim().toLowerCase()
+      : '';
+  const safeVariant =
+    rawVariant && SAFE_CITED_VARIANT_KEY_RE.test(rawVariant) ? rawVariant : '';
+  if (!safeVariant) {
+    return safeSlug;
+  }
+  const known = sanitizeWatchlistSlug(params.knownResolvedSlug);
+  if (known) {
+    return known;
+  }
+  const fetchFn =
+    params.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
+  if (typeof fetchFn !== 'function') {
+    return null;
+  }
+  const endpoint = `/api/v1/rate/products/${encodeURIComponent(safeSlug)}?locale=${encodeURIComponent(params.locale)}&v=${encodeURIComponent(safeVariant)}`;
+  const res = await fetchFn(endpoint, {
+    method: 'GET',
+    credentials: 'same-origin',
+    redirect: 'error',
+    headers: { Accept: 'application/json' },
+    signal: params.signal,
+  });
+  const readRes = await readBoundedAssistantJsonResponse(
+    res,
+    MAX_ASSISTANT_PRODUCT_RESPONSE_BYTES,
+    params.signal
+  );
+  if (!readRes.ok) {
+    return null;
+  }
+  const payload = readRes.value;
+  const data =
+    isPlainRecord(payload) && readSafeOwnProp(payload, 'ok') === true
+      ? readSafeOwnProp(payload, 'data')
+      : null;
+  const product = isPlainRecord(data) ? readSafeOwnProp(data, 'product') : null;
+  if (!isPlainRecord(data) || !isPlainRecord(product)) {
+    return null;
+  }
+  if (
+    isNonRetailCategoryOrEntity(
+      params.categorySlug,
+      readSafeOwnProp(product, 'entity_type')
+    )
+  ) {
+    return null;
+  }
+  const apiProductSlug = sanitizeWatchlistSlug(
+    readSafeOwnProp(product, 'slug')
+  );
+  if (
+    !apiProductSlug ||
+    !matchesRequestedVariantResponse(safeVariant, data, product, apiProductSlug)
+  ) {
+    return null;
+  }
+  return apiProductSlug;
+}
+
 export function isBuyOrWaitTargetWatched(
   bowData: AssistantBuyOrWaitData | null | undefined,
   watchedTargetsBySlug: ReadonlyMap<string, number>
@@ -4517,6 +4591,7 @@ export default function AssistantSidebar({
       controller.abort();
     }
     bowAbortMapRef.current.clear();
+    setBowByKey(new Map());
     setBowLoadingKeys(new Set());
     setBowErrorKeys(new Set());
     setBowWatchErrorKeys(new Set());
@@ -4816,28 +4891,37 @@ export default function AssistantSidebar({
   const normalizedLocale = normalizeAssistantIntentLocale(locale);
 
   const handleCheckBuyOrWait = useCallback(
-    async (retailSlug: string) => {
+    async (
+      retailSlug: string,
+      categorySlug: string,
+      variantKey: string | undefined,
+      watchKey: string,
+      stateKey: string
+    ) => {
       if (!retailSlug || typeof fetch !== 'function') return;
       const bowLocale = normalizedLocale;
-      const cacheKey = `${retailSlug}:${bowLocale}`;
-      const cached = getCachedBuyOrWait(retailSlug, bowLocale);
-      if (cached) {
-        setBowByKey((prev) => {
-          const next = new Map(prev);
-          next.set(cacheKey, cached);
-          return next;
-        });
-        setBowErrorKeys((prev) => {
-          if (!prev.has(cacheKey)) return prev;
-          const next = new Set(prev);
-          next.delete(cacheKey);
-          return next;
-        });
-        return;
+      const knownResolved = resolvedWatchSlugByKey.get(watchKey);
+      if (!variantKey || knownResolved) {
+        const fastSlug = variantKey ? knownResolved! : retailSlug;
+        const cached = getCachedBuyOrWait(fastSlug, bowLocale);
+        if (cached) {
+          setBowByKey((prev) => {
+            const next = new Map(prev);
+            next.set(stateKey, cached);
+            return next;
+          });
+          setBowErrorKeys((prev) => {
+            if (!prev.has(stateKey)) return prev;
+            const next = new Set(prev);
+            next.delete(stateKey);
+            return next;
+          });
+          return;
+        }
       }
-      if (bowAbortMapRef.current.has(cacheKey)) return;
+      if (bowAbortMapRef.current.has(stateKey)) return;
       const controller = new AbortController();
-      bowAbortMapRef.current.set(cacheKey, controller);
+      bowAbortMapRef.current.set(stateKey, controller);
       let timedOut = false;
       const timeoutId = setTimeout(() => {
         timedOut = true;
@@ -4845,17 +4929,66 @@ export default function AssistantSidebar({
       }, ASSISTANT_BUY_OR_WAIT_TIMEOUT_MS);
       setBowLoadingKeys((prev) => {
         const next = new Set(prev);
-        next.add(cacheKey);
+        next.add(stateKey);
         return next;
       });
       setBowErrorKeys((prev) => {
-        if (!prev.has(cacheKey)) return prev;
+        if (!prev.has(stateKey)) return prev;
         const next = new Set(prev);
-        next.delete(cacheKey);
+        next.delete(stateKey);
         return next;
       });
       try {
-        const endpoint = `/api/v1/rate/buy-or-wait?slug=${encodeURIComponent(retailSlug)}&locale=${encodeURIComponent(bowLocale)}`;
+        const resolvedSlug = await resolveBuyOrWaitMasterSlug({
+          slug: retailSlug,
+          categorySlug,
+          variantKey,
+          locale: bowLocale,
+          knownResolvedSlug: knownResolved,
+          signal: controller.signal,
+        });
+        if (
+          !mountedRef.current ||
+          bowAbortMapRef.current.get(stateKey) !== controller
+        ) {
+          return;
+        }
+        if (controller.signal.aborted) {
+          if (timedOut) {
+            setBowErrorKeys((prev) => {
+              const next = new Set(prev);
+              next.add(stateKey);
+              return next;
+            });
+          }
+          return;
+        }
+        if (!resolvedSlug) {
+          setBowErrorKeys((prev) => {
+            const next = new Set(prev);
+            next.add(stateKey);
+            return next;
+          });
+          return;
+        }
+        if (variantKey && watchKey && resolvedSlug !== knownResolved) {
+          setResolvedWatchSlugByKey((prev) => {
+            if (prev.get(watchKey) === resolvedSlug) return prev;
+            const next = new Map(prev);
+            next.set(watchKey, resolvedSlug);
+            return next;
+          });
+        }
+        const cachedAfterResolve = getCachedBuyOrWait(resolvedSlug, bowLocale);
+        if (cachedAfterResolve) {
+          setBowByKey((prev) => {
+            const next = new Map(prev);
+            next.set(stateKey, cachedAfterResolve);
+            return next;
+          });
+          return;
+        }
+        const endpoint = `/api/v1/rate/buy-or-wait?slug=${encodeURIComponent(resolvedSlug)}&locale=${encodeURIComponent(bowLocale)}`;
         const res = await fetch(endpoint, {
           method: 'GET',
           headers: { Accept: 'application/json' },
@@ -4869,7 +5002,7 @@ export default function AssistantSidebar({
         );
         if (
           !mountedRef.current ||
-          bowAbortMapRef.current.get(cacheKey) !== controller
+          bowAbortMapRef.current.get(stateKey) !== controller
         ) {
           return;
         }
@@ -4877,7 +5010,7 @@ export default function AssistantSidebar({
           if (timedOut) {
             setBowErrorKeys((prev) => {
               const next = new Set(prev);
-              next.add(cacheKey);
+              next.add(stateKey);
               return next;
             });
           }
@@ -4886,58 +5019,58 @@ export default function AssistantSidebar({
         if (!readRes.ok) {
           setBowErrorKeys((prev) => {
             const next = new Set(prev);
-            next.add(cacheKey);
+            next.add(stateKey);
             return next;
           });
           return;
         }
         const parsed = parseBuyOrWaitEnvelope(
           readRes.value,
-          retailSlug,
+          resolvedSlug,
           bowLocale
         );
         if (!parsed) {
           setBowErrorKeys((prev) => {
             const next = new Set(prev);
-            next.add(cacheKey);
+            next.add(stateKey);
             return next;
           });
           return;
         }
-        setCachedBuyOrWait(retailSlug, bowLocale, parsed);
+        setCachedBuyOrWait(resolvedSlug, bowLocale, parsed);
         setBowByKey((prev) => {
           const next = new Map(prev);
-          next.set(cacheKey, parsed);
+          next.set(stateKey, parsed);
           return next;
         });
       } catch {
         if (
           mountedRef.current &&
-          bowAbortMapRef.current.get(cacheKey) === controller &&
+          bowAbortMapRef.current.get(stateKey) === controller &&
           (timedOut || !controller.signal.aborted)
         ) {
           setBowErrorKeys((prev) => {
             const next = new Set(prev);
-            next.add(cacheKey);
+            next.add(stateKey);
             return next;
           });
         }
       } finally {
         clearTimeout(timeoutId);
-        if (bowAbortMapRef.current.get(cacheKey) === controller) {
-          bowAbortMapRef.current.delete(cacheKey);
+        if (bowAbortMapRef.current.get(stateKey) === controller) {
+          bowAbortMapRef.current.delete(stateKey);
         }
         if (mountedRef.current) {
           setBowLoadingKeys((prev) => {
-            if (!prev.has(cacheKey)) return prev;
+            if (!prev.has(stateKey)) return prev;
             const next = new Set(prev);
-            next.delete(cacheKey);
+            next.delete(stateKey);
             return next;
           });
         }
       }
     },
-    [normalizedLocale]
+    [normalizedLocale, resolvedWatchSlugByKey]
   );
 
   const handleDismissBuyOrWait = useCallback((cacheKey: string) => {
@@ -5430,7 +5563,11 @@ export default function AssistantSidebar({
                                 const bowRetailSlug =
                                   extractRateRetailSlugFromCard(cardData);
                                 const bowCacheKey = bowRetailSlug
-                                  ? `${bowRetailSlug}:${normalizedLocale}`
+                                  ? `${
+                                      cardData.variantKey
+                                        ? `${bowRetailSlug}?v=${cardData.variantKey}`
+                                        : bowRetailSlug
+                                    }:${normalizedLocale}`
                                   : null;
                                 const bowData = bowCacheKey
                                   ? (bowByKey.get(bowCacheKey) ?? null)
@@ -5484,10 +5621,14 @@ export default function AssistantSidebar({
                                     )}
                                     buyOrWaitWatchError={bowWatchError}
                                     onCheckBuyOrWait={
-                                      bowRetailSlug
+                                      bowRetailSlug && bowCacheKey
                                         ? () =>
                                             void handleCheckBuyOrWait(
-                                              bowRetailSlug
+                                              bowRetailSlug,
+                                              cardData.categorySlug,
+                                              cardData.variantKey,
+                                              watchKey,
+                                              bowCacheKey
                                             )
                                         : undefined
                                     }
