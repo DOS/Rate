@@ -346,7 +346,11 @@ test('all-error and partial-error runs do not report unexecuted summary checks a
     p95: null,
     max: null,
   });
-  assert.ok(allErrorReport.probes.every((p) => p.latencyMs === null));
+  assert.ok(
+    allErrorReport.probes.every(
+      (p) => typeof p.latencyMs === 'number' && Number.isFinite(p.latencyMs) && p.latencyMs >= 0
+    )
+  );
 
   const fixtures = buildDryRunFixtures({ locale: 'en' });
   const partialMock = await startMockServer(async (req, res) => {
@@ -395,7 +399,9 @@ test('all-error and partial-error runs do not report unexecuted summary checks a
     assert.equal(partialReport.summary.canonicalUrlsPassed, false);
     assert.equal(partialReport.summary.latencyWithinThreshold, false);
     const failedProbe = partialReport.probes.find((p) => p.id === 'buy_or_wait');
-    assert.equal(failedProbe.latencyMs, null);
+    assert.equal(typeof failedProbe.latencyMs, 'number');
+    assert.equal(Number.isFinite(failedProbe.latencyMs), true);
+    assert.ok(failedProbe.latencyMs >= 0);
     const completedLatencies = partialReport.probes
       .filter((p) => p.id !== 'buy_or_wait')
       .map((p) => p.latencyMs)

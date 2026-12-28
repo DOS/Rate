@@ -562,7 +562,11 @@ function safeFormatValue(value) {
   } catch {
     // Circular or unserializable object; fall through to tag representation.
   }
-  return Object.prototype.toString.call(value);
+  try {
+    return Object.prototype.toString.call(value);
+  } catch {
+    return '[unformattable]';
+  }
 }
 
 const URI_TEMPLATE_PLACEHOLDER_RE = /^[a-zA-Z0-9_-]+$/;
@@ -816,7 +820,7 @@ export function evaluateMcpToolsList(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -984,7 +988,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
-  const rawText = typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody ?? null);
+  const rawText = typeof rawBody === 'string' ? rawBody : safeFormatValue(rawBody ?? null);
   let parsed = null;
   if (typeof rawBody === 'string') {
     try {
@@ -1109,7 +1113,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
         : badCanonicalUrls.length > 0
           ? `Found ${badCanonicalUrls.length} non-canonical URL(s) in AI Digest JSON.`
           : !canonicalUrlExact
-            ? `AI Digest JSON canonicalUrl "${String(data.canonicalUrl)}" does not match expected "${expectedCanonicalUrl}".`
+            ? `AI Digest JSON canonicalUrl "${safeFormatValue(data.canonicalUrl)}" does not match expected "${expectedCanonicalUrl}".`
             : `All ${canonicalUrlsToCheck.length} canonicalUrl values resolve to https://rate.vn and match ${expectedCanonicalUrl}.`,
       badCanonicalUrls[0] ?? (canonicalUrlExact ? null : data?.canonicalUrl ?? null)
     )
@@ -1120,7 +1124,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     for (const item of [...genuineDeals, ...fakeSaleTraps, ...priceSpreadLeaders]) {
       if (!isPlainObject(item)) continue;
       if (item.categorySlug !== expectedCategory) {
-        crossCategoryLeaks.push(`item:${String(item.productSlug ?? item.id ?? 'unknown')}=${String(item.categorySlug)}`);
+        crossCategoryLeaks.push(`item:${safeFormatValue(item.productSlug ?? item.id ?? 'unknown')}=${safeFormatValue(item.categorySlug)}`);
       }
       if (typeof item.canonicalUrl === 'string' && isCanonicalRateUrl(item.canonicalUrl)) {
         const pathname = new URL(item.canonicalUrl).pathname;
@@ -1132,7 +1136,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     for (const entry of categoryCounts) {
       if (!isPlainObject(entry)) continue;
       if (entry.categorySlug !== expectedCategory) {
-        crossCategoryLeaks.push(`categoryCounts:${String(entry.categorySlug)}`);
+        crossCategoryLeaks.push(`categoryCounts:${safeFormatValue(entry.categorySlug)}`);
       }
     }
     checks.push(
@@ -1157,7 +1161,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
         item.expertRatingStars5 < 0 ||
         item.expertRatingStars5 > 5
       ) {
-        badStarRatings.push(String(item.expertRatingStars5));
+        badStarRatings.push(safeFormatValue(item.expertRatingStars5));
       }
     }
     if (item.expertRatingStarsText !== null && item.expertRatingStarsText !== undefined) {
@@ -1166,7 +1170,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
         : null;
       const numericRating = m ? Number(m[1].replace(',', '.')) : Number.NaN;
       if (!m || !Number.isFinite(numericRating) || numericRating > 5) {
-        badStarRatings.push(String(item.expertRatingStarsText));
+        badStarRatings.push(safeFormatValue(item.expertRatingStarsText));
       }
     }
   }
@@ -1363,7 +1367,7 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
         ? `Canonical header URL and ${parsed.links.length} Markdown link(s) resolve to https://rate.vn${expectedCanonicalUrl ? ` (${expectedCanonicalUrl})` : ''}.`
         : !isCanonicalRateUrl(parsed.canonicalUrl) || badLinks.length > 0
           ? `Found non-canonical URL(s) in Markdown digest.`
-          : `Markdown digest canonical URL "${String(parsed.canonicalUrl)}" does not match expected "${expectedCanonicalUrl}".`,
+          : `Markdown digest canonical URL "${safeFormatValue(parsed.canonicalUrl)}" does not match expected "${expectedCanonicalUrl}".`,
       badLinks[0] ??
         (isCanonicalRateUrl(parsed.canonicalUrl) && canonicalMatchesExpected
           ? null
@@ -1431,7 +1435,7 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
       jsonProbeDetails.canonicalUrl === parsed.canonicalUrl;
     if (!canonicalHeaderMatch) {
       mismatches.push(
-        `canonicalUrl: json=${jsonProbeDetails.canonicalUrl} markdown=${parsed.canonicalUrl}`
+        `canonicalUrl: json=${safeFormatValue(jsonProbeDetails.canonicalUrl)} markdown=${safeFormatValue(parsed.canonicalUrl)}`
       );
     }
 
@@ -1578,7 +1582,7 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
-  const rawText = typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody ?? null);
+  const rawText = typeof rawBody === 'string' ? rawBody : safeFormatValue(rawBody ?? null);
   let parsed = null;
   if (typeof rawBody === 'string') {
     try {
@@ -1628,12 +1632,12 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
   if (!data) {
     schemaErrors.push('missing ok=true data object');
   } else {
-    if (data.slug !== expectedSlug) schemaErrors.push(`slug=${String(data.slug)}`);
-    if (data.locale !== expectedLocale) schemaErrors.push(`locale=${String(data.locale)}`);
-    if (!CURRENCY_SET.has(data.currency)) schemaErrors.push(`currency=${String(data.currency)}`);
-    if (!VERDICT_SET.has(data.verdict)) schemaErrors.push(`verdict=${String(data.verdict)}`);
+    if (data.slug !== expectedSlug) schemaErrors.push(`slug=${safeFormatValue(data.slug)}`);
+    if (data.locale !== expectedLocale) schemaErrors.push(`locale=${safeFormatValue(data.locale)}`);
+    if (!CURRENCY_SET.has(data.currency)) schemaErrors.push(`currency=${safeFormatValue(data.currency)}`);
+    if (!VERDICT_SET.has(data.verdict)) schemaErrors.push(`verdict=${safeFormatValue(data.verdict)}`);
     if (!DATA_STATUS_SET.has(data.dataStatus)) {
-      schemaErrors.push(`dataStatus=${String(data.dataStatus)}`);
+      schemaErrors.push(`dataStatus=${safeFormatValue(data.dataStatus)}`);
     }
     if (typeof data.insufficientData !== 'boolean') {
       schemaErrors.push('insufficientData not boolean');
@@ -1644,13 +1648,13 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
       data.confidence < 0 ||
       data.confidence > 100
     ) {
-      schemaErrors.push(`confidence=${String(data.confidence)}`);
+      schemaErrors.push(`confidence=${safeFormatValue(data.confidence)}`);
     }
     if (!CONFIDENCE_BAND_SET.has(data.confidenceBand)) {
-      schemaErrors.push(`confidenceBand=${String(data.confidenceBand)}`);
+      schemaErrors.push(`confidenceBand=${safeFormatValue(data.confidenceBand)}`);
     }
     if (!targetPriceValid) {
-      schemaErrors.push(`suggestedTargetPriceVnd=${String(targetPrice)}`);
+      schemaErrors.push(`suggestedTargetPriceVnd=${safeFormatValue(targetPrice)}`);
     }
     if (
       !Array.isArray(data.reasons) ||
@@ -1660,7 +1664,7 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
       schemaErrors.push('reasons invalid');
     }
     if (!isIsoTimestamp(data.observedAt)) {
-      schemaErrors.push(`observedAt=${String(data.observedAt)}`);
+      schemaErrors.push(`observedAt=${safeFormatValue(data.observedAt)}`);
     }
     if (!signals) {
       schemaErrors.push('signals missing');
@@ -1679,7 +1683,7 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
         schemaErrors.push('signals.validObservationCount invalid');
       }
       if (!REVIEW_TRUST_SET.has(signals.reviewTrustStatus)) {
-        schemaErrors.push(`signals.reviewTrustStatus=${String(signals.reviewTrustStatus)}`);
+        schemaErrors.push(`signals.reviewTrustStatus=${safeFormatValue(signals.reviewTrustStatus)}`);
       }
       if (typeof signals.windowTruncated !== 'boolean') {
         schemaErrors.push('signals.windowTruncated not boolean');
@@ -1795,7 +1799,7 @@ export function evaluateMcpPromptsList(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -1955,7 +1959,7 @@ export function evaluateMcpPromptsGet(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2103,7 +2107,7 @@ export function evaluateMcpResourcesList(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2245,7 +2249,7 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2443,7 +2447,7 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2688,7 +2692,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
   } = options;
 
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -2733,7 +2737,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
     values.every((v) => typeof v === 'string' && CATEGORY_SLUG_RE.test(v));
   const valueSet = new Set(allStringsValid ? values : []);
   const hasDuplicates = allStringsValid && valueSet.size !== values.length;
-  const queryLower = String(argumentValue ?? '').trim().toLowerCase();
+  const queryLower = safeFormatValue(argumentValue ?? '').trim().toLowerCase();
   const expectedCategories =
     queryLower === ''
       ? requiredCategories
@@ -2784,7 +2788,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
   }
   if (isJsonRpcOk && !countOk) {
     completionErrors.push(
-      `expected ${targetCount} categories with hasMore=false, got values=${values.length} total=${String(completion.total)} hasMore=${String(completion.hasMore)}`
+      `expected ${targetCount} categories with hasMore=false, got values=${values.length} total=${safeFormatValue(completion.total)} hasMore=${safeFormatValue(completion.hasMore)}`
     );
   }
 
@@ -3004,7 +3008,7 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
 
   const label = probeLabel ?? `MCP completion/complete (${refLabel})`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -3468,7 +3472,7 @@ export function evaluateMcpViCompletion(rawResult, options = {}) {
 
   const label = probeLabel ?? `MCP completion/complete (${refLabel}:${argumentName})`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -3717,7 +3721,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
 
   const label = probeLabel ?? `MCP completion/complete (${COMPLETION_BUSINESS_URI_TEMPLATE})`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -4004,7 +4008,7 @@ export function evaluateMcpVersusNonRetailFailClosed(rawResult, options = {}) {
     probeLabel ??
     `MCP completion/complete (${COMPLETION_VERSUS_URI_TEMPLATE}, category=${category})`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -4152,7 +4156,7 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
 
   const label = probeLabel ?? `MCP completion/complete (${refLabel}:${argumentName} UTF-16 hygiene)`;
   const checks = [];
-  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  const rawText = typeof rawResult === 'string' ? rawResult : safeFormatValue(rawResult ?? null);
   let parsed = null;
   if (typeof rawResult === 'string') {
     try {
@@ -4370,7 +4374,7 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
-  const rawText = typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody ?? null);
+  const rawText = typeof rawBody === 'string' ? rawBody : safeFormatValue(rawBody ?? null);
   let parsed = null;
   if (typeof rawBody === 'string') {
     try {
@@ -4454,11 +4458,15 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
     mcpCompletionsErrors.push('missing MCP extension params');
   } else {
     if (mcpParams.completions !== true) {
-      mcpCompletionsErrors.push(`expected completions=true, got ${String(mcpParams.completions)}`);
+      mcpCompletionsErrors.push(`expected completions=true, got ${safeFormatValue(mcpParams.completions)}`);
     }
     if (mcpParams.completionMethod !== expectedCompletionMethod) {
       mcpCompletionsErrors.push(
-        `expected completionMethod="${expectedCompletionMethod}", got ${JSON.stringify(mcpParams.completionMethod)}`
+        `expected completionMethod="${expectedCompletionMethod}", got ${
+          typeof mcpParams.completionMethod === 'string'
+            ? JSON.stringify(mcpParams.completionMethod)
+            : safeFormatValue(mcpParams.completionMethod)
+        }`
       );
     }
     if (
@@ -4466,12 +4474,12 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
       mcpParams.resourceTemplateCount < minResourceTemplateCount
     ) {
       mcpCompletionsErrors.push(
-        `expected resourceTemplateCount>=${minResourceTemplateCount}, got ${String(mcpParams.resourceTemplateCount)}`
+        `expected resourceTemplateCount>=${minResourceTemplateCount}, got ${safeFormatValue(mcpParams.resourceTemplateCount)}`
       );
     }
     if (mcpParams.digestDealCategories !== expectedDigestDealCategories) {
       mcpCompletionsErrors.push(
-        `expected digestDealCategories=${expectedDigestDealCategories}, got ${String(mcpParams.digestDealCategories)}`
+        `expected digestDealCategories=${expectedDigestDealCategories}, got ${safeFormatValue(mcpParams.digestDealCategories)}`
       );
     }
   }
@@ -4616,7 +4624,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
-  const rawText = typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody ?? null);
+  const rawText = typeof rawBody === 'string' ? rawBody : safeFormatValue(rawBody ?? null);
   let parsed = null;
   if (typeof rawBody === 'string') {
     try {
@@ -4737,17 +4745,21 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     } else {
       if (parsed.completions.method !== expectedCompletionMethod) {
         completionsErrors.push(
-          `expected completions.method="${expectedCompletionMethod}", got ${JSON.stringify(parsed.completions.method)}`
+          `expected completions.method="${expectedCompletionMethod}", got ${
+            typeof parsed.completions.method === 'string'
+              ? JSON.stringify(parsed.completions.method)
+              : safeFormatValue(parsed.completions.method)
+          }`
         );
       }
       if (parsed.completions.maxValues !== expectedMaxCompletionValues) {
         completionsErrors.push(
-          `expected completions.maxValues=${expectedMaxCompletionValues}, got ${String(parsed.completions.maxValues)}`
+          `expected completions.maxValues=${expectedMaxCompletionValues}, got ${safeFormatValue(parsed.completions.maxValues)}`
         );
       }
       if (parsed.completions.digestDealCategories !== expectedDigestDealCategories) {
         completionsErrors.push(
-          `expected completions.digestDealCategories=${expectedDigestDealCategories}, got ${String(parsed.completions.digestDealCategories)}`
+          `expected completions.digestDealCategories=${expectedDigestDealCategories}, got ${safeFormatValue(parsed.completions.digestDealCategories)}`
         );
       }
     }
@@ -6295,6 +6307,7 @@ export async function runAgentContractProbe(options = {}) {
     : null;
   const paceState = { lastRequestAtMs: 0 };
   const probes = [];
+  let attemptStartMs = 0;
 
   const postMcp = (id, method, params = {}) =>
     performPacedFetch(`${validatedOrigin}${mcpPath}`, {
@@ -6315,6 +6328,7 @@ export async function runAgentContractProbe(options = {}) {
 
   // 1. MCP tools/list
   let mcpToolsDetails = null;
+  attemptStartMs = performance.now();
   try {
     const res = dryRun ? fixtures.mcpToolsList : await postMcp('probe-tools-list-1', 'tools/list', {});
     const probe = evaluateMcpToolsList(res.body, {
@@ -6334,12 +6348,14 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 2. MCP prompts/list
   let mcpPromptsDetails = null;
+  attemptStartMs = performance.now();
   try {
     const res = dryRun ? fixtures.mcpPromptsList : await postMcp('probe-prompts-list-1', 'prompts/list', {});
     const probe = evaluateMcpPromptsList(res.body, {
@@ -6359,11 +6375,13 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 3. MCP prompts/get (advise-buy-or-wait)
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.mcpPromptsGet
@@ -6390,12 +6408,14 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 4. MCP resources/list
   let mcpResourcesDetails = null;
+  attemptStartMs = performance.now();
   try {
     const res = dryRun ? fixtures.mcpResourcesList : await postMcp('probe-resources-list-1', 'resources/list', {});
     const probe = evaluateMcpResourcesList(res.body, {
@@ -6415,11 +6435,13 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 5. MCP resources/read (rate://digest/deals)
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.mcpResourceReadDigestDeals
@@ -6445,11 +6467,13 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 6. MCP resources/read (rate://llms.txt)
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.mcpResourceReadLlmsTxt
@@ -6475,12 +6499,14 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 7. MCP resources/templates/list (>= 7 templates, merge-order independent)
   let mcpResourceTemplatesDetails = null;
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.mcpResourceTemplatesList
@@ -6502,11 +6528,13 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 8. MCP completion/complete (rate://digest/deals/{category})
+  attemptStartMs = performance.now();
   try {
     const expectedCompletionId = dryRun
       ? 'dry-run-completion-complete'
@@ -6538,11 +6566,13 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 8b. MCP completion/complete (ref/prompt build-shopping-plan goal, context locale=en)
+  attemptStartMs = performance.now();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-prompt-goal-en'
@@ -6581,11 +6611,13 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 8c. MCP completion/complete (ref/prompt build-shopping-plan goal, context locale=vi)
+  attemptStartMs = performance.now();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-prompt-goal-vi'
@@ -6624,6 +6656,7 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
@@ -6633,6 +6666,7 @@ export async function runAgentContractProbe(options = {}) {
   // checked against independently resolved canonical URLs without extra HTTP calls.
   const productCompletionProbeIndex = probes.length;
   let pendingProductCompletion = null;
+  attemptStartMs = performance.now();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-resource-product-slug'
@@ -6655,11 +6689,13 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 8e. MCP completion/complete (rate://versus/{slugA}-vs-{slugB} with context slugA)
+  attemptStartMs = performance.now();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-resource-versus-slug'
@@ -6699,6 +6735,7 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
@@ -6737,6 +6774,7 @@ export async function runAgentContractProbe(options = {}) {
     ];
 
     for (const spec of viGoalProbes) {
+      attemptStartMs = performance.now();
       try {
         const expectedId = dryRun ? spec.dryRunId : spec.liveId;
         const contextArguments = { locale: 'vi' };
@@ -6776,6 +6814,7 @@ export async function runAgentContractProbe(options = {}) {
             method: 'POST',
             requestPath: mcpPath,
             error,
+            latencyMs: performance.now() - attemptStartMs,
           })
         );
       }
@@ -6785,6 +6824,7 @@ export async function runAgentContractProbe(options = {}) {
     const hasExplicitBusinessViQuery = options.businessViQuery !== undefined;
     let discoveredBusinessSlugs = [];
     if (!dryRun && (!hasExplicitBusinessSpaceQuery || !hasExplicitBusinessViQuery)) {
+      attemptStartMs = performance.now();
       try {
         const discRes = await postMcp(
           'probe-completion-resource-business-slug-discovery-1',
@@ -6820,6 +6860,7 @@ export async function runAgentContractProbe(options = {}) {
             method: 'POST',
             requestPath: mcpPath,
             error,
+            latencyMs: performance.now() - attemptStartMs,
           })
         );
       }
@@ -6864,6 +6905,7 @@ export async function runAgentContractProbe(options = {}) {
     ];
 
     for (const spec of businessSlugProbes) {
+      attemptStartMs = performance.now();
       try {
         const expectedId = dryRun ? spec.dryRunId : spec.liveId;
         const res = dryRun
@@ -6895,11 +6937,13 @@ export async function runAgentContractProbe(options = {}) {
             method: 'POST',
             requestPath: mcpPath,
             error,
+            latencyMs: performance.now() - attemptStartMs,
           })
         );
       }
     }
 
+    attemptStartMs = performance.now();
     try {
       const expectedId = dryRun
         ? 'dry-run-completion-resource-versus-non-retail'
@@ -6933,10 +6977,12 @@ export async function runAgentContractProbe(options = {}) {
           method: 'POST',
           requestPath: mcpPath,
           error,
+          latencyMs: performance.now() - attemptStartMs,
         })
       );
     }
 
+    attemptStartMs = performance.now();
     try {
       const expectedId = dryRun
         ? 'dry-run-completion-compare-list-length'
@@ -6978,6 +7024,7 @@ export async function runAgentContractProbe(options = {}) {
           method: 'POST',
           requestPath: mcpPath,
           error,
+          latencyMs: performance.now() - attemptStartMs,
         })
       );
     }
@@ -6985,6 +7032,7 @@ export async function runAgentContractProbe(options = {}) {
 
   // 9. REST ai-digest (JSON)
   let jsonProbeDetails = null;
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.aiDigestJson
@@ -7018,6 +7066,7 @@ export async function runAgentContractProbe(options = {}) {
         method: 'GET',
         requestPath: digestJsonPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
@@ -7031,6 +7080,7 @@ export async function runAgentContractProbe(options = {}) {
     freshnessMatch: false,
     mismatches: [],
   };
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.aiDigestMarkdown
@@ -7063,12 +7113,14 @@ export async function runAgentContractProbe(options = {}) {
         method: 'GET',
         requestPath: digestMdPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 11. REST ai-digest category=smartphones (JSON)
   let filteredJsonDetails = null;
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.aiDigestCategoryJson
@@ -7104,6 +7156,7 @@ export async function runAgentContractProbe(options = {}) {
         method: 'GET',
         requestPath: filteredDigestJsonPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
@@ -7117,6 +7170,7 @@ export async function runAgentContractProbe(options = {}) {
     freshnessMatch: false,
     mismatches: [],
   };
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.aiDigestCategoryMarkdown
@@ -7151,12 +7205,14 @@ export async function runAgentContractProbe(options = {}) {
         method: 'GET',
         requestPath: filteredDigestMdPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 13. REST buy-or-wait
   let buyOrWaitDetails = null;
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.buyOrWait
@@ -7189,12 +7245,14 @@ export async function runAgentContractProbe(options = {}) {
         method: 'GET',
         requestPath: buyOrWaitPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // Finalize deferred 8d product completion probe using independently resolved category evidence
   if (pendingProductCompletion !== null) {
+    attemptStartMs = performance.now();
     try {
       const resolvedCategoryMap = normalizeKnownProductCategories(callerKnownProductCategories);
       collectCanonicalProductCategories(
@@ -7257,11 +7315,13 @@ export async function runAgentContractProbe(options = {}) {
         method: 'POST',
         requestPath: mcpPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       });
     }
   }
 
   // 14. Discovery /.well-known/agent-card.json
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.wellKnownAgentCard
@@ -7291,12 +7351,14 @@ export async function runAgentContractProbe(options = {}) {
         method: 'GET',
         requestPath: agentCardPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
 
   // 15. Discovery /.well-known/mcp/server-card.json + live MCP parity
   let serverCardParityPassed = false;
+  attemptStartMs = performance.now();
   try {
     const res = dryRun
       ? fixtures.wellKnownMcpServerCard
@@ -7335,6 +7397,7 @@ export async function runAgentContractProbe(options = {}) {
         method: 'GET',
         requestPath: serverCardPath,
         error,
+        latencyMs: performance.now() - attemptStartMs,
       })
     );
   }
@@ -7355,6 +7418,7 @@ export async function runAgentContractProbe(options = {}) {
     }));
 
   const latencies = probes
+    .filter((p) => p.httpStatus !== null)
     .map((p) => p.latencyMs)
     .filter((ms) => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0)
     .sort((a, b) => a - b);
