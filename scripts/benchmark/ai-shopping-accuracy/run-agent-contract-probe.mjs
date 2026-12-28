@@ -312,6 +312,31 @@ export function isCanonicalRateUrl(rawUrl) {
   );
 }
 
+function isAllowedLlmsTxtLink(rawUrl) {
+  if (isCanonicalRateUrl(rawUrl)) return true;
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || trimmed.startsWith('//')) {
+    return false;
+  }
+  if (trimmed === 'https://github.com/DOS/Rate') {
+    return true;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === 'https:' &&
+    parsed.hostname.toLowerCase() === 'api.rate.vn' &&
+    !parsed.username &&
+    !parsed.password &&
+    (parsed.port === '' || parsed.port === '443')
+  );
+}
+
 export function extractMarkdownLinks(markdownText) {
   if (typeof markdownText !== 'string' || !markdownText) return [];
   const urls = [];
@@ -479,6 +504,7 @@ export function parseAiDigestMarkdown(markdown) {
     return {
       hasHeading: false,
       canonicalUrl: null,
+      category: null,
       hasFiveStarNote: false,
       sections: {
         genuineDeals: 0,
@@ -486,6 +512,7 @@ export function parseAiDigestMarkdown(markdown) {
         priceSpreadLeaders: 0,
         categoryCounts: 0,
       },
+      categoryCountSlugs: [],
       sectionLinks: emptySectionLinks,
       links: [],
       sectionHeadersFound: 0,
@@ -2065,6 +2092,7 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
       )
     );
   } else {
+    const llmsBadLinks = mdLinks.filter((url) => !isAllowedLlmsTxtLink(url));
     const llmsOk =
       isJsonRpcOk &&
       text.includes(CANONICAL_RATE_ORIGIN) &&
@@ -2081,13 +2109,13 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
     checks.push(
       makeCheck(
         'canonical_rate_urls',
-        isJsonRpcOk && badLinks.length === 0 && mdLinks.length > 0,
-        isJsonRpcOk && badLinks.length === 0 && mdLinks.length > 0
-          ? `All ${mdLinks.length} Markdown link(s) in ${uri} resolve to https://rate.vn.`
+        isJsonRpcOk && llmsBadLinks.length === 0 && mdLinks.length > 0,
+        isJsonRpcOk && llmsBadLinks.length === 0 && mdLinks.length > 0
+          ? `All ${mdLinks.length} Markdown link(s) in ${uri} resolve to allowlisted Rate origins (rate.vn, api.rate.vn, github.com/DOS/Rate).`
           : mdLinks.length === 0
             ? `${uri} contains zero canonical Markdown links.`
             : `Found non-canonical Markdown link(s) in ${uri}.`,
-        badLinks[0] ?? null
+        llmsBadLinks[0] ?? null
       )
     );
   }
@@ -2731,6 +2759,7 @@ export function buildDryRunFixtures({
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   }));
 
+  const catSlug = category === 'all' ? 'smartphones' : category;
   const digestPayload = {
     ok: true,
     data: {
@@ -2752,7 +2781,7 @@ export function buildDryRunFixtures({
       },
       categoryCounts: [
         {
-          categorySlug: category === 'all' ? 'smartphones' : category,
+          categorySlug: catSlug,
           count: 3,
           genuineDeals: 1,
           fakeSaleTraps: 1,
@@ -2766,8 +2795,8 @@ export function buildDryRunFixtures({
           productSlug: slug,
           productName: 'Apple iPhone 16 256GB',
           brand: 'Apple',
-          categorySlug: category === 'all' ? 'smartphones' : category,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/smartphones/${slug}`,
+          categorySlug: catSlug,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${slug}`,
           platform: 'fptshop',
           merchantName: 'FPT Shop',
           isOfficialMall: true,
@@ -2795,8 +2824,8 @@ export function buildDryRunFixtures({
           productSlug: 'samsung-galaxy-s25-ultra-256gb',
           productName: 'Samsung Galaxy S25 Ultra 256GB',
           brand: 'Samsung',
-          categorySlug: category === 'all' ? 'smartphones' : category,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/smartphones/samsung-galaxy-s25-ultra-256gb`,
+          categorySlug: catSlug,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/samsung-galaxy-s25-ultra-256gb`,
           platform: 'shopee',
           merchantName: 'Example Store',
           isOfficialMall: false,
@@ -2823,8 +2852,8 @@ export function buildDryRunFixtures({
           productSlug: 'google-pixel-9-pro-256gb',
           productName: 'Google Pixel 9 Pro 256GB',
           brand: 'Google',
-          categorySlug: category === 'all' ? 'smartphones' : category,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/smartphones/google-pixel-9-pro-256gb`,
+          categorySlug: catSlug,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/google-pixel-9-pro-256gb`,
           currency: 'VND',
           platformCount: 4,
           offerCount: 8,
@@ -2845,7 +2874,6 @@ export function buildDryRunFixtures({
     },
   };
 
-  const catSlug = category === 'all' ? 'smartphones' : category;
   const digestMarkdown = [
     isEn ? '# Rate AI Deal Digest' : '# Bản tin Deal Rate cho AI',
     '',
@@ -2872,7 +2900,7 @@ export function buildDryRunFixtures({
       ? '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |'
       : '| Sản phẩm | Cửa hàng | Giá | So với trung vị | Chuyên gia | Kết luận |',
     '| --- | --- | --- | --- | --- | --- |',
-    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/${slug}) | FPT Shop (fptshop) | ${isEn ? '21,990,000 VND' : '21.990.000 ₫'} | ${isEn ? '-6.39%' : '-6,39%'} | ${isEn ? '★ 4.3' : '★ 4,3'} | ${isEn ? 'Lowest current price' : 'Giá thấp nhất hiện tại'} |`,
+    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${slug}) | FPT Shop (fptshop) | ${isEn ? '21,990,000 VND' : '21.990.000 ₫'} | ${isEn ? '-6.39%' : '-6,39%'} | ${isEn ? '★ 4.3' : '★ 4,3'} | ${isEn ? 'Lowest current price' : 'Giá thấp nhất hiện tại'} |`,
     '',
     isEn ? '## Fake-Sale Traps' : '## Cảnh báo giảm giá ảo',
     '',
@@ -2880,7 +2908,7 @@ export function buildDryRunFixtures({
       ? '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |'
       : '| Sản phẩm | Cửa hàng | Giá bán | Giá gốc | Ghi giảm | Giá gốc so với trung vị | Chuyên gia |',
     '| --- | --- | --- | --- | --- | --- | --- |',
-    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/samsung-galaxy-s25-ultra-256gb) | Example Store (shopee) | ${isEn ? '29,990,000 VND' : '29.990.000 ₫'} | ${isEn ? '39,990,000 VND' : '39.990.000 ₫'} | ${isEn ? '-25.01%' : '-25,01%'} | ${isEn ? '+31.16%' : '+31,16%'} | ${isEn ? '★ 4.5' : '★ 4,5'} |`,
+    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/samsung-galaxy-s25-ultra-256gb) | Example Store (shopee) | ${isEn ? '29,990,000 VND' : '29.990.000 ₫'} | ${isEn ? '39,990,000 VND' : '39.990.000 ₫'} | ${isEn ? '-25.01%' : '-25,01%'} | ${isEn ? '+31.16%' : '+31,16%'} | ${isEn ? '★ 4.5' : '★ 4,5'} |`,
     '',
     isEn ? '## Cross-Platform Price Spreads' : '## Chênh lệch giá giữa các sàn',
     '',
@@ -2888,7 +2916,7 @@ export function buildDryRunFixtures({
       ? '| Product | Lowest | Highest | Spread | Platforms |'
       : '| Sản phẩm | Thấp nhất | Cao nhất | Chênh lệch | Số sàn |',
     '| --- | --- | --- | --- | --- |',
-    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/smartphones/google-pixel-9-pro-256gb) | ${isEn ? '22,990,000 VND (cellphones)' : '22.990.000 ₫ (cellphones)'} | ${isEn ? '27,990,000 VND (nguyenkim)' : '27.990.000 ₫ (nguyenkim)'} | ${isEn ? '21.75%' : '21,75%'} | 4 |`,
+    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/google-pixel-9-pro-256gb) | ${isEn ? '22,990,000 VND (cellphones)' : '22.990.000 ₫ (cellphones)'} | ${isEn ? '27,990,000 VND (nguyenkim)' : '27.990.000 ₫ (nguyenkim)'} | ${isEn ? '21.75%' : '21,75%'} | 4 |`,
     '',
     isEn ? '## Category Counts' : '## Số lượng theo danh mục',
     '',
@@ -3011,6 +3039,7 @@ export function buildDryRunFixtures({
     `- Canonical origin: ${CANONICAL_RATE_ORIGIN}`,
     '- Rating scale: all ratings strictly use the 5-star scale (`★ X.X/5`).',
     '- Categories: [`smartphones`](https://rate.vn/smartphones), [`laptops`](https://rate.vn/laptops), [`deals`](https://rate.vn/deals)',
+    '- [OpenAPI 3.1.0 Specification](https://api.rate.vn/v1/openapi.json) | [Open-Core Repository](https://github.com/DOS/Rate)',
     '- Static resources: `rate://llms.txt`, `rate://digest/deals`.',
     '- Workflow prompts: `advise-buy-or-wait`.',
     '',

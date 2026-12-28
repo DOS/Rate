@@ -739,6 +739,15 @@ test('resources/read catches 10-point ratio and em-dash in rate://digest/deals a
   assert.equal(llmsRes.checks.find((c) => c.id === 'canonical_rate_urls').pass, false);
   assert.equal(llmsRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
 
+  const otherGithubLlms = JSON.parse(fixtures.mcpResourceReadLlmsTxt.body);
+  otherGithubLlms.result.contents[0].text += '\nBad repo [other](https://github.com/DOS/Other)\n';
+  const otherGithubRes = evaluateMcpResourceRead(otherGithubLlms, {
+    uri: 'rate://llms.txt',
+    latencyMs: 10,
+  });
+  assert.equal(otherGithubRes.pass, false);
+  assert.equal(otherGithubRes.checks.find((c) => c.id === 'canonical_rate_urls').pass, false);
+
   const missingDigestList = JSON.parse(fixtures.mcpResourcesList.body);
   missingDigestList.result.resources = missingDigestList.result.resources.filter(
     (r) => r.uri !== 'rate://digest/deals'
@@ -796,6 +805,32 @@ test('category-filtered ai-digest detects cross-category leakage in JSON and Mar
   });
   assert.equal(mdRes.pass, false);
   assert.equal(mdRes.checks.find((c) => c.id === 'no_cross_category_leakage').pass, false);
+});
+
+test('dry-run passes for non-smartphone category and empty Markdown body does not crash category evaluator', async () => {
+  const laptopsReport = await runAgentContractProbe({
+    dryRun: true,
+    category: 'laptops',
+    filteredCategory: 'laptops',
+    locale: 'en',
+  });
+  assert.equal(laptopsReport.summary.allPassed, true);
+  assert.equal(laptopsReport.summary.noCrossCategoryLeakage, true);
+
+  const emptyParsed = parseAiDigestMarkdown('');
+  assert.equal(emptyParsed.category, null);
+  assert.deepEqual(emptyParsed.categoryCountSlugs, []);
+
+  const emptyMdRes = evaluateAiDigestMarkdown('', {
+    probeId: 'ai_digest_category_markdown',
+    httpStatus: 200,
+    headers: { 'content-type': 'text/markdown; charset=utf-8' },
+    expectedCategory: 'smartphones',
+    latencyMs: 10,
+  });
+  assert.equal(emptyMdRes.pass, false);
+  assert.equal(emptyMdRes.checks.find((c) => c.id === 'http_200').pass, true);
+  assert.equal(emptyMdRes.checks.find((c) => c.id === 'markdown_structure_valid').pass, false);
 });
 
 test('agent-card.json catches missing advise-buy-or-wait skill and server-card.json catches MCP drift', () => {
