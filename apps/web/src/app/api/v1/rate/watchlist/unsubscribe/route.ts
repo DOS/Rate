@@ -16,15 +16,20 @@ import {
   cancelUnreadResponseBody,
   releaseStreamReaderLockBestEffort,
 } from '@/lib/fetch-response';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   extractClientRateLimitKey,
   payloadTooLargeResponse,
   rateLimitExceededResponse,
+  type RateLimitCheckResult,
 } from '@/server/rate/api-handler';
 import { normalizeOpenApiServerOrigin } from '@/server/rate/openapi';
 import {
   HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
@@ -35,15 +40,33 @@ import {
 
 const log = createLogger('api.watchlist.unsubscribe');
 
+const UNSUBSCRIBE_RATE_LIMIT_MAX_REQUESTS = 20;
+const UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS = 60;
+const UNSUBSCRIBE_RATE_LIMIT_POLICY = `${UNSUBSCRIBE_RATE_LIMIT_MAX_REQUESTS};w=${UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS}`;
+const UNSUBSCRIBE_429_EXPOSE_HEADERS =
+  'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy';
+
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const MAX_PROTO_DEPTH = 32;
+const MAX_ERROR_CAUSE_DEPTH = 4;
+const MAX_ERROR_CODE_LENGTH = 64;
+const MAX_ERROR_NAME_LENGTH = 64;
+const MAX_ERROR_MESSAGE_LENGTH = 1_024;
+const MAX_STATUS_STRING_LENGTH = 16;
+
 const MAX_CONTENT_TYPE_HEADER_LENGTH = 512;
 const BODY_READ_TIMEOUT_MS = 5_000;
 const UPSTREAM_TIMEOUT_MS = 8_000;
 
 const NO_STORE_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
+const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const DIGITS_ONLY_RE = /^\d{1,10}$/;
 const PORT_DIGITS_RE = /^\d{1,5}$/;
 const UNSAFE_HOST_CHARS_RE = /[\s\p{Cc}/\\@]/u;
@@ -53,8 +76,33 @@ const MULTIPART_BOUNDARY_NORMALIZE_RE = /\bboundary\s*=\s*/i;
 const NEWLINE_GLOBAL_RE = /\n/g;
 const RESEND_AUDIENCE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const VERCEL_PREVIEW_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.vercel\.app$/;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const UND_ERR_CODE_RE = /^UND_ERR_[A-Z0-9_]+$/;
+const TRANSIENT_GATEWAY_HTTP_STATUSES = new Set<number>([502, 503, 504]);
+const TRANSIENT_OUTAGE_ERROR_CODES = new Set<string>([
+  'PGRST000',
+  'PGRST001',
+  'PGRST002',
+  'PGRST003',
+  '57P01',
+  '57P02',
+  '57P03',
+  '53300',
+  '57014',
+  '08001',
+  '08006',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ABORT_ERR',
+]);
+const TRANSIENT_ERROR_NAMES = new Set<string>(['AbortError', 'TimeoutError']);
+const TRANSIENT_NETWORK_MESSAGE_RE =
+  /\b(?:AbortError|TimeoutError|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|UND_ERR_[A-Z0-9_]+|fetch failed)\b/i;
 const UPSTREAM_FETCH_TIMED_OUT = Symbol(
   'watchlist_unsubscribe_upstream_timed_out'
 );
@@ -73,6 +121,14 @@ type SafePropRead =
   | { readonly ok: true; readonly present: true; readonly value: unknown }
   | { readonly ok: false };
 
+type ValidatedRequestUrl =
+  | {
+      readonly ok: true;
+      readonly url: URL;
+      readonly searchParams: URLSearchParams;
+    }
+  | { readonly ok: false };
+
 interface UpstreamResponseStatus {
   readonly accepted: boolean;
   readonly status: number | null;
@@ -86,6 +142,618 @@ type UpstreamFetchResult =
       readonly timedOut: boolean;
       readonly error?: unknown;
     };
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  let depth = 0;
+  while (cur !== null && cur !== Object.prototype && depth < MAX_PROTO_DEPTH) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+    depth += 1;
+  }
+  return false;
+}
+
+function setHeaderCaseInsensitive(
+  headers: Record<string, string>,
+  name: string,
+  value: string
+): void {
+  const lower = name.toLowerCase();
+  const existingKeys = Object.keys(headers);
+  for (let i = 0; i < existingKeys.length; i += 1) {
+    const existingKey = existingKeys[i]!;
+    if (existingKey.toLowerCase() === lower && existingKey !== name) {
+      delete headers[existingKey];
+    }
+  }
+  setOwnProperty(headers, name, value);
+}
+
+function copySanitizedHeadersInto(
+  target: Record<string, string>,
+  source: unknown
+): void {
+  if (source === null || typeof source !== 'object' || safeIsArray(source)) {
+    return;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeKey(key) || !HTTP_HEADER_NAME_RE.test(key)) continue;
+    let val: unknown;
+    try {
+      if (!Object.hasOwn(source, key)) continue;
+      val = (source as Record<string, unknown>)[key];
+    } catch {
+      continue;
+    }
+    if (
+      typeof val === 'string' &&
+      !HAS_CONTROL_CHAR_RE.test(val) &&
+      !HAS_LONE_SURROGATE_RE.test(val)
+    ) {
+      setHeaderCaseInsensitive(target, key, val);
+    }
+  }
+}
+
+function readSafeStringHeader(source: unknown, key: string): string | null {
+  if (!isPlainRecord(source) || isUnsafeKey(key)) return null;
+  try {
+    if (!Object.hasOwn(source, key)) return null;
+    const val = source[key];
+    return typeof val === 'string' &&
+      !HAS_CONTROL_CHAR_RE.test(val) &&
+      !HAS_LONE_SURROGATE_RE.test(val)
+      ? val
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildNoStoreHeaders(
+  extraHeaders?: Record<string, string>
+): Record<string, string> {
+  const headers = Object.create(null) as Record<string, string>;
+  copySanitizedHeadersInto(headers, extraHeaders);
+  copySanitizedHeadersInto(headers, NO_STORE_HEADERS);
+  setHeaderCaseInsensitive(headers, 'Cache-Control', 'no-store');
+  setHeaderCaseInsensitive(headers, 'X-Content-Type-Options', 'nosniff');
+  return headers;
+}
+
+function normalizeRateLimitBounds(rateLimit: RateLimitCheckResult | null): {
+  readonly limit: number;
+  readonly remaining: number;
+  readonly resetSeconds: number;
+} | null {
+  if (
+    rateLimit === null ||
+    typeof rateLimit !== 'object' ||
+    safeIsArray(rateLimit)
+  ) {
+    return null;
+  }
+  const limitProp = readSafeOwnProperty(rateLimit, 'limit');
+  const remainingProp = readSafeOwnProperty(rateLimit, 'remaining');
+  const resetProp = readSafeOwnProperty(rateLimit, 'resetSeconds');
+  const rawLimit = limitProp.ok ? limitProp.value : undefined;
+  const rawRemaining = remainingProp.ok ? remainingProp.value : undefined;
+  const rawReset = resetProp.ok ? resetProp.value : undefined;
+
+  const limit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(100_000, Math.floor(rawLimit))
+      : UNSUBSCRIBE_RATE_LIMIT_MAX_REQUESTS;
+  const remaining =
+    typeof rawRemaining === 'number' && Number.isFinite(rawRemaining)
+      ? Math.max(0, Math.min(limit, Math.floor(rawRemaining)))
+      : 0;
+  const resetSeconds =
+    typeof rawReset === 'number' && Number.isFinite(rawReset) && rawReset >= 1
+      ? Math.min(86_400, Math.ceil(rawReset))
+      : UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS;
+  return { limit, remaining, resetSeconds };
+}
+
+function buildPostRateLimitHeaders(
+  rateLimit: RateLimitCheckResult | null
+): Record<string, string> {
+  const headers = Object.create(null) as Record<string, string>;
+  const normalized = normalizeRateLimitBounds(rateLimit);
+  const policyLimit = normalized
+    ? normalized.limit
+    : UNSUBSCRIBE_RATE_LIMIT_MAX_REQUESTS;
+  const policyHeaders = buildPublicPolicyRateLimitHeaders(
+    policyLimit,
+    UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS
+  );
+  copySanitizedHeadersInto(headers, policyHeaders);
+  if (normalized) {
+    copySanitizedHeadersInto(headers, buildRateLimitHeaders(normalized));
+  }
+  setHeaderCaseInsensitive(
+    headers,
+    'RateLimit-Policy',
+    readSafeStringHeader(policyHeaders, 'RateLimit-Policy') ??
+      UNSUBSCRIBE_RATE_LIMIT_POLICY
+  );
+  return headers;
+}
+
+function buildNullProtoResponseInit(
+  status: number,
+  headers: Record<string, string>
+): ResponseInit {
+  const init = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(init, 'status', status);
+  setOwnProperty(init, 'headers', headers);
+  return init as ResponseInit;
+}
+
+function buildNullProtoJsonBody(
+  body: Record<string, unknown>
+): Record<string, unknown> {
+  const out = Object.create(null) as Record<string, unknown>;
+  if (!isPlainRecord(body)) return out;
+  let keys: string[];
+  try {
+    keys = Object.keys(body);
+  } catch {
+    return out;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeKey(key)) continue;
+    const prop = readSafeOwnProperty(body, key);
+    if (prop.ok && prop.present) {
+      setOwnProperty(out, key, prop.value);
+    }
+  }
+  return out;
+}
+
+function isMalformedRawUrl(rawUrl: string): boolean {
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return true;
+  }
+  const trimmed = rawUrl.trim();
+  return (
+    trimmed.length === 0 ||
+    rawUrl.startsWith('//') ||
+    rawUrl.startsWith('/\\') ||
+    rawUrl.startsWith('\\') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  );
+}
+
+function parseBoundedUrl(rawUrl: string): URL | null {
+  if (isMalformedRawUrl(rawUrl)) return null;
+  const trimmed = rawUrl.trim();
+  const isRelative = trimmed.startsWith('/');
+  if (!isRelative && !HTTP_ORIGIN_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = isRelative
+      ? new URL(trimmed, 'https://rate.vn')
+      : new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    (isRelative && parsed.origin !== 'https://rate.vn')
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+function copyBoundedSearchParams(
+  rawParams: URLSearchParams
+):
+  | { readonly ok: true; readonly params: URLSearchParams }
+  | { readonly ok: false } {
+  const clean = new URLSearchParams();
+  let count = 0;
+  let totalChars = 0;
+  try {
+    for (const [rawKey, rawVal] of URLSearchParams.prototype.entries.call(
+      rawParams
+    )) {
+      count += 1;
+      if (count > MAX_QUERY_PARAMS) {
+        return { ok: false };
+      }
+      if (typeof rawKey !== 'string' || typeof rawVal !== 'string') {
+        return { ok: false };
+      }
+      totalChars += rawKey.length + rawVal.length + 2;
+      if (totalChars > MAX_REQUEST_URL_LENGTH) {
+        return { ok: false };
+      }
+      if (
+        HAS_CONTROL_CHAR_RE.test(rawKey) ||
+        HAS_CONTROL_CHAR_RE.test(rawVal) ||
+        HAS_LONE_SURROGATE_RE.test(rawKey) ||
+        HAS_LONE_SURROGATE_RE.test(rawVal)
+      ) {
+        return { ok: false };
+      }
+      if (!rawKey || isUnsafeKey(rawKey)) continue;
+      URLSearchParams.prototype.append.call(clean, rawKey, rawVal);
+    }
+  } catch {
+    return { ok: false };
+  }
+  return { ok: true, params: clean };
+}
+
+function validateRequestUrl(request: unknown): ValidatedRequestUrl {
+  if (
+    request === undefined ||
+    request === null ||
+    typeof request !== 'object' ||
+    safeIsArray(request)
+  ) {
+    return { ok: false };
+  }
+  let rawUrl: unknown;
+  try {
+    if (!hasNonObjectProtoProp(request, 'url')) {
+      return { ok: false };
+    }
+    rawUrl = (request as { url?: unknown }).url;
+  } catch {
+    return { ok: false };
+  }
+  if (typeof rawUrl !== 'string') {
+    return { ok: false };
+  }
+  const parsed = parseBoundedUrl(rawUrl);
+  if (!parsed) {
+    return { ok: false };
+  }
+  const copied = copyBoundedSearchParams(parsed.searchParams);
+  if (!copied.ok) {
+    return { ok: false };
+  }
+  return { ok: true, url: parsed, searchParams: copied.params };
+}
+
+function safeReadRequestHeaders(
+  request: NextRequest | Request
+): Pick<Headers, 'get'> | null {
+  if (
+    request === null ||
+    request === undefined ||
+    typeof request !== 'object' ||
+    safeIsArray(request)
+  ) {
+    return null;
+  }
+  if (!hasNonObjectProtoProp(request, 'headers')) {
+    return null;
+  }
+  const headers = (request as { headers?: unknown }).headers;
+  if (
+    headers !== null &&
+    typeof headers === 'object' &&
+    !safeIsArray(headers) &&
+    hasNonObjectProtoProp(headers, 'get') &&
+    typeof (headers as { get?: unknown }).get === 'function'
+  ) {
+    return headers as Pick<Headers, 'get'>;
+  }
+  return null;
+}
+
+function tryReadErrorProp(
+  obj: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  const own = readSafeOwnProperty(obj, key);
+  if (!own.ok) {
+    return { ok: false };
+  }
+  if (own.present) {
+    return own;
+  }
+  try {
+    const target = obj as object;
+    if (!hasNonObjectProtoProp(target, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return {
+      ok: true,
+      present: true,
+      value: (target as Record<string, unknown>)[key],
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function tryCheckRateDataUnavailableError(
+  error: unknown
+): { readonly ok: true; readonly matched: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, matched: isRateDataUnavailableError(error) === true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isReadableErrorObject(value: object): boolean {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  try {
+    if (value instanceof Error) {
+      return true;
+    }
+    if (typeof DOMException === 'function' && value instanceof DOMException) {
+      return true;
+    }
+    const tag = Object.prototype.toString.call(value);
+    return tag === '[object Error]' || tag === '[object DOMException]';
+  } catch {
+    return false;
+  }
+}
+
+function parseErrorHttpStatus(
+  raw: unknown
+):
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false } {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (Object.is(raw, -0)) {
+      return { ok: false };
+    }
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false };
+    }
+    if (/^ *0 *$/.test(raw)) {
+      return { ok: true, status: 0 };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
+    }
+    return { ok: false };
+  }
+  return { ok: false };
+}
+
+function isTransientErrorCode(normalizedCode: string): boolean {
+  return (
+    TRANSIENT_OUTAGE_ERROR_CODES.has(normalizedCode) ||
+    UND_ERR_CODE_RE.test(normalizedCode)
+  );
+}
+
+function inspectUnsubscribeErrorObject(root: object):
+  | {
+      readonly ok: true;
+      readonly isTransientOutage: boolean;
+      readonly hasNonTransientCode: boolean;
+      readonly hasReadableSignal: boolean;
+      readonly status: number | undefined;
+    }
+  | { readonly ok: false } {
+  const visited = new Set<object>();
+  let cur: object | null = root;
+  let depth = 0;
+  let isTransientOutage = false;
+  let hasNonTransientCode = false;
+  let hasReadableSignal = false;
+  let rootStatus: number | undefined;
+
+  while (cur !== null && depth < MAX_ERROR_CAUSE_DEPTH) {
+    if (visited.has(cur)) {
+      break;
+    }
+    visited.add(cur);
+
+    const guardCheck = tryCheckRateDataUnavailableError(cur);
+    if (!guardCheck.ok) {
+      return { ok: false };
+    }
+    if (!isReadableErrorObject(cur) || safeHasOwnProto(cur)) {
+      return { ok: false };
+    }
+
+    const nameProp = tryReadErrorProp(cur, 'name');
+    const codeProp = tryReadErrorProp(cur, 'code');
+    const messageProp = tryReadErrorProp(cur, 'message');
+    const detailsProp = tryReadErrorProp(cur, 'details');
+    const statusProp = tryReadErrorProp(cur, 'status');
+    const statusCodeProp = tryReadErrorProp(cur, 'statusCode');
+    const causeProp = tryReadErrorProp(cur, 'cause');
+    if (
+      !nameProp.ok ||
+      !codeProp.ok ||
+      !messageProp.ok ||
+      !detailsProp.ok ||
+      !statusProp.ok ||
+      !statusCodeProp.ok ||
+      !causeProp.ok
+    ) {
+      return { ok: false };
+    }
+
+    let nodeStatus: number | undefined;
+    if (statusProp.present && statusProp.value !== undefined) {
+      const parsedStatus = parseErrorHttpStatus(statusProp.value);
+      if (!parsedStatus.ok) {
+        return { ok: false };
+      }
+      nodeStatus = parsedStatus.status;
+    } else if (statusCodeProp.present && statusCodeProp.value !== undefined) {
+      const parsedStatusCode = parseErrorHttpStatus(statusCodeProp.value);
+      if (!parsedStatusCode.ok) {
+        return { ok: false };
+      }
+      nodeStatus = parsedStatusCode.status;
+    }
+
+    if (depth === 0) {
+      rootStatus = nodeStatus;
+    }
+
+    let normalizedCode = '';
+    let hasOversizedCode = false;
+    if (typeof codeProp.value === 'string') {
+      if (codeProp.value.length <= MAX_ERROR_CODE_LENGTH) {
+        normalizedCode = codeProp.value.trim().toUpperCase();
+      } else {
+        hasOversizedCode = true;
+      }
+    }
+
+    const nodeHasNonTransientCode =
+      hasOversizedCode ||
+      (normalizedCode.length > 0 && !isTransientErrorCode(normalizedCode));
+
+    if (depth === 0) {
+      hasNonTransientCode = nodeHasNonTransientCode;
+    }
+
+    const normalizedName =
+      typeof nameProp.value === 'string' &&
+      nameProp.value.length <= MAX_ERROR_NAME_LENGTH
+        ? nameProp.value.trim()
+        : '';
+    const boundedMessage =
+      typeof messageProp.value === 'string'
+        ? messageProp.value.slice(0, MAX_ERROR_MESSAGE_LENGTH)
+        : '';
+    const boundedDetails =
+      typeof detailsProp.value === 'string'
+        ? detailsProp.value.slice(0, MAX_ERROR_MESSAGE_LENGTH)
+        : '';
+
+    if (
+      depth === 0 &&
+      (normalizedName.length > 0 ||
+        boundedMessage.trim().length > 0 ||
+        boundedDetails.trim().length > 0)
+    ) {
+      hasReadableSignal = true;
+    }
+
+    if (
+      guardCheck.matched ||
+      (normalizedName.length > 0 &&
+        TRANSIENT_ERROR_NAMES.has(normalizedName)) ||
+      (normalizedCode.length > 0 && isTransientErrorCode(normalizedCode)) ||
+      (!nodeHasNonTransientCode &&
+        ((nodeStatus !== undefined &&
+          TRANSIENT_GATEWAY_HTTP_STATUSES.has(nodeStatus)) ||
+          (boundedMessage.length > 0 &&
+            TRANSIENT_NETWORK_MESSAGE_RE.test(boundedMessage)) ||
+          (boundedDetails.length > 0 &&
+            TRANSIENT_NETWORK_MESSAGE_RE.test(boundedDetails))))
+    ) {
+      isTransientOutage = true;
+    }
+
+    if (causeProp.present && causeProp.value !== undefined) {
+      if (causeProp.value === null) {
+        break;
+      }
+      if (typeof causeProp.value === 'function') {
+        return { ok: false };
+      }
+      if (typeof causeProp.value === 'object') {
+        if (safeIsArray(causeProp.value)) {
+          return { ok: false };
+        }
+        cur = causeProp.value;
+        depth += 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  return {
+    ok: true,
+    isTransientOutage,
+    hasNonTransientCode,
+    hasReadableSignal,
+    status: rootStatus,
+  };
+}
+
+function isTransientUnsubscribeUnavailable(error: unknown): boolean {
+  if (error === null || typeof error !== 'object' || safeIsArray(error)) {
+    return false;
+  }
+  const inspected = inspectUnsubscribeErrorObject(error);
+  if (!inspected.ok) {
+    return false;
+  }
+  const status = inspected.status;
+  if (status !== undefined && status !== 0 && status < 500) {
+    return false;
+  }
+  if (
+    status !== undefined &&
+    TRANSIENT_GATEWAY_HTTP_STATUSES.has(status) &&
+    !inspected.hasNonTransientCode
+  ) {
+    return true;
+  }
+  if (status === 0) {
+    return (
+      inspected.isTransientOutage ||
+      (!inspected.hasNonTransientCode && inspected.hasReadableSignal)
+    );
+  }
+  return inspected.isTransientOutage;
+}
 
 function noop(): void {}
 
@@ -373,7 +1041,9 @@ async function fetchWithUpstreamTimeout(
 
 function safeHeaderGet(request: Request, name: string): string | null {
   try {
-    const val = request.headers.get(name);
+    const headers = safeReadRequestHeaders(request);
+    if (!headers) return null;
+    const val = headers.get(name);
     return typeof val === 'string' ? val : null;
   } catch {
     return null;
@@ -385,23 +1055,10 @@ function jsonNoStore(
   body: Record<string, unknown>,
   extraHeaders?: Record<string, string>
 ): NextResponse {
-  const safeExtra = Object.create(null) as Record<string, string>;
-  if (isPlainRecord(extraHeaders)) {
-    for (const key of Object.keys(extraHeaders)) {
-      if (UNSAFE_KEYS.has(key)) continue;
-      const val = readOwnProperty(extraHeaders, key);
-      if (typeof val === 'string') {
-        setOwnProperty(safeExtra, key, val);
-      }
-    }
-  }
-  return NextResponse.json(body, {
-    status,
-    headers: {
-      ...NO_STORE_HEADERS,
-      ...safeExtra,
-    },
-  });
+  return NextResponse.json(
+    buildNullProtoJsonBody(body),
+    buildNullProtoResponseInit(status, buildNoStoreHeaders(extraHeaders))
+  );
 }
 
 function isLoopbackUrlHostname(hostname: string): boolean {
@@ -427,12 +1084,11 @@ function collectTrustedPreviewHosts(): string[] {
   return out;
 }
 
-function resolveSafeRedirectOrigin(request: Request): string {
+function resolveSafeRedirectOrigin(reqUrl: URL): string {
   const configuredOrigin = normalizeOpenApiServerOrigin(
     readEnvString('APP_PUBLIC_URL') || 'https://rate.vn'
   );
   try {
-    const reqUrl = new URL(request.url);
     if (
       isLoopbackUrlHostname(reqUrl.hostname) &&
       (reqUrl.protocol === 'http:' || reqUrl.protocol === 'https:') &&
@@ -489,7 +1145,7 @@ function canonicalizeHostHeaderOrigin(
  * outside Vercel, enforcing scheme matching (`http:` vs `https:`), `Sec-Fetch-Site`
  * (`same-origin` when present), and default-port normalization (`:443` / `:80`).
  */
-function isTrustedSameOriginPost(request: Request): boolean {
+function isTrustedSameOriginPost(request: Request, reqUrl: URL): boolean {
   const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
   if (rawSecFetchSite !== null && HAS_LONE_SURROGATE_RE.test(rawSecFetchSite)) {
     return false;
@@ -511,10 +1167,8 @@ function isTrustedSameOriginPost(request: Request): boolean {
   }
 
   let parsedOrigin: URL;
-  let reqUrl: URL;
   try {
     parsedOrigin = new URL(rawOrigin);
-    reqUrl = new URL(request.url);
   } catch {
     return false;
   }
@@ -571,7 +1225,7 @@ function isTrustedSameOriginPost(request: Request): boolean {
   return effectiveOrigin !== null && parsedOrigin.origin === effectiveOrigin;
 }
 
-function isCrossSiteFetchMetadata(request: Request): boolean {
+function isCrossSiteFetchMetadata(request: Request, reqUrl: URL): boolean {
   const rawSecFetchSite = safeHeaderGet(request, 'sec-fetch-site');
   if (rawSecFetchSite !== null && HAS_LONE_SURROGATE_RE.test(rawSecFetchSite)) {
     return true;
@@ -581,7 +1235,7 @@ function isCrossSiteFetchMetadata(request: Request): boolean {
     return true;
   }
   if (safeHeaderGet(request, 'origin') !== null) {
-    return !isTrustedSameOriginPost(request);
+    return !isTrustedSameOriginPost(request, reqUrl);
   }
   return false;
 }
@@ -855,7 +1509,10 @@ type ExtractedPostToken =
   { ok: true; token: string } | { ok: false; response: NextResponse };
 
 async function extractPostUnsubscribeToken(
-  request: Request
+  request: Request,
+  reqUrl: URL,
+  searchParams: URLSearchParams,
+  postRateLimitHeaders: Record<string, string>
 ): Promise<ExtractedPostToken> {
   const rawContentType = safeHeaderGet(request, 'content-type') ?? '';
   if (
@@ -865,31 +1522,34 @@ async function extractPostUnsubscribeToken(
   ) {
     return {
       ok: false,
-      response: jsonNoStore(400, {
-        ok: false,
-        code: 'UNSUPPORTED_CONTENT_TYPE',
-        error: 'Malformed Content-Type header',
-      }),
+      response: jsonNoStore(
+        400,
+        {
+          ok: false,
+          code: 'UNSUPPORTED_CONTENT_TYPE',
+          error: 'Malformed Content-Type header',
+        },
+        postRateLimitHeaders
+      ),
     };
   }
   const mediaType = rawContentType.split(';')[0]?.trim().toLowerCase() ?? '';
-  let queryToken = '';
-  try {
-    queryToken = new URL(request.url).searchParams.get('token')?.trim() ?? '';
-  } catch {
-    queryToken = '';
-  }
+  const queryToken = searchParams.get('token')?.trim() ?? '';
   const queryTokenHasLoneSurrogate = HAS_LONE_SURROGATE_RE.test(queryToken);
 
   if (mediaType === 'application/json') {
-    if (!isTrustedSameOriginPost(request)) {
+    if (!isTrustedSameOriginPost(request, reqUrl)) {
       return {
         ok: false,
-        response: jsonNoStore(403, {
-          ok: false,
-          code: 'CROSS_SITE',
-          error: 'Cross-site unsubscribe request rejected',
-        }),
+        response: jsonNoStore(
+          403,
+          {
+            ok: false,
+            code: 'CROSS_SITE',
+            error: 'Cross-site unsubscribe request rejected',
+          },
+          postRateLimitHeaders
+        ),
       };
     }
 
@@ -897,17 +1557,23 @@ async function extractPostUnsubscribeToken(
     if (bodyRead.kind === 'too_large') {
       return {
         ok: false,
-        response: payloadTooLargeResponse(NO_STORE_HEADERS),
+        response: payloadTooLargeResponse(
+          buildNoStoreHeaders(postRateLimitHeaders)
+        ),
       };
     }
     if (bodyRead.kind === 'malformed' || bodyRead.bytes.byteLength === 0) {
       return {
         ok: false,
-        response: jsonNoStore(400, {
-          ok: false,
-          code: 'INVALID_BODY',
-          error: 'Invalid JSON request body',
-        }),
+        response: jsonNoStore(
+          400,
+          {
+            ok: false,
+            code: 'INVALID_BODY',
+            error: 'Invalid JSON request body',
+          },
+          postRateLimitHeaders
+        ),
       };
     }
 
@@ -925,22 +1591,30 @@ async function extractPostUnsubscribeToken(
     } catch {
       return {
         ok: false,
-        response: jsonNoStore(400, {
-          ok: false,
-          code: 'INVALID_BODY',
-          error: 'Invalid JSON request body',
-        }),
+        response: jsonNoStore(
+          400,
+          {
+            ok: false,
+            code: 'INVALID_BODY',
+            error: 'Invalid JSON request body',
+          },
+          postRateLimitHeaders
+        ),
       };
     }
 
     if (sawForbiddenKey || !isPlainRecord(parsed)) {
       return {
         ok: false,
-        response: jsonNoStore(400, {
-          ok: false,
-          code: 'INVALID_BODY',
-          error: 'Invalid JSON request body',
-        }),
+        response: jsonNoStore(
+          400,
+          {
+            ok: false,
+            code: 'INVALID_BODY',
+            error: 'Invalid JSON request body',
+          },
+          postRateLimitHeaders
+        ),
       };
     }
 
@@ -957,11 +1631,15 @@ async function extractPostUnsubscribeToken(
     ) {
       return {
         ok: false,
-        response: jsonNoStore(400, {
-          ok: false,
-          code: 'INVALID_TOKEN',
-          error: 'Missing or mismatched unsubscribe token',
-        }),
+        response: jsonNoStore(
+          400,
+          {
+            ok: false,
+            code: 'INVALID_TOKEN',
+            error: 'Missing or mismatched unsubscribe token',
+          },
+          postRateLimitHeaders
+        ),
       };
     }
     return { ok: true, token: bodyToken };
@@ -975,17 +1653,23 @@ async function extractPostUnsubscribeToken(
     if (bodyRead.kind === 'too_large') {
       return {
         ok: false,
-        response: payloadTooLargeResponse(NO_STORE_HEADERS),
+        response: payloadTooLargeResponse(
+          buildNoStoreHeaders(postRateLimitHeaders)
+        ),
       };
     }
     if (bodyRead.kind === 'malformed') {
       return {
         ok: false,
-        response: jsonNoStore(400, {
-          ok: false,
-          code: 'INVALID_ONE_CLICK_BODY',
-          error: 'Malformed form request body',
-        }),
+        response: jsonNoStore(
+          400,
+          {
+            ok: false,
+            code: 'INVALID_ONE_CLICK_BODY',
+            error: 'Malformed form request body',
+          },
+          postRateLimitHeaders
+        ),
       };
     }
 
@@ -1006,35 +1690,47 @@ async function extractPostUnsubscribeToken(
     }
 
     if (!hasOneClick) {
-      if (isCrossSiteFetchMetadata(request)) {
+      if (isCrossSiteFetchMetadata(request, reqUrl)) {
         return {
           ok: false,
-          response: jsonNoStore(403, {
-            ok: false,
-            code: 'CROSS_SITE',
-            error:
-              'Cross-site form POST without List-Unsubscribe=One-Click rejected',
-          }),
+          response: jsonNoStore(
+            403,
+            {
+              ok: false,
+              code: 'CROSS_SITE',
+              error:
+                'Cross-site form POST without List-Unsubscribe=One-Click rejected',
+            },
+            postRateLimitHeaders
+          ),
         };
       }
       return {
         ok: false,
-        response: jsonNoStore(400, {
-          ok: false,
-          code: 'INVALID_ONE_CLICK_BODY',
-          error: 'RFC 8058 form POST requires List-Unsubscribe=One-Click',
-        }),
+        response: jsonNoStore(
+          400,
+          {
+            ok: false,
+            code: 'INVALID_ONE_CLICK_BODY',
+            error: 'RFC 8058 form POST requires List-Unsubscribe=One-Click',
+          },
+          postRateLimitHeaders
+        ),
       };
     }
 
     if (!queryToken || queryTokenHasLoneSurrogate) {
       return {
         ok: false,
-        response: jsonNoStore(400, {
-          ok: false,
-          code: 'INVALID_TOKEN',
-          error: 'Missing unsubscribe token query parameter',
-        }),
+        response: jsonNoStore(
+          400,
+          {
+            ok: false,
+            code: 'INVALID_TOKEN',
+            error: 'Missing unsubscribe token query parameter',
+          },
+          postRateLimitHeaders
+        ),
       };
     }
     return { ok: true, token: queryToken };
@@ -1049,28 +1745,38 @@ async function extractPostUnsubscribeToken(
     ) {
       return {
         ok: false,
-        response: payloadTooLargeResponse(NO_STORE_HEADERS),
+        response: payloadTooLargeResponse(
+          buildNoStoreHeaders(postRateLimitHeaders)
+        ),
       };
     }
   }
-  if (isCrossSiteFetchMetadata(request)) {
+  if (isCrossSiteFetchMetadata(request, reqUrl)) {
     return {
       ok: false,
-      response: jsonNoStore(403, {
-        ok: false,
-        code: 'CROSS_SITE',
-        error: 'Cross-site unsubscribe request rejected',
-      }),
+      response: jsonNoStore(
+        403,
+        {
+          ok: false,
+          code: 'CROSS_SITE',
+          error: 'Cross-site unsubscribe request rejected',
+        },
+        postRateLimitHeaders
+      ),
     };
   }
   return {
     ok: false,
-    response: jsonNoStore(400, {
-      ok: false,
-      code: 'UNSUPPORTED_CONTENT_TYPE',
-      error:
-        'Expected application/json or RFC 8058 List-Unsubscribe=One-Click form body',
-    }),
+    response: jsonNoStore(
+      400,
+      {
+        ok: false,
+        code: 'UNSUPPORTED_CONTENT_TYPE',
+        error:
+          'Expected application/json or RFC 8058 List-Unsubscribe=One-Click form body',
+      },
+      postRateLimitHeaders
+    ),
   };
 }
 
@@ -1360,23 +2066,43 @@ async function persistUnsubscribeSuppression(
 }
 
 export async function OPTIONS() {
-  return new NextResponse(null, {
-    status: 204,
-    headers: {
-      ...NO_STORE_HEADERS,
-      Allow: 'GET, POST, OPTIONS',
-    },
-  });
+  const optionsHeaders = buildNoStoreHeaders(buildPostRateLimitHeaders(null));
+  setHeaderCaseInsensitive(optionsHeaders, 'Allow', 'GET, POST, OPTIONS');
+  const response = new NextResponse(
+    null,
+    buildNullProtoResponseInit(204, optionsHeaders)
+  );
+  try {
+    const existing = response.headers.get('X-Content-Type-Options');
+    if (
+      typeof existing !== 'string' ||
+      existing.trim().toLowerCase() !== 'nosniff'
+    ) {
+      response.headers.set('X-Content-Type-Options', 'nosniff');
+    }
+  } catch {
+    // Preserve 204 preflight response if header inspection fails.
+  }
+  return response;
 }
 
 /**
  * GET /api/v1/rate/watchlist/unsubscribe?token=<token>
  * RFC 8058 Section 3.1 mail-scanner safe landing handler: never mutates state
- * on GET. Validates token signature and expiration, then redirects (303) to the
- * localized /watchlist confirmation banner.
+ * on GET. Validates request URL bounds, token signature, and expiration, then
+ * redirects (303) to the localized /watchlist confirmation banner.
  */
 export async function GET(request: NextRequest) {
   try {
+    const validatedUrl = validateRequestUrl(request);
+    if (!validatedUrl.ok) {
+      return jsonNoStore(400, {
+        ok: false,
+        code: 'MALFORMED_TOKEN',
+        error: 'Malformed request URL',
+      });
+    }
+
     const secret = normalizeAlertUnsubscribeSecret(
       readEnvString('RATE_ALERT_UNSUBSCRIBE_SECRET')
     );
@@ -1388,17 +2114,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    let searchParams: URLSearchParams;
-    try {
-      searchParams = new URL(request.url).searchParams;
-    } catch {
-      return jsonNoStore(400, {
-        ok: false,
-        code: 'MALFORMED_TOKEN',
-        error: 'Malformed request URL',
-      });
-    }
-
+    const { searchParams } = validatedUrl;
     const rawToken = searchParams.get('token')?.trim() ?? '';
     if (HAS_LONE_SURROGATE_RE.test(rawToken)) {
       return jsonNoStore(400, {
@@ -1416,18 +2132,21 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const origin = resolveSafeRedirectOrigin(request);
+    const origin = resolveSafeRedirectOrigin(validatedUrl.url);
     const path = resolveLocalizedWatchlistPath(searchParams.get('locale'));
     const redirectUrl = new URL(path, origin);
     redirectUrl.searchParams.set('unsubscribe', rawToken);
 
-    return new NextResponse(null, {
-      status: 303,
-      headers: {
-        ...NO_STORE_HEADERS,
-        Location: redirectUrl.toString(),
-      },
-    });
+    const redirectHeaders = buildNoStoreHeaders();
+    setHeaderCaseInsensitive(
+      redirectHeaders,
+      'Location',
+      redirectUrl.toString()
+    );
+    return new NextResponse(
+      null,
+      buildNullProtoResponseInit(303, redirectHeaders)
+    );
   } catch (error) {
     try {
       log.error('GET /watchlist/unsubscribe failed', {
@@ -1435,6 +2154,13 @@ export async function GET(request: NextRequest) {
       });
     } catch {
       // Ignore logger failure on adversarial error objects
+    }
+    if (isTransientUnsubscribeUnavailable(error)) {
+      return jsonNoStore(503, {
+        ok: false,
+        code: 'SERVICE_UNAVAILABLE',
+        error: 'Unsubscribe service is temporarily unavailable',
+      });
     }
     return jsonNoStore(500, {
       ok: false,
@@ -1451,48 +2177,110 @@ export async function GET(request: NextRequest) {
  * (`{ "token": "<token>" }`), failing closed when persistence is unconfigured.
  */
 export async function POST(request: NextRequest) {
+  let rateLimit: RateLimitCheckResult | null = null;
   try {
-    const clientKey = extractClientRateLimitKey(request.headers);
-    if (!unsubscribePostRateLimiter.allow(clientKey)) {
-      return rateLimitExceededResponse(
-        'Rate limit exceeded. Maximum 20 unsubscribe requests per minute.',
-        NO_STORE_HEADERS,
-        60
+    const validatedUrl = validateRequestUrl(request);
+    if (!validatedUrl.ok) {
+      return jsonNoStore(
+        400,
+        {
+          ok: false,
+          code: 'MALFORMED_TOKEN',
+          error: 'Malformed request URL',
+        },
+        buildPostRateLimitHeaders(null)
       );
     }
+
+    const clientKey = extractClientRateLimitKey(
+      safeReadRequestHeaders(request)
+    );
+    rateLimit = unsubscribePostRateLimiter.check(clientKey);
+    if (!rateLimit.allowed) {
+      const normalized = normalizeRateLimitBounds(rateLimit);
+      const safeLimit = normalized
+        ? normalized.limit
+        : UNSUBSCRIBE_RATE_LIMIT_MAX_REQUESTS;
+      const safeResetSeconds = normalized
+        ? normalized.resetSeconds
+        : UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS;
+      const rateLimitRes = rateLimitExceededResponse(
+        'Rate limit exceeded. Maximum 20 unsubscribe requests per minute.',
+        buildNoStoreHeaders(),
+        safeResetSeconds,
+        {
+          limit: safeLimit,
+          resetSeconds: safeResetSeconds,
+        }
+      );
+      const policyHeaders = buildPublicPolicyRateLimitHeaders(
+        safeLimit,
+        UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS
+      );
+      const policyValue =
+        readSafeStringHeader(policyHeaders, 'RateLimit-Policy') ??
+        UNSUBSCRIBE_RATE_LIMIT_POLICY;
+      rateLimitRes.headers.set('RateLimit-Policy', policyValue);
+      rateLimitRes.headers.set('Cache-Control', 'no-store');
+      rateLimitRes.headers.set('X-Content-Type-Options', 'nosniff');
+      rateLimitRes.headers.set(
+        'Access-Control-Expose-Headers',
+        UNSUBSCRIBE_429_EXPOSE_HEADERS
+      );
+      return rateLimitRes;
+    }
+
+    const postRateLimitHeaders = buildPostRateLimitHeaders(rateLimit);
 
     const secret = normalizeAlertUnsubscribeSecret(
       readEnvString('RATE_ALERT_UNSUBSCRIBE_SECRET')
     );
     if (!secret) {
-      return jsonNoStore(503, {
-        ok: false,
-        code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
-        error: 'Unsubscribe verification is not configured',
-      });
+      return jsonNoStore(
+        503,
+        {
+          ok: false,
+          code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
+          error: 'Unsubscribe verification is not configured',
+        },
+        postRateLimitHeaders
+      );
     }
 
-    const extracted = await extractPostUnsubscribeToken(request);
+    const extracted = await extractPostUnsubscribeToken(
+      request,
+      validatedUrl.url,
+      validatedUrl.searchParams,
+      postRateLimitHeaders
+    );
     if (!extracted.ok) {
       return extracted.response;
     }
 
     const verified = verifyAlertUnsubscribeToken(extracted.token, secret);
     if (!verified.ok) {
-      return jsonNoStore(400, {
-        ok: false,
-        code: verified.code,
-        error: verified.error,
-      });
+      return jsonNoStore(
+        400,
+        {
+          ok: false,
+          code: verified.code,
+          error: verified.error,
+        },
+        postRateLimitHeaders
+      );
     }
 
     const persistence = resolvePersistenceConfig();
     if (!persistence.ok) {
-      return jsonNoStore(503, {
-        ok: false,
-        code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
-        error: persistence.error,
-      });
+      return jsonNoStore(
+        503,
+        {
+          ok: false,
+          code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
+          error: persistence.error,
+        },
+        postRateLimitHeaders
+      );
     }
 
     if (persistence.config.webhookUrl) {
@@ -1504,17 +2292,25 @@ export async function POST(request: NextRequest) {
           reason: dnsValidated.reason,
         });
         if (dnsValidated.reason === 'dns_error') {
-          return jsonNoStore(502, {
-            ok: false,
-            code: 'PERSIST_FAILED',
-            error: 'Could not persist unsubscribe preference',
-          });
+          return jsonNoStore(
+            502,
+            {
+              ok: false,
+              code: 'PERSIST_FAILED',
+              error: 'Could not persist unsubscribe preference',
+            },
+            postRateLimitHeaders
+          );
         }
-        return jsonNoStore(503, {
-          ok: false,
-          code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
-          error: dnsValidated.error,
-        });
+        return jsonNoStore(
+          503,
+          {
+            ok: false,
+            code: 'UNSUBSCRIBE_BACKEND_UNCONFIGURED',
+            error: dnsValidated.error,
+          },
+          postRateLimitHeaders
+        );
       }
       persistence.config.webhookUrl = dnsValidated.url;
     }
@@ -1525,17 +2321,25 @@ export async function POST(request: NextRequest) {
       persistence.config
     );
     if (!persisted) {
-      return jsonNoStore(502, {
-        ok: false,
-        code: 'PERSIST_FAILED',
-        error: 'Could not persist unsubscribe preference',
-      });
+      return jsonNoStore(
+        502,
+        {
+          ok: false,
+          code: 'PERSIST_FAILED',
+          error: 'Could not persist unsubscribe preference',
+        },
+        postRateLimitHeaders
+      );
     }
 
-    return jsonNoStore(200, {
-      ok: true,
-      unsubscribed: true,
-    });
+    return jsonNoStore(
+      200,
+      {
+        ok: true,
+        unsubscribed: true,
+      },
+      postRateLimitHeaders
+    );
   } catch (error) {
     try {
       log.error('POST /watchlist/unsubscribe failed', {
@@ -1544,10 +2348,26 @@ export async function POST(request: NextRequest) {
     } catch {
       // Ignore logger failure on adversarial error objects
     }
-    return jsonNoStore(500, {
-      ok: false,
-      code: 'INTERNAL_ERROR',
-      error: 'Internal server error',
-    });
+    const catchRateLimitHeaders = buildPostRateLimitHeaders(rateLimit);
+    if (isTransientUnsubscribeUnavailable(error)) {
+      return jsonNoStore(
+        503,
+        {
+          ok: false,
+          code: 'SERVICE_UNAVAILABLE',
+          error: 'Unsubscribe service is temporarily unavailable',
+        },
+        catchRateLimitHeaders
+      );
+    }
+    return jsonNoStore(
+      500,
+      {
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        error: 'Internal server error',
+      },
+      catchRateLimitHeaders
+    );
   }
 }
