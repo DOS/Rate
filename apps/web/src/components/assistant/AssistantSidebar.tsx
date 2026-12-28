@@ -4362,6 +4362,7 @@ export default function AssistantSidebar({
       const res = await fetch(endpoint, {
         method: 'GET',
         headers: { Accept: 'application/json' },
+        redirect: 'error',
         signal: controller.signal,
       });
       const readRes = await readBoundedAssistantJsonResponse(

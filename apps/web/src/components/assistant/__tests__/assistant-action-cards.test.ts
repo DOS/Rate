@@ -298,6 +298,77 @@ describe('assistant-action-cards pure validators and copy', () => {
     assert.equal(parsed.expertScore10, 8.8);
     assert.equal(parsed.productHref, '/smartphones/iphone-16-pro');
 
+    // Public API contract: `withPublicReviewRisk` strips `dosafe_risk_known`
+    // and leaves nullable `dosafe_risk_score`. High public risk MUST override
+    // a high trust_score and never render as Trusted.
+    const publicHighRisk = parseInspectMiniAuditPayload(
+      {
+        ok: true,
+        data: {
+          merchantProfile: {
+            name: 'Public Risky Shop',
+            trust_score: 92,
+            dosafe_risk_score: 78,
+          },
+          priceVerdict: { verdict: 'fair_market_price' },
+        },
+      },
+      targetUrl,
+      'en'
+    );
+    assert.ok(publicHighRisk);
+    assert.equal(publicHighRisk.merchantRiskTone, 'bad');
+
+    // Internal/unserialized flag `dosafe_risk_known: false` still ignores default 0
+    const unknownFlagRisk = parseInspectMiniAuditPayload(
+      {
+        ok: true,
+        data: {
+          merchantProfile: {
+            name: 'Unknown Risk Shop',
+            trust_score: 82,
+            dosafe_risk_known: false,
+            dosafe_risk_score: 0,
+          },
+          priceVerdict: { verdict: 'fair_market_price' },
+        },
+      },
+      targetUrl,
+      'en'
+    );
+    assert.ok(unknownFlagRisk);
+    assert.equal(unknownFlagRisk.merchantRiskTone, 'good');
+
+    // Real MasterProduct field names (rating_score, user_rating_weighted,
+    // average_rating, expert_rating, total_reviews) normalize properly.
+    const masterShaped = parseInspectMiniAuditPayload(
+      {
+        ok: true,
+        data: {
+          canonicalUrl: targetUrl,
+          masterProduct: {
+            display_name: 'Nokia 8.1 64GB',
+            slug: 'nokia-8.1',
+            category_slug: 'smartphones',
+            rating_score: 4.5,
+            user_rating_weighted: 4.4,
+            average_rating: 4.6,
+            expert_rating: 8.4,
+            total_reviews: 312,
+            min_price: 5_990_000,
+          },
+          priceVerdict: { verdict: 'fair_market_price' },
+        },
+      },
+      targetUrl,
+      'en'
+    );
+    assert.ok(masterShaped);
+    assert.equal(masterShaped.buyerRating5, 4.5);
+    assert.equal(masterShaped.reviewCount, 312);
+    assert.equal(masterShaped.expertScore10, 8.4);
+    assert.equal(masterShaped.productHref, '/smartphones/nokia-8.1');
+
     // High DOSafe risk overrides trust tone to bad
     const risky = parseInspectMiniAuditPayload(
       {
@@ -535,6 +606,49 @@ describe('AssistantActionCard and AssistantUrlAuditPanel SSR rendering', () => {
     assert.match(html, /class="rate-stars\b/);
     assert.match(html, /class="rate-expert-stars\b/);
     assert.equal(TEN_POINT_RE.test(html), false);
+  });
+
+  it('preserves action cards for valid dotted catalog slugs in AssistantSidebar', () => {
+    const html = renderWithIntl(
+      'en',
+      React.createElement(AssistantSidebar, {
+        onClose: () => {},
+        nowMs: FIXED_NOW_MS,
+        initialContext: {
+          pageType: 'home',
+          pathname: '/',
+          locale: 'en',
+        },
+        initialMessages: [
+          {
+            id: 'a-dotted-1',
+            role: 'assistant',
+            content:
+              'Classic pick: [Nokia 8.1](https://rate.vn/smartphones/nokia-8.1)',
+          },
+        ],
+      })
+    );
+    assert.match(html, /data-slug="nokia-8\.1"/);
+    assert.match(html, /data-testid="assistant-citation-compare-btn"/);
+    assert.match(html, /data-testid="assistant-citation-watch-btn"/);
+    assert.match(html, /data-testid="assistant-citation-inspect-link"/);
+
+    // Path traversal / trailing dots remain strictly rejected
+    assert.equal(
+      extractAssistantActionCardData({
+        slug: 'nokia..8.1',
+        categorySlug: 'smartphones',
+      }),
+      null
+    );
+    assert.equal(
+      extractAssistantActionCardData({
+        slug: 'nokia-8.',
+        categorySlug: 'smartphones',
+      }),
+      null
+    );
   });
 });
 

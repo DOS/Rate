@@ -3,6 +3,7 @@ import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
   isPlainRecord,
   parseSafeDecimalNumber,
   readSafeOwnProp,
@@ -12,6 +13,10 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
+import {
+  resolveCompareEffectiveUserRating,
+  resolveCompareExpertRating5,
+} from '@/lib/rate-domain';
 import { parseVerifiedObservedAtIso } from './assistant-citation-freshness';
 
 export type AssistantActionLocale = 'vi' | 'en';
@@ -292,8 +297,26 @@ const MAX_URL_SCAN_CHARS = 2_000;
 const MAX_CANONICAL_URL_CHARS = 500;
 const MAX_REVIEW_COUNT = 10_000_000;
 const RATE_CANONICAL_ORIGIN = 'https://rate.vn';
-const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,159}$/i;
+const SAFE_SLUG_CHARS_RE = /^[a-z0-9][a-z0-9._-]{0,159}$/i;
 const SAFE_VARIANT_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+function normalizeCatalogSlug(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  if (HAS_CONTROL_CHAR_RE.test(raw) || HAS_LONE_SURROGATE_RE.test(raw)) {
+    return '';
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (
+    !trimmed ||
+    !SAFE_SLUG_CHARS_RE.test(trimmed) ||
+    trimmed.includes('..') ||
+    trimmed.endsWith('.') ||
+    UNSAFE_OBJECT_KEYS.has(trimmed)
+  ) {
+    return '';
+  }
+  return trimmed;
+}
 const HTTPS_CANDIDATE_RE = /https:\/\/[^\s<>()"'[\]`]+/gi;
 const DISALLOWED_SCHEME_RE =
   /(?:^|[\s"'(<])(?:javascript|data|vbscript|file|ftp|blob):/i;
@@ -326,7 +349,10 @@ function readBuyerRating5(record: Record<string, unknown>): number | null {
     'buyerRating5',
     'buyerRating',
     'buyer_rating',
+    'rating_score',
+    'user_rating_weighted',
     'avg_rating',
+    'average_rating',
     'user_rating',
     'rating_5',
     'rating',
@@ -336,11 +362,27 @@ function readBuyerRating5(record: Record<string, unknown>): number | null {
       return Math.round(num * 100) / 100;
     }
   }
+  const resolved = resolveCompareEffectiveUserRating(
+    record as Parameters<typeof resolveCompareEffectiveUserRating>[0]
+  );
+  if (
+    typeof resolved === 'number' &&
+    Number.isFinite(resolved) &&
+    resolved > 0 &&
+    resolved <= 5
+  ) {
+    return Math.round(resolved * 100) / 100;
+  }
   return null;
 }
 
 function readReviewCount(record: Record<string, unknown>): number | null {
-  for (const key of ['reviewCount', 'review_count', 'reviews_count']) {
+  for (const key of [
+    'reviewCount',
+    'review_count',
+    'reviews_count',
+    'total_reviews',
+  ]) {
     const num = parseSafeDecimalNumber(readSafeOwnProp(record, key));
     if (num !== null && num >= 0 && num <= MAX_REVIEW_COUNT) {
       return Math.round(num);
@@ -360,6 +402,17 @@ function readExpertScore10(record: Record<string, unknown>): number | null {
     if (num !== null && num > 0 && num <= 10) {
       return Math.round(num * 100) / 100;
     }
+  }
+  const resolved5 = resolveCompareExpertRating5(
+    record as Parameters<typeof resolveCompareExpertRating5>[0]
+  );
+  if (
+    resolved5 !== null &&
+    Number.isFinite(resolved5) &&
+    resolved5 > 0 &&
+    resolved5 <= 5
+  ) {
+    return Math.round(resolved5 * 2 * 100) / 100;
   }
   return null;
 }
@@ -555,20 +608,14 @@ export function extractAssistantActionCardData(
 ): AssistantActionCardData | null {
   if (!isPlainRecord(item)) return null;
 
-  const rawSlug = readSafeOwnProp(item, 'slug');
-  const slug =
-    typeof rawSlug === 'string' && SAFE_SLUG_RE.test(rawSlug.trim())
-      ? rawSlug.trim().toLowerCase()
-      : '';
+  const slug = normalizeCatalogSlug(readSafeOwnProp(item, 'slug'));
   if (!slug) return null;
 
   const rawCategory = readSafeOwnProp(item, 'categorySlug');
   const categorySlug =
     typeof rawCategory === 'string' && isCanonicalTrayCategorySlug(rawCategory)
       ? rawCategory
-      : typeof rawCategory === 'string' && SAFE_SLUG_RE.test(rawCategory.trim())
-        ? rawCategory.trim().toLowerCase()
-        : '';
+      : normalizeCatalogSlug(rawCategory);
   if (!categorySlug) return null;
 
   const rawVariant = readSafeOwnProp(item, 'variantKey');
@@ -732,13 +779,17 @@ function resolveMerchantRisk(
       ? Math.round(rawTrust)
       : null;
 
-  const dosafeKnown =
-    readSafeOwnProp(merchantProfile, 'dosafe_risk_known') === true;
-  const rawRisk = dosafeKnown
-    ? parseSafeDecimalNumber(
-        readSafeOwnProp(merchantProfile, 'dosafe_risk_score')
-      )
-    : null;
+  // Public `/api/v1/rate/inspect` payloads pass through `withPublicReviewRisk`,
+  // which strips internal `dosafe_risk_known` and emits `dosafe_risk_score: null`
+  // when unknown. Honor any valid non-null numeric score unless an unserialized
+  // record explicitly sets `dosafe_risk_known: false`.
+  const dosafeKnown = readSafeOwnProp(merchantProfile, 'dosafe_risk_known');
+  const rawRisk =
+    dosafeKnown !== false
+      ? parseSafeDecimalNumber(
+          readSafeOwnProp(merchantProfile, 'dosafe_risk_score')
+        )
+      : null;
   const riskScore =
     rawRisk !== null && rawRisk >= 0 && rawRisk <= 100
       ? Math.round(rawRisk)
@@ -877,14 +928,10 @@ export function parseInspectMiniAuditPayload(
 
   let productHref: string | null = null;
   if (master) {
-    const rawSlug = readSafeOwnProp(master, 'slug');
     const rawCat =
       readSafeOwnProp(master, 'category_slug') ??
       readSafeOwnProp(master, 'categorySlug');
-    const slug =
-      typeof rawSlug === 'string' && SAFE_SLUG_RE.test(rawSlug.trim())
-        ? rawSlug.trim().toLowerCase()
-        : '';
+    const slug = normalizeCatalogSlug(readSafeOwnProp(master, 'slug'));
     const cat =
       typeof rawCat === 'string' && isCanonicalTrayCategorySlug(rawCat)
         ? rawCat
