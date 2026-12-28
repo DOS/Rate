@@ -96,9 +96,15 @@ import {
   AssistantUrlAuditPanel,
 } from './AssistantActionCard';
 import {
+  ASSISTANT_BUY_OR_WAIT_TIMEOUT_MS,
   detectInspectableEcommerceUrl,
   extractAssistantActionCardData,
+  extractRateRetailSlugFromCard,
+  getCachedBuyOrWait,
+  parseBuyOrWaitEnvelope,
   parseInspectMiniAuditPayload,
+  setCachedBuyOrWait,
+  type AssistantBuyOrWaitData,
   type AssistantDealBadgeKind,
   type DetectedInspectableUrl,
   type InspectMiniAuditResult,
@@ -118,6 +124,8 @@ import {
   ASSISTANT_DESKTOP_WIDTH_PX,
   ASSISTANT_SIDEBAR_ID,
   ASSISTANT_WIDTH_CSS_VAR,
+  consumeAssistantPendingPrompt,
+  subscribeAssistantPrompt,
 } from './LazyAssistantHost';
 import styles from './AssistantSidebar.module.css';
 
@@ -1495,6 +1503,9 @@ export interface AssistantSidebarProps {
     readonly handoffHref: string;
     readonly duplicate?: boolean;
   } | null;
+  readonly initialBuyOrWaitBySlug?: Readonly<
+    Record<string, AssistantBuyOrWaitData>
+  >;
   readonly nowMs?: number;
 }
 
@@ -3944,6 +3955,7 @@ export default function AssistantSidebar({
   initialIntentPreviewOpen = false,
   initialIntentPreview = null,
   initialIntentSaved = null,
+  initialBuyOrWaitBySlug,
   nowMs,
 }: AssistantSidebarProps) {
   const t = useTranslations('rate.assistant');
@@ -4010,6 +4022,30 @@ export default function AssistantSidebar({
       : null
   );
   const [limitAlertSlug, setLimitAlertSlug] = useState<string | null>(null);
+  const [bowByKey, setBowByKey] = useState<Map<string, AssistantBuyOrWaitData>>(
+    () => {
+      const init = new Map<string, AssistantBuyOrWaitData>();
+      if (initialBuyOrWaitBySlug && isPlainRecord(initialBuyOrWaitBySlug)) {
+        for (const key of Object.keys(initialBuyOrWaitBySlug)) {
+          const val = readSafeOwnProp(initialBuyOrWaitBySlug, key);
+          if (val && isPlainRecord(val)) {
+            const data = val as unknown as AssistantBuyOrWaitData;
+            init.set(`${data.slug}:${data.locale}`, data);
+          }
+        }
+      }
+      return init;
+    }
+  );
+  const [bowLoadingKeys, setBowLoadingKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [bowErrorKeys, setBowErrorKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [bowWatchErrorKeys, setBowWatchErrorKeys] = useState<Set<string>>(
+    () => new Set()
+  );
   const [callerTier, setCallerTier] =
     useState<AssistantIntentCallerTier>(initialCallerTier);
   const [intentPreviewOpen, setIntentPreviewOpen] = useState<boolean>(
@@ -4076,6 +4112,7 @@ export default function AssistantSidebar({
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const watchAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const bowAbortMapRef = useRef<Map<string, AbortController>>(new Map());
   const intentParseAbortRef = useRef<AbortController | null>(null);
   const auditAbortRef = useRef<AbortController | null>(null);
   const intentSavingRef = useRef<boolean>(false);
@@ -4197,6 +4234,7 @@ export default function AssistantSidebar({
 
   useEffect(() => {
     const watchAbortMap = watchAbortMapRef.current;
+    const bowAbortMap = bowAbortMapRef.current;
     return () => {
       if (limitTimerRef.current !== null) {
         clearTimeout(limitTimerRef.current);
@@ -4206,11 +4244,32 @@ export default function AssistantSidebar({
         controller.abort();
       }
       watchAbortMap.clear();
+      for (const controller of bowAbortMap.values()) {
+        controller.abort();
+      }
+      bowAbortMap.clear();
       intentParseAbortRef.current?.abort();
       intentParseAbortRef.current = null;
       auditAbortRef.current?.abort();
       auditAbortRef.current = null;
     };
+  }, []);
+
+  // Drain any queued prompt from `openAssistantWithPrompt()` into the composer
+  // without auto-sending (works for both closed->open and already-open states).
+  useEffect(() => {
+    const drainPendingPrompt = () => {
+      const pending = consumeAssistantPendingPrompt();
+      if (!pending) return;
+      setDraft(pending);
+      try {
+        inputRef.current?.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors in headless environments.
+      }
+    };
+    drainPendingPrompt();
+    return subscribeAssistantPrompt(drainPendingPrompt);
   }, []);
 
   const abortActiveStreamAndInterrupt = useCallback(() => {
@@ -4347,6 +4406,13 @@ export default function AssistantSidebar({
     intentParseAbortRef.current = null;
     auditAbortRef.current?.abort();
     auditAbortRef.current = null;
+    for (const controller of bowAbortMapRef.current.values()) {
+      controller.abort();
+    }
+    bowAbortMapRef.current.clear();
+    setBowLoadingKeys(new Set());
+    setBowErrorKeys(new Set());
+    setBowWatchErrorKeys(new Set());
     setLastSentAuditTarget(null);
     setAuditLoading(false);
     setAuditError(false);
@@ -4641,6 +4707,221 @@ export default function AssistantSidebar({
   );
 
   const normalizedLocale = normalizeAssistantIntentLocale(locale);
+
+  const handleCheckBuyOrWait = useCallback(
+    async (retailSlug: string) => {
+      if (!retailSlug || typeof fetch !== 'function') return;
+      const bowLocale = normalizedLocale;
+      const cacheKey = `${retailSlug}:${bowLocale}`;
+      const cached = getCachedBuyOrWait(retailSlug, bowLocale);
+      if (cached) {
+        setBowByKey((prev) => {
+          const next = new Map(prev);
+          next.set(cacheKey, cached);
+          return next;
+        });
+        setBowErrorKeys((prev) => {
+          if (!prev.has(cacheKey)) return prev;
+          const next = new Set(prev);
+          next.delete(cacheKey);
+          return next;
+        });
+        return;
+      }
+      if (bowAbortMapRef.current.has(cacheKey)) return;
+      const controller = new AbortController();
+      bowAbortMapRef.current.set(cacheKey, controller);
+      const timeoutId = setTimeout(() => {
+        controller.abort();
+      }, ASSISTANT_BUY_OR_WAIT_TIMEOUT_MS);
+      setBowLoadingKeys((prev) => {
+        const next = new Set(prev);
+        next.add(cacheKey);
+        return next;
+      });
+      setBowErrorKeys((prev) => {
+        if (!prev.has(cacheKey)) return prev;
+        const next = new Set(prev);
+        next.delete(cacheKey);
+        return next;
+      });
+      try {
+        const endpoint = `/api/v1/rate/buy-or-wait?slug=${encodeURIComponent(retailSlug)}&locale=${encodeURIComponent(bowLocale)}`;
+        const res = await fetch(endpoint, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'error',
+          signal: controller.signal,
+        });
+        const readRes = await readBoundedAssistantJsonResponse(
+          res,
+          MAX_ASSISTANT_JSON_RESPONSE_BYTES,
+          controller.signal
+        );
+        if (
+          !mountedRef.current ||
+          bowAbortMapRef.current.get(cacheKey) !== controller ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        if (!readRes.ok) {
+          setBowErrorKeys((prev) => {
+            const next = new Set(prev);
+            next.add(cacheKey);
+            return next;
+          });
+          return;
+        }
+        const parsed = parseBuyOrWaitEnvelope(
+          readRes.value,
+          retailSlug,
+          bowLocale
+        );
+        if (!parsed) {
+          setBowErrorKeys((prev) => {
+            const next = new Set(prev);
+            next.add(cacheKey);
+            return next;
+          });
+          return;
+        }
+        setCachedBuyOrWait(retailSlug, bowLocale, parsed);
+        setBowByKey((prev) => {
+          const next = new Map(prev);
+          next.set(cacheKey, parsed);
+          return next;
+        });
+      } catch {
+        if (
+          mountedRef.current &&
+          bowAbortMapRef.current.get(cacheKey) === controller
+        ) {
+          setBowErrorKeys((prev) => {
+            const next = new Set(prev);
+            next.add(cacheKey);
+            return next;
+          });
+        }
+      } finally {
+        clearTimeout(timeoutId);
+        if (bowAbortMapRef.current.get(cacheKey) === controller) {
+          bowAbortMapRef.current.delete(cacheKey);
+        }
+        if (mountedRef.current) {
+          setBowLoadingKeys((prev) => {
+            if (!prev.has(cacheKey)) return prev;
+            const next = new Set(prev);
+            next.delete(cacheKey);
+            return next;
+          });
+        }
+      }
+    },
+    [normalizedLocale]
+  );
+
+  const handleDismissBuyOrWait = useCallback((cacheKey: string) => {
+    bowAbortMapRef.current.get(cacheKey)?.abort();
+    bowAbortMapRef.current.delete(cacheKey);
+    setBowByKey((prev) => {
+      if (!prev.has(cacheKey)) return prev;
+      const next = new Map(prev);
+      next.delete(cacheKey);
+      return next;
+    });
+    setBowErrorKeys((prev) => {
+      if (!prev.has(cacheKey)) return prev;
+      const next = new Set(prev);
+      next.delete(cacheKey);
+      return next;
+    });
+    setBowWatchErrorKeys((prev) => {
+      if (!prev.has(cacheKey)) return prev;
+      const next = new Set(prev);
+      next.delete(cacheKey);
+      return next;
+    });
+  }, []);
+
+  const handleBuyOrWaitWatch = useCallback(
+    (
+      cardData: {
+        readonly name: string;
+        readonly categorySlug: string;
+        readonly lowestPriceVnd: number | null;
+        readonly buyerRating5: number | null;
+        readonly reviewCount: number | null;
+        readonly expertScore10: number | null;
+        readonly isAutomatedBenchmark: boolean;
+      },
+      bowData: AssistantBuyOrWaitData,
+      cacheKey: string
+    ) => {
+      if (
+        bowData.currency !== 'VND' ||
+        bowData.suggestedTargetPriceVnd === null ||
+        bowData.suggestedTargetPriceVnd < MIN_WATCHLIST_TARGET_PRICE
+      ) {
+        return;
+      }
+      const targetPrice = Math.min(
+        MAX_VALID_VND_PRICE,
+        Math.round(bowData.suggestedTargetPriceVnd)
+      );
+      setBowWatchErrorKeys((prev) => {
+        if (!prev.has(cacheKey)) return prev;
+        const next = new Set(prev);
+        next.delete(cacheKey);
+        return next;
+      });
+      try {
+        upsertWatchlistItem({
+          slug: bowData.slug,
+          name: cardData.name,
+          brand: '',
+          categoryPath: `/${cardData.categorySlug}`,
+          thumbnail: null,
+          priceWhenAdded:
+            bowData.lowestInStockPriceVnd ?? cardData.lowestPriceVnd ?? 0,
+          targetPrice,
+          currency: 'VND',
+          addedAt: new Date().toISOString(),
+          ...(cardData.buyerRating5 !== null
+            ? { buyerRating: cardData.buyerRating5 }
+            : {}),
+          ...(cardData.reviewCount !== null
+            ? { reviewCount: cardData.reviewCount }
+            : {}),
+          ...(cardData.expertScore10 !== null
+            ? { expertScore10: cardData.expertScore10 }
+            : {}),
+          ...(cardData.isAutomatedBenchmark
+            ? { expertScoreOrigin: 'automated_benchmark' as const }
+            : {}),
+        });
+        const confirmed = getWatchlist().some(
+          (entry) =>
+            entry.slug === bowData.slug && entry.targetPrice === targetPrice
+        );
+        setWatchedSlugs(readWatchlistSlugSet());
+        if (!confirmed) {
+          setBowWatchErrorKeys((prev) => {
+            const next = new Set(prev);
+            next.add(cacheKey);
+            return next;
+          });
+        }
+      } catch {
+        setBowWatchErrorKeys((prev) => {
+          const next = new Set(prev);
+          next.add(cacheKey);
+          return next;
+        });
+      }
+    },
+    []
+  );
   const intentCopy = getAssistantIntentCopy(normalizedLocale);
   const latestShoppingQuery = extractLatestAssistantShoppingQuery(messages);
   const activeIntentQuery =
@@ -5057,6 +5338,23 @@ export default function AssistantSidebar({
                                   msg.citations
                                 );
                                 if (!cardData) return null;
+                                const bowRetailSlug =
+                                  extractRateRetailSlugFromCard(cardData);
+                                const bowCacheKey = bowRetailSlug
+                                  ? `${bowRetailSlug}:${normalizedLocale}`
+                                  : null;
+                                const bowData = bowCacheKey
+                                  ? (bowByKey.get(bowCacheKey) ?? null)
+                                  : null;
+                                const bowLoading = bowCacheKey
+                                  ? bowLoadingKeys.has(bowCacheKey)
+                                  : false;
+                                const bowError = bowCacheKey
+                                  ? bowErrorKeys.has(bowCacheKey)
+                                  : false;
+                                const bowWatchError = bowCacheKey
+                                  ? bowWatchErrorKeys.has(bowCacheKey)
+                                  : false;
 
                                 return (
                                   <AssistantActionCard
@@ -5087,6 +5385,40 @@ export default function AssistantSidebar({
                                       handleCitationWatchClick(item)
                                     }
                                     onNavigate={closeSidebarOnMobileNav}
+                                    canCheckBuyOrWait={bowRetailSlug !== null}
+                                    buyOrWaitLoading={bowLoading}
+                                    buyOrWaitError={bowError}
+                                    buyOrWaitData={bowData}
+                                    buyOrWaitWatched={
+                                      bowData
+                                        ? watchedSlugs.has(bowData.slug)
+                                        : false
+                                    }
+                                    buyOrWaitWatchError={bowWatchError}
+                                    onCheckBuyOrWait={
+                                      bowRetailSlug
+                                        ? () =>
+                                            void handleCheckBuyOrWait(
+                                              bowRetailSlug
+                                            )
+                                        : undefined
+                                    }
+                                    onDismissBuyOrWait={
+                                      bowCacheKey
+                                        ? () =>
+                                            handleDismissBuyOrWait(bowCacheKey)
+                                        : undefined
+                                    }
+                                    onBuyOrWaitWatch={
+                                      bowCacheKey
+                                        ? (data) =>
+                                            handleBuyOrWaitWatch(
+                                              cardData,
+                                              data,
+                                              bowCacheKey
+                                            )
+                                        : undefined
+                                    }
                                   >
                                     {activeCustomDraft ? (
                                       <form
