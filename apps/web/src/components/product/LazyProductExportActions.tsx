@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
+import AiDealHuntButton from '@/components/ai/AiDealHuntButton';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
 import type ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditButton';
@@ -1761,6 +1762,15 @@ export function LazyProductShareAuditButton({
       >
         {copiedUrl ? t('shareAuditCopiedLinkBtn') : t('shareAuditCopyLinkBtn')}
       </Button>
+      <AiDealHuntButton
+        productName={name}
+        brand={brand}
+        categorySlug={categorySlug}
+        lowestVerifiedPrice={minPriceVnd}
+        currency={normalizeLazyExportCurrency(currency)}
+        locale={locale}
+        testId="pdv-ai-deal-hunt-btn"
+      />
     </div>
   );
 }
