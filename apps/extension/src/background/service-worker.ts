@@ -1152,7 +1152,17 @@ async function restoreTabBadgeAfterHit(
 ): Promise<{ applied: boolean; badgeText: string }> {
   try {
     const tabLookupKey = `lookup_tab_${tabId}`;
-    const rawSession: unknown = await chrome.storage.session.get(tabLookupKey);
+    const tabEntryKey = `tab_${tabId}`;
+    const rawSession: unknown = await chrome.storage.session.get([
+      tabLookupKey,
+      tabEntryKey,
+    ]);
+    const tabEntry = safeGetOwn(rawSession, tabEntryKey);
+    const onProductUrl = await isTabStillOnProductUrl(tabId, tabEntry);
+    if (!onProductUrl) {
+      await removeStaleTabStateIfUnchanged(tabId, tabEntry);
+      return { applied: false, badgeText: '' };
+    }
     const tabLookup = safeGetOwn(rawSession, tabLookupKey);
     const tabSlugLower = readLookupSlugLower(tabLookup);
     const restored =
@@ -2182,20 +2192,29 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
           const outcome = await fetchExtensionLookup(effectiveSignal, 'full');
           if (isCurrentTabLookup() && trackedTabId !== undefined) {
-            const resolvedLookup = outcome.ok ? outcome.data : null;
-            await updateActionBadge(
-              trackedTabId,
-              resolvedLookup,
-              isCurrentTabLookup
-            );
-            if (isCurrentTabLookup()) {
-              const lookupStorePayload: Record<string, unknown> = {};
-              setOwnProperty(
-                lookupStorePayload,
-                `lookup_${tabKey}`,
-                resolvedLookup
+            const tabsApi = chrome.tabs as typeof chrome.tabs & {
+              get?: (id: number) => Promise<{ id?: number; url?: string }>;
+            };
+            const onProductUrl =
+              typeof tabsApi?.get === 'function'
+                ? await isTabStillOnProductUrl(trackedTabId, tabEntry)
+                : true;
+            if (onProductUrl && isCurrentTabLookup()) {
+              const resolvedLookup = outcome.ok ? outcome.data : null;
+              await updateActionBadge(
+                trackedTabId,
+                resolvedLookup,
+                isCurrentTabLookup
               );
-              await chrome.storage.session.set(lookupStorePayload);
+              if (isCurrentTabLookup()) {
+                const lookupStorePayload: Record<string, unknown> = {};
+                setOwnProperty(
+                  lookupStorePayload,
+                  `lookup_${tabKey}`,
+                  resolvedLookup
+                );
+                await chrome.storage.session.set(lookupStorePayload);
+              }
             }
           }
           const stale = isActiveTabPageSignal

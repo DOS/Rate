@@ -1647,10 +1647,30 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(multiClearResp.applied, true);
     assert.equal(badgeTextByTab.get(11), t('badgeFakeSale'));
     assert.equal(titleByTab.get(11), t('actionTitle'));
+    // Closed tab 7 was pruned automatically during clear
+    assert.equal('lookup_tab_7' in sessionStore, false);
     closedTabs.delete(7);
     closedTabs.delete(5);
     delete sessionStore.lookup_tab_5;
     delete sessionStore.tab_5;
+    // Re-open tab 7 for the remaining checks
+    sessionStore.tab_7 = {
+      signal: {
+        platform: 'shopee',
+        canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+        price: 29_990_000,
+      },
+      updatedAt: Date.now(),
+      source: 'page',
+    };
+    sessionStore.lookup_tab_7 = {
+      matchStatus: 'exact_listing',
+      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 28_990_000 },
+      priceAssessment: {
+        verdict: 'inflated_fake_sale',
+        observedPrice: 29_990_000,
+      },
+    };
 
     // tabs.onRemoved removes lookup_tab_<id> and persisted hit entry
     const tabRemovedFn = onTabRemovedListener as
@@ -1939,6 +1959,18 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
       );
       assert.equal(badgeTextByTab.get(13), 'HIT');
       assert.equal(badgeColorByTab.get(13), '#2dba69');
+
+      // Navigating tab 13 to an unrelated page skips HIT/lookup writes on sidepanel reload
+      badgeTextByTab.delete(13);
+      badgeColorByTab.delete(13);
+      delete sessionStore.lookup_tab_13;
+      tabUrlById.set(13, 'https://example.com/');
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.has(13), false);
+      assert.equal('lookup_tab_13' in sessionStore, false);
     } finally {
       if (prevFetch2 === undefined) {
         delete (globalThis as Record<string, unknown>).fetch;
@@ -1946,6 +1978,63 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
         (globalThis as Record<string, unknown>).fetch = prevFetch2;
       }
     }
+
+    // Navigating away after HIT must NOT paint the old product's risk badge when cleared
+    // via reached:false OR via storage.onChanged pin removal.
+    const setupNavigatedHitTab = async (tabId: number) => {
+      tabUrlById.set(tabId, 'https://shopee.vn/iphone-16-pro-i.1.2');
+      sessionStore[`tab_${tabId}`] = {
+        signal: {
+          platform: 'shopee',
+          canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+          price: 27_000_000,
+        },
+        updatedAt: Date.now(),
+        source: 'page',
+      };
+      sessionStore[`lookup_tab_${tabId}`] = {
+        matchStatus: 'exact_listing',
+        masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_000_000 },
+        priceAssessment: {
+          verdict: 'inflated_fake_sale',
+          observedPrice: 27_000_000,
+        },
+      };
+      localStore.pinnedAlerts = [
+        { slug: 'iphone-16-pro-256gb', targetPriceVnd: 29_000_000 },
+      ];
+      await sendMsg(
+        {
+          type: 'RATE_SMART_TARGET_STATUS',
+          slug: 'iphone-16-pro-256gb',
+          reached: true,
+        },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.get(tabId), 'HIT');
+      badgeTextByTab.delete(tabId);
+      tabUrlById.set(tabId, 'https://example.com/');
+    };
+
+    await setupNavigatedHitTab(14);
+    const navClearResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: false,
+      },
+      trustedSender
+    );
+    assert.equal(navClearResp.ok, true);
+    assert.equal(badgeTextByTab.has(14), false);
+    assert.equal('lookup_tab_14' in sessionStore, false);
+
+    await setupNavigatedHitTab(15);
+    localStore.pinnedAlerts = [];
+    storageChangedFn!({ pinnedAlerts: { newValue: [] } }, 'local');
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    assert.equal(badgeTextByTab.has(15), false);
+    assert.equal('lookup_tab_15' in sessionStore, false);
   } finally {
     if (prevChrome === undefined) delete g.chrome;
     else g.chrome = prevChrome;
