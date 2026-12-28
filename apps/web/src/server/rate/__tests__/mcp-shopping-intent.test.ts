@@ -149,7 +149,7 @@ function makeMockReaders(): Partial<McpDataReaders> {
 
 describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan prompt', () => {
   it('registers tool #20 with strictly read-only annotations and prompt #4', async () => {
-    assert.equal(MCP_TOOL_DEFINITIONS.length, 20);
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
     const tool = MCP_TOOL_DEFINITIONS.find(
       (def) => def.name === 'match_shopping_intent'
     );
@@ -544,7 +544,7 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
     assert.equal(badJson.error?.code, -32602);
   });
 
-  it('exposes match-shopping-intent skill in agent-card.json and 20 tools + 4 prompts in mcp discovery docs', async () => {
+  it('exposes match-shopping-intent skill in agent-card.json and 21 tools + 4 prompts in mcp discovery docs', async () => {
     const agentCard = (await (await agentCardRoute.GET()).json()) as {
       skills: Array<{ id: string }>;
     };
@@ -557,7 +557,7 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
       tools: Array<{ name: string }>;
       prompts: Array<{ name: string }>;
     };
-    assert.equal(mcpJson.tools.length, 20);
+    assert.equal(mcpJson.tools.length, 21);
     assert.equal(mcpJson.prompts.length, 4);
     assert.ok(mcpJson.tools.some((t) => t.name === 'match_shopping_intent'));
     assert.ok(mcpJson.prompts.some((p) => p.name === 'build-shopping-plan'));
@@ -566,7 +566,7 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
       tools: Array<{ name: string }>;
       prompts: Array<{ name: string }>;
     };
-    assert.equal(serverCard.tools.length, 20);
+    assert.equal(serverCard.tools.length, 21);
     assert.equal(serverCard.prompts.length, 4);
     assert.ok(serverCard.tools.some((t) => t.name === 'match_shopping_intent'));
     assert.ok(serverCard.prompts.some((p) => p.name === 'build-shopping-plan'));
