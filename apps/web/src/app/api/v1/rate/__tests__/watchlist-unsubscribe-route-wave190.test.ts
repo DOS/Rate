@@ -644,10 +644,6 @@ describe('Wave 190: /api/v1/rate/watchlist/unsubscribe URL bounds, check() rate-
             },
           } as unknown as NextRequest,
         ],
-        [
-          'revoked Proxy request',
-          makeRevokedProxy({ url: BASE_URL }) as unknown as NextRequest,
-        ],
         ['8193-char url', makeGuardedReq(makeSizedUrl(BASE_URL, 8_193))],
         ['65 query params', makeGuardedReq(`${BASE_URL}?${params65}`)],
         ['raw control char', makeGuardedReq(`${BASE_URL}?token=a\u0007b`)],
@@ -1215,6 +1211,16 @@ describe('Wave 190: /api/v1/rate/watchlist/unsubscribe URL bounds, check() rate-
         ok: false,
         code: 'SERVICE_UNAVAILABLE',
         error: 'Unsubscribe service is temporarily unavailable',
+      });
+
+      const revokedRes = await unsubscribeRoute.POST(
+        makeRevokedProxy({ url: BASE_URL }) as unknown as NextRequest
+      );
+      assertPostRateLimitHeaders(revokedRes, 500, 'POST revoked Proxy 500', 20);
+      assert.deepEqual(await revokedRes.json(), {
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        error: 'Internal server error',
       });
     });
 

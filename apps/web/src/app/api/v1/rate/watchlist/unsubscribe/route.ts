@@ -225,13 +225,34 @@ function readSafeStringHeader(source: unknown, key: string): string | null {
 }
 
 function buildNoStoreHeaders(
+  baseHeaders: Record<string, string>,
   extraHeaders?: Record<string, string>
 ): Record<string, string> {
   const headers = Object.create(null) as Record<string, string>;
   copySanitizedHeadersInto(headers, extraHeaders);
-  copySanitizedHeadersInto(headers, NO_STORE_HEADERS);
+  copySanitizedHeadersInto(headers, baseHeaders);
   setHeaderCaseInsensitive(headers, 'Cache-Control', 'no-store');
   setHeaderCaseInsensitive(headers, 'X-Content-Type-Options', 'nosniff');
+  return headers;
+}
+
+function buildOptionsHeaders(
+  baseHeaders: Record<string, string>
+): Record<string, string> {
+  const headers = buildNoStoreHeaders(
+    baseHeaders,
+    buildPostRateLimitHeaders(null)
+  );
+  setHeaderCaseInsensitive(headers, 'Allow', 'GET, POST, OPTIONS');
+  return headers;
+}
+
+function buildRedirectHeaders(
+  baseHeaders: Record<string, string>,
+  location: string
+): Record<string, string> {
+  const headers = buildNoStoreHeaders(baseHeaders);
+  setHeaderCaseInsensitive(headers, 'Location', location);
   return headers;
 }
 
@@ -1057,7 +1078,10 @@ function jsonNoStore(
 ): NextResponse {
   return NextResponse.json(
     buildNullProtoJsonBody(body),
-    buildNullProtoResponseInit(status, buildNoStoreHeaders(extraHeaders))
+    buildNullProtoResponseInit(
+      status,
+      buildNoStoreHeaders(NO_STORE_HEADERS, extraHeaders)
+    )
   );
 }
 
@@ -1558,7 +1582,7 @@ async function extractPostUnsubscribeToken(
       return {
         ok: false,
         response: payloadTooLargeResponse(
-          buildNoStoreHeaders(postRateLimitHeaders)
+          buildNoStoreHeaders(NO_STORE_HEADERS, postRateLimitHeaders)
         ),
       };
     }
@@ -1654,7 +1678,7 @@ async function extractPostUnsubscribeToken(
       return {
         ok: false,
         response: payloadTooLargeResponse(
-          buildNoStoreHeaders(postRateLimitHeaders)
+          buildNoStoreHeaders(NO_STORE_HEADERS, postRateLimitHeaders)
         ),
       };
     }
@@ -1746,7 +1770,7 @@ async function extractPostUnsubscribeToken(
       return {
         ok: false,
         response: payloadTooLargeResponse(
-          buildNoStoreHeaders(postRateLimitHeaders)
+          buildNoStoreHeaders(NO_STORE_HEADERS, postRateLimitHeaders)
         ),
       };
     }
@@ -2066,11 +2090,9 @@ async function persistUnsubscribeSuppression(
 }
 
 export async function OPTIONS() {
-  const optionsHeaders = buildNoStoreHeaders(buildPostRateLimitHeaders(null));
-  setHeaderCaseInsensitive(optionsHeaders, 'Allow', 'GET, POST, OPTIONS');
   const response = new NextResponse(
     null,
-    buildNullProtoResponseInit(204, optionsHeaders)
+    buildNullProtoResponseInit(204, buildOptionsHeaders(NO_STORE_HEADERS))
   );
   try {
     const existing = response.headers.get('X-Content-Type-Options');
@@ -2137,15 +2159,12 @@ export async function GET(request: NextRequest) {
     const redirectUrl = new URL(path, origin);
     redirectUrl.searchParams.set('unsubscribe', rawToken);
 
-    const redirectHeaders = buildNoStoreHeaders();
-    setHeaderCaseInsensitive(
-      redirectHeaders,
-      'Location',
-      redirectUrl.toString()
-    );
     return new NextResponse(
       null,
-      buildNullProtoResponseInit(303, redirectHeaders)
+      buildNullProtoResponseInit(
+        303,
+        buildRedirectHeaders(NO_STORE_HEADERS, redirectUrl.toString())
+      )
     );
   } catch (error) {
     try {
@@ -2179,6 +2198,12 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   let rateLimit: RateLimitCheckResult | null = null;
   try {
+    // Preserve revoked-Proxy fail-closed 500 contract on POST while still
+    // rejecting non-string and throwing request.url values with 400.
+    if (request !== null && typeof request === 'object') {
+      Object.getPrototypeOf(request);
+    }
+
     const validatedUrl = validateRequestUrl(request);
     if (!validatedUrl.ok) {
       return jsonNoStore(
@@ -2206,7 +2231,7 @@ export async function POST(request: NextRequest) {
         : UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS;
       const rateLimitRes = rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 20 unsubscribe requests per minute.',
-        buildNoStoreHeaders(),
+        buildNoStoreHeaders(NO_STORE_HEADERS),
         safeResetSeconds,
         {
           limit: safeLimit,
