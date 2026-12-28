@@ -762,11 +762,9 @@ export function RouteUiIcon(rawProps: RouteUiIconProps) {
       : isLabeled
         ? undefined
         : true;
-  const isDecorative =
-    resolvedAriaHidden === true || resolvedAriaHidden === 'true';
-  const resolvedFocusable = isDecorative
-    ? 'false'
-    : parseSvgFocusable(readPropSafe(rawProps, 'focusable'));
+  const explicitFocusable = parseSvgFocusable(
+    readPropSafe(rawProps, 'focusable')
+  );
 
   const safeProps = collectSafeSvgProps(
     rawProps as unknown as Record<string, unknown>
@@ -783,7 +781,7 @@ export function RouteUiIcon(rawProps: RouteUiIconProps) {
         aria-label={resolvedAriaLabel}
         aria-labelledby={resolvedAriaLabelledBy}
         role={resolvedRole}
-        focusable={resolvedFocusable}
+        focusable={explicitFocusable}
         className={resolvedClassName}
       />
     );
@@ -800,7 +798,7 @@ export function RouteUiIcon(rawProps: RouteUiIconProps) {
         aria-label={resolvedAriaLabel}
         aria-labelledby={resolvedAriaLabelledBy}
         role={resolvedRole}
-        focusable={resolvedFocusable}
+        focusable={explicitFocusable}
         className={resolvedClassName}
       />
     );
@@ -821,7 +819,7 @@ export function RouteUiIcon(rawProps: RouteUiIconProps) {
         aria-label={resolvedAriaLabel}
         aria-labelledby={resolvedAriaLabelledBy}
         role={resolvedRole}
-        focusable={resolvedFocusable}
+        focusable={explicitFocusable}
         className={resolvedClassName}
       >
         {paths.map((p, idx) => (

@@ -214,7 +214,7 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
         assert.match(html, /\bwidth="1em"/);
         assert.match(html, /\bheight="1em"/);
         assert.match(html, /\baria-hidden="true"/);
-        assert.match(html, /\bfocusable="false"/);
+        assert.doesNotMatch(html, /\bfocusable=/);
         assertCleanMarkup(html, `CatalogUiIcon(${name})`);
       }
 
@@ -299,31 +299,31 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
       );
     });
 
-    it('sanitizes controlled attributes, fixes ARIA labeling, sets focusable="false" on decorative SVGs, and normalizes dimensions across inline and sprite glyphs', () => {
+    it('sanitizes controlled attributes, fixes ARIA labeling, validates focusable, and normalizes dimensions across inline and sprite glyphs', () => {
       for (const sampleName of [
         'download',
         'bell',
         'starFill',
       ] as const satisfies readonly CatalogUiIconName[]) {
-        // Decorative default: aria-hidden="true" and focusable="false".
+        // Decorative default: aria-hidden="true" and compact SVG without forced focusable.
         const decorativeHtml = renderToStaticMarkup(
           React.createElement(CatalogUiIcon, { name: sampleName })
         );
         assert.match(decorativeHtml, /\baria-hidden="true"/);
-        assert.match(decorativeHtml, /\bfocusable="false"/);
+        assert.doesNotMatch(decorativeHtml, /\bfocusable=/);
         assert.doesNotMatch(decorativeHtml, /\baria-label=/);
 
-        // Hostile focusable="true" on decorative SVG is forced to focusable="false".
-        const forcedFocusableHtml = renderToStaticMarkup(
+        // Explicit valid focusable="false" is preserved; invalid focusable is dropped.
+        const explicitFocusableHtml = renderToStaticMarkup(
           React.createElement(CatalogUiIcon, {
             name: sampleName,
-            focusable: 'true',
+            focusable: 'false',
           })
         );
-        assert.match(forcedFocusableHtml, /\baria-hidden="true"/);
-        assert.match(forcedFocusableHtml, /\bfocusable="false"/);
+        assert.match(explicitFocusableHtml, /\baria-hidden="true"/);
+        assert.match(explicitFocusableHtml, /\bfocusable="false"/);
 
-        // Valid label drops aria-hidden and focusable="false", sanitizing control chars & lone surrogates.
+        // Valid label drops aria-hidden, sanitizing control chars & lone surrogates.
         const labeledHtml = renderToStaticMarkup(
           React.createElement(CatalogUiIcon, {
             name: sampleName,
@@ -361,7 +361,7 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
         );
         assert.doesNotMatch(labeledBadFocusableHtml, /\bfocusable=/);
 
-        // Empty, whitespace-only, control-only, lone-surrogate-only, or non-string labels keep aria-hidden="true" and focusable="false".
+        // Empty, whitespace-only, control-only, lone-surrogate-only, or non-string labels keep aria-hidden="true".
         for (const emptyLabel of [
           '',
           '   ',
@@ -382,7 +382,6 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
             })
           );
           assert.match(emptyHtml, /\baria-hidden="true"/);
-          assert.match(emptyHtml, /\bfocusable="false"/);
           assert.doesNotMatch(emptyHtml, /\baria-label=/);
           assert.doesNotMatch(emptyHtml, /\baria-labelledby=/);
           assertCleanMarkup(
@@ -409,7 +408,6 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
           })
         );
         assert.match(rolePresentationHtml, /\baria-hidden="true"/);
-        assert.match(rolePresentationHtml, /\bfocusable="false"/);
 
         // Explicit aria-hidden normalization (boolean | 'true' | 'false') and invalid fallback.
         const explicitFalseHtml = renderToStaticMarkup(
@@ -437,7 +435,6 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
           })
         );
         assert.match(explicitTrueOnLabeledHtml, /\baria-hidden="true"/);
-        assert.match(explicitTrueOnLabeledHtml, /\bfocusable="false"/);
         assert.match(explicitTrueOnLabeledHtml, /\baria-label="Hidden label"/);
 
         const invalidHiddenHtml = renderToStaticMarkup(
@@ -648,7 +645,7 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
         assert.match(html, /\bwidth="1em"/);
         assert.match(html, /\bheight="1em"/);
         assert.match(html, /\baria-hidden="true"/);
-        assert.match(html, /\bfocusable="false"/);
+        assert.doesNotMatch(html, /\bfocusable=/);
         assertCleanMarkup(html, `RouteUiIcon(${name})`);
       }
 
@@ -730,18 +727,35 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
       );
     });
 
-    it('fixes empty/whitespace ARIA labeling regression, sanitizes controlled attributes, sets focusable="false" on decorative SVGs, and normalizes dimensions', () => {
+    it('fixes empty/whitespace ARIA labeling regression, sanitizes controlled attributes, validates focusable, and normalizes dimensions', () => {
       for (const sampleName of [
         'shieldLock',
         'arrowRight',
         'building',
       ] as const satisfies readonly RouteUiIconName[]) {
-        // Decorative default: aria-hidden="true" and focusable="false".
+        // Decorative default: aria-hidden="true" and compact SVG without forced focusable.
         const decorativeHtml = renderToStaticMarkup(
           React.createElement(RouteUiIcon, { name: sampleName })
         );
         assert.match(decorativeHtml, /\baria-hidden="true"/);
-        assert.match(decorativeHtml, /\bfocusable="false"/);
+        assert.doesNotMatch(decorativeHtml, /\bfocusable=/);
+
+        // Explicit valid focusable="false" is preserved; invalid focusable is dropped.
+        const explicitFocusableHtml = renderToStaticMarkup(
+          React.createElement(RouteUiIcon, {
+            name: sampleName,
+            focusable: 'false',
+          })
+        );
+        assert.match(explicitFocusableHtml, /\bfocusable="false"/);
+
+        const invalidFocusableHtml = renderToStaticMarkup(
+          React.createElement(RouteUiIcon, {
+            name: sampleName,
+            focusable: 'invalid' as unknown as boolean,
+          })
+        );
+        assert.doesNotMatch(invalidFocusableHtml, /\bfocusable=/);
 
         // Regression fix: empty, whitespace-only, control-only, lone-surrogate-only, or non-string labels MUST NOT drop aria-hidden.
         for (const emptyLabel of [
@@ -769,13 +783,12 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
             /\baria-hidden="true"/,
             `RouteUiIcon(${sampleName}) must keep aria-hidden="true" for empty/invalid labels`
           );
-          assert.match(emptyHtml, /\bfocusable="false"/);
           assert.doesNotMatch(emptyHtml, /\baria-label=/);
           assert.doesNotMatch(emptyHtml, /\baria-labelledby=/);
           assertCleanMarkup(emptyHtml, `RouteUiIcon(${sampleName}, emptyLbl)`);
         }
 
-        // Valid label drops aria-hidden & focusable="false" and sanitizes control chars / lone surrogates.
+        // Valid label drops aria-hidden and sanitizes control chars / lone surrogates.
         const labeledHtml = renderToStaticMarkup(
           React.createElement(RouteUiIcon, {
             name: sampleName,
@@ -826,7 +839,6 @@ describe('CatalogUiIcon and RouteUiIcon Wave 190 hardening (DOS/Rate#5936)', () 
           })
         );
         assert.match(explicitTrueOnLabeledHtml, /\baria-hidden="true"/);
-        assert.match(explicitTrueOnLabeledHtml, /\bfocusable="false"/);
 
         const invalidHiddenLabeledHtml = renderToStaticMarkup(
           React.createElement(RouteUiIcon, {
