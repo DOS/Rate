@@ -74,6 +74,14 @@ import {
   type PanelActionLink,
   riskScoreText,
 } from './panel-view.js';
+import {
+  createBuyOrWaitRequestTracker,
+  fetchBuyOrWaitAdvice,
+  getBuyOrWaitCopy,
+  renderBuyOrWaitCardHtml,
+  shouldFetchBuyOrWait,
+  type BuyOrWaitAdvicePayload,
+} from './buy-or-wait-view.js';
 import { verdictTexts } from '../verdict-display.js';
 
 const MAX_STANDINGS_ITEMS = 20;
@@ -855,7 +863,181 @@ function syncPinToggleButtonElement(
   }
 }
 
+const buyOrWaitTracker = createBuyOrWaitRequestTracker();
+let currentBuyOrWaitAdvice: BuyOrWaitAdvicePayload | null = null;
+let currentBuyOrWaitContext: {
+  slug: string;
+  productName: string;
+  categorySlug: CanonicalCategorySlug;
+  bestPriceVnd: number | null;
+  detailUrl: string | null;
+} | null = null;
+
+function clearBuyOrWaitSlot(): void {
+  buyOrWaitTracker.cancel();
+  currentBuyOrWaitAdvice = null;
+  currentBuyOrWaitContext = null;
+  const slot = safeGetElementById('buy-or-wait-slot');
+  if (slot) {
+    slot.innerHTML = '';
+  }
+}
+
+function syncBuyOrWaitPinButtonInSlot(): void {
+  const slot = safeGetElementById('buy-or-wait-slot');
+  if (!slot || !currentBuyOrWaitAdvice) return;
+  const advice = currentBuyOrWaitAdvice;
+  const existing =
+    currentPinnedAlerts.find(
+      (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
+    ) ?? null;
+  const smartTargetVnd = safePositivePrice(advice.suggestedTargetPriceVnd);
+  const isPinnedSmartTarget =
+    existing !== null &&
+    smartTargetVnd !== null &&
+    existing.targetPriceVnd === smartTargetVnd;
+  const uiLocale = t('langCode');
+  const copy = getBuyOrWaitCopy(uiLocale);
+  const label =
+    isPinnedSmartTarget && smartTargetVnd !== null
+      ? copy.pinSmartTargetActive(
+          formatSafeExtensionVnd(smartTargetVnd, t('notAvailable'), uiLocale)
+        )
+      : copy.pinSmartTarget;
+  for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
+    slot,
+    '[data-buy-or-wait-pin-btn="true"]'
+  )) {
+    try {
+      btn.className = `bow-pin-btn${isPinnedSmartTarget ? ' active' : ''}`;
+      if (typeof btn.setAttribute === 'function') {
+        btn.setAttribute(
+          'aria-pressed',
+          isPinnedSmartTarget ? 'true' : 'false'
+        );
+      }
+      btn.innerHTML = `<span aria-hidden="true">📌 </span>${escapeHtml(label)}`;
+    } catch {
+      // Ignore detached or poisoned DOM nodes.
+    }
+  }
+}
+
+async function fetchAndRenderBuyOrWait(params: {
+  settings: ExtensionSettings;
+  slug: string;
+  productName: string;
+  categorySlug: CanonicalCategorySlug;
+  bestPriceVnd: number | null;
+  detailUrl: string | null;
+  generationAtStart: number;
+}): Promise<void> {
+  const slot = safeGetElementById('buy-or-wait-slot');
+  if (!slot) return;
+  const handle = buyOrWaitTracker.start();
+  currentBuyOrWaitAdvice = null;
+  currentBuyOrWaitContext = {
+    slug: params.slug,
+    productName: params.productName,
+    categorySlug: params.categorySlug,
+    bestPriceVnd: params.bestPriceVnd,
+    detailUrl: params.detailUrl,
+  };
+  slot.innerHTML = '';
+
+  const uiLocale = t('langCode');
+  const advice = await fetchBuyOrWaitAdvice({
+    apiBaseUrl: params.settings.apiBaseUrl,
+    slug: params.slug,
+    locale: uiLocale,
+    signal: handle.signal,
+  });
+  if (
+    !advice ||
+    !handle.isCurrent() ||
+    params.generationAtStart !== panelLoadGeneration
+  ) {
+    return;
+  }
+
+  currentBuyOrWaitAdvice = advice;
+  const targetVnd = advice.suggestedTargetPriceVnd;
+  const existing =
+    currentPinnedAlerts.find(
+      (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
+    ) ?? null;
+  const isPinnedSmartTarget =
+    existing !== null &&
+    targetVnd !== null &&
+    existing.targetPriceVnd === targetVnd;
+  const pinBaselinePrice =
+    safePositivePrice(params.bestPriceVnd) ??
+    safePositivePrice(advice.signals?.lowestInStockPriceVnd);
+  const canPinTarget = existing !== null || pinBaselinePrice !== null;
+  slot.innerHTML = renderBuyOrWaitCardHtml(advice, {
+    apiBaseUrl: params.settings.apiBaseUrl,
+    detailUrl: params.detailUrl,
+    locale: uiLocale,
+    isPinned: isPinnedSmartTarget,
+    pinnedTargetVnd: isPinnedSmartTarget ? targetVnd : null,
+    canPinTarget,
+  });
+
+  if (!advice.insufficientData && targetVnd !== null && canPinTarget) {
+    for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
+      slot,
+      '[data-buy-or-wait-pin-btn="true"]'
+    )) {
+      try {
+        btn.addEventListener('click', () => {
+          const ctx = currentBuyOrWaitContext;
+          if (!ctx || ctx.slug.toLowerCase() !== advice.slug.toLowerCase()) {
+            return;
+          }
+          const existingNow =
+            currentPinnedAlerts.find(
+              (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
+            ) ?? null;
+          const bestPrice =
+            safePositivePrice(ctx.bestPriceVnd) ??
+            safePositivePrice(advice.signals?.lowestInStockPriceVnd) ??
+            safePositivePrice(existingNow?.bestPriceAtPinVnd);
+          if (bestPrice === null) {
+            return;
+          }
+          const candidate: PinnedPriceAlert = {
+            slug: advice.slug,
+            productName: ctx.productName,
+            categorySlug: ctx.categorySlug,
+            targetPriceVnd: targetVnd,
+            bestPriceAtPinVnd: bestPrice,
+            currentPriceVnd: bestPrice,
+            pinnedAt: new Date().toISOString(),
+          };
+          void mutatePinnedAlerts((base) => {
+            const current =
+              base.find(
+                (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
+              ) ?? null;
+            if (current && current.targetPriceVnd !== targetVnd) {
+              return togglePinnedAlert(
+                removePinnedAlertBySlug(base, advice.slug),
+                candidate
+              ).alerts;
+            }
+            return togglePinnedAlert(base, candidate).alerts;
+          });
+          syncBuyOrWaitPinButtonInSlot();
+        });
+      } catch {
+        // Ignore poisoned button nodes.
+      }
+    }
+  }
+}
+
 function refreshActivePinButtonInRoot(): void {
+  syncBuyOrWaitPinButtonInSlot();
   const root = safeGetElementById('panel-root');
   if (!root) return;
   const lookup = currentRenderedLookup;
@@ -1164,6 +1346,7 @@ function renderPanelContent(
   void refreshPinnedAlertsLivePrices({ force: forceRefreshPinned });
 
   if (!signal) {
+    clearBuyOrWaitSlot();
     root.innerHTML = `
       <div class="card">
         <div class="card-title">${escapeHtml(t('noProductTitle'))}</div>
@@ -1201,6 +1384,7 @@ function renderPanelContent(
   // card and no product buttons (DOS/Rate#1299). A failed lookup never gets
   // here; it renders an error card (DOS/Rate#1300).
   if (!lookup || isLookupWithoutProduct(lookup)) {
+    clearBuyOrWaitSlot();
     const rawLookupAssessment = safeGetOwn(lookup, 'priceAssessment');
     const accessory = Boolean(
       lookup &&
@@ -1979,6 +2163,25 @@ function renderPanelContent(
     void fetchAndRenderDealRadar(settings, categorySlug);
     void fetchAndRenderMerchantTrustDirectory(settings, signalPlatform);
   }
+  const buyOrWaitSlug = shouldFetchBuyOrWait({
+    entityType,
+    categorySlug,
+    currency: lookupCurrency,
+    slug: pinSlug,
+  });
+  if (buyOrWaitSlug) {
+    void fetchAndRenderBuyOrWait({
+      settings,
+      slug: buyOrWaitSlug,
+      productName: entityName,
+      categorySlug,
+      bestPriceVnd: liveBestPrice,
+      detailUrl: typeof rawDetailUrl === 'string' ? rawDetailUrl : null,
+      generationAtStart: panelLoadGeneration,
+    });
+  } else {
+    clearBuyOrWaitSlot();
+  }
 
   if (!isNonRetail && merchant && merchantHasValidId) {
     const toggleBtn = root.querySelector<HTMLButtonElement>(
@@ -2574,6 +2777,7 @@ function renderLookupError(
   const safeRetryAfter = safeRetryAfterSeconds(retryAfterSeconds);
   currentRenderedSignal = null;
   currentRenderedLookup = null;
+  clearBuyOrWaitSlot();
   currentRenderedView = {
     kind: 'error',
     status: safeStatus,
@@ -2599,6 +2803,7 @@ function renderQuickQueryLoading(root: HTMLElement, query: string): void {
   const cleanQuery = safeString(query, MAX_QUERY_LENGTH).trim();
   currentRenderedSignal = null;
   currentRenderedLookup = null;
+  clearBuyOrWaitSlot();
   currentRenderedView = {
     kind: 'loading',
     query: cleanQuery,

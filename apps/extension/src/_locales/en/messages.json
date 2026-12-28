@@ -1329,5 +1329,108 @@
   },
   "pricingReasonLowStoreRating": {
     "message": "Low store rating penalty"
+  },
+  "buyOrWaitEyebrow": {
+    "message": "Rate AI Advisor"
+  },
+  "buyOrWaitHeading": {
+    "message": "Buy now or wait?"
+  },
+  "buyOrWaitVerdictBuyNow": {
+    "message": "Buy now"
+  },
+  "buyOrWaitVerdictGoodPrice": {
+    "message": "Good price"
+  },
+  "buyOrWaitVerdictWaitForDrop": {
+    "message": "Wait for drop"
+  },
+  "buyOrWaitVerdictAvoidInflated": {
+    "message": "Avoid inflated"
+  },
+  "buyOrWaitConfidenceLabel": {
+    "message": "Confidence"
+  },
+  "buyOrWaitBandHigh": {
+    "message": "High"
+  },
+  "buyOrWaitBandMedium": {
+    "message": "Medium"
+  },
+  "buyOrWaitBandLow": {
+    "message": "Low"
+  },
+  "buyOrWaitInsufficientBadge": {
+    "message": "Early data"
+  },
+  "buyOrWaitInsufficientNotice": {
+    "message": "Under 30 days of verified EU Omnibus price history available yet. Auto-pin target is withheld."
+  },
+  "buyOrWaitWindowTruncatedBadge": {
+    "message": "Truncated"
+  },
+  "buyOrWaitWindowTruncatedNotice": {
+    "message": "History window hit the pagination cap, so auto-pin target and buy-now advice are withheld."
+  },
+  "buyOrWaitBlackoutGapNotice": {
+    "message": "Price history has a tracking gap inside the 30-day window, so auto-pin target is withheld."
+  },
+  "buyOrWaitNoInStockNotice": {
+    "message": "No verified in-stock listing is currently available to suggest a target price."
+  },
+  "buyOrWaitOmnibusCertifiedBadge": {
+    "message": "EU Omnibus 30d"
+  },
+  "buyOrWaitObservedDays": {
+    "message": "$DAYS$d tracked",
+    "placeholders": {
+      "days": {
+        "content": "$1"
+      }
+    }
+  },
+  "buyOrWaitPercentile90d": {
+    "message": "90d: P$PCT$",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "buyOrWaitInStockCount": {
+    "message": "$COUNT$ in stock",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "buyOrWaitTargetPriceLabel": {
+    "message": "Suggested target"
+  },
+  "buyOrWaitPinSmartTarget": {
+    "message": "Pin Smart Target"
+  },
+  "buyOrWaitPinSmartTargetActive": {
+    "message": "Pinned $TARGET$",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "buyOrWaitOpenOnRate": {
+    "message": "Open on Rate"
+  },
+  "buyOrWaitConfidenceAria": {
+    "message": "Confidence: $PCT$, $BAND$",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      },
+      "band": {
+        "content": "$2"
+      }
+    }
   }
 }

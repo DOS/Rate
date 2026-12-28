@@ -1,0 +1,981 @@
+/// <reference types="node" />
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setUiLocale } from '../i18n.js';
+import {
+  BUY_OR_WAIT_MAX_RESPONSE_BYTES,
+  createBuyOrWaitRequestTracker,
+  fetchBuyOrWaitAdvice,
+  getBuyOrWaitCopy,
+  parseBuyOrWaitPayload,
+  renderBuyOrWaitCardHtml,
+  resolveBuyOrWaitUiLocale,
+  sanitizeBuyOrWaitSlug,
+  shouldFetchBuyOrWait,
+  type BuyOrWaitAdvicePayload,
+} from './buy-or-wait-view.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function makeValidApiResponse(
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> {
+  return {
+    ok: true,
+    data: {
+      slug: 'iphone-16-pro-256gb',
+      locale: 'vi',
+      currency: 'VND',
+      verdict: 'buy_now',
+      dataStatus: 'ok',
+      insufficientData: false,
+      confidence: 86,
+      confidenceBand: 'high',
+      suggestedTargetPriceVnd: 27_990_000,
+      reasons: [
+        'Giam gia that chuan Omnibus: gia hien tai thap hon day 30 ngay truoc do.',
+        'Vi tri chu ky 90 ngay: muc P12.',
+      ],
+      signals: {
+        omnibusStatus: 'omnibus_30d_certified',
+        isOmnibusCertified: true,
+        observedSpanDays: 64,
+        percentile90d: 12,
+        lowestInStockPriceVnd: 28_990_000,
+        inStockOfferCount: 4,
+        windowTruncated: false,
+      },
+      canonicalUrl: 'https://rate.vn/smartphones/iphone-16-pro-256gb',
+      ...overrides,
+    },
+  };
+}
+
+function testEligibilityAndSlugSanitization(): void {
+  assert.equal(
+    shouldFetchBuyOrWait({
+      entityType: 'product',
+      categorySlug: 'smartphones',
+      currency: 'VND',
+      slug: 'iphone-16-pro-256gb',
+    }),
+    'iphone-16-pro-256gb'
+  );
+
+  // Skip PCT & bank-savings
+  assert.equal(
+    shouldFetchBuyOrWait({
+      entityType: 'service',
+      categorySlug: 'bank-savings',
+      currency: 'VND',
+      slug: 'vietcombank-12m',
+    }),
+    null
+  );
+  assert.equal(
+    shouldFetchBuyOrWait({
+      entityType: 'product',
+      categorySlug: 'smartphones',
+      currency: 'PCT',
+      slug: 'some-rate-item',
+    }),
+    null
+  );
+
+  // Skip non-retail entities (organization / place)
+  assert.equal(
+    shouldFetchBuyOrWait({
+      entityType: 'organization',
+      categorySlug: 'banks',
+      currency: 'VND',
+      slug: 'techcombank',
+    }),
+    null
+  );
+  assert.equal(
+    shouldFetchBuyOrWait({
+      entityType: 'place',
+      categorySlug: 'restaurants',
+      currency: 'VND',
+      slug: 'pho-thin',
+    }),
+    null
+  );
+  assert.equal(
+    shouldFetchBuyOrWait({
+      categorySlug: 'hotels',
+      currency: 'VND',
+      slug: 'rex-hotel',
+    }),
+    null
+  );
+
+  // Reject unsafe slugs
+  for (const badSlug of [
+    '',
+    'a',
+    '../etc/passwd',
+    'foo..bar',
+    '__proto__',
+    'constructor',
+    'prototype',
+    'null',
+    'undefined',
+    'foo/bar',
+    'bad slug',
+    'x'.repeat(121),
+    'bad\u0000slug',
+    'bad\uD800slug',
+  ]) {
+    assert.equal(sanitizeBuyOrWaitSlug(badSlug), '', `must reject: ${badSlug}`);
+  }
+  assert.equal(resolveBuyOrWaitUiLocale('en-US'), 'en');
+  assert.equal(resolveBuyOrWaitUiLocale('vi-VN'), 'vi');
+  assert.equal(resolveBuyOrWaitUiLocale(undefined), 'vi');
+}
+
+function testParseBuyOrWaitPayload(): void {
+  const parsed = parseBuyOrWaitPayload(makeValidApiResponse());
+  assert.ok(parsed);
+  assert.equal(parsed.slug, 'iphone-16-pro-256gb');
+  assert.equal(parsed.verdict, 'buy_now');
+  assert.equal(parsed.insufficientData, false);
+  assert.equal(parsed.confidence, 86);
+  assert.equal(parsed.confidenceBand, 'high');
+  assert.equal(parsed.suggestedTargetPriceVnd, 27_990_000);
+  assert.equal(
+    parsed.canonicalUrl,
+    'https://rate.vn/smartphones/iphone-16-pro-256gb'
+  );
+  assert.equal(parsed.signals?.isOmnibusCertified, true);
+  assert.equal(parsed.signals?.observedSpanDays, 64);
+  assert.equal(parsed.signals?.percentile90d, 12);
+  assert.equal(parsed.signals?.lowestInStockPriceVnd, 28_990_000);
+  assert.equal(parsed.signals?.inStockOfferCount, 4);
+
+  // Insufficient data MUST force suggestedTargetPriceVnd to null even if server sends one
+  const insufficient = parseBuyOrWaitPayload(
+    makeValidApiResponse({
+      insufficientData: true,
+      dataStatus: 'insufficient_data',
+      suggestedTargetPriceVnd: 25_000_000,
+    })
+  );
+  assert.ok(insufficient);
+  assert.equal(insufficient.insufficientData, true);
+  assert.equal(insufficient.suggestedTargetPriceVnd, null);
+
+  // Window truncation MUST force insufficientData and null target
+  const truncated = parseBuyOrWaitPayload(
+    makeValidApiResponse({
+      insufficientData: false,
+      dataStatus: 'ok',
+      suggestedTargetPriceVnd: 25_000_000,
+      signals: {
+        omnibusStatus: 'partial_window',
+        isOmnibusCertified: false,
+        observedSpanDays: 45,
+        percentile90d: 30,
+        inStockOfferCount: 3,
+        windowTruncated: true,
+      },
+    })
+  );
+  assert.ok(truncated);
+  assert.equal(truncated.insufficientData, true);
+  assert.equal(truncated.suggestedTargetPriceVnd, null);
+
+  // Zero in-stock offers MUST force insufficientData and null target
+  const oos = parseBuyOrWaitPayload(
+    makeValidApiResponse({
+      insufficientData: false,
+      dataStatus: 'ok',
+      suggestedTargetPriceVnd: 25_000_000,
+      signals: {
+        omnibusStatus: 'omnibus_30d_certified',
+        isOmnibusCertified: true,
+        observedSpanDays: 60,
+        percentile90d: 20,
+        inStockOfferCount: 0,
+        windowTruncated: false,
+      },
+    })
+  );
+  assert.ok(oos);
+  assert.equal(oos.insufficientData, true);
+  assert.equal(oos.suggestedTargetPriceVnd, null);
+
+  // Reject PCT currency payloads
+  assert.equal(
+    parseBuyOrWaitPayload(makeValidApiResponse({ currency: 'PCT' })),
+    null
+  );
+
+  // Reject error envelopes, bad verdicts, and prototype-inherited properties
+  assert.equal(parseBuyOrWaitPayload({ ok: false, error: 'boom' }), null);
+  assert.equal(
+    parseBuyOrWaitPayload(makeValidApiResponse({ verdict: 'buy_everything' })),
+    null
+  );
+  const protoPoisoned = Object.create(makeValidApiResponse()) as unknown;
+  assert.equal(parseBuyOrWaitPayload(protoPoisoned), null);
+  const dataPoisoned = Object.create(
+    makeValidApiResponse().data as object
+  ) as unknown;
+  assert.equal(parseBuyOrWaitPayload({ ok: true, data: dataPoisoned }), null);
+
+  // Phishing canonicalUrl must fall back to Rate origin product path
+  const phishing = parseBuyOrWaitPayload(
+    makeValidApiResponse({
+      canonicalUrl: 'https://evil.example/phish/iphone-16',
+    })
+  );
+  assert.ok(phishing);
+  assert.equal(
+    phishing.canonicalUrl,
+    'https://rate.vn/products/iphone-16-pro-256gb'
+  );
+
+  // Strip out-of-range targets, lone surrogates, and cap reasons at 4
+  const sanitized = parseBuyOrWaitPayload(
+    makeValidApiResponse({
+      suggestedTargetPriceVnd: 5_000,
+      reasons: ['R1\u0000\uD800', 'R2', 'R3', 'R4', 'R5'],
+    })
+  );
+  assert.ok(sanitized);
+  assert.equal(sanitized.suggestedTargetPriceVnd, null);
+  assert.deepEqual(sanitized.reasons, ['R1', 'R2', 'R3', 'R4']);
+}
+
+async function testFetchBuyOrWaitAdvice(): Promise<void> {
+  const seenUrls: string[] = [];
+  const seenInits: Array<RequestInit | undefined> = [];
+  const okAdvice = await fetchBuyOrWaitAdvice({
+    apiBaseUrl: 'https://evil.example',
+    slug: 'iphone-16-pro-256gb',
+    locale: 'en-US',
+    fetchFn: (async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrls.push(String(url));
+      seenInits.push(init);
+      return new Response(
+        JSON.stringify(makeValidApiResponse({ locale: 'en' })),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    }) as typeof fetch,
+  });
+  assert.ok(okAdvice);
+  assert.equal(
+    seenUrls[0],
+    'https://rate.vn/api/v1/rate/buy-or-wait?slug=iphone-16-pro-256gb&locale=en'
+  );
+  assert.equal(seenInits[0]?.redirect, 'error');
+  assert.ok(seenInits[0]?.signal instanceof AbortSignal);
+
+  // Non-OK status releases response body and returns null
+  let cancelledNonOk = false;
+  const nonOkRes = {
+    ok: false,
+    status: 404,
+    body: {
+      cancel: async () => {
+        cancelledNonOk = true;
+      },
+    },
+  } as unknown as Response;
+  const notFound = await fetchBuyOrWaitAdvice({
+    apiBaseUrl: 'https://rate.vn',
+    slug: 'missing-product',
+    locale: 'vi',
+    fetchFn: (async () => nonOkRes) as typeof fetch,
+  });
+  assert.equal(notFound, null);
+  assert.equal(cancelledNonOk, true);
+
+  // Oversized response returns null and cancels stream
+  assert.equal(BUY_OR_WAIT_MAX_RESPONSE_BYTES, 128 * 1024);
+  let cancelledOversized = false;
+  const encoder = new TextEncoder();
+  const oversizedChunk = encoder.encode(
+    JSON.stringify(
+      makeValidApiResponse({
+        reasons: ['a'.repeat(2048)],
+      })
+    )
+  );
+  const oversizedStream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(oversizedChunk);
+    },
+    cancel() {
+      cancelledOversized = true;
+    },
+  });
+  const oversized = await fetchBuyOrWaitAdvice({
+    apiBaseUrl: 'https://rate.vn',
+    slug: 'iphone-16-pro-256gb',
+    locale: 'en',
+    maxBytes: 1024,
+    fetchFn: (async () =>
+      new Response(oversizedStream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch,
+  });
+  assert.equal(oversized, null);
+  assert.equal(cancelledOversized, true);
+
+  // Pre-aborted external signal skips fetch entirely
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let fetchCalled = false;
+  const abortedResult = await fetchBuyOrWaitAdvice({
+    apiBaseUrl: 'https://rate.vn',
+    slug: 'iphone-16-pro-256gb',
+    locale: 'en',
+    signal: preAborted.signal,
+    fetchFn: (async () => {
+      fetchCalled = true;
+      return new Response(JSON.stringify(makeValidApiResponse()), {
+        status: 200,
+      });
+    }) as typeof fetch,
+  });
+  assert.equal(abortedResult, null);
+  assert.equal(fetchCalled, false);
+
+  // Timeout aborts hanging fetch (keep a ref'd timer because Node's AbortSignal.timeout is unref'd)
+  const keepAlive = setTimeout(() => {}, 250);
+  let sawAbort = false;
+  try {
+    const timedOut = await fetchBuyOrWaitAdvice({
+      apiBaseUrl: 'https://rate.vn',
+      slug: 'iphone-16-pro-256gb',
+      locale: 'en',
+      timeoutMs: 25,
+      fetchFn: (async (_url: string | URL | Request, init?: RequestInit) => {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            sawAbort = true;
+            reject(new DOMException('Timed out', 'AbortError'));
+          });
+        });
+      }) as typeof fetch,
+    });
+    assert.equal(timedOut, null);
+    assert.equal(sawAbort, true);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+
+  // Request tracker cancels stale requests
+  const tracker = createBuyOrWaitRequestTracker();
+  const h1 = tracker.start();
+  assert.equal(h1.isCurrent(), true);
+  assert.equal(h1.signal?.aborted, false);
+  const h2 = tracker.start();
+  assert.equal(h1.isCurrent(), false);
+  assert.equal(h1.signal?.aborted, true);
+  assert.equal(h2.isCurrent(), true);
+  tracker.cancel();
+  assert.equal(h2.isCurrent(), false);
+  assert.equal(h2.signal?.aborted, true);
+}
+
+function testRenderBuyOrWaitCardHtml(): void {
+  const verdicts: BuyOrWaitAdvicePayload['verdict'][] = [
+    'buy_now',
+    'good_price',
+    'wait_for_drop',
+    'avoid_inflated',
+  ];
+  try {
+    for (const locale of ['vi', 'en'] as const) {
+      setUiLocale(locale);
+      const copy = getBuyOrWaitCopy(locale);
+      for (const verdict of verdicts) {
+        const advice = parseBuyOrWaitPayload(
+          makeValidApiResponse({
+            locale,
+            verdict,
+            confidence:
+              verdict === 'buy_now' ? 88 : verdict === 'good_price' ? 62 : 35,
+            confidenceBand:
+              verdict === 'buy_now'
+                ? 'high'
+                : verdict === 'good_price'
+                  ? 'medium'
+                  : 'low',
+          })
+        );
+        assert.ok(advice);
+        const html = renderBuyOrWaitCardHtml(advice, {
+          apiBaseUrl: 'https://rate.vn',
+          detailUrl: '/smartphones/iphone-16-pro-256gb',
+          locale,
+          isPinned: false,
+        });
+        assert.ok(html.includes(`data-buy-or-wait-verdict="${verdict}"`));
+        assert.ok(html.includes(copy.verdicts[verdict]));
+        assert.ok(html.includes('data-buy-or-wait-target="true"'));
+        assert.ok(html.includes('data-buy-or-wait-pin-btn="true"'));
+        assert.ok(html.includes('aria-pressed="false"'));
+        assert.ok(html.includes(copy.pinSmartTarget));
+        assert.ok(html.includes(copy.openOnRate));
+        assert.ok(
+          html.includes(
+            'href="https://rate.vn/smartphones/iphone-16-pro-256gb"'
+          )
+        );
+        assert.equal(/\/10\b|thang 10/i.test(html), false);
+        assert.equal(/[\u2013\u2014]/.test(html), false);
+      }
+    }
+
+    setUiLocale('en');
+    // Pinned state shows active button
+    const validAdvice = parseBuyOrWaitPayload(
+      makeValidApiResponse({ locale: 'en' })
+    );
+    assert.ok(validAdvice);
+    const pinnedHtml = renderBuyOrWaitCardHtml(validAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+      isPinned: true,
+      pinnedTargetVnd: 27_990_000,
+    });
+    assert.ok(pinnedHtml.includes('bow-pin-btn active'));
+    assert.ok(pinnedHtml.includes('aria-pressed="true"'));
+    assert.ok(pinnedHtml.includes('Pinned'));
+
+    // Insufficient data card hides auto-pin target and shows honest notice
+    const earlyAdvice = parseBuyOrWaitPayload(
+      makeValidApiResponse({
+        locale: 'en',
+        verdict: 'good_price',
+        insufficientData: true,
+        dataStatus: 'insufficient_data',
+        confidence: 32,
+        confidenceBand: 'low',
+        suggestedTargetPriceVnd: 24_000_000,
+        signals: {
+          omnibusStatus: 'partial_window',
+          isOmnibusCertified: false,
+          observedSpanDays: 12,
+          percentile90d: null,
+          inStockOfferCount: 2,
+          windowTruncated: false,
+        },
+      })
+    );
+    assert.ok(earlyAdvice);
+    const earlyHtml = renderBuyOrWaitCardHtml(earlyAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+    });
+    assert.ok(earlyHtml.includes('data-buy-or-wait-insufficient="true"'));
+    assert.equal(earlyHtml.includes('data-buy-or-wait-target="true"'), false);
+    assert.equal(earlyHtml.includes('data-buy-or-wait-pin-btn="true"'), false);
+    assert.ok(earlyHtml.includes('Early data'));
+    assert.ok(earlyHtml.includes('Open on Rate'));
+
+    // Blackout gap notice
+    const gapAdvice = parseBuyOrWaitPayload(
+      makeValidApiResponse({
+        locale: 'en',
+        insufficientData: true,
+        dataStatus: 'insufficient_data',
+        signals: {
+          omnibusStatus: 'blackout_gap',
+          isOmnibusCertified: false,
+          observedSpanDays: 20,
+          percentile90d: null,
+          inStockOfferCount: 2,
+          windowTruncated: false,
+        },
+      })
+    );
+    assert.ok(gapAdvice);
+    const gapHtml = renderBuyOrWaitCardHtml(gapAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+    });
+    assert.ok(gapHtml.includes('tracking gap'));
+    assert.equal(gapHtml.includes('data-buy-or-wait-pin-btn="true"'), false);
+
+    // Truncated window notice
+    const truncatedAdvice = parseBuyOrWaitPayload(
+      makeValidApiResponse({
+        locale: 'en',
+        signals: {
+          omnibusStatus: 'partial_window',
+          isOmnibusCertified: false,
+          observedSpanDays: 60,
+          percentile90d: 10,
+          inStockOfferCount: 4,
+          windowTruncated: true,
+        },
+      })
+    );
+    assert.ok(truncatedAdvice);
+    const truncatedHtml = renderBuyOrWaitCardHtml(truncatedAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+    });
+    assert.ok(truncatedHtml.includes('Truncated'));
+    assert.ok(truncatedHtml.includes('pagination cap'));
+    assert.equal(
+      truncatedHtml.includes('data-buy-or-wait-pin-btn="true"'),
+      false
+    );
+    assert.equal(truncatedHtml.includes('90d: P10'), false);
+
+    // Out of stock notice
+    const oosAdvice = parseBuyOrWaitPayload(
+      makeValidApiResponse({
+        locale: 'en',
+        signals: {
+          omnibusStatus: 'omnibus_30d_certified',
+          isOmnibusCertified: true,
+          observedSpanDays: 60,
+          percentile90d: 20,
+          inStockOfferCount: 0,
+          windowTruncated: false,
+        },
+      })
+    );
+    assert.ok(oosAdvice);
+    const oosHtml = renderBuyOrWaitCardHtml(oosAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+    });
+    assert.ok(oosHtml.includes('No verified in-stock listing'));
+    assert.equal(oosHtml.includes('data-buy-or-wait-pin-btn="true"'), false);
+
+    // Sub-10,000 VND target on certified data omits target row without false insufficient-data notice
+    const subMinAdvice = parseBuyOrWaitPayload(
+      makeValidApiResponse({
+        locale: 'en',
+        insufficientData: false,
+        dataStatus: 'ok',
+        suggestedTargetPriceVnd: 8_500,
+      })
+    );
+    assert.ok(subMinAdvice);
+    assert.equal(subMinAdvice.insufficientData, false);
+    assert.equal(subMinAdvice.suggestedTargetPriceVnd, null);
+    const subMinHtml = renderBuyOrWaitCardHtml(subMinAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+    });
+    assert.equal(subMinHtml.includes('data-buy-or-wait-target="true"'), false);
+    assert.equal(subMinHtml.includes('data-buy-or-wait-pin-btn="true"'), false);
+    assert.equal(
+      subMinHtml.includes('data-buy-or-wait-insufficient="true"'),
+      false
+    );
+    assert.ok(subMinHtml.includes('EU Omnibus 30d'));
+
+    // canPinTarget: false hides pin button while keeping suggested target visible
+    const noPinBaselineHtml = renderBuyOrWaitCardHtml(validAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      locale: 'en',
+      canPinTarget: false,
+    });
+    assert.ok(noPinBaselineHtml.includes('data-buy-or-wait-target="true"'));
+    assert.equal(
+      noPinBaselineHtml.includes('data-buy-or-wait-pin-btn="true"'),
+      false
+    );
+
+    // Absolute detailUrl preserves ?v= variant query parameter
+    const variantLinkHtml = renderBuyOrWaitCardHtml(validAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      detailUrl: 'https://rate.vn/smartphones/iphone-16-pro?v=256gb',
+      locale: 'en',
+    });
+    assert.ok(
+      variantLinkHtml.includes(
+        'href="https://rate.vn/smartphones/iphone-16-pro?v=256gb"'
+      )
+    );
+
+    // Strict XSS escaping and external href locking
+    const xssAdvice = parseBuyOrWaitPayload(
+      makeValidApiResponse({
+        locale: 'en',
+        reasons: ['<img src=x onerror=alert(1)> "quoted" & \'single\''],
+        canonicalUrl: 'javascript:alert(1)',
+      })
+    );
+    assert.ok(xssAdvice);
+    const xssHtml = renderBuyOrWaitCardHtml(xssAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      detailUrl: 'javascript:alert(1)',
+      locale: 'en',
+    });
+    assert.equal(xssHtml.includes('<img src=x'), false);
+    assert.ok(xssHtml.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.equal(xssHtml.includes('javascript:'), false);
+    assert.ok(
+      xssHtml.includes('href="https://rate.vn/products/iphone-16-pro-256gb"')
+    );
+  } finally {
+    setUiLocale(null);
+  }
+}
+
+function testSourceAndHtmlContracts(): void {
+  const viewSrc = fs.readFileSync(
+    path.resolve(__dirname, 'buy-or-wait-view.ts'),
+    'utf8'
+  );
+  const sidepanelSrc = fs.readFileSync(
+    path.resolve(__dirname, 'sidepanel.ts'),
+    'utf8'
+  );
+  const sidepanelHtml = fs.readFileSync(
+    path.resolve(__dirname, 'sidepanel.html'),
+    'utf8'
+  );
+  const ownSrc = fs.readFileSync(
+    path.resolve(__dirname, 'buy-or-wait-view.test.ts'),
+    'utf8'
+  );
+
+  for (const [label, src] of [
+    ['buy-or-wait-view.ts', viewSrc],
+    ['sidepanel.ts', sidepanelSrc],
+    ['sidepanel.html', sidepanelHtml],
+    ['buy-or-wait-view.test.ts', ownSrc],
+  ] as const) {
+    assert.equal(
+      /[\u2013\u2014]/.test(src),
+      false,
+      `${label} must not contain Unicode en-dashes or em-dashes`
+    );
+  }
+
+  assert.equal(
+    /\/10\b|thang 10/i.test(viewSrc),
+    false,
+    'buy-or-wait-view.ts must not contain /10 rating strings'
+  );
+  assert.equal(
+    /\bexport\b/.test(sidepanelSrc),
+    false,
+    'sidepanel.ts must remain export-free'
+  );
+  assert.ok(sidepanelHtml.includes('id="buy-or-wait-slot"'));
+  assert.equal(/\bonclick=/i.test(sidepanelHtml), false);
+  assert.ok(sidepanelSrc.includes("from './buy-or-wait-view.js'"));
+  assert.ok(sidepanelSrc.includes('togglePinnedAlert('));
+  assert.ok(sidepanelSrc.includes('clearBuyOrWaitSlot()'));
+}
+
+async function testSidepanelIntegrationPinToggle(): Promise<void> {
+  const g = globalThis as Record<string, unknown>;
+  const prevDocument = g.document;
+  const prevChrome = g.chrome;
+  const prevFetch = g.fetch;
+  const prevSetTimeout = g.setTimeout;
+
+  interface MockEl {
+    id: string;
+    innerHTML: string;
+    textContent: string;
+    value: string;
+    checked: boolean;
+    className: string;
+    attrs: Map<string, string>;
+    listeners: Map<string, Array<(e?: unknown) => void>>;
+    addEventListener: (ev: string, fn: (e?: unknown) => void) => void;
+    setAttribute: (k: string, v: string) => void;
+    getAttribute: (k: string) => string | null;
+    querySelector: (sel: string) => MockEl | null;
+    querySelectorAll: (sel: string) => MockEl[];
+    click: () => void;
+  }
+
+  const makeEl = (id: string): MockEl => {
+    const attrs = new Map<string, string>();
+    const listeners = new Map<string, Array<(e?: unknown) => void>>();
+    let html = '';
+    let bowPinBtn: MockEl | null = null;
+    const el: MockEl = {
+      id,
+      get innerHTML() {
+        return html;
+      },
+      set innerHTML(next: string) {
+        html = next;
+        if (next.includes('data-buy-or-wait-pin-btn="true"')) {
+          bowPinBtn = makeEl(`${id}-bow-pin`);
+          const pressedMatch = next.match(
+            /data-buy-or-wait-pin-btn="true"[^>]*aria-pressed="(true|false)"/
+          );
+          if (pressedMatch?.[1]) {
+            bowPinBtn.setAttribute('aria-pressed', pressedMatch[1]);
+          }
+        } else {
+          bowPinBtn = null;
+        }
+      },
+      textContent: '',
+      value: '',
+      checked: false,
+      className: '',
+      attrs,
+      listeners,
+      addEventListener(ev, fn) {
+        const list = listeners.get(ev) ?? [];
+        list.push(fn);
+        listeners.set(ev, list);
+      },
+      setAttribute(k, v) {
+        attrs.set(k, v);
+      },
+      getAttribute(k) {
+        return attrs.get(k) ?? null;
+      },
+      querySelector() {
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '[data-buy-or-wait-pin-btn="true"]') {
+          return bowPinBtn ? [bowPinBtn] : [];
+        }
+        return [];
+      },
+      click() {
+        for (const fn of listeners.get('click') ?? []) {
+          fn();
+        }
+      },
+    };
+    return el;
+  };
+
+  const els = new Map<string, MockEl>();
+  for (const id of [
+    'panel-root',
+    'buy-or-wait-slot',
+    'pinned-alerts-slot',
+    'deal-radar-slot',
+    'merchant-trust-slot',
+    'btn-lang-vi',
+    'btn-lang-en',
+    'btn-refresh',
+    'form-quick-inspect',
+    'inp-quick-query',
+    'chk-crowd-optin',
+    'chk-checkout-guard',
+    'inp-api-base',
+  ]) {
+    els.set(id, makeEl(id));
+  }
+
+  const domReadyListeners: Array<() => void> = [];
+  const storedState: Record<string, unknown> = {
+    apiBaseUrl: 'https://rate.vn',
+    uiLocale: 'en',
+    pinnedAlerts: [],
+  };
+  const fetchedUrls: string[] = [];
+
+  try {
+    g.document = {
+      documentElement: { lang: 'vi' },
+      title: 'Rate',
+      addEventListener(ev: string, fn: () => void) {
+        if (ev === 'DOMContentLoaded') domReadyListeners.push(fn);
+      },
+      getElementById(id: string) {
+        return els.get(id) ?? null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+
+    g.fetch = async (url: string | URL | Request) => {
+      const parsed = new URL(String(url));
+      fetchedUrls.push(`${parsed.pathname}${parsed.search}`);
+      if (parsed.pathname === '/api/v1/rate/buy-or-wait') {
+        return new Response(
+          JSON.stringify(
+            makeValidApiResponse({
+              slug: 'iphone-16-pro-256gb',
+              locale: 'en',
+              suggestedTargetPriceVnd: 26_500_000,
+            })
+          ),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    g.chrome = {
+      i18n: { getMessage: () => '' },
+      storage: {
+        local: {
+          get: async () => ({ ...storedState }),
+          set: async (items: Record<string, unknown>) => {
+            Object.assign(storedState, items);
+          },
+        },
+        onChanged: { addListener: () => {} },
+      },
+      runtime: {
+        sendMessage: async (msg: Record<string, unknown>) => {
+          if (msg.type === 'RATE_SIDEPANEL_FETCH_FULL') {
+            return {
+              ok: true,
+              settings: {
+                apiBaseUrl: 'https://rate.vn',
+                crowdContributeOptIn: false,
+                checkoutGuardEnabled: true,
+              },
+              signal: {
+                platform: 'shopee',
+                canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+                externalItemId: '2',
+                externalShopId: '1',
+                title: 'Apple iPhone 16 Pro 256GB',
+                selectedVariant: '256GB',
+                price: 29_990_000,
+                originalPrice: null,
+                ratingStar: 4.9,
+                ratingCount: 100,
+              },
+              data: {
+                matchStatus: 'exact_listing',
+                categorySlug: 'smartphones',
+                entityType: 'product',
+                currency: 'VND',
+                productDetailUrl: '/smartphones/iphone-16-pro-256gb',
+                masterProduct: {
+                  id: '11111111-1111-4111-8111-111111111111',
+                  slug: 'iphone-16-pro-256gb',
+                  name: 'Apple iPhone 16 Pro 256GB',
+                  display_name: 'Apple iPhone 16 Pro 256GB',
+                  min_price: 28_990_000,
+                },
+                priceAssessment: {
+                  verdict: 'fair_market_price',
+                  observedPrice: 29_990_000,
+                  marketMedianPrice: 29_500_000,
+                },
+                allOffers: [],
+                topCheaperOffers: [],
+              },
+            };
+          }
+          return { ok: false };
+        },
+      },
+    };
+
+    await import(
+      new URL('./sidepanel.js?case=6020_integration', import.meta.url).href
+    );
+    assert.ok(domReadyListeners[0], 'sidepanel must register DOMContentLoaded');
+    domReadyListeners[0]!();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 80));
+
+    const bowSlot = els.get('buy-or-wait-slot')!;
+    assert.ok(
+      fetchedUrls.some((u) =>
+        u.startsWith(
+          '/api/v1/rate/buy-or-wait?slug=iphone-16-pro-256gb&locale=en'
+        )
+      ),
+      `expected buy-or-wait fetch, got: ${fetchedUrls.join(', ')}`
+    );
+    assert.ok(
+      bowSlot.innerHTML.includes('data-buy-or-wait-card="true"'),
+      'Buy-or-Wait card should render into #buy-or-wait-slot'
+    );
+    assert.ok(bowSlot.innerHTML.includes('data-buy-or-wait-pin-btn="true"'));
+
+    // 1-click Pin Smart Target calls togglePinnedAlert with the AI target price
+    const pinBtn = bowSlot.querySelectorAll(
+      '[data-buy-or-wait-pin-btn="true"]'
+    )[0];
+    assert.ok(pinBtn, 'Pin Smart Target button must exist');
+    pinBtn!.click();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+
+    const savedPins = storedState.pinnedAlerts as Array<{
+      slug: string;
+      targetPriceVnd: number;
+    }>;
+    assert.ok(Array.isArray(savedPins) && savedPins.length === 1);
+    assert.equal(savedPins[0]!.slug, 'iphone-16-pro-256gb');
+    assert.equal(savedPins[0]!.targetPriceVnd, 26_500_000);
+    assert.equal(pinBtn!.getAttribute('aria-pressed'), 'true');
+
+    // Starting from an existing default-target pin replaces it in one click
+    storedState.pinnedAlerts = [
+      {
+        slug: 'iphone-16-pro-256gb',
+        productName: 'Apple iPhone 16 Pro 256GB',
+        categorySlug: 'smartphones',
+        targetPriceVnd: 28_490_000,
+        bestPriceAtPinVnd: 29_990_000,
+        currentPriceVnd: 29_990_000,
+        pinnedAt: new Date().toISOString(),
+      },
+    ];
+    domReadyListeners[0]!();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 80));
+    const replaceBtn = bowSlot.querySelectorAll(
+      '[data-buy-or-wait-pin-btn="true"]'
+    )[0];
+    assert.ok(replaceBtn, 'Pin Smart Target button must exist for replacement');
+    assert.equal(replaceBtn!.getAttribute('aria-pressed'), 'false');
+    replaceBtn!.click();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    const replacedPins = storedState.pinnedAlerts as Array<{
+      slug: string;
+      targetPriceVnd: number;
+    }>;
+    assert.equal(replacedPins.length, 1);
+    assert.equal(replacedPins[0]!.slug, 'iphone-16-pro-256gb');
+    assert.equal(replacedPins[0]!.targetPriceVnd, 26_500_000);
+    assert.equal(replaceBtn!.getAttribute('aria-pressed'), 'true');
+  } finally {
+    if (prevDocument === undefined) delete g.document;
+    else g.document = prevDocument;
+    if (prevChrome === undefined) delete g.chrome;
+    else g.chrome = prevChrome;
+    if (prevFetch === undefined) delete g.fetch;
+    else g.fetch = prevFetch;
+  }
+}
+
+async function main(): Promise<void> {
+  testEligibilityAndSlugSanitization();
+  testParseBuyOrWaitPayload();
+  await testFetchBuyOrWaitAdvice();
+  testRenderBuyOrWaitCardHtml();
+  testSourceAndHtmlContracts();
+  await testSidepanelIntegrationPinToggle();
+  process.stdout.write('All buy-or-wait-view tests passed (6 groups).\n');
+}
+
+main().catch((err: unknown) => {
+  const detail =
+    err instanceof Error ? (err.stack ?? err.message) : String(err);
+  process.stderr.write(`${detail}\n`);
+  process.exit(1);
+});
