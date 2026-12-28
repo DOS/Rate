@@ -5,9 +5,15 @@ import {
   UNSAFE_OBJECT_KEYS,
   appendItem,
   isPlainRecord,
+  normalizeZero,
   safeIsArray,
   setSafeOwnProperty,
 } from '@/lib/client-guards';
+import {
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
 import type {
   ShoppingIntentCriteria,
   ShoppingIntentParsePayload,
@@ -1030,7 +1036,9 @@ export async function OPTIONS(request?: NextRequest) {
  * at zero LLM token cost. Rejects untrusted cross-origin browser requests and
  * unsupported non-VND currencies.
  */
-export async function POST(request: NextRequest) {
+async function handleIntentParsePost(
+  request: NextRequest
+): Promise<NextResponse> {
   let rateLimitCheck: NormalizedRateLimitCheck | null = null;
   let baseNoStoreHeaders: Record<string, string> = {
     ...FALLBACK_NO_STORE_HEADERS,
@@ -1257,4 +1265,62 @@ export async function POST(request: NextRequest) {
       expectedOrigin
     );
   }
+}
+
+export async function POST(request: NextRequest) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
+  }
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleIntentParsePost(request);
+  } catch {
+    response = ensureIntentParseHeaders(
+      NextResponse.json(
+        {
+          ok: false,
+          error: 'Failed to parse shopping intent',
+        },
+        {
+          status: 500,
+          headers: { ...FALLBACK_NO_STORE_HEADERS },
+        }
+      ),
+      false,
+      null
+    );
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/watchlist/intent-parse',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }

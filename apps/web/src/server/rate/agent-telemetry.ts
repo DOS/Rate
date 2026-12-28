@@ -43,6 +43,10 @@ export const PUBLIC_API_ENDPOINTS = [
   '/api/v1/rate/versus',
   '/api/v1/rate/inspect',
   '/api/v1/rate/merchants',
+  '/api/v1/rate/ai-digest',
+  '/api/v1/rate/buy-or-wait',
+  '/api/v1/rate/watchlist/intent-parse',
+  '/api/v1/rate/watchlist/intent-match',
 ] as const;
 
 export type PublicApiEndpoint = (typeof PUBLIC_API_ENDPOINTS)[number];
@@ -58,6 +62,7 @@ export const MCP_METHOD_TAGS = [
   'resources/read',
   'prompts/list',
   'prompts/get',
+  'completion/complete',
   'http_method_not_allowed',
   'invalid_request',
   'other',
@@ -85,6 +90,8 @@ export const MCP_TOOL_TAGS = [
   'get_price_history_summary',
   'get_item_review_highlights',
   'verify_product_origin',
+  'match_shopping_intent',
+  'advise_buy_or_wait',
   'none',
   'unknown',
 ] as const;
