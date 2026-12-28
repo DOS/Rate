@@ -217,6 +217,8 @@ function sanitizeSpecRecord(raw: unknown): Record<string, unknown> {
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     if (isUnsafeKey(key)) continue;
+    const cleanKey = sanitizeLoneSurrogates(key);
+    if (!cleanKey || isUnsafeKey(cleanKey)) continue;
     try {
       if (!Object.hasOwn(raw, key)) continue;
       const val = raw[key];
@@ -228,7 +230,7 @@ function sanitizeSpecRecord(raw: unknown): Record<string, unknown> {
               ? normalizeZero(val)
               : null
             : val;
-      setOwnProperty(out, sanitizeLoneSurrogates(key), safeVal);
+      setOwnProperty(out, cleanKey, safeVal);
     } catch {
       // Skip throwing getters.
     }
