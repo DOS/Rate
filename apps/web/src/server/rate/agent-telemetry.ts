@@ -274,7 +274,10 @@ export function startMonotonicTimer(): () => number {
   return () => 0;
 }
 
-function getOwnArrayIndices(value: unknown): number[] | null {
+function getOwnArrayIndices(
+  value: unknown,
+  options?: { sort?: boolean }
+): number[] | null {
   if (!safeIsArray(value)) return null;
   let len = 0;
   try {
@@ -295,16 +298,28 @@ function getOwnArrayIndices(value: unknown): number[] | null {
     return null;
   }
 
+  const shouldSort = options?.sort ?? true;
   const indices: number[] = [];
+  let prev = -1;
+  let isSorted = true;
   for (let i = 0; i < ownKeys.length; i += 1) {
     const key = ownKeys[i];
     if (typeof key !== 'string' || !ARRAY_INDEX_RE.test(key)) continue;
     const idx = Number.parseInt(key, 10);
     if (Number.isSafeInteger(idx) && idx >= 0 && idx < len) {
+      if (shouldSort && isSorted) {
+        if (idx < prev) {
+          isSorted = false;
+        } else {
+          prev = idx;
+        }
+      }
       indices.push(idx);
     }
   }
-  indices.sort((a, b) => a - b);
+  if (shouldSort && !isSorted) {
+    indices.sort((a, b) => a - b);
+  }
   return indices;
 }
 
@@ -993,7 +1008,7 @@ export function safeExtractCreatedRecordsFreshness(records: unknown): string {
   try {
     const acc: FreshnessAccumulator = { newestMs: null };
     if (safeIsArray(records)) {
-      const indices = getOwnArrayIndices(records);
+      const indices = getOwnArrayIndices(records, { sort: false });
       if (!indices || indices.length === 0) {
         return DATA_FRESHNESS_UNKNOWN;
       }
