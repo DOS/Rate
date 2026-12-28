@@ -12,6 +12,7 @@ import {
   isPlainRecord,
   safeIsArray,
   setSafeOwnProperty,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { formatListingPrice, formatPercent } from '@/lib/locale-format';
@@ -132,7 +133,7 @@ function sanitizeOutputText(raw: unknown, maxLen = 320): string {
     .replace(/\s+/g, ' ')
     .trim();
   if (cleaned.length <= maxLen) return cleaned;
-  return cleaned.slice(0, maxLen).trimEnd();
+  return sliceUtf16Safe(cleaned, maxLen).trimEnd();
 }
 
 function resolveValidIsoTimestamp(raw: unknown): string | null {
@@ -405,7 +406,7 @@ export function formatBuyOrWaitMarkdown(result: BuyOrWaitResult): string {
 
   const joined = stripTypographicDashes(lines.join('\n'));
   if (joined.length <= MAX_SUMMARY_MARKDOWN_CHARS) return joined;
-  return `${joined.slice(0, MAX_SUMMARY_MARKDOWN_CHARS - 3).trimEnd()}...`;
+  return `${sliceUtf16Safe(joined, MAX_SUMMARY_MARKDOWN_CHARS - 3).trimEnd()}...`;
 }
 
 function buildBuyOrWaitReadersOverride(
