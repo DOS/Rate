@@ -346,6 +346,10 @@ import {
   type McpShoppingIntentDataReaders,
 } from './mcp-shopping-intent';
 import {
+  AdviseBuyOrWaitInputSchema,
+  executeAdviseBuyOrWait,
+} from './mcp-buy-or-wait';
+import {
   INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
   checkIntentMatchDeploymentQuota,
   type IntentMatchQuotaCheckResult,
@@ -1761,7 +1765,8 @@ type McpToolName =
   | 'get_price_history_summary'
   | 'get_item_review_highlights'
   | 'verify_product_origin'
-  | 'match_shopping_intent';
+  | 'match_shopping_intent'
+  | 'advise_buy_or_wait';
 
 interface McpToolAnnotations {
   title: string;
@@ -3379,6 +3384,81 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     annotations: READ_ONLY_ANNOTATIONS(
       'Match Natural-Language Shopping Intent'
     ),
+  },
+  {
+    name: 'advise_buy_or_wait',
+    title: 'Advise Buy or Wait',
+    description:
+      'Advise whether to buy now or wait for a product slug using 30-day EU Omnibus price floors, 90-day cycle percentiles, review trust, and verified stock depth. Use when deciding purchase timing for a specific Rate product; do not use for catalog discovery (use search_verified_catalog), raw multi-store offer lists (use get_22_store_offers_and_price_truth), or natural-language recommendations (use match_shopping_intent). Returns a buy_now, good_price, wait_for_drop, or avoid_inflated verdict, confidence score, suggested target price, reasons, signals, bounded Markdown summary, and canonical rate.vn citation URL.',
+    inputSchema: exportToolInputJsonSchema(AdviseBuyOrWaitInputSchema),
+    outputSchema: buildMcpOutputSchema({
+      code: {
+        type: 'string',
+        description:
+          'Machine-readable error code returned only when ok is false (for example "NOT_FOUND" or "INVALID_QUERY").',
+      },
+      slug: {
+        type: 'string',
+        description: 'Canonical Rate product slug evaluated.',
+      },
+      locale: {
+        type: 'string',
+        description: 'Resolved output locale ("vi" or "en").',
+      },
+      currency: {
+        type: 'string',
+        description: 'Pricing currency code ("VND" or "PCT").',
+      },
+      verdict: {
+        type: 'string',
+        description:
+          'Purchase timing verdict ("buy_now", "good_price", "wait_for_drop", or "avoid_inflated").',
+      },
+      dataStatus: {
+        type: 'string',
+        description: 'Data sufficiency status ("ok" or "insufficient_data").',
+      },
+      insufficientData: {
+        type: 'boolean',
+        description:
+          'True when fewer than 30 certified days or zero in-stock listings are available.',
+      },
+      confidence: {
+        type: 'integer',
+        description: 'Confidence score from 0 to 100.',
+      },
+      confidenceBand: {
+        type: 'string',
+        description: 'Confidence band ("high", "medium", or "low").',
+      },
+      suggestedTargetPriceVnd: {
+        type: ['integer', 'null'],
+        description:
+          'Suggested target purchase price in VND, or null when insufficient data or PCT currency.',
+      },
+      reasons: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Bounded localized explanations supporting the buy-or-wait verdict.',
+      },
+      signals: {
+        type: 'object',
+        description:
+          'Underlying EU Omnibus 30-day, 90-day cycle, offer depth, and review trust signals.',
+      },
+      degraded: {
+        type: 'boolean',
+        description:
+          'True when the 90-day price history window hit the pagination cap.',
+      },
+      summary_markdown: {
+        type: 'string',
+        description:
+          'Bounded Markdown advice summary with canonical rate.vn citation URL.',
+      },
+    }),
+    annotations: READ_ONLY_ANNOTATIONS('Advise Buy or Wait'),
   },
 ] as const;
 
@@ -15447,6 +15527,41 @@ export async function handleMcpHttpPost(
               );
             }
 
+            case 'advise_buy_or_wait': {
+              const parsed = AdviseBuyOrWaitInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              if (!isInternalCaller && !priceHistoryLimiter.allow(clientKey)) {
+                return jsonRpcErrorResponse(
+                  429,
+                  requestId,
+                  -32029,
+                  `Rate limit exceeded. Maximum ${MCP_PRICE_HISTORY_RATE_LIMIT_MAX_REQUESTS} buy-or-wait / price history queries per minute.`,
+                  {
+                    code: 'RATE_LIMIT_EXCEEDED',
+                    retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
+                  },
+                  { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeAdviseBuyOrWait(parsed.data, readers);
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
             default:
               return jsonRpcErrorResponse(
                 200,
@@ -15741,6 +15856,7 @@ export function buildRateLlmsTxt(): string {
       '18. `get_item_review_highlights`: AI-clustered pros/cons (`rate.product_points`) and top verified review excerpts (`limit` 1..10, 5-star, zero PII).',
       '19. `verify_product_origin`: Verify GTIN-8/12/13/14 barcode, brand MPN, Rate slug, or DOS Chain `origin_uid` -> GS1 prefix, resolved `origin_country` (fail-closed on conflicted/unknown), VN Decree 43 certs, DOS Chain attestation, `canonical_citation_url`, `attribution_hint` (Zero-PII).',
       '20. `match_shopping_intent`: Parse natural-language `vi`/`en` shopping goals with optional structured overrides (`category`, `max_price_vnd`, `min_ram_gb`, `min_storage_gb`, `trusted_only`, `genuine_deals_only`, `min_stars_5`, `limit` 1..20) -> verified in-stock matches, canonical `rate.vn` URLs, `★ x.y` ratings, and current-market price comparisons.',
+      '21. `advise_buy_or_wait`: Buy-or-wait timing verdict (`buy_now`, `good_price`, `wait_for_drop`, `avoid_inflated`), confidence, reasons, `suggestedTargetPriceVnd`, and 30d/90d signals by `slug` and optional `locale` (`vi`/`en`).',
       '',
       '### Read-Only MCP Resources (`resources/list`, `resources/read`)',
       '',

@@ -690,7 +690,7 @@ async function runMcpTestSuite() {
   const listJson = (await listRes.json()) as {
     result: { tools: typeof MCP_TOOL_DEFINITIONS };
   };
-  assert.equal(listJson.result.tools.length, 20);
+  assert.equal(listJson.result.tools.length, 21);
   assert.deepEqual(
     listJson.result.tools.map((t) => t.name),
     [
@@ -714,6 +714,7 @@ async function runMcpTestSuite() {
       'get_item_review_highlights',
       'verify_product_origin',
       'match_shopping_intent',
+      'advise_buy_or_wait',
     ]
   );
   for (const tool of listJson.result.tools) {
@@ -2173,7 +2174,7 @@ async function runMcpTestSuite() {
     'https://rate.vn/api/mcp',
   ]);
   assert.equal(wkJson.endpoints.transport, 'streamable-http');
-  assert.equal(wkJson.tools.length, 20);
+  assert.equal(wkJson.tools.length, 21);
   assert.deepEqual(
     wkJson.tools.map((t) => t.name),
     [
@@ -2197,6 +2198,7 @@ async function runMcpTestSuite() {
       'get_item_review_highlights',
       'verify_product_origin',
       'match_shopping_intent',
+      'advise_buy_or_wait',
     ]
   );
 
@@ -6998,7 +7000,7 @@ async function runMcpTestSuite() {
     }
   };
 
-  assert.equal(MCP_TOOL_DEFINITIONS.length, 20);
+  assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
   for (const tool of MCP_TOOL_DEFINITIONS) {
     assert.equal(
       tool.inputSchema.type,
@@ -7560,7 +7562,7 @@ async function runMcpTestSuite() {
   );
   assert.ok(
     totalDescribedSchemaNodes >= 160,
-    `expected >= 160 described inputSchema nodes across all 20 tools, got ${totalDescribedSchemaNodes}`
+    `expected >= 160 described inputSchema nodes across all 21 tools, got ${totalDescribedSchemaNodes}`
   );
 
   // Runtime structuredContent <-> outputSchema conformance on success AND isError: true
@@ -7654,6 +7656,15 @@ async function runMcpTestSuite() {
     {
       name: 'verify_product_origin',
       args: { code: 'IMEI: 356938035643809' },
+      expectError: true,
+    },
+    {
+      name: 'advise_buy_or_wait',
+      args: { slug: iphoneProduct.slug, locale: 'en' },
+    },
+    {
+      name: 'advise_buy_or_wait',
+      args: { slug: 'nonexistent-slug-5963', locale: 'en' },
       expectError: true,
     },
   ];
