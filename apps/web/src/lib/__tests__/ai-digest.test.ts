@@ -286,6 +286,21 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
     assert.match(enMd, /^# Rate AI Deal Digest/m);
     assert.match(enMd, /https:\/\/rate\.vn\/smartphones\/iphone-16-256gb/);
     assert.match(enMd, /★ 4\.3/);
+    assert.match(enMd, /-11\.4%/);
+    assert.match(enMd, /-29\.2%/);
+    assert.match(enMd, /\+25%/);
+    assert.match(enMd, /\| 17\.9% \| 4 \|/);
+    assert.match(enMd, /Lowest current price/);
+    assert.doesNotMatch(enMd, /All-time low/i);
+    assert.match(enPayload.genuineDeals[0]?.summary ?? '', /-11\.4%/);
+    assert.match(
+      enPayload.genuineDeals[0]?.summary ?? '',
+      /Lowest current price/
+    );
+    assert.match(
+      enPayload.priceSpreadLeaders[0]?.summary ?? '',
+      /17\.9% spread/
+    );
     assert.match(enMd, /## Fake-Sale Traps/);
     assert.match(enMd, /## Cross-Platform Price Spreads/);
     assert.match(enMd, /## Category Counts/);
@@ -298,6 +313,11 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
     const viMd = formatAiDigestMarkdown(viPayload);
     assert.match(viMd, /^# Ban tin Deal Rate cho AI/m);
     assert.match(viMd, /★ 4,3/);
+    assert.match(viMd, /-11,4%/);
+    assert.match(viMd, /\| 17,9% \| 4 \|/);
+    assert.match(viMd, /Gia thap nhat hien tai/);
+    assert.match(viPayload.genuineDeals[0]?.summary ?? '', /11,4%/);
+    assert.match(viPayload.priceSpreadLeaders[0]?.summary ?? '', /17,9%/);
     assert.equal(EM_EN_DASH_RE.test(viMd), false);
     assert.equal(TEN_POINT_RE.test(viMd), false);
   });

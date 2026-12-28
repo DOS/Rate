@@ -13,7 +13,7 @@ import {
 } from './canonical-category-slugs';
 import {
   formatListingPrice,
-  formatPlainPercent,
+  formatPercent,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
 } from './locale-format';
@@ -438,9 +438,15 @@ function buildDealSummary(
     locale,
     item.categorySlug
   );
-  const savingsPct = formatPlainPercent(Math.max(0, item.savingsVsMedianPct));
-  const markupPct = formatPlainPercent(Math.max(0, item.fakeMarkupPct));
-  const claimedPct = formatPlainPercent(Math.max(0, item.claimedDiscountPct));
+  const savingsPct = formatPercent(
+    Math.max(0, item.savingsVsMedianPct),
+    locale
+  );
+  const markupPct = formatPercent(Math.max(0, item.fakeMarkupPct), locale);
+  const claimedPct = formatPercent(
+    Math.max(0, item.claimedDiscountPct),
+    locale
+  );
 
   if (item.verdict === 'inflated_fake_sale') {
     if (locale === 'en') {
@@ -450,9 +456,9 @@ function buildDealSummary(
   }
   if (item.verdict === 'genuine_all_time_low') {
     if (locale === 'en') {
-      return `Lowest across ${item.marketOfferCount} offers: ${priceText} on ${item.merchantName} (${item.platform}), -${savingsPct} vs median ${medianText}.`;
+      return `Lowest current price across ${item.marketOfferCount} offers: ${priceText} on ${item.merchantName} (${item.platform}), -${savingsPct} vs median ${medianText}.`;
     }
-    return `Thap nhat trong ${item.marketOfferCount} tin ban: ${priceText} tai ${item.merchantName} (${item.platform}), giam ${savingsPct} so voi trung vi ${medianText}.`;
+    return `Gia thap nhat hien tai trong ${item.marketOfferCount} tin ban: ${priceText} tai ${item.merchantName} (${item.platform}), giam ${savingsPct} so voi trung vi ${medianText}.`;
   }
   if (locale === 'en') {
     return `Strong price on ${item.merchantName} (${item.platform}): ${priceText}, -${savingsPct} vs median ${medianText} (${item.marketOfferCount} offers).`;
@@ -486,7 +492,7 @@ function buildSpreadSummary(
     locale,
     item.categorySlug
   );
-  const spreadPct = formatPlainPercent(Math.max(0, item.spreadPct));
+  const spreadPct = formatPercent(Math.max(0, item.spreadPct), locale);
   if (locale === 'en') {
     return `${spreadPct} spread across ${item.platformCount} platforms (${item.offerCount} offers): ${minText} on ${item.cheapestPlatform} vs ${maxText} on ${item.priciestPlatform}.`;
   }
@@ -829,7 +835,7 @@ function formatVerdictLabel(
   locale: AiDigestLocale
 ): string {
   if (verdict === 'genuine_all_time_low') {
-    return locale === 'en' ? 'All-time low' : 'Day gia thap nhat';
+    return locale === 'en' ? 'Lowest current price' : 'Gia thap nhat hien tai';
   }
   if (verdict === 'inflated_fake_sale') {
     return locale === 'en' ? 'Fake sale' : 'Giam gia ao';
@@ -905,7 +911,7 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
         ),
         48
       );
-      const vsMedian = `-${formatPlainPercent(Math.max(0, deal.savingsVsMedianPct))}`;
+      const vsMedian = `-${formatPercent(Math.max(0, deal.savingsVsMedianPct), locale)}`;
       const rating = deal.expertRatingStarsText
         ? sanitizeAiDigestMarkdownCell(deal.expertRatingStarsText, 24)
         : '-';
@@ -950,8 +956,8 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
         ),
         48
       );
-      const claimed = `-${formatPlainPercent(Math.max(0, trap.claimedDiscountPct))}`;
-      const markup = `+${formatPlainPercent(Math.max(0, trap.fakeMarkupPct))}`;
+      const claimed = `-${formatPercent(Math.max(0, trap.claimedDiscountPct), locale)}`;
+      const markup = `+${formatPercent(Math.max(0, trap.fakeMarkupPct), locale)}`;
       const rating = trap.expertRatingStarsText
         ? sanitizeAiDigestMarkdownCell(trap.expertRatingStarsText, 24)
         : '-';
@@ -989,7 +995,7 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
         `${safeFormatMoneyOrPct(spread.maxPrice, spread.currency, locale, spread.categorySlug)} (${spread.priciestPlatform})`,
         72
       );
-      const pct = formatPlainPercent(Math.max(0, spread.spreadPct));
+      const pct = formatPercent(Math.max(0, spread.spreadPct), locale);
       lines.push(
         `| [${name}](${spread.canonicalUrl}) | ${low} | ${high} | ${pct} | ${spread.platformCount} |`
       );
