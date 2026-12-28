@@ -3402,6 +3402,12 @@ const EMBEDDED_UUID_GLOBAL_RE =
 const EMAIL_IN_TEXT_GLOBAL_RE =
   /[^\s"'`<>()\[\]{},;:@]+@(?:[\p{L}\p{M}\p{N}-]+\.)+[\p{L}\p{M}\p{N}]{2,}|[^\s"'`<>()\[\]{},;:@]+@[\p{L}\p{M}\p{N}-]+/gu;
 const DIGIT_RUN_GLOBAL_RE = /\+?\d(?:[^\p{L}\d]*\d){8,}/gu;
+const LEADING_DIGIT_RUN_RE = /^\+?\d(?:[^\p{L}\d]*\d){8,}/u;
+const LEADING_CONTIGUOUS_DIGIT_RUN_RE = /^(?:\+?84|0)?\d{9,}(?![\p{L}\d])/u;
+const LEADING_TIMESTAMP_PREFIX_RE =
+  /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?![\p{L}\d])/u;
+const STANDARD_TIMESTAMP_GLOBAL_RE =
+  /(?<![\p{L}\d])(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?( ?[+-](?:[01]\d|2[0-3]):?[0-5]\d|Z)?(?![\p{L}\d]|\.\d)/gu;
 const IMEI_OR_SERIAL_DIGITS_RE = /^\d{14,17}$/;
 const PHONE_LIKE_DIGITS_RE = /^(?:\+?84|0)\d{8,10}$/;
 const LONG_NUMERIC_ID_RE = /^\d{9,}$/;
@@ -3449,6 +3455,115 @@ function classifyPiiOrInternalId(token) {
   return null;
 }
 
+function sliceUtf16Safe(value, maxLen) {
+  if (!Number.isFinite(maxLen) || maxLen <= 0 || value.length === 0) return '';
+  const limit = Math.floor(maxLen);
+  if (limit <= 0) return '';
+  if (value.length <= limit) return value;
+  const last = value.charCodeAt(limit - 1);
+  return value.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
+function isValidCalendarDate(yearStr, monthStr, dayStr) {
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+  // Date.UTC maps years 0000-0099 to 1900-1999, intentionally failing closed for sub-100 years.
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  return (
+    probe.getUTCFullYear() === year &&
+    probe.getUTCMonth() === month - 1 &&
+    probe.getUTCDate() === day
+  );
+}
+
+function startsWithValidTimestamp(text) {
+  const match = LEADING_TIMESTAMP_PREFIX_RE.exec(text);
+  if (!match) return false;
+  return isValidCalendarDate(text.slice(0, 4), match[1], match[2]);
+}
+
+function shouldDropTimestampSuffix(suffix, after, isColonTz) {
+  const trimmedSuffix = suffix.trimStart();
+  if (!trimmedSuffix || trimmedSuffix === 'Z' || !after) return false;
+  const trimmedAfter = after.trimStart();
+  if (!trimmedAfter) return false;
+
+  // Avoid consuming the leading year of a hyphen-joined second timestamp (e.g., ts1-2026-12-28 15:27:00).
+  if (trimmedSuffix.startsWith('-') && startsWithValidTimestamp(`${trimmedSuffix.slice(1)}${after}`)) {
+    return true;
+  }
+
+  // Only guard when after actually continues with a digit (with optional non-letter separators).
+  if (!/^[^\p{L}\d]*\d/u.test(after)) return false;
+
+  // Only guard when suffix + after would actually match DIGIT_RUN_GLOBAL_RE.
+  const combinedCandidate = `${trimmedSuffix.replace(/^[.-]/, '')}${after}`;
+  if (!LEADING_DIGIT_RUN_RE.test(combinedCandidate)) return false;
+
+  // Never let an optional TZ or fractional suffix swallow digits joined by a hyphen.
+  if (after.startsWith('-')) return true;
+
+  const afterDigitsStart = after.replace(/^[^\p{L}\d]+/u, '');
+  if (startsWithValidTimestamp(trimmedAfter)) return false;
+
+  if (trimmedSuffix.startsWith('+') || trimmedSuffix.startsWith('-')) {
+    if (!isColonTz) {
+      return !(/^[ ,;)\]]/.test(after) && LEADING_CONTIGUOUS_DIGIT_RUN_RE.test(afterDigitsStart));
+    }
+    return !(LEADING_DIGIT_RUN_RE.test(afterDigitsStart));
+  }
+
+  if (trimmedSuffix.startsWith('.')) {
+    return !LEADING_DIGIT_RUN_RE.test(trimmedAfter);
+  }
+
+  return false;
+}
+
+function redactDigitRunSlice(segment) {
+  if (!segment) return '';
+  return segment.replace(DIGIT_RUN_GLOBAL_RE, (match) => {
+    const kind = classifyPiiOrInternalId(match.replace(/\D/g, ''));
+    return kind !== null ? `[REDACTED:${kind}]` : match;
+  });
+}
+
+function redactDigitRuns(text) {
+  let out = '';
+  let lastIndex = 0;
+  const tsRe = new RegExp(STANDARD_TIMESTAMP_GLOBAL_RE.source, STANDARD_TIMESTAMP_GLOBAL_RE.flags);
+  let tsMatch;
+  while ((tsMatch = tsRe.exec(text)) !== null) {
+    const start = tsMatch.index;
+    const rawTs = tsMatch[0];
+    if (!isValidCalendarDate(tsMatch[1], tsMatch[2], tsMatch[3])) {
+      continue;
+    }
+    const frac = tsMatch[4] ?? '';
+    const tz = tsMatch[5] ?? '';
+    let exemptEnd = start + rawTs.length;
+    if (tz) {
+      const tzStart = exemptEnd - tz.length;
+      if (shouldDropTimestampSuffix(tz, text.slice(exemptEnd), tz.includes(':'))) {
+        exemptEnd = tzStart;
+      }
+    }
+    if (frac && exemptEnd === start + rawTs.length - (tz ? tz.length : 0)) {
+      const fracStart = exemptEnd - frac.length;
+      if (shouldDropTimestampSuffix(frac, text.slice(exemptEnd), false)) {
+        exemptEnd = fracStart;
+      }
+    }
+    out += redactDigitRunSlice(text.slice(lastIndex, start));
+    out += text.slice(start, exemptEnd);
+    lastIndex = exemptEnd;
+    tsRe.lastIndex = exemptEnd;
+  }
+  out += redactDigitRunSlice(text.slice(lastIndex));
+  return out;
+}
+
 /**
  * Sanitizes and redacts untrusted probe text (error messages, mismatched IDs,
  * resource URIs) so probe reports never emit raw emails, phones, UUIDs,
@@ -3461,22 +3576,18 @@ export function redactProbeText(value, maxLength = 200) {
       ? Math.floor(maxLength)
       : 200;
   const scanLimit = Math.max(bound * 4, REDACTION_SCAN_WINDOW);
-  let text = safeFormatValue(value)
-    .slice(0, scanLimit)
+  let text = sliceUtf16Safe(safeFormatValue(value), scanLimit)
     .normalize('NFKC')
     .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
     .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
     .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-')
     .replace(EMBEDDED_UUID_GLOBAL_RE, '[REDACTED:uuid]')
     .replace(EMAIL_IN_TEXT_GLOBAL_RE, '[REDACTED:email]')
-    .replace(DIGIT_RUN_GLOBAL_RE, (match) => {
-      const kind = classifyPiiOrInternalId(match.replace(/\D/g, ''));
-      return kind !== null ? `[REDACTED:${kind}]` : match;
-    })
     .replace(/\s+/g, ' ')
     .trim();
+  text = redactDigitRuns(text);
   if (text.length > bound) {
-    text = text.slice(0, bound);
+    text = sliceUtf16Safe(text, bound);
     const lastBracketIdx = text.lastIndexOf('[');
     if (lastBracketIdx >= 0) {
       const tail = text.slice(lastBracketIdx);
@@ -3537,7 +3648,10 @@ function isCombiningMarkOnlyBusinessQuery(raw) {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
   if (!trimmed) return false;
   const normalizedPrefix = normalizeBusinessSlugPrefix(trimmed);
-  const isSeparatorOnly = BUSINESS_SEPARATOR_ONLY_RE.test(trimmed.normalize('NFKC'));
+  // Match server normalizeBusinessSlugPrefixQuery (NFC only) so NFKC-only
+  // separator overrides like '\u2026', '\uff0e\uff0e', and '\uff0d\uff0d'
+  // are not treated as unfiltered ASCII separators.
+  const isSeparatorOnly = BUSINESS_SEPARATOR_ONLY_RE.test(trimmed.normalize('NFC'));
   return (
     COMBINING_MARK_ONLY_RE.test(trimmed) ||
     (normalizedPrefix.length === 0 && !isSeparatorOnly)
@@ -7170,11 +7284,14 @@ export async function runAgentContractProbe(options = {}) {
       resetAttempt();
       try {
         const expectedId = dryRun ? spec.dryRunId : spec.liveId;
+        const outboundQuery = isCombiningMarkOnlyBusinessQuery(spec.query)
+          ? spec.query.normalize('NFC')
+          : spec.query.normalize('NFKC');
         const res = dryRun
           ? fixtures[spec.fixtureKey]
           : await postMcp(expectedId, 'completion/complete', {
               ref: { type: 'ref/resource', uri: COMPLETION_BUSINESS_URI_TEMPLATE },
-              argument: { name: 'slug', value: spec.query.normalize('NFKC') },
+              argument: { name: 'slug', value: outboundQuery },
             });
         probes.push(
           evaluateMcpBusinessSlugCompletion(res.body, {
