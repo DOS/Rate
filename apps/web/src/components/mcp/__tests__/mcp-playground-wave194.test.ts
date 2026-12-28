@@ -450,6 +450,12 @@ describe('MCP Playground Wave 194 (DOS/Rate#6018)', () => {
     );
     assert.match(clientSrc, /setResourcesListLoaded\(bothOk\);/);
     assert.match(clientSrc, /disabled=\{!validatedResourceUri\.ok\}/);
+    assert.match(clientSrc, /const selectedPromptNameRef = useRef\(''\);/);
+    assert.doesNotMatch(
+      clientSrc,
+      /resOutcome\.resources\[0\]!\.uri/,
+      'handleLoadResourcesList must never overwrite user-entered resourceUri after await'
+    );
 
     // Invalid URI short-circuits before fetch
     let fetchCalled = false;

@@ -197,6 +197,7 @@ export default function McpPlaygroundClient({
   const requestSeqRef = useRef(0);
   const promptsListAbortRef = useRef<AbortController | null>(null);
   const promptsListSeqRef = useRef(0);
+  const selectedPromptNameRef = useRef('');
   const promptRunAbortRef = useRef<AbortController | null>(null);
   const promptRunSeqRef = useRef(0);
   const resourcesListAbortRef = useRef<AbortController | null>(null);
@@ -434,13 +435,16 @@ export default function McpPlaygroundClient({
       setPromptsList(outcome.prompts);
       setPromptsListLoaded(true);
       if (outcome.prompts.length > 0) {
-        const current =
-          outcome.prompts.find((p) => p.name === selectedPromptName) ??
-          outcome.prompts[0]!;
-        if (!selectedPromptName || current.name !== selectedPromptName) {
-          setSelectedPromptName(current.name);
+        const liveSelected = selectedPromptNameRef.current;
+        const stillExists =
+          liveSelected.length > 0 &&
+          outcome.prompts.some((p) => p.name === liveSelected);
+        if (!stillExists) {
+          const fallback = outcome.prompts[0]!;
+          selectedPromptNameRef.current = fallback.name;
+          setSelectedPromptName(fallback.name);
           setPromptArgsText(
-            JSON.stringify(buildDefaultPromptArgs(current, locale), null, 2)
+            JSON.stringify(buildDefaultPromptArgs(fallback, locale), null, 2)
           );
           setPromptArgsError(null);
         }
@@ -465,6 +469,7 @@ export default function McpPlaygroundClient({
     promptRunAbortRef.current = null;
     promptRunSeqRef.current += 1;
     setPromptRunning(false);
+    selectedPromptNameRef.current = prompt.name;
     setSelectedPromptName(prompt.name);
     setPromptArgsText(
       JSON.stringify(buildDefaultPromptArgs(prompt, locale), null, 2)
@@ -580,13 +585,6 @@ export default function McpPlaygroundClient({
         setResourcesListError(failedMessage ?? copy.resourcesListError);
       }
       setResourcesListLoaded(bothOk);
-      if (
-        resOutcome.response.ok &&
-        resOutcome.resources.length > 0 &&
-        resourceUri === 'rate://llms.txt'
-      ) {
-        setResourceUri(resOutcome.resources[0]!.uri);
-      }
       if (bothOk) {
         announce(
           `${copy.resourcesLoadedAnnouncement} (${resOutcome.resources.length} + ${tplOutcome.templates.length})`
