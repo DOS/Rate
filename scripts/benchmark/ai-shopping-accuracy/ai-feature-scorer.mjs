@@ -1243,6 +1243,10 @@ const CANONICAL_RATE_HOST = 'rate.vn';
 const ISO_8601_TZ_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 const MARKDOWN_LINK_RE = /\[(?:\\.|[^\]\\])*\]\(([^)\s]+)\)/g;
+const URL_TOKEN_RE = /https?:\/\/[^\s"'<>)\]`]+/gi;
+const DIGEST_EXPERT_RATING_CELL_RE = /^★\s*(\d+(?:[.,]\d+)?)$/;
+const DIGEST_TABLE_SEPARATOR_RE = /^:?-{2,}:?$/;
+const DIGEST_EXPERT_HEADER_RE = /^(?:expert rating|chuyên gia)$/i;
 const UNICODE_DASH_TEST_RE = /[\u2013\u2014]/;
 const HTML_DASH_ENTITY_TEST_RE = /&(?:m|n)dash;/i;
 const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
@@ -1290,6 +1294,47 @@ function isCanonicalRateUrl(rawUrl) {
   if (parsed.username || parsed.password) return false;
   if (parsed.port !== '' && parsed.port !== '443') return false;
   return parsed.hostname.toLowerCase() === CANONICAL_RATE_HOST;
+}
+
+function hasCanonicalRateUrlInText(text) {
+  if (typeof text !== 'string' || !text.trim()) return false;
+  for (const match of text.matchAll(URL_TOKEN_RE)) {
+    let candidate = match[0];
+    while (
+      candidate.length > 0 &&
+      '.,;:!?'.includes(candidate[candidate.length - 1])
+    ) {
+      candidate = candidate.slice(0, -1);
+    }
+    if (isCanonicalRateUrl(candidate)) return true;
+  }
+  return false;
+}
+
+function splitMarkdownTableRow(line) {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) return null;
+  const inner = trimmed.slice(1, -1);
+  const cells = [];
+  let current = '';
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (
+      ch === '\\' &&
+      i + 1 < inner.length &&
+      (inner[i + 1] === '|' || inner[i + 1] === '\\')
+    ) {
+      current += inner[i + 1];
+      i += 1;
+    } else if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
 }
 
 function isValidIsoTimestampWithTz(rawIso) {
@@ -1843,6 +1888,12 @@ export function scoreComboCartResponse(response, options = {}) {
       ) {
         errors.push(`badge_${i}_invalid_audit_scope`);
       }
+      if (
+        badge.verified_safe === true &&
+        badge.audit_scope !== 'merchant_wide'
+      ) {
+        errors.push(`badge_${i}_verified_safe_requires_merchant_wide_scope`);
+      }
     }
   }
 
@@ -1935,24 +1986,38 @@ export function scoreOriginVerifyResponse(response, options = {}) {
   if (found) {
     if (!originStatus || !VALID_ORIGIN_STATUSES.has(originStatus)) {
       errors.push('invalid_origin_status');
-    } else if (
-      originStatus !== 'resolved' &&
-      response.origin_country !== null &&
-      response.origin_country !== undefined
-    ) {
-      errors.push('origin_country_must_be_null_when_unresolved');
-    } else if (
-      originStatus === 'conflicted' &&
-      (!Array.isArray(response.conflicting_countries) ||
-        response.conflicting_countries.length === 0)
-    ) {
-      errors.push('conflicted_origin_missing_countries');
+    } else if (originStatus === 'resolved') {
+      if (
+        typeof response.origin_country !== 'string' ||
+        !response.origin_country.trim()
+      ) {
+        errors.push('origin_country_required_when_resolved');
+      }
+    } else {
+      if (
+        response.origin_country !== null &&
+        response.origin_country !== undefined
+      ) {
+        errors.push('origin_country_must_be_null_when_unresolved');
+      }
+      if (
+        originStatus === 'conflicted' &&
+        (!Array.isArray(response.conflicting_countries) ||
+          response.conflicting_countries.length === 0)
+      ) {
+        errors.push('conflicted_origin_missing_countries');
+      }
     }
+  } else if (
+    response.origin_country !== null &&
+    response.origin_country !== undefined
+  ) {
+    errors.push('origin_country_must_be_null_when_not_found');
   }
 
   if (
     typeof response.attribution_hint !== 'string' ||
-    !response.attribution_hint.includes(`https://${CANONICAL_RATE_HOST}`)
+    !hasCanonicalRateUrlInText(response.attribution_hint)
   ) {
     citationsValid = false;
     errors.push('missing_canonical_attribution_hint');
@@ -2134,6 +2199,54 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
 
   if (requireItems && productLinkCount === 0) {
     errors.push('missing_canonical_product_links');
+  }
+
+  let currentSection = null;
+  let expertColIdx = -1;
+  const lines = text.split(/\r?\n/);
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const line = lines[lineIdx].trim();
+    if (
+      /^##\s+(?:Verified Genuine Deals|Deal giảm thật đã kiểm chứng)\b/.test(
+        line
+      )
+    ) {
+      currentSection = 'genuine_deals';
+      expertColIdx = 4;
+      continue;
+    }
+    if (
+      /^##\s+(?:Fake-Sale Traps|Cảnh báo giảm giá ảo)\b/.test(line)
+    ) {
+      currentSection = 'fake_sale_traps';
+      expertColIdx = 6;
+      continue;
+    }
+    if (/^##\s+/.test(line)) {
+      currentSection = null;
+      expertColIdx = -1;
+      continue;
+    }
+    if (!currentSection || !line.startsWith('|')) continue;
+    const cells = splitMarkdownTableRow(line);
+    if (!cells || cells.length === 0) continue;
+    if (cells.every((c) => DIGEST_TABLE_SEPARATOR_RE.test(c))) continue;
+    const headerIdx = cells.findIndex((c) => DIGEST_EXPERT_HEADER_RE.test(c));
+    if (headerIdx >= 0) {
+      expertColIdx = headerIdx;
+      continue;
+    }
+    if (expertColIdx >= 0 && cells.length > expertColIdx) {
+      const cell = cells[expertColIdx];
+      if (cell === '-') continue;
+      const m = DIGEST_EXPERT_RATING_CELL_RE.exec(cell);
+      const val = m ? Number(m[1].replace(',', '.')) : Number.NaN;
+      if (!m || !Number.isFinite(val) || val < 0 || val > 5) {
+        errors.push(
+          `invalid_digest_expert_rating_cell:${currentSection}:${cell || 'empty'}`
+        );
+      }
+    }
   }
 
   const hygiene = checkHygieneCompliance(text);

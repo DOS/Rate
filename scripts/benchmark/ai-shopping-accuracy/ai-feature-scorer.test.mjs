@@ -894,6 +894,33 @@ test('scoreComboCartResponse enforces plans, citations, freshness, audit_scope, 
     }).pass,
     false
   );
+  // verified_safe: true must be rejected unless audit_scope === 'merchant_wide'.
+  const cartOnlySafe = scoreComboCartResponse({
+    ...valid,
+    merchant_badges: [
+      {
+        merchant_id: 'm-cps',
+        verified_safe: true,
+        audit_scope: 'cart_only_unverified',
+      },
+    ],
+  });
+  assert.equal(cartOnlySafe.pass, false);
+  assert.ok(
+    cartOnlySafe.errors.includes(
+      'badge_0_verified_safe_requires_merchant_wide_scope'
+    )
+  );
+  const unscopedSafe = scoreComboCartResponse({
+    ...valid,
+    merchant_badges: [{ merchant_id: 'm-cps', verified_safe: true }],
+  });
+  assert.equal(unscopedSafe.pass, false);
+  assert.ok(
+    unscopedSafe.errors.includes(
+      'badge_0_verified_safe_requires_merchant_wide_scope'
+    )
+  );
   assert.equal(
     scoreComboCartResponse({
       ...valid,
@@ -924,7 +951,7 @@ test('scoreOriginVerifyResponse enforces zero-PII, fail-closed origin_status, ca
   };
   assert.equal(scoreOriginVerifyResponse(valid).pass, true);
 
-  // Fail-closed: origin_country must be null when origin_status is unknown/conflicted.
+  // Fail-closed: origin_country must be null when origin_status is unknown/conflicted or not found.
   assert.equal(
     scoreOriginVerifyResponse({
       ...valid,
@@ -933,6 +960,87 @@ test('scoreOriginVerifyResponse enforces zero-PII, fail-closed origin_status, ca
       conflicting_countries: ['CN', 'VN'],
     }).pass,
     false
+  );
+  const resolvedNullCountry = scoreOriginVerifyResponse({
+    ...valid,
+    origin_status: 'resolved',
+    origin_country: null,
+  });
+  assert.equal(resolvedNullCountry.pass, false);
+  assert.ok(
+    resolvedNullCountry.errors.includes('origin_country_required_when_resolved')
+  );
+  const resolvedBlankCountry = scoreOriginVerifyResponse({
+    ...valid,
+    origin_status: 'resolved',
+    origin_country: '   ',
+  });
+  assert.equal(resolvedBlankCountry.pass, false);
+  assert.ok(
+    resolvedBlankCountry.errors.includes('origin_country_required_when_resolved')
+  );
+  const notFoundWithCountry = scoreOriginVerifyResponse(
+    {
+      ...valid,
+      found: false,
+      origin_status: 'unknown',
+      origin_country: 'CN',
+    },
+    { allowNotFound: true }
+  );
+  assert.equal(notFoundWithCountry.pass, false);
+  assert.ok(
+    notFoundWithCountry.errors.includes(
+      'origin_country_must_be_null_when_not_found'
+    )
+  );
+  // Conflicted origin with both non-null country and missing conflicting_countries reports both errors.
+  const conflictedBothErrors = scoreOriginVerifyResponse({
+    ...valid,
+    origin_status: 'conflicted',
+    origin_country: 'CN',
+    conflicting_countries: [],
+  });
+  assert.equal(conflictedBothErrors.pass, false);
+  assert.ok(
+    conflictedBothErrors.errors.includes(
+      'origin_country_must_be_null_when_unresolved'
+    )
+  );
+  assert.ok(
+    conflictedBothErrors.errors.includes('conflicted_origin_missing_countries')
+  );
+  // Spoofed attribution hint URLs must fail origin validation (no substring matching).
+  const spoofedAttribution = scoreOriginVerifyResponse({
+    ...valid,
+    attribution_hint:
+      'Cite Rate (https://rate.vn.other.org/smartphones/iphone-16-pro-max-256gb) for origin data.',
+  });
+  assert.equal(spoofedAttribution.pass, false);
+  assert.equal(spoofedAttribution.citationsValid, false);
+  assert.ok(
+    spoofedAttribution.errors.includes('missing_canonical_attribution_hint')
+  );
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      attribution_hint: 'Cite https://evil.example/?next=https://rate.vn',
+    }).citationsValid,
+    false
+  );
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      attribution_hint: 'Cite https://rate.vn:8443/smartphones/iphone-16-pro-max-256gb',
+    }).citationsValid,
+    false
+  );
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      attribution_hint: 'Cite https://rate.vn/smartphones/iphone-16-pro-max-256gb.',
+    }).pass,
+    true
   );
 
   // Rejects PII (IMEI, email, VN phone).
@@ -1088,6 +1196,75 @@ test('scoreDigestMarkdownResource validates headings, 4 sections, freshness, 5-s
       ),
       { expectedCategory: 'smartphones' }
     ).pass,
+    true
+  );
+
+  // Expert rating cell validation: require star glyph and 0.0-5.0 value, allow '-' placeholder.
+  const bareNumericRating = scoreDigestMarkdownResource(
+    validMd.replace('★ 4.6', '9.2'),
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(bareNumericRating.pass, false);
+  assert.ok(
+    bareNumericRating.errors.some((e) =>
+      e.startsWith('invalid_digest_expert_rating_cell:genuine_deals:9.2')
+    )
+  );
+  const outOfRangeStarRating = scoreDigestMarkdownResource(
+    validMd.replace('★ 4.6', '★ 5.5'),
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(outOfRangeStarRating.pass, false);
+  assert.ok(
+    outOfRangeStarRating.errors.some((e) =>
+      e.startsWith('invalid_digest_expert_rating_cell:genuine_deals:')
+    )
+  );
+  const missingGlyphRating = scoreDigestMarkdownResource(
+    validMd.replace('★ 4.6', '4.6'),
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(missingGlyphRating.pass, false);
+  assert.equal(
+    scoreDigestMarkdownResource(validMd.replace('★ 4.6', '-'), {
+      expectedCategory: 'smartphones',
+    }).pass,
+    true
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(validMd.replace('★ 4.6', '★ 4,6'), {
+      expectedCategory: 'smartphones',
+    }).pass,
+    true
+  );
+  // Fake-Sale Traps table with header and invalid/valid expert rating cell.
+  const trapMd = validMd.replace(
+    '- No fake-sale traps detected for this filter.',
+    [
+      '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |',
+      '| --- | --- | --- | --- | --- | --- | --- |',
+      '| [Phone Trap](https://rate.vn/smartphones/phone-trap) | Store (shopee) | 10,000,000 VND | 15,000,000 VND | -33% | +20% | 9.2 |',
+    ].join('\n')
+  );
+  const badTrapRating = scoreDigestMarkdownResource(trapMd, {
+    expectedCategory: 'smartphones',
+  });
+  assert.equal(badTrapRating.pass, false);
+  assert.ok(
+    badTrapRating.errors.some((e) =>
+      e.startsWith('invalid_digest_expert_rating_cell:fake_sale_traps:9.2')
+    )
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(trapMd.replace('| 9.2 |', '| ★ 4.2 |'), {
+      expectedCategory: 'smartphones',
+    }).pass,
+    true
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(trapMd.replace('| 9.2 |', '| - |'), {
+      expectedCategory: 'smartphones',
+    }).pass,
     true
   );
 });
