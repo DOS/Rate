@@ -79,12 +79,12 @@ const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
   'constructor',
   'prototype',
-  'toString',
-  'valueOf',
-  'hasOwnProperty',
-  'toLocaleString',
-  'isPrototypeOf',
-  'propertyIsEnumerable',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'tolocalestring',
+  'isprototypeof',
+  'propertyisenumerable',
 ]);
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
@@ -95,7 +95,7 @@ const LONE_SURROGATE_GLOBAL_RE =
 const HTTP_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 function isUnsafeObjectKey(key: string): boolean {
-  return UNSAFE_OBJECT_KEYS.has(key);
+  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
 }
 
 function stripLoneSurrogates(value: string): string {
@@ -263,7 +263,14 @@ function copyOwnPlainProps(
     if (isUnsafeObjectKey(key) || skipKeys?.has(key)) {
       continue;
     }
-    setOwnProperty(out, key, ownProp(obj, key));
+    const cleanKey = stripLoneSurrogates(key);
+    if (!cleanKey || isUnsafeObjectKey(cleanKey) || skipKeys?.has(cleanKey)) {
+      continue;
+    }
+    if (cleanKey !== key && hasSafeOwnProp(obj, cleanKey)) {
+      continue;
+    }
+    setOwnProperty(out, cleanKey, ownProp(obj, key));
   }
   return out;
 }
