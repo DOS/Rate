@@ -1096,6 +1096,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
   checks.push(
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_present', {
       requireTimestampFreshness,
+      rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     })
   );
 
@@ -1390,6 +1391,7 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
   checks.push(
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_present', {
       requireTimestampFreshness,
+      rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     })
   );
 
@@ -1693,6 +1695,7 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
   checks.push(
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
       requireTimestampFreshness,
+      rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     })
   );
 
@@ -2116,17 +2119,28 @@ export function validateDataFreshnessHeader(rawValue, options = {}) {
   return { valid: true, kind: 'iso', value: trimmed };
 }
 
+function sanitizeFreshnessDiagnosticValue(value) {
+  return typeof value === 'string'
+    ? redactProbeText(sanitizeHeaderValue(value), 80)
+    : value;
+}
+
 function buildFreshnessHeaderCheck(
   safeHeaders,
   checkId,
-  { requireTimestampFreshness = false } = {}
+  { requireTimestampFreshness = false, rawFreshnessValue } = {}
 ) {
-  const freshnessResult = validateDataFreshnessHeader(safeHeaders['x-rate-data-freshness'], {
+  const valueToValidate =
+    rawFreshnessValue !== undefined
+      ? rawFreshnessValue
+      : safeHeaders['x-rate-data-freshness'];
+  const freshnessResult = validateDataFreshnessHeader(valueToValidate, {
     allowUnknown: !requireTimestampFreshness,
   });
+  const diagnosticValue = sanitizeFreshnessDiagnosticValue(freshnessResult.value);
   let freshnessMessage;
   if (freshnessResult.valid && freshnessResult.kind === 'iso') {
-    freshnessMessage = `X-Rate-Data-Freshness header valid ISO timestamp (${freshnessResult.value}).`;
+    freshnessMessage = `X-Rate-Data-Freshness header valid ISO timestamp (${diagnosticValue}).`;
   } else if (freshnessResult.valid && freshnessResult.kind === 'unknown') {
     freshnessMessage = 'X-Rate-Data-Freshness header present with valid fallback "unknown".';
   } else if (freshnessResult.kind === 'missing') {
@@ -2134,9 +2148,9 @@ function buildFreshnessHeaderCheck(
   } else if (freshnessResult.kind === 'unknown') {
     freshnessMessage = 'X-Rate-Data-Freshness header was "unknown" when timestamp was required.';
   } else {
-    freshnessMessage = `Invalid X-Rate-Data-Freshness header value (${freshnessResult.value}).`;
+    freshnessMessage = `Invalid X-Rate-Data-Freshness header value (${diagnosticValue}).`;
   }
-  return makeCheck(checkId, freshnessResult.valid, freshnessMessage, freshnessResult.value);
+  return makeCheck(checkId, freshnessResult.valid, freshnessMessage, diagnosticValue);
 }
 
 const WAVE205_EMBEDDED_PHONE_RE = /(?<!\d)(?:\+?84|0)(?:[ .-]?\d){8,10}(?!\d)/;
@@ -2414,7 +2428,8 @@ function scanStringForPii(
   return null;
 }
 
-function findPublicPayloadPiiIssues(rootValue, maxIssues = 10) {
+function findPublicPayloadPiiIssues(rootValue, maxIssues = 10, options = {}) {
+  const { extraForbiddenKeys = null } = options;
   const issues = [];
   const seen = new WeakSet();
   let visitedNodes = 0;
@@ -2475,7 +2490,10 @@ function findPublicPayloadPiiIssues(rootValue, maxIssues = 10) {
       for (let i = 0; i < keys.length && issues.length < maxIssues; i += 1) {
         const key = keys[i];
         const normalizedKey = normalizeForbiddenKey(key);
-        if (WAVE205_FORBIDDEN_KEYS.has(normalizedKey)) {
+        if (
+          WAVE205_FORBIDDEN_KEYS.has(normalizedKey) ||
+          (extraForbiddenKeys !== null && extraForbiddenKeys.has(normalizedKey))
+        ) {
           issues.push(`${fieldPath}.${redactProbeText(key, 40)}:forbidden_key`);
           continue;
         }
@@ -2586,9 +2604,12 @@ function buildWave205RestCommonChecks({
   latencyMs,
   maxLatencyMs,
   safeHeaders,
+  rawFreshnessValue,
   rawPayload,
   parsed,
   piiScanValue = parsed,
+  extraForbiddenKeys = null,
+  extraPiiIssues = [],
   requireTimestampFreshness,
 }) {
   const checks = [];
@@ -2615,9 +2636,17 @@ function buildWave205RestCommonChecks({
     )
   );
 
-  const freshnessResult = validateDataFreshnessHeader(safeHeaders['x-rate-data-freshness'], {
+  const valueToValidate =
+    rawFreshnessValue !== undefined
+      ? rawFreshnessValue
+      : safeHeaders['x-rate-data-freshness'];
+  const rawFreshnessResult = validateDataFreshnessHeader(valueToValidate, {
     allowUnknown: !requireTimestampFreshness,
   });
+  const freshnessResult = {
+    ...rawFreshnessResult,
+    value: sanitizeFreshnessDiagnosticValue(rawFreshnessResult.value),
+  };
   let freshnessMessage;
   if (freshnessResult.valid && freshnessResult.kind === 'iso') {
     freshnessMessage = `X-Rate-Data-Freshness header valid ISO timestamp (${freshnessResult.value}).`;
@@ -2636,7 +2665,7 @@ function buildWave205RestCommonChecks({
 
   let piiIssues;
   if (piiScanValue !== null && piiScanValue !== undefined) {
-    piiIssues = findPublicPayloadPiiIssues(piiScanValue);
+    piiIssues = findPublicPayloadPiiIssues(piiScanValue, 10, { extraForbiddenKeys });
   } else if (rawPayload.error) {
     piiIssues = ['$:unscannable_payload=[REDACTED:unscannable_payload]'];
   } else {
@@ -2645,6 +2674,9 @@ function buildWave205RestCommonChecks({
       checkUuidAndImei: true,
     });
     piiIssues = rawKind ? [`$:raw_body:${rawKind}=[REDACTED:${rawKind}]`] : [];
+  }
+  if (Array.isArray(extraPiiIssues) && extraPiiIssues.length > 0) {
+    piiIssues = [...piiIssues, ...extraPiiIssues];
   }
   checks.push(
     makeCheck(
@@ -2843,6 +2875,7 @@ export function evaluateComboCart(rawBody, options = {}) {
     latencyMs,
     maxLatencyMs,
     safeHeaders,
+    rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     rawPayload,
     parsed,
     requireTimestampFreshness,
@@ -3014,6 +3047,7 @@ export function evaluateLeaderboard(rawBody, options = {}) {
     latencyMs,
     maxLatencyMs,
     safeHeaders,
+    rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     rawPayload,
     parsed,
     requireTimestampFreshness,
@@ -3146,6 +3180,7 @@ export function evaluateMerchantsDirectory(rawBody, options = {}) {
     latencyMs,
     maxLatencyMs,
     safeHeaders,
+    rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     rawPayload,
     parsed,
     requireTimestampFreshness,
@@ -6816,9 +6851,32 @@ function buildWave210HygieneAndLatencyChecks({
   return checks;
 }
 
+function hasValidGs1CheckDigit(digits) {
+  if (typeof digits !== 'string' || !WAVE210_GTIN_DIGITS_RE.test(digits)) {
+    return false;
+  }
+  let sum = 0;
+  for (let i = digits.length - 2, pos = 0; i >= 0; i -= 1, pos += 1) {
+    const digit = digits.charCodeAt(i) - 48;
+    sum += pos % 2 === 0 ? digit * 3 : digit;
+  }
+  const expected = (10 - (sum % 10)) % 10;
+  return expected === digits.charCodeAt(digits.length - 1) - 48;
+}
+
+function areEquivalentGtins(candidate, expectedGtin) {
+  if (!hasValidGs1CheckDigit(candidate) || !hasValidGs1CheckDigit(expectedGtin)) {
+    return false;
+  }
+  return candidate.padStart(14, '0') === expectedGtin.padStart(14, '0');
+}
+
 function validateOriginGtinOption(rawGtin) {
   if (typeof rawGtin !== 'string' || !WAVE210_GTIN_DIGITS_RE.test(rawGtin)) {
-    throw new Error(`Invalid originGtin "${rawGtin}". Expected 8, 12, 13, or 14 ASCII digits.`);
+    throw new Error('Invalid originGtin. Expected 8, 12, 13, or 14 ASCII digits.');
+  }
+  if (!hasValidGs1CheckDigit(rawGtin)) {
+    throw new Error('Invalid originGtin. GS1 mod-10 check digit mismatch.');
   }
   return rawGtin;
 }
@@ -6854,12 +6912,377 @@ const WAVE210_HEX32_EXEMPT_KEYS = new Set([
   'schemaUid',
   'evidenceBundleHash',
   'txHash',
+  'supersededByUid',
 ]);
+const WAVE210_UUID_EXEMPT_KEYS = new Set([
+  ...WAVE205_OPAQUE_ID_KEYS,
+  'itemId',
+]);
+const WAVE210_ORIGIN_URL_KEYS = new Set([
+  ...WAVE205_URL_KEYS,
+  'thumbnailUrl',
+  'sourceUrl',
+  'officialLookupUrl',
+  'href',
+]);
+const WAVE210_ORIGIN_VERIFICATION_STATUSES = new Set([
+  'authority_matched',
+  'brand_attested',
+]);
+const WAVE210_ORIGIN_PROVENANCES = new Set([
+  'brand_official',
+  'authorized_distributor',
+  'regulatory_registry',
+]);
+const WAVE210_ORIGIN_FORBIDDEN_KEYS = new Set([
+  'imei',
+  'imei1',
+  'imei2',
+  'imeisv',
+  'deviceimei',
+  'serial',
+  'serialnumber',
+  'deviceserial',
+  'meid',
+]);
+const WAVE210_CONTAINS_IMEI_15_RE = /(?<!\d)\d{15}(?!\d)/;
+const WAVE210_GROUPED_IMEI_15_RE = /(?<!\d)\d(?:[ .-]?\d){14}(?!\d)/;
+const WAVE210_RECOGNIZED_IMEI_GROUPED_RE =
+  /(?<!\d)(?:\d{6}[ .-]\d{2}[ .-]\d{6}[ .-]\d|\d{2}[ .-]\d{6}[ .-]\d{6}[ .-]\d|\d{8}[ .-]\d{6}[ .-]\d)(?!\d)/;
+
+function isValidLuhn15(digits) {
+  if (typeof digits !== 'string' || !WAVE210_IMEI_DIGITS_RE.test(digits)) return false;
+  let sum = 0;
+  for (let i = 0; i < 15; i += 1) {
+    let d = digits.charCodeAt(14 - i) - 48;
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
+function resolveCanonicalOriginMatchHref(rawHref) {
+  if (typeof rawHref !== 'string') return null;
+  if (
+    rawHref.length === 0 ||
+    rawHref !== rawHref.trim() ||
+    CONTROL_CHAR_RE.test(rawHref) ||
+    !rawHref.startsWith('/') ||
+    rawHref.startsWith('//') ||
+    rawHref.startsWith('/\\')
+  ) {
+    return null;
+  }
+  let resolved;
+  try {
+    resolved = new URL(rawHref, CANONICAL_RATE_ORIGIN);
+  } catch {
+    return null;
+  }
+  if (
+    resolved.origin !== CANONICAL_RATE_ORIGIN ||
+    resolved.pathname.startsWith('//') ||
+    !isCanonicalRateUrl(resolved.href)
+  ) {
+    return null;
+  }
+  return resolved.href;
+}
+
+function containsOriginFifteenDigitImei(raw, decodeDepth = 0, { isUrlKey = false } = {}) {
+  if (typeof raw !== 'string' || raw.length === 0) return false;
+  const maxChunk = REDACTION_SCAN_WINDOW;
+  const overlap = 256;
+  const step = maxChunk - overlap;
+  let offset = 0;
+  while (offset < raw.length) {
+    let end = Math.min(raw.length, offset + maxChunk);
+    if (end < raw.length) {
+      const prev = raw.charCodeAt(end - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    const normalized = sliceUtf16Safe(raw.slice(offset, end), maxChunk)
+      .normalize('NFKC')
+      .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
+      .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+      .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+    const withoutTimestamps = normalized.replace(
+      new RegExp(STANDARD_TIMESTAMP_GLOBAL_RE.source, STANDARD_TIMESTAMP_GLOBAL_RE.flags),
+      ' '
+    );
+    if (WAVE210_CONTAINS_IMEI_15_RE.test(withoutTimestamps)) {
+      return true;
+    }
+    if (isUrlKey) {
+      if (WAVE210_RECOGNIZED_IMEI_GROUPED_RE.test(withoutTimestamps)) {
+        return true;
+      }
+      const groupedRe = new RegExp(
+        WAVE210_GROUPED_IMEI_15_RE.source,
+        `${WAVE210_GROUPED_IMEI_15_RE.flags}g`
+      );
+      let gm;
+      while ((gm = groupedRe.exec(withoutTimestamps)) !== null) {
+        const digits = gm[0].replace(/[ .-]/g, '');
+        if (isValidLuhn15(digits)) {
+          return true;
+        }
+      }
+    } else if (WAVE210_GROUPED_IMEI_15_RE.test(withoutTimestamps)) {
+      return true;
+    }
+    if (end >= raw.length) break;
+    let nextOffset = offset + step;
+    if (nextOffset < raw.length) {
+      const prev = raw.charCodeAt(nextOffset - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        nextOffset -= 1;
+      }
+    }
+    offset = nextOffset > offset ? nextOffset : end;
+  }
+  if (raw.includes('%') && decodeDepth < MAX_URL_DECODE_DEPTH) {
+    const decoded = decodePercentRunsSafely(raw);
+    if (decoded !== raw) {
+      if (decodeDepth + 1 >= MAX_URL_DECODE_DEPTH && hasDecodablePercentLayer(decoded)) {
+        return true;
+      }
+      return containsOriginFifteenDigitImei(decoded, decodeDepth + 1, { isUrlKey });
+    }
+  }
+  return false;
+}
+
+function findOriginPayloadImeiIssues(rootValue, expectedGtin, maxIssues = 10) {
+  if (rootValue === null || rootValue === undefined) return [];
+  const issues = [];
+  const seen = new WeakSet();
+  let visitedNodes = 0;
+  let scanTruncated = false;
+  const maxNodes = 5_000;
+  const maxDepth = 12;
+
+  const visit = (value, fieldPath, keyName, depth) => {
+    if (issues.length >= maxIssues || value === null || value === undefined) return;
+    if (typeof value === 'object') {
+      if (visitedNodes >= maxNodes || depth > maxDepth) {
+        scanTruncated = true;
+        return;
+      }
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      if (containsOriginFifteenDigitImei(String(value))) {
+        issues.push(`${fieldPath}:imei=[REDACTED:imei]`);
+      }
+      return;
+    }
+    if (typeof value === 'string') {
+      if (keyName !== null && WAVE210_GTIN_EXEMPT_KEYS.has(keyName) && areEquivalentGtins(value, expectedGtin)) {
+        return;
+      }
+      if (keyName !== null && WAVE210_HEX32_EXEMPT_KEYS.has(keyName) && WAVE210_HEX32_RE.test(value)) {
+        return;
+      }
+      if (keyName !== null && WAVE210_UUID_EXEMPT_KEYS.has(keyName) && UUID_RE.test(value.trim())) {
+        return;
+      }
+      const isUrlKey = keyName !== null && WAVE210_ORIGIN_URL_KEYS.has(keyName);
+      if (containsOriginFifteenDigitImei(value, 0, { isUrlKey })) {
+        issues.push(`${fieldPath}:imei=[REDACTED:imei]`);
+      }
+      return;
+    }
+    if (typeof value !== 'object') return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    visitedNodes += 1;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length && issues.length < maxIssues; i += 1) {
+        visit(value[i], `${fieldPath}[${i}]`, keyName, depth + 1);
+      }
+      return;
+    }
+    if (isPlainObject(value)) {
+      for (const key of Object.keys(value)) {
+        if (issues.length >= maxIssues) break;
+        const normalizedKey = normalizeForbiddenKey(key);
+        if (
+          WAVE205_FORBIDDEN_KEYS.has(normalizedKey) ||
+          WAVE210_ORIGIN_FORBIDDEN_KEYS.has(normalizedKey)
+        ) {
+          continue;
+        }
+        visit(value[key], `${fieldPath}.${redactProbeText(key, 40)}`, key, depth + 1);
+      }
+    }
+  };
+
+  visit(rootValue, '$', null, 0);
+  if (scanTruncated && issues.length < maxIssues) {
+    issues.push('$:scan_truncated=[REDACTED:scan_truncated]');
+  }
+  return issues;
+}
+
+function scanPayloadForSubmittedIdentifier(rootValue, identifier) {
+  if (typeof identifier !== 'string' || identifier.length === 0) {
+    return { echoed: false, truncated: false };
+  }
+  const seen = new WeakSet();
+  let visitedNodes = 0;
+  let truncated = false;
+  const maxNodes = 5_000;
+  const maxDepth = 12;
+
+  const stringMatches = (str, decodeDepth = 0) => {
+    if (str.includes(identifier)) return true;
+    const normalized = str
+      .normalize('NFKC')
+      .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+      .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+    if (normalized.includes(identifier)) return true;
+    const collapsedDigitSeps = normalized.replace(/(?<=\d)[ .-]+(?=\d)/g, '');
+    if (collapsedDigitSeps.includes(identifier)) return true;
+    if (str.includes('%') && decodeDepth < MAX_URL_DECODE_DEPTH) {
+      const decoded = decodePercentRunsSafely(str);
+      if (decoded !== str) {
+        if (decodeDepth + 1 >= MAX_URL_DECODE_DEPTH && hasDecodablePercentLayer(decoded)) {
+          truncated = true;
+          return false;
+        }
+        return stringMatches(decoded, decodeDepth + 1);
+      }
+    }
+    return false;
+  };
+
+  const visit = (value, depth) => {
+    if (value === null || value === undefined) return false;
+    if (typeof value === 'string') {
+      return stringMatches(value);
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return stringMatches(String(value));
+    }
+    if (typeof value !== 'object') return false;
+    if (visitedNodes >= maxNodes || depth > maxDepth) {
+      truncated = true;
+      return false;
+    }
+    if (seen.has(value)) return false;
+    seen.add(value);
+    visitedNodes += 1;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (visit(value[i], depth + 1)) return true;
+      }
+      return false;
+    }
+    if (isPlainObject(value)) {
+      for (const key of Object.keys(value)) {
+        if (stringMatches(key)) return true;
+        if (visit(value[key], depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+
+  const echoed = visit(rootValue, 0);
+  return { echoed, truncated };
+}
+
+function validateOriginEvidenceBundleSchema(parsed) {
+  const errors = [];
+  if (!isPlainObject(parsed)) {
+    return ['body must be a JSON object'];
+  }
+  if (parsed.schema !== 'rate.product.origin.v1') {
+    errors.push('schema must be "rate.product.origin.v1"');
+  }
+  for (const field of ['masterProductHash', 'issuerOrgHash', 'gtin14', 'originCountry']) {
+    if (typeof parsed[field] !== 'string' || parsed[field].trim().length === 0) {
+      errors.push(`${field} must be non-empty string`);
+    }
+  }
+  if (
+    typeof parsed.verifierTier !== 'number' ||
+    !Number.isInteger(parsed.verifierTier) ||
+    parsed.verifierTier < 1 ||
+    parsed.verifierTier > 3
+  ) {
+    errors.push('verifierTier must be integer 1, 2, or 3');
+  }
+  for (const field of ['activeCertCount', 'verifiedAt', 'expirationTime']) {
+    const val = parsed[field];
+    if (typeof val !== 'number' || !Number.isInteger(val) || val < 1) {
+      errors.push(`${field} must be integer >= 1`);
+    }
+  }
+  if (!Array.isArray(parsed.certifications)) {
+    errors.push('certifications must be array');
+  } else {
+    const requiredCertStrings = [
+      'certType',
+      'certNumber',
+      'issuingAuthority',
+      'verificationStatus',
+      'provenance',
+    ];
+    const optionalCertStrings = [
+      'holderName',
+      'issuedAt',
+      'expiresAt',
+      'officialLookupUrl',
+    ];
+    for (let i = 0; i < parsed.certifications.length; i += 1) {
+      const cert = parsed.certifications[i];
+      if (!isPlainObject(cert)) {
+        errors.push(`certifications[${i}] must be object`);
+        continue;
+      }
+      for (const field of requiredCertStrings) {
+        if (typeof cert[field] !== 'string' || cert[field].trim().length === 0) {
+          errors.push(`certifications[${i}].${field} must be non-empty string`);
+        }
+      }
+      if (
+        typeof cert.verificationStatus === 'string' &&
+        !WAVE210_ORIGIN_VERIFICATION_STATUSES.has(cert.verificationStatus)
+      ) {
+        errors.push(`certifications[${i}].verificationStatus invalid`);
+      }
+      if (
+        typeof cert.provenance === 'string' &&
+        !WAVE210_ORIGIN_PROVENANCES.has(cert.provenance)
+      ) {
+        errors.push(`certifications[${i}].provenance invalid`);
+      }
+      for (const field of optionalCertStrings) {
+        if (Object.hasOwn(cert, field) && cert[field] !== undefined && typeof cert[field] !== 'string') {
+          errors.push(`certifications[${i}].${field} must be string`);
+        }
+      }
+    }
+    if (
+      typeof parsed.activeCertCount === 'number' &&
+      Number.isInteger(parsed.activeCertCount) &&
+      parsed.activeCertCount !== parsed.certifications.length
+    ) {
+      errors.push('activeCertCount must equal certifications.length');
+    }
+  }
+  return errors;
+}
 
 function sanitizeOriginLookupForPiiScan(value, expectedGtin, keyName = null, depth = 0, seen = new WeakSet()) {
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
-    if (keyName !== null && WAVE210_GTIN_EXEMPT_KEYS.has(keyName) && value === expectedGtin) {
+    if (keyName !== null && WAVE210_GTIN_EXEMPT_KEYS.has(keyName) && areEquivalentGtins(value, expectedGtin)) {
       return null;
     }
     if (keyName !== null && WAVE210_HEX32_EXEMPT_KEYS.has(keyName) && WAVE210_HEX32_RE.test(value)) {
@@ -6904,15 +7327,25 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     parsed !== null && parsed !== undefined
       ? sanitizeOriginLookupForPiiScan(parsed, expectedGtin)
       : parsed;
+  const data = isPlainObject(parsed) && isPlainObject(parsed.data) ? parsed.data : null;
+  const matched = data ? data.matched : null;
+  const match = data && isPlainObject(data.match) ? data.match : null;
+  const originImeiIssues =
+    parsed !== null && parsed !== undefined
+      ? findOriginPayloadImeiIssues(parsed, expectedGtin)
+      : [];
   const { checks, freshnessResult } = buildWave205RestCommonChecks({
     probeLabel: 'REST origin-lookup',
     httpStatus,
     latencyMs,
     maxLatencyMs,
     safeHeaders,
+    rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     rawPayload,
     parsed,
     piiScanValue,
+    extraForbiddenKeys: WAVE210_ORIGIN_FORBIDDEN_KEYS,
+    extraPiiIssues: originImeiIssues,
     requireTimestampFreshness,
   });
 
@@ -6928,9 +7361,6 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     )
   );
 
-  const data = isPlainObject(parsed) && isPlainObject(parsed.data) ? parsed.data : null;
-  const matched = data ? data.matched : null;
-  const match = data && isPlainObject(data.match) ? data.match : null;
   const schemaErrors = [];
   if (!isPlainObject(parsed) || parsed.ok !== true) {
     schemaErrors.push('missing ok=true envelope');
@@ -6956,8 +7386,24 @@ export function evaluateOriginLookup(rawBody, options = {}) {
         if (typeof match.slug !== 'string' || match.slug.trim() === '') {
           schemaErrors.push('match.slug must be non-empty string');
         }
-        if (typeof match.href !== 'string' || !match.href.startsWith('/')) {
-          schemaErrors.push('match.href must start with "/"');
+        if (resolveCanonicalOriginMatchHref(match.href) === null) {
+          schemaErrors.push('match.href must be relative same-origin path starting with single "/"');
+        }
+        if (!isPlainObject(match.matchedIdentifier)) {
+          schemaErrors.push('match.matchedIdentifier must be object');
+        }
+        if (!Array.isArray(match.certifications)) {
+          schemaErrors.push('match.certifications must be array');
+        }
+        for (const ratingKey of ['userRating5', 'expertRating5']) {
+          if (!Object.hasOwn(match, ratingKey)) {
+            schemaErrors.push(`match.${ratingKey} is required`);
+          } else {
+            const val = match[ratingKey];
+            if (val !== null && (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 5)) {
+              schemaErrors.push(`match.${ratingKey} must be null or finite number in [0, 5]`);
+            }
+          }
         }
       }
     } else if (data.matched === false && data.match !== null) {
@@ -7002,21 +7448,22 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     )
   );
 
-  const matchUrls =
-    match && typeof match.href === 'string' && match.href.startsWith('/')
-      ? [`${CANONICAL_RATE_ORIGIN}${match.href}`]
-      : [];
-  const badUrls = [
-    ...findNonCanonicalUrls(matchUrls),
-    ...matchUrls.filter(hasLocalePrefixOnCanonicalRateUrl),
-  ];
+  const resolvedMatchHref = match ? resolveCanonicalOriginMatchHref(match.href) : null;
+  const badUrls = [];
+  if (match && typeof match.href === 'string') {
+    if (resolvedMatchHref === null) {
+      badUrls.push(redactProbeText(match.href, 120));
+    } else if (hasLocalePrefixOnCanonicalRateUrl(resolvedMatchHref)) {
+      badUrls.push(redactProbeText(resolvedMatchHref, 120));
+    }
+  }
   checks.push(
     makeCheck(
       'canonical_rate_urls',
       badUrls.length === 0,
       badUrls.length === 0
         ? 'origin-lookup product href resolves to canonical https://rate.vn URL.'
-        : 'origin-lookup product href produced non-canonical or locale-prefixed URL.',
+        : 'origin-lookup product href produced non-canonical, cross-origin, or locale-prefixed URL.',
       badUrls[0] ?? null
     )
   );
@@ -7033,7 +7480,10 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     details: {
       matched: typeof matched === 'boolean' ? matched : null,
       schemaReady: data && typeof data.schemaReady === 'boolean' ? data.schemaReady : null,
-      gtinKind: data && typeof data.gtinKind === 'string' ? data.gtinKind : null,
+      gtinKind:
+        data && typeof data.gtinKind === 'string' && WAVE210_VALID_GTIN_KINDS.has(data.gtinKind)
+          ? data.gtinKind
+          : null,
       freshnessHeader: freshnessResult.value,
       freshnessKind: freshnessResult.kind,
     },
@@ -7099,6 +7549,7 @@ export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
   checks.push(
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
       requireTimestampFreshness: false,
+      rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     })
   );
 
@@ -7121,6 +7572,21 @@ export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
     parsed.reason === 'imei_rejected' &&
     typeof parsed.error === 'string' &&
     parsed.error.trim().length > 0;
+  const redactIfMatchesSubmittedImei = (value) => {
+    if (typeof value !== 'string') return null;
+    if (typeof submittedImei === 'string' && submittedImei.length > 0) {
+      const normalized = value
+        .normalize('NFKC')
+        .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+        .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+      if (value.includes(submittedImei) || normalized.includes(submittedImei)) {
+        return '[REDACTED:imei]';
+      }
+    }
+    return redactProbeText(value, 48);
+  };
+  const safeCode = isPlainObject(parsed) ? redactIfMatchesSubmittedImei(parsed.code) : null;
+  const safeReason = isPlainObject(parsed) ? redactIfMatchesSubmittedImei(parsed.reason) : null;
   checks.push(
     makeCheck(
       'error_envelope_valid',
@@ -7128,24 +7594,32 @@ export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
       envelopeValid
         ? 'IMEI 400 error envelope returned ok=false, code=IMEI_NOT_ALLOWED, reason=imei_rejected.'
         : 'Invalid IMEI 400 error envelope from origin-lookup.',
-      isPlainObject(parsed) && typeof parsed.code === 'string'
-        ? redactProbeText(parsed.code, 48)
-        : null
+      safeCode
     )
   );
 
-  const echoesImei =
+  const rawEchoesImei =
     typeof submittedImei === 'string' &&
     submittedImei.length > 0 &&
     rawPayload.text.includes(submittedImei);
+  const decodedEchoScan = scanPayloadForSubmittedIdentifier(
+    parsed ?? rawPayload.text,
+    submittedImei
+  );
+  const echoesImei = rawEchoesImei || decodedEchoScan.echoed;
+  const echoScanTruncated =
+    Boolean(rawPayload.error) || parsed === null || decodedEchoScan.truncated;
+  const noImeiEchoPass = !echoesImei && !echoScanTruncated;
   checks.push(
     makeCheck(
       'no_imei_echo',
-      !echoesImei,
-      !echoesImei
-        ? 'IMEI 400 response does not echo the submitted IMEI.'
-        : 'IMEI 400 response echoed the submitted IMEI.',
-      echoesImei ? '[REDACTED:imei]' : null
+      noImeiEchoPass,
+      echoesImei
+        ? 'IMEI 400 response echoed the submitted IMEI.'
+        : echoScanTruncated
+          ? 'IMEI 400 echo scan failed closed due to truncated or unparseable response.'
+          : 'IMEI 400 response does not echo the submitted IMEI.',
+      echoesImei ? '[REDACTED:imei]' : echoScanTruncated ? 'scan_truncated' : null
     )
   );
 
@@ -7169,14 +7643,8 @@ export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
     safeHeaders,
     checks,
     details: {
-      code:
-        isPlainObject(parsed) && typeof parsed.code === 'string'
-          ? redactProbeText(parsed.code, 48)
-          : null,
-      reason:
-        isPlainObject(parsed) && typeof parsed.reason === 'string'
-          ? redactProbeText(parsed.reason, 48)
-          : null,
+      code: safeCode,
+      reason: safeReason,
       echoedImei: echoesImei,
     },
     pass: checks.every((c) => c.pass),
@@ -7243,6 +7711,7 @@ export function evaluateOriginEvidence(rawBody, options = {}) {
   checks.push(
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
       requireTimestampFreshness: httpStatus === 200 ? requireTimestampFreshness : false,
+      rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     })
   );
 
@@ -7293,14 +7762,16 @@ export function evaluateOriginEvidence(rawBody, options = {}) {
       )
     );
 
-    const validJson = parsed !== null && typeof parsed === 'object';
+    const evidenceSchemaErrors = validateOriginEvidenceBundleSchema(parsed);
+    const validJson = evidenceSchemaErrors.length === 0;
     checks.push(
       makeCheck(
         'valid_json_body',
         validJson,
         validJson
-          ? 'origin-evidence returned valid canonical JSON object body.'
-          : 'origin-evidence response body is not a valid JSON object.'
+          ? 'origin-evidence returned valid canonical rate.product.origin.v1 JSON object body.'
+          : `origin-evidence schema invalid: ${evidenceSchemaErrors.join('; ')}.`,
+        evidenceSchemaErrors[0] ?? null
       )
     );
   } else if (allowNotFound && httpStatus === 404) {
@@ -7411,6 +7882,7 @@ export function evaluateOriginEvidenceBadUidNegative(rawBody, options = {}) {
   checks.push(
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
       requireTimestampFreshness: false,
+      rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
     })
   );
 
@@ -8081,24 +8553,41 @@ export function evaluateLlmsTxt(rawBody, options = {}) {
   );
 
   const allUrls = extractHttpUrlsFromText(text);
-  const hasRateUrl = allUrls.some((u) => {
+  const rateHostedUrls = allUrls.filter((u) => {
     try {
       return new URL(u).hostname.toLowerCase() === CANONICAL_RATE_HOST;
     } catch {
       return false;
     }
   });
-  const localeViolations = allUrls.filter(hasLocalePrefixOnCanonicalRateUrl);
+  const hasRateUrl = rateHostedUrls.some((u) => isCanonicalRateUrl(u));
+  const canonicalViolations = rateHostedUrls.filter(
+    (u) => !isCanonicalRateUrl(u) || hasLocalePrefixOnCanonicalRateUrl(u)
+  );
+  const firstBadUrl = canonicalViolations[0] ?? null;
+  let badUrlSample = null;
+  if (firstBadUrl) {
+    try {
+      const parsedBad = new URL(firstBadUrl);
+      if (parsedBad.username || parsedBad.password) {
+        badUrlSample = `${parsedBad.protocol}//[REDACTED:credentials]@${parsedBad.host}${parsedBad.pathname}`;
+      } else {
+        badUrlSample = redactProbeText(firstBadUrl, 120);
+      }
+    } catch {
+      badUrlSample = redactProbeText(firstBadUrl, 120);
+    }
+  }
   checks.push(
     makeCheck(
       'canonical_rate_urls',
-      hasRateUrl && localeViolations.length === 0,
-      hasRateUrl && localeViolations.length === 0
-        ? 'All https://rate.vn URLs in llms.txt omit locale prefixes.'
+      hasRateUrl && canonicalViolations.length === 0,
+      hasRateUrl && canonicalViolations.length === 0
+        ? 'All https://rate.vn URLs in llms.txt are canonical and omit locale prefixes.'
         : !hasRateUrl
-          ? 'llms.txt contains no https://rate.vn URLs.'
-          : 'Found locale-prefixed https://rate.vn URL in llms.txt.',
-      localeViolations[0] ? redactProbeText(localeViolations[0], 120) : null
+          ? 'llms.txt contains no canonical https://rate.vn URLs.'
+          : 'Found non-canonical or locale-prefixed rate.vn URL in llms.txt.',
+      badUrlSample
     )
   );
 
@@ -8148,6 +8637,7 @@ export function buildDryRunFixtures({
   businessViQuery = WAVE200_DEFAULT_BUSINESS_VI_QUERY,
 } = {}) {
   const safeComboCartItems = normalizeComboCartItems(comboCartItems);
+  const safeOriginGtin = validateOriginGtinOption(originGtin);
   const makeDryRunBusinessSlugs = (
     query,
     defaultPrefix,
@@ -9357,13 +9847,13 @@ export function buildDryRunFixtures({
         data: {
           matched: true,
           schemaReady: true,
-          gtin: originGtin,
+          gtin: safeOriginGtin,
           gtinKind:
-            originGtin.length === 8
+            safeOriginGtin.length === 8
               ? 'ean8'
-              : originGtin.length === 12
+              : safeOriginGtin.length === 12
                 ? 'upc_a'
-                : originGtin.length === 14
+                : safeOriginGtin.length === 14
                   ? 'gtin14'
                   : 'ean13',
           match: {
@@ -9381,8 +9871,8 @@ export function buildDryRunFixtures({
             totalReviews: 42,
             matchedIdentifier: {
               identifierType: 'ean13',
-              identifierValue: originGtin,
-              normalizedValue: originGtin,
+              identifierValue: safeOriginGtin,
+              normalizedValue: safeOriginGtin,
               gs1PrefixCountry: 'VN',
               countryOfOrigin: 'CN',
               provenance: 'brand_official',
@@ -9413,12 +9903,24 @@ export function buildDryRunFixtures({
     },
     originEvidence: (() => {
       const canonicalBytes = JSON.stringify({
-        attester: 'rate.vn',
-        chainId: 7979,
+        activeCertCount: 1,
+        certifications: [
+          {
+            certNumber: 'CR-2026-0001',
+            certType: 'CR',
+            issuingAuthority: 'Vietnam Authority of Telecommunications',
+            provenance: 'regulatory_registry',
+            verificationStatus: 'authority_matched',
+          },
+        ],
+        expirationTime: 1830297600,
         gtin14: '08934563138165',
+        issuerOrgHash: '0x1111111111111111111111111111111111111111111111111111111111111111',
+        masterProductHash: '0x2222222222222222222222222222222222222222222222222222222222222222',
         originCountry: 'VN',
-        schema: 'dos-chain-product-origin-v1',
-        uid: originEvidenceUid,
+        schema: 'rate.product.origin.v1',
+        verifiedAt: 1798430400,
+        verifierTier: 1,
       });
       return {
         httpStatus: 200,
