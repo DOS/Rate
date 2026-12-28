@@ -2,6 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { getCachedMerchantsList } from '@/server/rate';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   withPublicReviewRisk,
   jsonApiError,
@@ -471,7 +480,81 @@ export async function OPTIONS() {
  * official, risk, seeding, sort) plus the number of matching stores, so the
  * page no longer ships every store to the browser (DOS/Rate#452).
  */
-export async function GET(request: NextRequest) {
+function startMonotonicTimer(): () => number {
+  try {
+    if (typeof globalThis.performance?.now === 'function') {
+      const start = globalThis.performance.now();
+      if (typeof start === 'number' && Number.isFinite(start)) {
+        return () => {
+          try {
+            const end = globalThis.performance.now();
+            if (typeof end === 'number' && Number.isFinite(end)) {
+              const delta = end - start;
+              return delta > 0 ? normalizeZero(delta) : 0;
+            }
+          } catch {
+            // Ignore clock read failure.
+          }
+          return 0;
+        };
+      }
+    }
+  } catch {
+    // Fall through to Date.now fallback.
+  }
+  try {
+    const start = Date.now();
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return () => {
+        try {
+          const end = Date.now();
+          if (typeof end === 'number' && Number.isFinite(end)) {
+            const delta = end - start;
+            return delta > 0 ? normalizeZero(delta) : 0;
+          }
+        } catch {
+          // Ignore clock read failure.
+        }
+        return 0;
+      };
+    }
+  } catch {
+    // Ignore clock read failure.
+  }
+  return () => 0;
+}
+
+function safeExtractChunkedRecordsFreshness(
+  records: readonly unknown[]
+): string {
+  try {
+    if (records.length === 0) return DATA_FRESHNESS_UNKNOWN;
+    if (records.length <= 200) {
+      const freshness = extractRecordsFreshness(records);
+      return typeof freshness === 'string' && freshness.length > 0
+        ? freshness
+        : DATA_FRESHNESS_UNKNOWN;
+    }
+    const candidates: string[] = [];
+    for (let i = 0; i < records.length; i += 200) {
+      const chunkFreshness = extractRecordsFreshness(records.slice(i, i + 200));
+      if (
+        typeof chunkFreshness === 'string' &&
+        chunkFreshness.length > 0 &&
+        chunkFreshness !== DATA_FRESHNESS_UNKNOWN
+      ) {
+        appendItem(candidates, chunkFreshness);
+      }
+    }
+    return candidates.length > 0
+      ? resolveNewestFreshnessIso(candidates)
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+async function handleMerchantsDirectoryGet(request: NextRequest) {
   try {
     const extracted = extractBoundedSearchParams(request);
     if (extracted.kind === 'error') {
@@ -569,6 +652,7 @@ export async function GET(request: NextRequest) {
       status: 200,
       headers: {
         ...PUBLIC_API_NOSNIFF_HEADERS,
+        [DATA_FRESHNESS_HEADER]: safeExtractChunkedRecordsFreshness(safeItems),
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
       },
     });
@@ -593,4 +677,64 @@ export async function GET(request: NextRequest) {
       PUBLIC_API_ERROR_HEADERS
     );
   }
+}
+
+export async function GET(request: NextRequest) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleMerchantsDirectoryGet(request);
+  } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      response = NextResponse.json(
+        {
+          ok: false,
+          error: 'Merchant directory is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        },
+        {
+          status: 503,
+          headers: PUBLIC_API_ERROR_HEADERS,
+        }
+      );
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to fetch merchant directory',
+        safeIsError(error) ? error : undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/merchants/directory',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }
