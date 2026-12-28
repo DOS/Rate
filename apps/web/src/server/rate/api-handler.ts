@@ -1997,7 +1997,7 @@ export function rateLimitExceededResponse(
   setOwnProperty(
     mergedHeaders,
     'Access-Control-Expose-Headers',
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
   );
   return NextResponse.json(
     { ok: false, error: safeMessage, code: 'RATE_LIMIT_EXCEEDED' },

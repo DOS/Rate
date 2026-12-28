@@ -128,7 +128,7 @@ async function testErrorResponseHelpers() {
   assert.equal(default429.headers.get('retry-after'), '120');
   assert.equal(
     default429.headers.get('access-control-expose-headers'),
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
   );
   assert.equal(default429.headers.get('ratelimit-limit'), '60');
   assert.deepEqual(await default429.json(), {
@@ -380,7 +380,7 @@ async function main() {
     assert.equal(limitedRes.headers.get('retry-after'), '45');
     assert.equal(
       limitedRes.headers.get('access-control-expose-headers'),
-      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
     );
 
     const bizPublicHeaders = buildBusinessApiResponseHeaders(
