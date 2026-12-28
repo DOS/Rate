@@ -4,7 +4,14 @@ import {
   isPlainRecord,
   setOwnProperty,
 } from '@/lib/client-guards';
+import {
+  cancelStreamReaderBestEffort,
+  cancelUnreadResponseBody,
+  releaseStreamReaderLockBestEffort,
+} from '@/lib/fetch-response';
+import { formatNumber } from '@/lib/locale-format';
 import { MCP_CANONICAL_ENDPOINT_URL } from '@/lib/mcp-registry-constants';
+import { formatExpertStarsText, formatStarsText } from '@/lib/rating-display';
 import { type SupportedRateLocale } from '@/lib/rate-i18n';
 
 export type McpPlaygroundLocale = SupportedRateLocale;
@@ -807,13 +814,34 @@ export function isToolNotFoundResponse(parsed: unknown): boolean {
   return false;
 }
 
-function formatScalarForMarkdown(key: string, value: unknown): string {
+const EXPERT_TEN_POINT_KEY_RE =
+  /^(?:expert_(?:rating|score)_10|jreviews_score_10|rating_10|score_10)$/i;
+const FIVE_STAR_KEY_RE = /rating_5|stars_5|score_5/i;
+
+function formatMarkdownKeyLabel(
+  key: string,
+  locale: McpPlaygroundLocale
+): string {
+  if (EXPERT_TEN_POINT_KEY_RE.test(key)) {
+    return locale === 'vi' ? 'Chuyên gia' : 'Expert';
+  }
+  return key;
+}
+
+function formatScalarForMarkdown(
+  key: string,
+  value: unknown,
+  locale: McpPlaygroundLocale
+): string {
   if (value === null || value === undefined) return '-';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return '-';
-    if (/rating_5|stars_5|score_5/i.test(key)) {
-      return `★ ${value.toFixed(1)}`;
+    if (EXPERT_TEN_POINT_KEY_RE.test(key)) {
+      return formatExpertStarsText(value, locale) ?? '-';
+    }
+    if (FIVE_STAR_KEY_RE.test(key)) {
+      return value > 0 ? formatStarsText(value, locale, 1) : '-';
     }
     return String(value);
   }
@@ -823,9 +851,36 @@ function formatScalarForMarkdown(key: string, value: unknown): string {
   return JSON.stringify(value);
 }
 
+function firstFiniteNumber(
+  rec: Record<string, unknown>,
+  keys: readonly string[]
+): number | null {
+  for (let i = 0; i < keys.length; i += 1) {
+    const val = rec[keys[i]!];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return val;
+    }
+  }
+  return null;
+}
+
+function firstNonEmptyString(
+  rec: Record<string, unknown>,
+  keys: readonly string[]
+): string | null {
+  for (let i = 0; i < keys.length; i += 1) {
+    const val = rec[keys[i]!];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
 function formatJsonObjectAsMarkdown(
   value: Record<string, unknown>,
-  heading: string
+  heading: string,
+  locale: McpPlaygroundLocale
 ): string {
   const lines: string[] = [`### ${heading}`, ''];
   const entries = Object.keys(value);
@@ -845,7 +900,9 @@ function formatJsonObjectAsMarkdown(
       typeof val === 'number' ||
       typeof val === 'boolean'
     ) {
-      scalarRows.push(`- **${key}**: ${formatScalarForMarkdown(key, val)}`);
+      scalarRows.push(
+        `- **${formatMarkdownKeyLabel(key, locale)}**: ${formatScalarForMarkdown(key, val, locale)}`
+      );
     } else if (Array.isArray(val)) {
       arraySections.push({ key, items: val });
     } else if (typeof val === 'object') {
@@ -871,11 +928,15 @@ function formatJsonObjectAsMarkdown(
         typeof sv === 'number' ||
         typeof sv === 'boolean'
       ) {
-        lines.push(`- **${sk}**: ${formatScalarForMarkdown(sk, sv)}`);
+        lines.push(
+          `- **${formatMarkdownKeyLabel(sk, locale)}**: ${formatScalarForMarkdown(sk, sv, locale)}`
+        );
       }
     }
     lines.push('');
   }
+
+  const expertLabel = locale === 'vi' ? 'Chuyên gia' : 'Expert';
 
   for (const section of arraySections.slice(0, 6)) {
     lines.push(`#### ${section.key} (${section.items.length})`);
@@ -886,39 +947,61 @@ function formatJsonObjectAsMarkdown(
         if (item && typeof item === 'object' && !Array.isArray(item)) {
           const rec = item as Record<string, unknown>;
           const title =
-            (typeof rec.display_name === 'string' && rec.display_name) ||
-            (typeof rec.name === 'string' && rec.name) ||
-            (typeof rec.title === 'string' && rec.title) ||
-            (typeof rec.slug === 'string' && rec.slug) ||
-            (typeof rec.store_name === 'string' && rec.store_name) ||
-            (typeof rec.merchant_name === 'string' && rec.merchant_name) ||
-            'item';
+            firstNonEmptyString(rec, [
+              'display_name',
+              'product_name',
+              'name',
+              'title',
+              'slug',
+              'product_slug',
+              'store_name',
+              'merchant_name',
+            ]) ?? 'item';
           const parts: string[] = [`**${title}**`];
-          const price =
-            rec.verified_floor_price_vnd ??
-            rec.current_price_vnd ??
-            rec.price_vnd ??
-            rec.floor_price_vnd;
-          if (typeof price === 'number' && Number.isFinite(price)) {
-            parts.push(`${Math.round(price).toLocaleString('vi-VN')} VND`);
+          const price = firstFiniteNumber(rec, [
+            'verified_min_price_vnd',
+            'verified_floor_price_vnd',
+            'price_current_vnd',
+            'current_price_vnd',
+            'price_vnd',
+            'floor_price_vnd',
+            'min_price_vnd',
+          ]);
+          if (price !== null) {
+            parts.push(`${formatNumber(Math.round(price), locale)} VND`);
           }
-          const stars =
-            rec.rating_5 ?? rec.bayesian_rating_5 ?? rec.average_rating_5;
-          if (typeof stars === 'number' && Number.isFinite(stars)) {
-            parts.push(`★ ${stars.toFixed(1)}`);
+          const stars = firstFiniteNumber(rec, [
+            'bayesian_rating_5',
+            'rating_5',
+            'average_rating_5',
+            'user_rating_5',
+          ]);
+          if (stars !== null && stars > 0) {
+            parts.push(formatStarsText(stars, locale, 1));
           }
-          const url =
-            typeof rec.citation_url === 'string'
-              ? rec.citation_url
-              : typeof rec.url === 'string'
-                ? rec.url
-                : null;
+          const expertRaw = firstFiniteNumber(rec, [
+            'expert_rating_10',
+            'expert_score_10',
+            'jreviews_score_10',
+          ]);
+          if (expertRaw !== null && expertRaw > 0) {
+            const expertStars = formatExpertStarsText(expertRaw, locale);
+            if (expertStars) {
+              parts.push(`${expertLabel}: ${expertStars}`);
+            }
+          }
+          const url = firstNonEmptyString(rec, [
+            'canonical_citation_url',
+            'citation_url',
+            'inspect_citation_url',
+            'url',
+          ]);
           if (url) {
             parts.push(url);
           }
           lines.push(`- ${parts.join(' | ')}`);
         } else {
-          lines.push(`- ${formatScalarForMarkdown(section.key, item)}`);
+          lines.push(`- ${formatScalarForMarkdown(section.key, item, locale)}`);
         }
       }
       if (section.items.length > 8) {
@@ -933,7 +1016,8 @@ function formatJsonObjectAsMarkdown(
 
 export function extractMcpMarkdown(
   parsed: unknown,
-  toolName = 'mcp_response'
+  toolName = 'mcp_response',
+  locale: McpPlaygroundLocale = 'vi'
 ): string {
   if (!parsed || typeof parsed !== 'object') {
     return typeof parsed === 'string' ? parsed : '';
@@ -963,7 +1047,9 @@ export function extractMcpMarkdown(
           if (!text) continue;
           const maybeJson = parseSafeJson(text);
           if (maybeJson.ok && isPlainRecord(maybeJson.value)) {
-            blocks.push(formatJsonObjectAsMarkdown(maybeJson.value, toolName));
+            blocks.push(
+              formatJsonObjectAsMarkdown(maybeJson.value, toolName, locale)
+            );
           } else {
             blocks.push(text);
           }
@@ -974,15 +1060,20 @@ export function extractMcpMarkdown(
       }
     }
     if (isPlainRecord(resObj.structuredContent)) {
-      return formatJsonObjectAsMarkdown(resObj.structuredContent, toolName);
+      return formatJsonObjectAsMarkdown(
+        resObj.structuredContent,
+        toolName,
+        locale
+      );
     }
     return formatJsonObjectAsMarkdown(
       resObj as Record<string, unknown>,
-      toolName
+      toolName,
+      locale
     );
   }
 
-  return formatJsonObjectAsMarkdown(record, toolName);
+  return formatJsonObjectAsMarkdown(record, toolName, locale);
 }
 
 export function parseMcpRpcResponse(
@@ -1109,11 +1200,9 @@ export function parseMcpRpcResponse(
     errorKind: null,
     errorMessage,
     rawJson: cappedPretty,
-    markdown: extractMcpMarkdown(parsed.value, toolName),
+    markdown: extractMcpMarkdown(parsed.value, toolName, locale),
   };
 }
-
-function noop(): void {}
 
 async function readBoundedText(
   response: Response,
@@ -1128,7 +1217,7 @@ async function readBoundedText(
   if (typeof rawContentLength === 'string' && rawContentLength.trim()) {
     const declared = Number(rawContentLength.trim());
     if (Number.isFinite(declared) && declared > maxBytes) {
-      response.body?.cancel?.().then(noop, noop);
+      cancelUnreadResponseBody(response);
       return { text: '', byteLength: declared, truncated: true };
     }
   }
@@ -1140,7 +1229,7 @@ async function readBoundedText(
     try {
       for (;;) {
         if (signal.aborted) {
-          reader.cancel().then(noop, noop);
+          cancelStreamReaderBestEffort(reader);
           const err = new Error('Aborted');
           err.name = 'AbortError';
           throw err;
@@ -1154,7 +1243,7 @@ async function readBoundedText(
           if (remaining > 0) {
             chunks.push(value.subarray(0, remaining));
           }
-          reader.cancel().then(noop, noop);
+          cancelStreamReaderBestEffort(reader);
           const combined = new Uint8Array(maxBytes);
           let offset = 0;
           for (const chunk of chunks) {
@@ -1169,11 +1258,7 @@ async function readBoundedText(
         chunks.push(value);
       }
     } finally {
-      try {
-        reader.releaseLock();
-      } catch {
-        // Ignore lock release failures during teardown.
-      }
+      releaseStreamReaderLockBestEffort(reader);
     }
     const combined = new Uint8Array(totalBytes);
     let offset = 0;

@@ -271,9 +271,11 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
                 items: [
                   {
                     display_name: 'iPhone 16 Pro',
-                    verified_floor_price_vnd: 25990000,
-                    rating_5: 4.8,
-                    citation_url: 'https://rate.vn/smartphones/iphone-16-pro',
+                    verified_min_price_vnd: 25990000,
+                    bayesian_rating_5: 4.8,
+                    expert_rating_10: 8.8,
+                    canonical_citation_url:
+                      'https://rate.vn/smartphones/iphone-16-pro',
                   },
                 ],
               }),
@@ -283,19 +285,99 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
       })}`,
     ].join('\n');
 
-    const parsedSse = parseMcpRpcResponse(sseBody, 200, 88, {
+    const parsedSseVi = parseMcpRpcResponse(sseBody, 200, 88, {
       locale: 'vi',
       toolName: 'search_verified_catalog',
     });
-    assert.equal(parsedSse.ok, true);
-    assert.equal(parsedSse.latencyMs, 88);
-    assert.match(parsedSse.markdown, /iPhone 16 Pro/);
-    assert.match(parsedSse.markdown, /★ 4\.8/);
+    assert.equal(parsedSseVi.ok, true);
+    assert.equal(parsedSseVi.latencyMs, 88);
+    assert.match(parsedSseVi.markdown, /iPhone 16 Pro/);
+    assert.match(parsedSseVi.markdown, /25\.990\.000 VND/);
+    assert.match(parsedSseVi.markdown, /★ 4,8/);
+    assert.match(parsedSseVi.markdown, /Chuyên gia: ★ 4,4/);
+    assert.doesNotMatch(parsedSseVi.markdown, /8\.8/);
     assert.match(
-      parsedSse.markdown,
+      parsedSseVi.markdown,
       /https:\/\/rate\.vn\/smartphones\/iphone-16-pro/
     );
-    assert.doesNotMatch(parsedSse.markdown, /\/10\b/);
+
+    const parsedSseEn = parseMcpRpcResponse(sseBody, 200, 88, {
+      locale: 'en',
+      toolName: 'search_verified_catalog',
+    });
+    assert.match(parsedSseEn.markdown, /25,990,000 VND/);
+    assert.match(parsedSseEn.markdown, /Expert: ★ 4\.4/);
+    assert.doesNotMatch(parsedSseEn.markdown, /8\.8/);
+
+    // Verify actual audit_listing_url matched_product.expert_rating_10 converts to 5-star expert label
+    const auditPayload = {
+      jsonrpc: '2.0',
+      id: 3,
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              matched_type: 'product',
+              matched_product: {
+                name: 'iPhone 16 Pro Max',
+                expert_rating_10: 8.8,
+                canonical_citation_url:
+                  'https://rate.vn/smartphones/iphone-16-pro-max',
+              },
+            }),
+          },
+        ],
+      },
+    };
+    const parsedAudit = parseMcpRpcResponse(
+      JSON.stringify(auditPayload),
+      200,
+      54,
+      { locale: 'en', toolName: 'audit_listing_url' }
+    );
+    assert.match(parsedAudit.markdown, /\*\*Expert\*\*: ★ 4\.4/);
+    assert.doesNotMatch(parsedAudit.markdown, /expert_rating_10/);
+    assert.doesNotMatch(parsedAudit.markdown, /8\.8/);
+
+    // Verify actual get_genuine_deals server fields render title, price, expert stars, and URL
+    const dealsPayload = {
+      jsonrpc: '2.0',
+      id: 4,
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              returned_count: 1,
+              deals: [
+                {
+                  product_name: 'Galaxy S25 Ultra',
+                  price_current_vnd: 27490000,
+                  jreviews_score_10: 9.0,
+                  canonical_citation_url:
+                    'https://rate.vn/smartphones/samsung-galaxy-s25-ultra',
+                },
+              ],
+            }),
+          },
+        ],
+      },
+    };
+    const parsedDeals = parseMcpRpcResponse(
+      JSON.stringify(dealsPayload),
+      200,
+      61,
+      { locale: 'en', toolName: 'get_genuine_deals' }
+    );
+    assert.match(parsedDeals.markdown, /\*\*Galaxy S25 Ultra\*\*/);
+    assert.match(parsedDeals.markdown, /27,490,000 VND/);
+    assert.match(parsedDeals.markdown, /Expert: ★ 4\.5/);
+    assert.doesNotMatch(parsedDeals.markdown, /9\.0/);
+    assert.match(
+      parsedDeals.markdown,
+      /https:\/\/rate\.vn\/smartphones\/samsung-galaxy-s25-ultra/
+    );
 
     assert.match(
       extractMcpMarkdown({ error: { code: -32602, message: 'Bad params' } }),
