@@ -512,9 +512,10 @@ describe('DOS/Rate#6114 Wave 199 Vietnamese diacritic-insensitive MCP completion
       hasMore: false,
     });
 
-    // Space-to-hyphen folded prefix match stops early on first accented query.
+    // Space-to-hyphen folded prefix match stops early on first accented query
+    // and preserves the hyphenated slug in the returned completion payload.
     const seenBizSpace: Array<string | null | undefined> = [];
-    await callComplete(
+    const bizSpaceRes = await callComplete(
       {
         ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
         argument: { name: 'slug', value: 'công ty' },
@@ -536,7 +537,81 @@ describe('DOS/Rate#6114 Wave 199 Vietnamese diacritic-insensitive MCP completion
         },
       }
     );
+    assert.equal(bizSpaceRes.status, 200);
     assert.deepEqual(seenBizSpace, ['công ty']);
+    assert.deepEqual(bizSpaceRes.json.result?.completion, {
+      values: ['cong-ty-mau'],
+      total: 1,
+      hasMore: false,
+    });
+
+    // ASCII space-separated query falls back to hyphenated query and returns hyphenated slug.
+    const seenBizAsciiSpace: Array<string | null | undefined> = [];
+    const bizAsciiSpaceRes = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'fpt retail' },
+      },
+      {
+        listPublicBusinesses: async (options) => {
+          seenBizAsciiSpace.push(options?.q);
+          if (options?.q === 'fpt-retail') {
+            return {
+              businesses: [
+                {
+                  id: 'biz-fpt-retail',
+                  slug: 'fpt-retail',
+                  name: 'FPT Retail',
+                  primary_domain: 'fptshop.com.vn',
+                } as unknown as PublicBusinessProfile,
+              ],
+              total: 1,
+            };
+          }
+          return { businesses: [], total: 0 };
+        },
+      }
+    );
+    assert.equal(bizAsciiSpaceRes.status, 200);
+    assert.deepEqual(seenBizAsciiSpace, ['fpt retail', 'fpt-retail']);
+    assert.deepEqual(bizAsciiSpaceRes.json.result?.completion, {
+      values: ['fpt-retail'],
+      total: 1,
+      hasMore: false,
+    });
+
+    // Trailing hyphen does not falsely widen prefix matching.
+    const bizTrailingHyphenRes = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'cong-' },
+      },
+      {
+        listPublicBusinesses: async () => ({
+          businesses: [
+            {
+              id: 'biz-cong-ty-mau',
+              slug: 'cong-ty-mau',
+              name: 'Cong Ty Mau',
+              primary_domain: 'congtymau.vn',
+            } as unknown as PublicBusinessProfile,
+            {
+              id: 'biz-conglomerate',
+              slug: 'conglomerate',
+              name: 'Conglomerate',
+              primary_domain: 'conglomerate.vn',
+            } as unknown as PublicBusinessProfile,
+          ],
+          total: 2,
+        }),
+      }
+    );
+    assert.equal(bizTrailingHyphenRes.status, 200);
+    assert.deepEqual(bizTrailingHyphenRes.json.result?.completion, {
+      values: ['cong-ty-mau'],
+      total: 1,
+      hasMore: false,
+    });
 
     // Business reader falls back to folded ASCII when Vietnamese diacritics miss.
     const seenBizFallback: Array<string | null | undefined> = [];

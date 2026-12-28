@@ -1008,7 +1008,7 @@ async function readLiveBusinessSlugs(
   const hasDiacritics = foldedRaw.length > 0 && foldedRaw !== rawLower;
   // listPublicBusinesses matches slug, primary_domain, and name with hyphens
   // intact, so try the NFC raw prefix first, then folded ASCII when input has
-  // Vietnamese diacritics, and only then fall back to space-separated variants.
+  // Vietnamese diacritics, followed by hyphenated and space-separated variants.
   const searchQueries: Array<string | undefined> = [];
   if (!rawLower) {
     searchQueries.push(undefined);
@@ -1022,6 +1022,12 @@ async function readLiveBusinessSlugs(
     add(rawLower);
     if (hasDiacritics) {
       add(foldedRaw);
+    }
+    if (hyphenQuery) {
+      add(hyphenQuery);
+      if (hasDiacritics) {
+        add(foldedHyphen);
+      }
     }
     if (spaceQuery) {
       add(spaceQuery);
@@ -1401,11 +1407,15 @@ export async function resolveMcpCompletion(
 
   if (ref.uri === 'rate://business/{slug}') {
     const read = await readLiveBusinessSlugs(readers, argument.value);
+    const bizQuery = argument.value
+      .trim()
+      .normalize('NFC')
+      .replace(/[\s\-_.]+/g, '-');
     return {
       kind: 'ok',
       result: buildCompletionPayload(
         read.slugs,
-        argument.value,
+        bizQuery,
         'prefix',
         undefined,
         read.truncated
