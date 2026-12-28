@@ -25,6 +25,16 @@ import {
 
 const log = createLogger('api.merchants.bait-report');
 
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 // DOS/Rate#4098: every exported handler runs inside a top-level try/catch so an
 // unexpected throw (header building, params, auth, body read or DB client)
 // returns a sanitized 500 with `Cache-Control: private, no-store`, never a raw
@@ -136,7 +146,7 @@ function hasUnsafeOwnKeyOrWriteOnlyAccessor(value: object): boolean {
     const keys = Reflect.ownKeys(value);
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i]!;
-      if (key === '__proto__') {
+      if (typeof key === 'string' && isUnsafeKey(key)) {
         return true;
       }
       const desc = Object.getOwnPropertyDescriptor(value, key);
@@ -607,11 +617,6 @@ const ALLOWED_DEV_WEB_ORIGINS: ReadonlySet<string> = new Set([
   'http://127.0.0.1:3000',
 ]);
 const REASON_SET: ReadonlySet<string> = new Set(BAIT_REPORT_REASONS);
-const UNSAFE_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-]);
 const LONE_SURROGATE_GLOBAL_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
@@ -636,7 +641,7 @@ function sanitizeText(value: string): string {
 }
 
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainRecord(obj) || isUnsafeKey(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -645,7 +650,7 @@ function safeGetOwn(obj: unknown, key: string): unknown {
 }
 
 function safeReadOwnField(obj: unknown, key: string): unknown {
-  if (obj === null || typeof obj !== 'object' || UNSAFE_KEYS.has(key)) {
+  if (obj === null || typeof obj !== 'object' || isUnsafeKey(key)) {
     return undefined;
   }
   try {

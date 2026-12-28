@@ -1311,3 +1311,92 @@ test('api-handler sanitizes lone surrogates, normalizes -0/non-finite numbers, a
   );
   assert.equal(src.startsWith("import 'server-only';"), true);
 });
+
+test('api-handler copyOwnPlainProps folds unsafe keys, strips lone surrogates, and re-checks skipKeys', () => {
+  const dirtyKeys = [
+    '__PROTO__',
+    'Constructor',
+    'TOSTRING',
+    'ValueOf',
+    '__pro\uD800to__',
+    '__PRO\uD800TO__',
+    'con\uD800structor',
+    '\uD800',
+    '\uDC00',
+    'dosafe_risk_\uD800known',
+    'pricing_risk_\uD800score',
+    'review_risk_\uD800score',
+  ];
+
+  const merchant: Record<string, unknown> = {
+    id: 'm-dirty',
+    review_risk_score: 15,
+    review_risk_breakdown: { total_reviews: 4 },
+    dosafe_risk_known: true,
+    dosafe_risk_score: 8,
+    safeKey: 'real',
+  };
+  for (const key of dirtyKeys) {
+    Object.defineProperty(merchant, key, {
+      value: 'polluted',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  Object.defineProperty(merchant, 'safe\uD800Key', {
+    value: 'shadow',
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  Object.defineProperty(merchant, 'extra\uD800Field', {
+    value: 'kept-clean',
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+
+  const out = withPublicReviewRisk(merchant) as Record<string, unknown>;
+  for (const key of dirtyKeys) {
+    assert.equal(Object.hasOwn(out, key), false, `expected ${key} omitted`);
+  }
+  assert.equal(Object.hasOwn(out, '__proto__'), false);
+  assert.equal(Object.hasOwn(out, 'constructor'), false);
+  assert.equal(Object.hasOwn(out, 'toString'), false);
+  assert.equal(Object.hasOwn(out, 'valueOf'), false);
+  assert.equal(Object.hasOwn(out, 'dosafe_risk_known'), false);
+  assert.equal(Object.hasOwn(out, 'pricing_risk_score'), false);
+  assert.equal(Object.hasOwn(out, ''), false);
+  assert.equal(out.review_risk_score, 15);
+  assert.equal(out.dosafe_risk_score, 8);
+  assert.equal(out.safeKey, 'real');
+  assert.equal(Object.hasOwn(out, 'safe\uD800Key'), false);
+  assert.equal(out.extraField, 'kept-clean');
+  assert.equal(Object.hasOwn(out, 'extra\uD800Field'), false);
+
+  const offer: Record<string, unknown> = {
+    id: 'o-dirty',
+    merchant: {
+      review_risk_score: 5,
+      review_risk_breakdown: { total_reviews: 2 },
+    },
+  };
+  for (const key of ['__PROTO__', 'Constructor', '__PRO\uD800TO__', '\uD800']) {
+    Object.defineProperty(offer, key, {
+      value: 'polluted',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  const safeOffer = withPublicOfferReviewRisk(
+    offer as unknown as Parameters<typeof withPublicOfferReviewRisk>[0]
+  ) as Record<string, unknown>;
+  assert.equal(Object.hasOwn(safeOffer, '__PROTO__'), false);
+  assert.equal(Object.hasOwn(safeOffer, 'Constructor'), false);
+  assert.equal(Object.hasOwn(safeOffer, '__PRO\uD800TO__'), false);
+  assert.equal(Object.hasOwn(safeOffer, '__PROTO__'.toLowerCase()), false);
+  assert.equal(Object.hasOwn(safeOffer, ''), false);
+  assert.equal(safeOffer.id, 'o-dirty');
+});

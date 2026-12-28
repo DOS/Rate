@@ -786,6 +786,95 @@ function main() {
     'https://cdn.example.com/products/lg-oled-c4-front.webp'
   );
 
+  // DOS/Rate#6277: case-insensitive unsafe-key folding and lone-surrogate stripping on copied keys.
+  const dirtyKeys = [
+    '__PROTO__',
+    'Constructor',
+    '__pro\uD800to__',
+    '__PRO\uD800TO__',
+    'con\uD800structor',
+    '\uD800',
+    '\uDC00',
+  ];
+  const dirtyRow = row('m-128', 'apple-iphone-15-128gb', 18_000_000);
+  const dirtyRecord = dirtyRow as unknown as Record<string, unknown>;
+  dirtyRecord.safeField = 'real';
+  for (const key of dirtyKeys) {
+    Object.defineProperty(dirtyRecord, key, {
+      value: 'polluted',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  Object.defineProperty(dirtyRecord, 'safe\uD800Field', {
+    value: 'shadow',
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  Object.defineProperty(dirtyRecord, 'clean\uD800Extra', {
+    value: 'kept',
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  const [sanitizedCard] = groupRowsByItem([dirtyRow], links) as Array<
+    Record<string, unknown>
+  >;
+  assert.ok(sanitizedCard);
+  for (const key of dirtyKeys) {
+    assert.equal(
+      Object.hasOwn(sanitizedCard, key),
+      false,
+      `groupRowsByItem must omit ${key}`
+    );
+  }
+  assert.equal(Object.hasOwn(sanitizedCard, '__proto__'), false);
+  assert.equal(Object.hasOwn(sanitizedCard, 'constructor'), false);
+  assert.equal(Object.hasOwn(sanitizedCard, ''), false);
+  assert.equal(sanitizedCard.safeField, 'real');
+  assert.equal(Object.hasOwn(sanitizedCard, 'safe\uD800Field'), false);
+  assert.equal(sanitizedCard.cleanExtra, 'kept');
+  assert.equal(Object.hasOwn(sanitizedCard, 'clean\uD800Extra'), false);
+
+  const dirtyCounts: Record<string, number> = { 'm-128': 3 };
+  for (const key of dirtyKeys) {
+    Object.defineProperty(dirtyCounts, key, {
+      value: 99,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  Object.defineProperty(dirtyCounts, 'm-\uD800128', {
+    value: 77,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  Object.defineProperty(dirtyCounts, 'm-\uD800extra', {
+    value: 5,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  const sanitizedCounts = sumCountsByItemRow([], dirtyCounts);
+  for (const key of dirtyKeys) {
+    assert.equal(
+      Object.hasOwn(sanitizedCounts, key),
+      false,
+      `sumCountsByItemRow must omit ${key}`
+    );
+  }
+  assert.equal(Object.hasOwn(sanitizedCounts, '__proto__'), false);
+  assert.equal(Object.hasOwn(sanitizedCounts, 'constructor'), false);
+  assert.equal(Object.hasOwn(sanitizedCounts, ''), false);
+  assert.equal(sanitizedCounts['m-128'], 3);
+  assert.equal(Object.hasOwn(sanitizedCounts, 'm-\uD800128'), false);
+  assert.equal(sanitizedCounts['m-extra'], 5);
+  assert.equal(Object.hasOwn(sanitizedCounts, 'm-\uD800extra'), false);
+
   console.warn('  ✅ item directory suite passed');
 }
 

@@ -1638,6 +1638,8 @@ test('validateDataFreshnessHeader is enforced on ai-digest JSON/Markdown and buy
     '2026-13-45T99:99:99Z',
     '1999-12-31T23:59:59Z',
     '2026-12-28T04:00:00.000Z\r\nX-Injected: yes',
+    '2026-12-28T04:00:\t00.000Z',
+    '2026\u201312\u201328T04:00:00.000Z',
   ];
 
   assert.equal(validateDataFreshnessHeader(undefined).valid, false);

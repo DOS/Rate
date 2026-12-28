@@ -74,11 +74,15 @@ type ValidatedRpcArrayEnvelope =
       readonly errorStatus: number | null;
     };
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function readOwnEnvelopeProp(
   record: Record<string, unknown>,
   key: string
 ): OwnPropRead {
-  if (UNSAFE_KEYS.has(key)) {
+  if (isUnsafeKey(key) || isUnsafeKey(sanitizeLoneSurrogates(key))) {
     return { ok: false };
   }
   try {
@@ -351,7 +355,12 @@ const MY_IDS_REJECTIONS: Record<string, RpcRejection> = Object.assign(
 );
 
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (
+    isUnsafeKey(key) ||
+    isUnsafeKey(sanitizeLoneSurrogates(key)) ||
+    obj === null ||
+    typeof obj !== 'object'
+  ) {
     return undefined;
   }
   try {

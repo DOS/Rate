@@ -13,6 +13,7 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
+  hasUnsafeOwnKey,
   isPlainRecord,
   safeIsArray,
   sanitizeInlineText,
@@ -538,16 +539,7 @@ function safeRequestHeaders(request: NextRequest | Request): Headers {
 function isSafeEvidencePlainRecord(
   value: unknown
 ): value is Record<string, unknown> {
-  if (!isPlainRecord(value)) return false;
-  try {
-    if (Object.hasOwn(value, '__proto__')) {
-      return false;
-    }
-    Object.getOwnPropertyNames(value);
-    return true;
-  } catch {
-    return false;
-  }
+  return isPlainRecord(value) && !hasUnsafeOwnKey(value, UNSAFE_OBJECT_KEYS);
 }
 
 function tryReadEvidenceOwnProp(
@@ -779,11 +771,7 @@ function inspectEvidenceErrorObject(root: object):
     if (!isReadableEvidenceErrorObject(cur)) {
       return { ok: false };
     }
-    try {
-      if (Object.hasOwn(cur, '__proto__')) {
-        return { ok: false };
-      }
-    } catch {
+    if (hasUnsafeOwnKey(cur, UNSAFE_OBJECT_KEYS)) {
       return { ok: false };
     }
 

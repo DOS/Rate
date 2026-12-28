@@ -78,8 +78,12 @@ const MAX_ARRAY_SCAN = 10_000;
 const MAX_CLONE_KEYS = 256;
 const MAX_TEXT_LEN = 2_048;
 
+function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function ownProp(obj: unknown, key: string): unknown {
-  if (!isPlainRecord(obj) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainRecord(obj) || isUnsafeObjectKey(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -186,10 +190,13 @@ function copyOwnPlainProps<T extends Record<string, unknown>>(source: T): T {
   let copied = 0;
   for (let i = 0; i < keys.length && copied < MAX_CLONE_KEYS; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (isUnsafeObjectKey(key)) continue;
+    const cleanKey = sanitizeLoneSurrogates(key);
+    if (!cleanKey || isUnsafeObjectKey(cleanKey)) continue;
     try {
+      if (cleanKey !== key && Object.hasOwn(source, cleanKey)) continue;
       if (!Object.hasOwn(source, key)) continue;
-      setOwnProperty(out, key, source[key]);
+      setOwnProperty(out, cleanKey, source[key]);
       copied += 1;
     } catch {
       // Ignore throwing getters on individual row fields.
@@ -927,10 +934,19 @@ export function sumCountsByItemRow(
     let copied = 0;
     for (let i = 0; i < keys.length && copied < MAX_ARRAY_SCAN; i += 1) {
       const key = keys[i]!;
-      if (UNSAFE_KEYS.has(key)) continue;
+      if (isUnsafeObjectKey(key)) continue;
+      const cleanKey = sanitizeLoneSurrogates(key);
+      if (!cleanKey || isUnsafeObjectKey(cleanKey)) continue;
+      try {
+        if (cleanKey !== key && Object.hasOwn(countsByMaster, cleanKey)) {
+          continue;
+        }
+      } catch {
+        continue;
+      }
       const val = ownProp(countsByMaster, key);
       if (typeof val === 'number' && Number.isFinite(val)) {
-        setOwnProperty(out, key, normalizeZero(val));
+        setOwnProperty(out, cleanKey, normalizeZero(val));
         copied += 1;
       }
     }
@@ -940,7 +956,7 @@ export function sumCountsByItemRow(
     const row = safeRows[i];
     if (!isPlainRecord(row)) continue;
     const rowId = ownString(row, 'id');
-    if (!rowId || UNSAFE_KEYS.has(rowId)) continue;
+    if (!rowId || isUnsafeObjectKey(rowId)) continue;
     const variants = readOwnArrayItems<unknown>(ownProp(row, 'item_variants'));
     if (variants.length === 0) continue;
     const ids = new Set<string>([rowId]);
@@ -948,7 +964,7 @@ export function sumCountsByItemRow(
       const v = variants[j];
       if (!isPlainRecord(v)) continue;
       const vid = ownString(v, 'id');
-      if (vid && !UNSAFE_KEYS.has(vid)) ids.add(vid);
+      if (vid && !isUnsafeObjectKey(vid)) ids.add(vid);
     }
     let total = 0;
     for (const id of ids) {

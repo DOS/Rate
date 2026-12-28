@@ -165,6 +165,7 @@ import {
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   appendItem,
+  hasUnsafeOwnKey,
   isPlainRecord,
   normalizeZero,
   safeIsArray,
@@ -317,16 +318,7 @@ type ParsedMarkdownHttpStatus =
 function isSafeMarkdownPlainRecord(
   value: unknown
 ): value is Record<string, unknown> {
-  if (!isPlainRecord(value)) return false;
-  try {
-    if (Object.hasOwn(value, '__proto__')) {
-      return false;
-    }
-    Object.getOwnPropertyNames(value);
-    return true;
-  } catch {
-    return false;
-  }
+  return isPlainRecord(value) && !hasUnsafeOwnKey(value, UNSAFE_KEYS);
 }
 
 function parseMarkdownQueryHttpStatus(raw: unknown): ParsedMarkdownHttpStatus {
@@ -406,11 +398,9 @@ function extractMarkdownEnvelopeErrorMessage(rawError: unknown): string {
         rawError instanceof RegExp ||
         rawError instanceof Map ||
         rawError instanceof Set ||
-        Object.hasOwn(rawError, '__proto__')
+        hasUnsafeOwnKey(rawError, UNSAFE_KEYS)
       ) {
         readable = false;
-      } else {
-        Object.getOwnPropertyNames(rawError);
       }
     } catch {
       readable = false;
