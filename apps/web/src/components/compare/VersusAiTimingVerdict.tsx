@@ -944,12 +944,12 @@ export function VersusAiTimingVerdict({
           <span className="text-[12px] font-semibold tracking-wide text-fg-secondary uppercase">
             {copy.eyebrow}
           </span>
-          <h3
+          <h2
             id={headingId}
             className="m-[0px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!"
           >
             {copy.heading}
-          </h3>
+          </h2>
           <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
             {skippedMessage}
           </p>
@@ -1300,12 +1300,12 @@ export function VersusAiTimingVerdict({
             <span className="inline-block text-[12px] font-semibold tracking-wide text-fg-secondary uppercase">
               {copy.eyebrow}
             </span>
-            <h3
+            <h2
               id={headingId}
               className="mt-[2px]! mb-[4px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary! break-words"
             >
               {copy.heading}
-            </h3>
+            </h2>
             <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
               {copy.subtitle}
             </p>

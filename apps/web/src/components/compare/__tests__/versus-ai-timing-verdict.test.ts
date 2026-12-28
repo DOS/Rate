@@ -702,6 +702,8 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
       )
     );
     assert.ok(html.includes('data-testid="versus-ai-timing-card"'));
+    assert.ok(html.includes('<h2'));
+    assert.equal(html.includes('<h3'), false);
     assert.ok(html.includes('data-testid="versus-ai-timing-recommendation"'));
     assert.ok(html.includes('data-winner="A"'));
     assert.ok(html.includes('<progress'));
@@ -752,6 +754,8 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
       })
     );
     assert.ok(skippedHtml.includes('data-state="skipped"'));
+    assert.ok(skippedHtml.includes('<h2'));
+    assert.equal(skippedHtml.includes('<h3'), false);
     assert.equal(skippedHtml.includes('autowatch'), false);
   });
 });
