@@ -261,6 +261,21 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       );
       assert.equal(periodicOut, '[REDACTED]');
 
+      // #5968: 16 mid-tail mismatch 4 KiB candidates against 256 KiB repeated text run pure KMP
+      const repeated256k = 'a'.repeat(262_144);
+      const midTailMismatchCandidates = Array.from(
+        { length: 16 },
+        (_, idx) => `${'a'.repeat(2000)}${String.fromCharCode(0x41 + idx)}${'a'.repeat(2095)}`
+      );
+      const tMid = performance.now();
+      const midTailOut = redactSecretPatterns(repeated256k, midTailMismatchCandidates);
+      const midTailMs = performance.now() - tMid;
+      assert.ok(
+        midTailMs < 350,
+        `16 mid-tail mismatch 4 KiB KMP candidates over 256 KiB took ${midTailMs.toFixed(1)} ms (expected < 350 ms)`
+      );
+      assert.equal(midTailOut.length, MAX_REDACT_INPUT_LENGTH);
+
       // Repetitive 4,000-char single secret against 150k-char input stays linear (< 200 ms)
       const repeatSecret = 'a'.repeat(4000);
       const t1 = performance.now();
@@ -455,12 +470,98 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         redactSecrets(`Bearer\r\nX-Api-Key: ${headerVal}`),
         'Bearer X-Api-Key: [REDACTED]'
       );
+      // #5968: adjacent credential headers without optional whitespace after colon
+      assert.equal(
+        redactSecrets('X-Api-Key:\r\nAuthorization:Bearer fixture-abc'),
+        'X-Api-Key: Authorization:[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('X-Api-Key:\r\nAuthorization:Basic fixture-abc'),
+        'X-Api-Key: Authorization:[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('X-Api-Key:\r\nAuthorization:Token fixture-abc'),
+        'X-Api-Key: Authorization:[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`Authorization:\r\nX-Api-Key:${headerVal}`),
+        'Authorization: X-Api-Key:[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('Authorization: Token fixture-abc ok'),
+        'Authorization: [REDACTED] ok'
+      );
+      assert.equal(redactSecrets('Error: Token expired'), 'Error: Token expired');
+      assert.equal(
+        redactSecrets('type=token password="fixture"'),
+        'type=token password=[REDACTED]'
+      );
+      assert.equal(redactSecrets('type=token ok'), 'type=token ok');
+      assert.equal(
+        redactSecrets('authorization=Token\r\nX-Api-Key: fixture-abc'),
+        'authorization=Token X-Api-Key: [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('authorization=Bearer\r\nX-Api-Key: fixture-abc'),
+        'authorization=Bearer X-Api-Key: [REDACTED]'
+      );
+      assert.equal(redactSecrets('Bearer apiKey=='), 'Bearer [REDACTED]');
+      assert.equal(redactSecrets('Bearer password="fixture"'), 'Bearer password=[REDACTED]');
+      assert.equal(
+        redactSecrets('SUPABASE_SECRET_KEY=\nSUPABASE_KEY="super secret"'),
+        'SUPABASE_SECRET_KEY= SUPABASE_KEY=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('X-Api-Key:\r\npassword="super secret"'),
+        'X-Api-Key: password=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('authorization=Token\r\npassword="super secret"'),
+        'authorization=Token password=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('SUPABASE_SECRET_KEY=\nSUPABASE_KEY= supersecret123'),
+        'SUPABASE_SECRET_KEY= SUPABASE_KEY= [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('Authorization:\r\nAuthorization=Token fixture-abc'),
+        'Authorization: Authorization=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('X-Api-Key:\r\nauth=Token fixture-abc'),
+        'X-Api-Key: auth=Token [REDACTED]'
+      );
 
       // Ambiguous values resembling key names (without a real header boundary) are redacted
       assert.equal(redactSecrets('password=Password='), 'password=[REDACTED]');
       assert.equal(redactSecrets('Authorization: Basic apiKey=='), 'Authorization: [REDACTED]');
 
-      // Chained ampersand query/form fields redact subsequent sensitive fields while keeping non-field '&' inside values
+      // Chained ampersand query/form fields redact subsequent sensitive fields and auth schemes while keeping non-field '&' inside values
+      assert.equal(
+        redactSecrets('api_key=opaque&auth=Bearer fixture-abc'),
+        'api_key=[REDACTED]&auth=Bearer [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('api_key=opaque&auth=Basic fixture-abc'),
+        'api_key=[REDACTED]&auth=Basic [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('api_key=opaque&auth=Token fixture-abc'),
+        'api_key=[REDACTED]&auth=Token [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('api_key=foo=Bearer fixture-abc'),
+        'api_key=[REDACTED]Bearer [REDACTED]'
+      );
+      // Skip complete whitespace run after auth scheme (no 32-char or 112-char slice truncation)
+      assert.equal(
+        redactSecrets(`api_key=foo=Bearer${' '.repeat(35)}fixture-abc`),
+        'api_key=[REDACTED]Bearer [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`api_key=opaque&auth=Bearer${' '.repeat(150)}fixture-abc`),
+        'api_key=[REDACTED]&auth=Bearer [REDACTED]'
+      );
       assert.equal(
         redactSecrets('password=one&authorization=Bearer opaqueSecond'),
         'password=[REDACTED]&authorization=[REDACTED]'
@@ -480,6 +581,24 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       assert.equal(
         redactSecrets('password=one&token=opaqueQueryTok'),
         'password=[REDACTED]&token=[REDACTED]'
+      );
+
+      // #5968: literal backslashes in unquoted credentials stay masked; escaped \n/\r/\t split only on real sensitive boundaries
+      assert.equal(redactSecrets('api_key=\\notAToken'), 'api_key=[REDACTED]');
+      assert.equal(redactSecrets('api_key=\\rnotAToken'), 'api_key=[REDACTED]');
+      assert.equal(redactSecrets('api_key=\\tnotAToken'), 'api_key=[REDACTED]');
+      assert.equal(redactSecrets('api_key=foo\\nbar'), 'api_key=[REDACTED]');
+      assert.equal(
+        redactSecrets('api_key=secret1\\nX-Api-Key: secret2'),
+        'api_key=[REDACTED]\\nX-Api-Key: [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('api_key=secret1\\r\\nAuthorization:Bearer secret2'),
+        'api_key=[REDACTED]\\r\\nAuthorization:[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('api_key=\\nX-Api-Key: secret2'),
+        'api_key=\\nX-Api-Key: [REDACTED]'
       );
 
       // Unclosed quoted values and trailing \ / \\ at EOF across kv and standalone Bearer/Basic
@@ -544,6 +663,7 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         `authorization='Bearer ${'\\"'.repeat(75_000)}`,
         `Bearer "${'\\a'.repeat(75_000)}`,
         `{\\"password\\":\\"${'\\\\a'.repeat(50_000)}`,
+        `api_key=${'\\n'.repeat(75_000)}notAToken`,
         'supabase_'.repeat(20_000),
       ];
       for (const payload of adversarialKvPayloads) {
