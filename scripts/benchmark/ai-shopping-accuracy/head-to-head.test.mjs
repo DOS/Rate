@@ -2600,6 +2600,8 @@ test('issue #6318: safeFormatErrorValue strips credential fields recursively and
     '84.990.000 512 GB',
     '84.990.000 - 120 reviews',
     '84.990.000 - 120 đánh giá',
+    '84.990.000 100% chính hãng',
+    '84.990.000 365 ngày',
   ]) {
     assert.equal(redactAndBoundErrorText(safe), safe, `unexpected false positive on: ${safe}`);
   }
@@ -2609,7 +2611,7 @@ test('issue #6318: safeFormatErrorValue strips credential fields recursively and
 
   // Escaped nested JSON credentials, uncovered credential keys, and arbitrary Authorization schemes.
   const escapedErr = redactAndBoundErrorText(
-    '{\\"x-api-key\\":\\"esc-xapi-secret\\",\\"Cookie\\":\\"sid=esc-cookie-secret\\",\\"Authorization\\":\\"Basic esc-basic-secret\\",\\"token\\":\\"esc-json-token\\"} access_token=tok-opaque client_secret=csec-opaque password=pw-opaque x-auth-token=xauth-opaque Authorization: ApiKey ak-opaque',
+    '{\\"x-api-key\\":\\"esc-xapi-secret\\",\\"Cookie\\":\\"sid=esc-cookie-secret\\",\\"Authorization\\":\\"Basic esc-basic-secret\\",\\"token\\":\\"esc-json-token\\"} {"password":"abc,def ghi"} {\\"password\\":\\"esc,pw ghi\\"} Authorization: AWS4-HMAC-SHA256 Credential=AKIA123/s3, SignedHeaders=host, Signature=deadbeefsig999 access_token=tok-opaque client_secret=csec-opaque password=pw-opaque x-auth-token=xauth-opaque Authorization: ApiKey ak-opaque',
     500
   );
   for (const secret of [
@@ -2617,6 +2619,11 @@ test('issue #6318: safeFormatErrorValue strips credential fields recursively and
     'esc-cookie-secret',
     'esc-basic-secret',
     'esc-json-token',
+    'abc,def ghi',
+    'def ghi',
+    'esc,pw ghi',
+    'AKIA123',
+    'deadbeefsig999',
     'tok-opaque',
     'csec-opaque',
     'pw-opaque',

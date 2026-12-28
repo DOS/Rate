@@ -8032,6 +8032,13 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
   if (typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
+  const sepIdx = trimmed.search(/[?#]/);
+  if (
+    sepIdx !== -1 &&
+    hasAmbiguousSplitAuthority(trimmed.slice(0, sepIdx), trimmed.slice(sepIdx))
+  ) {
+    return '[REDACTED]';
+  }
   let sanitized = null;
   try {
     const parsed = new URL(trimmed);

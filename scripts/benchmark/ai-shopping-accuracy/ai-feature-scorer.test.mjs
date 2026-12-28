@@ -1374,11 +1374,15 @@ test('issue #6318: isStandaloneUrlString rejects format chars, hardened CCCD/IME
   // Opus/FC P2 #7: hardened CCCD & IMEI label regexes without false positives.
   const cccd = '012345678901';
   const imei = '356938035643809';
-  for (const val of [`cccd_number: ${cccd}`, `cccd_${cccd}`, `"cccd":"${cccd}"`]) {
+  for (const val of [`cccd_number: ${cccd}`, `cccd_${cccd}`, `"cccd":"${cccd}"`, `cccd: 012345\u200b678901`]) {
     const res = checkStructuredHygiene({ note: val });
     assert.equal(res.pii.piiFree, false, `expected PII failure for ${val}`);
     assert.equal(res.pii.findings.includes('national_id_detected'), true);
   }
+  assert.equal(
+    checkStructuredHygiene({ note: 'user\u200b@example.com' }).pii.findings.includes('email_detected'),
+    true
+  );
   for (const val of [`imei_number: ${imei}`, `imei_${imei}`, `"imei":"${imei}"`]) {
     const res = checkStructuredHygiene({ note: val });
     assert.equal(res.pii.piiFree, false, `expected PII failure for ${val}`);
@@ -1402,6 +1406,8 @@ test('issue #6318: isStandaloneUrlString rejects format chars, hardened CCCD/IME
     '84.990.000 512 GB',
     '84.990.000 - 120 reviews',
     '84.990.000 - 120 đánh giá',
+    '84.990.000 100% chính hãng',
+    '84.990.000 365 ngày',
   ]) {
     assert.equal(checkStructuredHygiene({ message: price }).pii.piiFree, true, `unexpected FP for ${price}`);
   }

@@ -1145,15 +1145,25 @@ const REDACT_EMAIL_RE = new RegExp(EMAIL_PII_RE.source, `${EMAIL_PII_RE.flags}g`
 const REDACT_JWT_RE = new RegExp(JWT_PII_RE.source, `${JWT_PII_RE.flags}g`);
 const REDACT_PROVIDER_KEY_RE =
   /\b(?:sk-ant-(?:api\d+-)?[A-Za-z0-9_-]{16,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b/g;
-const REDACT_AUTH_HEADER_RE =
-  /(?<![a-zA-Z0-9])(?:proxy[-_]?)?authorization(?![a-zA-Z0-9])\\*["']?\s*[:=]\s*\\*["']?(?:[A-Za-z][A-Za-z0-9+._-]*\s+)?[^\s"',;}\\]+/gi;
+const CREDENTIAL_QUOTED_VALUE_SRC =
+  '(?:\\\\+"(?:(?!\\\\+")[\\s\\S]){0,256}?\\\\+"|"(?:\\\\.|[^"\\\\])*"|\'(?:\\\\.|[^\'\\\\])*\')';
+const REDACT_AUTH_HEADER_RE = new RegExp(
+  `(?<![a-zA-Z0-9])(?:proxy[-_]?)?authorization(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|(?:[A-Za-z][A-Za-z0-9+._-]*\\s+)?[^\\s"',;}\\\\]+(?:\\s*,\\s*[A-Za-z0-9_-]+=[^\\s"',;}\\\\]+)*)`,
+  'gi'
+);
 const REDACT_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
-const REDACT_API_KEY_HEADER_RE =
-  /(?<![a-zA-Z0-9])(?:x[-_]?goog[-_]?api[-_]?key|x[-_]?api[-_]?key|api[-_]?key)(?![a-zA-Z0-9])\\*["']?\s*[:=]\s*\\*["']?[^\s"',;}\\]+/gi;
-const REDACT_COOKIE_HEADER_RE =
-  /(?<![a-zA-Z0-9])(?:set[-_]?)?cookie(?![a-zA-Z0-9])\\*["']?\s*[:=]\s*\\*["']?[^\s"',;}\\]+(?:;\s*[^\s"',;}\\]+)*/gi;
-const REDACT_CREDENTIAL_KV_RE =
-  /(?:(?<![a-zA-Z0-9])(?:x[-_]?auth[-_]?token|x[-_]?access[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|auth[-_]?token|client[-_]?secret|secret[-_]?key|private[-_]?key|password|passwd|credentials?|secret|bearer)(?![a-zA-Z0-9])|\\+["']token\\+["']|["']token["'])\\*["']?\s*[:=]\s*\\*["']?[^\s"',;}\\]+/gi;
+const REDACT_API_KEY_HEADER_RE = new RegExp(
+  `(?<![a-zA-Z0-9])(?:x[-_]?goog[-_]?api[-_]?key|x[-_]?api[-_]?key|api[-_]?key)(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)`,
+  'gi'
+);
+const REDACT_COOKIE_HEADER_RE = new RegExp(
+  `(?<![a-zA-Z0-9])(?:set[-_]?)?cookie(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+(?:;\\s*[^\\s"',;}\\\\]+)*)`,
+  'gi'
+);
+const REDACT_CREDENTIAL_KV_RE = new RegExp(
+  `(?:(?<![a-zA-Z0-9])(?:x[-_]?auth[-_]?token|x[-_]?access[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|auth[-_]?token|client[-_]?secret|secret[-_]?key|private[-_]?key|password|passwd|credentials?|secret|bearer)(?![a-zA-Z0-9])|\\\\+["']token\\\\+["']|["']token["'])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)`,
+  'gi'
+);
 const REDACT_CCCD_RE = new RegExp(CCCD_PII_RE.source, `${CCCD_PII_RE.flags}g`);
 const REDACT_IMEI_LABEL_RE = new RegExp(
   IMEI_LABEL_PII_RE.source,

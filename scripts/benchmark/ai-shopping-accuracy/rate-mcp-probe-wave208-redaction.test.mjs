@@ -2036,6 +2036,8 @@ test('issue #6318: mixed-separator VN phones, hardened CCCD/IMEI redaction, dupl
     '84.990.000 512 GB',
     '84.990.000 - 120 reviews',
     '84.990.000 - 120 đánh giá',
+    '84.990.000 100% chính hãng',
+    '84.990.000 365 ngày',
   ]) {
     assert.equal(redactAndBoundErrorText(price), price, `unexpected redaction for ${price}`);
     assert.equal(checkStructuredHygiene({ message: price }).pii.piiFree, true);
@@ -2089,7 +2091,7 @@ test('issue #6318: mixed-separator VN phones, hardened CCCD/IMEI redaction, dupl
               content: [
                 {
                   type: 'text',
-                  text: `{"message":"${dupEmail}","message":"retry later"}`,
+                  text: `{"message":"example\\u0040example.com","message":"retry later"}`,
                 },
               ],
             },
