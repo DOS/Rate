@@ -122,6 +122,23 @@ const VALID_POINTS_SOURCES = new Set([
   'review_summary_fallback',
   'none',
 ]);
+const VALID_HIGHLIGHT_SELECTION_TIERS = new Set([
+  'high_trust_verified',
+  'verified_fallback',
+  'none',
+]);
+const VALID_HIGHLIGHT_REVIEWER_TYPES = new Set(['user', 'expert']);
+const VALID_HIGHLIGHT_ORIGINS = new Set(['crawl', 'community']);
+const VALID_HIGHLIGHT_VERDICTS = new Set(['authentic', 'unanalyzed']);
+const HIGH_TRUST_AUTHENTICITY_THRESHOLD = 0.7;
+const STAR5_BADGE_RE = /^★ [0-5]\.\d\/5$/;
+const REDACT_EMAIL_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g;
+const REDACT_JWT_RE = /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/g;
+const REDACT_CCCD_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/gi;
+const REDACT_IMEI_LABEL_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/gi;
+const REDACT_IMEI_BARE_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/g;
+const REDACT_VN_PHONE_RE = /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/g;
+const MAX_PROBE_ERROR_DETAIL_LENGTH = 200;
 const VALID_CHAIN_SORTS = new Set(['rating_desc', 'name_asc']);
 const VALID_EXPERT_SCORE_ORIGINS = new Set([
   'automated_benchmark',
@@ -1697,6 +1714,98 @@ function isValidStar5OrNull(value) {
   return value === null || value === undefined || isFiniteInRange(value, 0, 5);
 }
 
+function formatExpectedStar5Badge(score) {
+  if (typeof score !== 'number' || !Number.isFinite(score) || score <= 0) {
+    return null;
+  }
+  const clamped = Math.min(5, score);
+  const scaled = Math.floor(Number(`${clamped.toFixed(12)}e1`) + 0.5);
+  const shown = scaled / 10;
+  if (shown <= 0) return null;
+  return `★ ${shown.toFixed(1)}/5`;
+}
+
+function validateStar5Display(display, numericScore, label, errors) {
+  const expected = formatExpectedStar5Badge(numericScore);
+  if (display === null || display === undefined) {
+    if (expected !== null) {
+      errors.push(`${label}_missing`);
+    }
+    return;
+  }
+  if (typeof display !== 'string') {
+    errors.push(`${label}_invalid`);
+    return;
+  }
+  const trimmed = display.trim();
+  if (!STAR5_BADGE_RE.test(trimmed)) {
+    errors.push(`${label}_invalid`);
+    return;
+  }
+  if (!expected || trimmed !== expected) {
+    errors.push(`${label}_mismatch`);
+  }
+}
+
+function redactAndBoundErrorText(rawText, maxLen = MAX_PROBE_ERROR_DETAIL_LENGTH) {
+  const collapsed = String(rawText ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const redacted = collapsed
+    .replace(REDACT_JWT_RE, '[redacted-jwt]')
+    .replace(REDACT_EMAIL_RE, '[redacted-email]')
+    .replace(REDACT_IMEI_LABEL_RE, '[redacted-imei]')
+    .replace(REDACT_CCCD_RE, '[redacted-id]')
+    .replace(REDACT_VN_PHONE_RE, '[redacted-phone]')
+    .replace(REDACT_IMEI_BARE_RE, '[redacted-imei]');
+  if (redacted.length <= maxLen) return redacted;
+  return `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+function summarizeProbeToolError(name, res) {
+  const parts = [];
+  const extractCode = (obj) => {
+    const code = obj.code;
+    if (
+      (typeof code === 'number' && Number.isFinite(code)) ||
+      (typeof code === 'string' && code.trim().length > 0 && code.trim().length <= 40)
+    ) {
+      return `code=${String(code).trim()}`;
+    }
+    return null;
+  };
+  if (isPlainObject(res.rpcError)) {
+    const codePart = extractCode(res.rpcError);
+    if (codePart) parts.push(codePart);
+    if (typeof res.rpcError.message === 'string' && res.rpcError.message.trim().length > 0) {
+      parts.push(redactAndBoundErrorText(res.rpcError.message, 140));
+    }
+  } else if (isPlainObject(res.data)) {
+    const codePart = extractCode(res.data);
+    if (codePart) parts.push(codePart);
+    const detail =
+      typeof res.data.error === 'string' && res.data.error.trim().length > 0
+        ? res.data.error
+        : typeof res.data.message === 'string' && res.data.message.trim().length > 0
+          ? res.data.message
+          : '';
+    if (detail) {
+      parts.push(redactAndBoundErrorText(detail, 140));
+    }
+  }
+  const summary = parts.length > 0 ? parts.join(' ') : 'tool returned error';
+  const bounded = redactAndBoundErrorText(
+    `MCP ${name} failed (HTTP ${res.httpStatus ?? 'unknown'}): ${summary}`,
+    MAX_PROBE_ERROR_DETAIL_LENGTH
+  );
+  const rawPii = checkStructuredHygiene({
+    rpcError: res.rpcError ?? null,
+    data: res.data ?? null,
+  }).pii;
+  return { message: bounded, pii: rawPii };
+}
+
 function isValidIsoOrNull(value) {
   if (value === null || value === undefined) return true;
   return checkFreshnessTimestamp(value).valid;
@@ -1888,7 +1997,14 @@ function scoreCompareDevicesResponse(data, options = {}) {
         continue;
       }
       if (!isNonEmptyString(dev.slug)) errors.push(`device_${i}_missing_slug`);
-      else slugSet.add(dev.slug);
+      else {
+        const normSlug = dev.slug.trim().toLowerCase();
+        if (slugSet.has(normSlug)) {
+          errors.push(`device_${i}_duplicate_slug`);
+        } else {
+          slugSet.add(normSlug);
+        }
+      }
       if (!isNonEmptyString(dev.name)) errors.push(`device_${i}_missing_name`);
       if (!isNonEmptyString(dev.currency)) errors.push(`device_${i}_missing_currency`);
       if (isNonEmptyString(data.locked_category) && dev.category !== data.locked_category) {
@@ -1960,11 +2076,14 @@ function scoreCompareDevicesResponse(data, options = {}) {
         errors.push(`device_${i}_min_price_exceeds_max_price`);
       }
     }
+    if (slugSet.size < 2 && !errors.includes('insufficient_compared_devices')) {
+      errors.push('insufficient_distinct_compared_devices');
+    }
     if (
       data.recommended_slug_for_use_case !== null &&
       data.recommended_slug_for_use_case !== undefined &&
       (!isNonEmptyString(data.recommended_slug_for_use_case) ||
-        !slugSet.has(data.recommended_slug_for_use_case))
+        !slugSet.has(data.recommended_slug_for_use_case.trim().toLowerCase()))
     ) {
       errors.push('invalid_recommended_slug');
     }
@@ -2069,8 +2188,48 @@ function scoreEffectivePriceResponse(data, options = {}) {
   }
   if (!isPlainObject(data.inputs)) {
     errors.push('missing_inputs_object');
+  } else {
+    if (isPlainObject(options.expectedInputs)) {
+      for (const [key, expectedVal] of Object.entries(options.expectedInputs)) {
+        if (data.inputs[key] !== expectedVal) {
+          errors.push(`inputs_${key}_mismatch`);
+        }
+      }
+    }
+    if (
+      data.inputs.discount_mode !== 'fixed' &&
+      data.inputs.discount_mode !== 'percent'
+    ) {
+      errors.push('inputs_invalid_discount_mode');
+    }
+    if (
+      data.inputs.discount_mode === 'fixed' &&
+      (typeof data.inputs.discount_amount_vnd !== 'number' ||
+        !Number.isFinite(data.inputs.discount_amount_vnd) ||
+        data.inputs.discount_amount_vnd < 0)
+    ) {
+      errors.push('inputs_invalid_discount_amount_vnd');
+    }
   }
-  const validateEffectiveCalc = (calc, label) => {
+  const expectedDiscountMode = isPlainObject(options.expectedInputs) &&
+    isNonEmptyString(options.expectedInputs.discount_mode)
+    ? options.expectedInputs.discount_mode
+    : isPlainObject(data.inputs) && isNonEmptyString(data.inputs.discount_mode)
+      ? data.inputs.discount_mode
+      : null;
+  const expectedFixedDiscountVnd =
+    expectedDiscountMode === 'fixed'
+      ? isPlainObject(options.expectedInputs) &&
+        typeof options.expectedInputs.discount_amount_vnd === 'number' &&
+        Number.isFinite(options.expectedInputs.discount_amount_vnd)
+        ? Math.max(0, options.expectedInputs.discount_amount_vnd)
+        : isPlainObject(data.inputs) &&
+            typeof data.inputs.discount_amount_vnd === 'number' &&
+            Number.isFinite(data.inputs.discount_amount_vnd)
+          ? Math.max(0, data.inputs.discount_amount_vnd)
+          : null
+      : null;
+  const validateEffectiveCalc = (calc, label, selectedOffer = null) => {
     if (!isPlainObject(calc)) {
       errors.push(`missing_${label}`);
       return;
@@ -2080,10 +2239,79 @@ function scoreEffectivePriceResponse(data, options = {}) {
         errors.push(`${label}_invalid_${numKey}`);
       }
     }
+    if (
+      isPlainObject(selectedOffer) &&
+      isPositiveFinite(selectedOffer.price_current_vnd) &&
+      typeof calc.base_price_vnd === 'number' &&
+      Number.isFinite(calc.base_price_vnd) &&
+      calc.base_price_vnd !== selectedOffer.price_current_vnd
+    ) {
+      errors.push(`${label}_base_price_mismatch_offer`);
+    }
+    if (
+      expectedDiscountMode &&
+      calc.discount_mode !== undefined &&
+      calc.discount_mode !== expectedDiscountMode
+    ) {
+      errors.push(`${label}_discount_mode_mismatch`);
+    }
+    if (
+      expectedFixedDiscountVnd !== null &&
+      typeof calc.base_price_vnd === 'number' &&
+      Number.isFinite(calc.base_price_vnd) &&
+      calc.base_price_vnd >= 0
+    ) {
+      const expectedSavings = Math.min(calc.base_price_vnd, expectedFixedDiscountVnd);
+      const expectedAfterVoucher = Math.max(0, calc.base_price_vnd - expectedSavings);
+      if (
+        calc.voucher_savings_vnd !== undefined &&
+        calc.voucher_savings_vnd !== expectedSavings
+      ) {
+        errors.push(`${label}_voucher_savings_mismatch`);
+      }
+      if (
+        calc.price_after_voucher_vnd !== undefined &&
+        calc.price_after_voucher_vnd !== expectedAfterVoucher
+      ) {
+        errors.push(`${label}_price_after_voucher_mismatch`);
+      }
+      const noTradeIn =
+        (!isPlainObject(data.inputs) || data.inputs.trade_in_enabled !== true) &&
+        calc.trade_in_enabled !== true;
+      if (
+        noTradeIn &&
+        typeof calc.net_cash_payable_vnd === 'number' &&
+        Number.isFinite(calc.net_cash_payable_vnd) &&
+        calc.net_cash_payable_vnd !== expectedAfterVoucher
+      ) {
+        errors.push(`${label}_net_cash_payable_mismatch`);
+      }
+      const isCash =
+        (isPlainObject(data.inputs) && data.inputs.installment_term === 'cash') ||
+        calc.installment_term === 'cash';
+      if (
+        noTradeIn &&
+        isCash &&
+        (calc.conversion_fee_vnd === undefined || calc.conversion_fee_vnd === 0) &&
+        typeof calc.total_paid_vnd === 'number' &&
+        Number.isFinite(calc.total_paid_vnd) &&
+        calc.total_paid_vnd !== expectedAfterVoucher
+      ) {
+        errors.push(`${label}_total_paid_mismatch`);
+      }
+    }
   };
-  validateEffectiveCalc(data.best_plausible_effective_price, 'best_plausible_effective_price');
+  validateEffectiveCalc(
+    data.best_plausible_effective_price,
+    'best_plausible_effective_price',
+    data.best_plausible_offer
+  );
   if (data.best_official_vna_effective_price !== null && data.best_official_vna_effective_price !== undefined) {
-    validateEffectiveCalc(data.best_official_vna_effective_price, 'best_official_vna_effective_price');
+    validateEffectiveCalc(
+      data.best_official_vna_effective_price,
+      'best_official_vna_effective_price',
+      data.best_official_vna_offer
+    );
   }
   const validateOffer = (offer, label) => {
     if (offer === null || offer === undefined) return;
@@ -2332,15 +2560,16 @@ function scoreCategoryLeaderboardResponse(data, options = {}) {
         citationsValid = false;
         errors.push(`item_${i}_missing_or_foreign_citation_url`);
       }
-      for (const rKey of [
-        'combined_rating_5',
-        'buyer_rating_5',
-        'expert_rating_5',
-        'active_criterion_rating_5',
+      for (const [rKey, dKey] of [
+        ['combined_rating_5', 'combined_rating_display'],
+        ['buyer_rating_5', 'buyer_rating_display'],
+        ['expert_rating_5', 'expert_rating_display'],
+        ['active_criterion_rating_5', 'active_criterion_rating_display'],
       ]) {
         if (!isValidStar5OrNull(item[rKey])) {
           errors.push(`item_${i}_${rKey}_out_of_5_star_scale`);
         }
+        validateStar5Display(item[dKey], item[rKey], `item_${i}_${dKey}`, errors);
       }
       for (const cKey of [
         'authentic_review_count',
@@ -2558,6 +2787,65 @@ function scoreItemReviewHighlightsResponse(data, options = {}) {
     if (!Array.isArray(cp.available_criteria)) errors.push('available_criteria_must_be_array');
     if (!Array.isArray(cp.pros)) errors.push('pros_must_be_array');
     if (!Array.isArray(cp.cons)) errors.push('cons_must_be_array');
+    const validateClusteredPointsList = (list, label) => {
+      if (!Array.isArray(list)) return;
+      if (cp.source === 'none' && list.length > 0) {
+        errors.push(`${label}_must_be_empty_when_source_none`);
+      }
+      for (let i = 0; i < list.length; i += 1) {
+        const pt = list[i];
+        if (!isPlainObject(pt)) {
+          errors.push(`${label}_${i}_must_be_object`);
+          continue;
+        }
+        if (!isNonEmptyString(pt.id)) errors.push(`${label}_${i}_missing_id`);
+        if (!isNonEmptyString(pt.label)) errors.push(`${label}_${i}_missing_label`);
+        if (
+          pt.criterion_key !== null &&
+          pt.criterion_key !== undefined &&
+          !isNonEmptyString(pt.criterion_key)
+        ) {
+          errors.push(`${label}_${i}_invalid_criterion_key`);
+        }
+        if (typeof pt.has_expert !== 'boolean') {
+          errors.push(`${label}_${i}_has_expert_must_be_boolean`);
+        }
+        if (!isCanonicalRateCitation(pt.canonical_citation_url)) {
+          citationsValid = false;
+          errors.push(`${label}_${i}_missing_or_foreign_citation_url`);
+        }
+        if (cp.source === 'product_points') {
+          if (!isNonNegInt(pt.reviewer_count)) {
+            errors.push(`${label}_${i}_invalid_reviewer_count`);
+          }
+          if (
+            typeof pt.support_weight !== 'number' ||
+            !Number.isFinite(pt.support_weight) ||
+            pt.support_weight < 0
+          ) {
+            errors.push(`${label}_${i}_invalid_support_weight`);
+          }
+          if (pt.method !== 'ai' && pt.method !== 'code') {
+            errors.push(`${label}_${i}_invalid_method`);
+          }
+        } else if (cp.source === 'review_summary_fallback') {
+          if (pt.reviewer_count !== null && pt.reviewer_count !== undefined) {
+            errors.push(`${label}_${i}_fallback_reviewer_count_must_be_null`);
+          }
+          if (pt.support_weight !== null && pt.support_weight !== undefined) {
+            errors.push(`${label}_${i}_fallback_support_weight_must_be_null`);
+          }
+          if (pt.has_expert !== false) {
+            errors.push(`${label}_${i}_fallback_has_expert_must_be_false`);
+          }
+          if (pt.method !== 'review_summary') {
+            errors.push(`${label}_${i}_invalid_method`);
+          }
+        }
+      }
+    };
+    validateClusteredPointsList(cp.pros, 'clustered_pro');
+    validateClusteredPointsList(cp.cons, 'clustered_con');
     pointsCount =
       (Array.isArray(cp.pros) ? cp.pros.length : 0) +
       (Array.isArray(cp.cons) ? cp.cons.length : 0);
@@ -2591,7 +2879,11 @@ function scoreItemReviewHighlightsResponse(data, options = {}) {
   if (!isPlainObject(rh)) {
     errors.push('missing_review_highlights_object');
   } else {
-    if (!isNonEmptyString(rh.selection_tier)) errors.push('missing_selection_tier');
+    if (!VALID_HIGHLIGHT_SELECTION_TIERS.has(rh.selection_tier)) {
+      errors.push(
+        `invalid_selection_tier:${redactAndBoundErrorText(rh.selection_tier, 40)}`
+      );
+    }
     for (const cKey of [
       'eligible_verified_count',
       'high_trust_verified_count',
@@ -2617,14 +2909,83 @@ function scoreItemReviewHighlightsResponse(data, options = {}) {
       if (isNonNegInt(rh.max_limit) && rh.items.length > rh.max_limit) {
         errors.push('highlight_count_exceeds_response_max_limit');
       }
+      if (rh.selection_tier === 'none' && rh.items.length > 0) {
+        errors.push('selection_tier_none_must_have_empty_items');
+      }
+      if (
+        (rh.selection_tier === 'high_trust_verified' ||
+          rh.selection_tier === 'verified_fallback') &&
+        rh.items.length === 0
+      ) {
+        errors.push(`selection_tier_${rh.selection_tier}_must_have_items`);
+      }
+      if (
+        rh.selection_tier === 'verified_fallback' &&
+        isNonNegInt(rh.high_trust_verified_count) &&
+        rh.high_trust_verified_count > 0
+      ) {
+        errors.push('selection_tier_fallback_has_high_trust_count');
+      }
+      const threshold =
+        isPlainObject(ts) && isFiniteInRange(ts.authenticity_threshold, 0, 1)
+          ? ts.authenticity_threshold
+          : HIGH_TRUST_AUTHENTICITY_THRESHOLD;
       for (let i = 0; i < rh.items.length; i += 1) {
         const entry = rh.items[i];
         if (!isPlainObject(entry)) {
           errors.push(`highlight_${i}_must_be_object`);
           continue;
         }
-        if (!isValidStar5OrNull(entry.rating_5)) {
+        if (
+          typeof entry.rating_5 !== 'number' ||
+          !Number.isFinite(entry.rating_5) ||
+          entry.rating_5 <= 0 ||
+          entry.rating_5 > 5
+        ) {
           errors.push(`highlight_${i}_rating_out_of_5_star_scale`);
+        }
+        validateStar5Display(
+          entry.rating_display,
+          entry.rating_5,
+          `highlight_${i}_rating_display`,
+          errors
+        );
+        if (entry.verified !== true) {
+          errors.push(`highlight_${i}_not_verified`);
+        }
+        if (entry.verdict === 'suspicious' || entry.verdict === 'fake') {
+          errors.push(`highlight_${i}_disallowed_verdict:${entry.verdict}`);
+        } else if (!VALID_HIGHLIGHT_VERDICTS.has(entry.verdict)) {
+          errors.push(
+            `highlight_${i}_invalid_verdict:${redactAndBoundErrorText(entry.verdict, 40)}`
+          );
+        }
+        if (!VALID_HIGHLIGHT_REVIEWER_TYPES.has(entry.reviewer_type)) {
+          errors.push(
+            `highlight_${i}_invalid_reviewer_type:${redactAndBoundErrorText(entry.reviewer_type, 40)}`
+          );
+        }
+        if (
+          entry.origin !== null &&
+          entry.origin !== undefined &&
+          !VALID_HIGHLIGHT_ORIGINS.has(entry.origin)
+        ) {
+          errors.push(
+            `highlight_${i}_invalid_origin:${redactAndBoundErrorText(entry.origin, 40)}`
+          );
+        }
+        if (
+          typeof entry.authenticity_score !== 'number' ||
+          !Number.isFinite(entry.authenticity_score) ||
+          entry.authenticity_score <= 0 ||
+          entry.authenticity_score > 1
+        ) {
+          errors.push(`highlight_${i}_invalid_authenticity_score`);
+        } else if (
+          rh.selection_tier === 'high_trust_verified' &&
+          entry.authenticity_score < threshold
+        ) {
+          errors.push(`highlight_${i}_below_high_trust_threshold`);
         }
         if (!isCanonicalRateCitation(entry.canonical_citation_url)) {
           citationsValid = false;
@@ -2719,6 +3080,13 @@ function scoreChainBranchesResponse(data, options = {}) {
       errors.push('missing_chain_object');
     } else {
       if (!isNonEmptyString(data.chain.slug)) errors.push('chain_missing_slug');
+      if (
+        isNonEmptyString(options.expectedSlug) &&
+        String(data.chain.slug ?? '').trim().toLowerCase() !==
+          options.expectedSlug.trim().toLowerCase()
+      ) {
+        errors.push('chain_entity_slug_mismatch');
+      }
       if (!isNonEmptyString(data.chain.name)) errors.push('chain_missing_name');
       if (!isCanonicalRateCitation(data.chain.canonical_citation_url)) {
         citationsValid = false;
@@ -3030,8 +3398,7 @@ function scoreSearchVerifiedBusinessesResponse(data, options = {}) {
     data,
     'search_verified_businesses',
     options,
-    errors,
-    { recordEditTimestamp: true }
+    errors
   );
   const maxLimit = options.maxLimit ?? DEFAULT_EXTENDED_RESULT_LIMIT;
   if (!isPlainObject(data.filters)) {
@@ -3126,6 +3493,13 @@ function scoreBusinessProfileResponse(data, options = {}) {
       errors.push('missing_business_object');
     } else {
       if (!isNonEmptyString(biz.slug)) errors.push('business_missing_slug');
+      if (
+        isNonEmptyString(options.expectedSlug) &&
+        String(biz.slug ?? '').trim().toLowerCase() !==
+          options.expectedSlug.trim().toLowerCase()
+      ) {
+        errors.push('business_entity_slug_mismatch');
+      }
       if (!isNonEmptyString(biz.name)) errors.push('business_missing_name');
       if (biz.verification_status !== 'verified') errors.push('business_not_verified');
       if (typeof biz.domain_verified !== 'boolean') {
@@ -3225,6 +3599,13 @@ function scoreReviewerProfileResponse(data, options = {}) {
     } else {
       for (const sKey of ['slug', 'display_name', 'profile_kind', 'rank_tier']) {
         if (!isNonEmptyString(rev[sKey])) errors.push(`reviewer_missing_${sKey}`);
+      }
+      if (
+        isNonEmptyString(options.expectedSlug) &&
+        String(rev.slug ?? '').trim().toLowerCase() !==
+          options.expectedSlug.trim().toLowerCase()
+      ) {
+        errors.push('reviewer_entity_slug_mismatch');
       }
       if (!isNonNegInt(rev.level) || rev.level < 1) errors.push('reviewer_invalid_level');
       if (!isNonNegInt(rev.trust_xp)) errors.push('reviewer_invalid_trust_xp');
@@ -3728,8 +4109,8 @@ export function buildOfflineExtendedMcpToolsDryRunFixtures({
         items: [
           {
             id: 'rev-1',
-            reviewer_type: 'verified_buyer',
-            origin: 'rate',
+            reviewer_type: 'user',
+            origin: 'community',
             rating_5: 4.8,
             rating_display: '★ 4.8/5',
             authenticity_score: 0.94,
@@ -4127,9 +4508,12 @@ export async function runExtendedMcpToolsProbe({
         },
       });
       if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
-        throw new Error(
-          `MCP initialize failed for extended tools probe (HTTP ${initRes.httpStatus}): ${JSON.stringify(initRes.rpcError)}`
-        );
+        const { message } = summarizeProbeToolError('initialize', {
+          httpStatus: initRes.httpStatus,
+          rpcError: initRes.rpcError,
+          data: null,
+        });
+        throw new Error(message);
       }
     }
   }
@@ -4146,9 +4530,15 @@ export async function runExtendedMcpToolsProbe({
     }
     const res = await activeClient.callTool(name, args);
     if ((res.httpStatus !== 200 || res.isError) && !allowRpcErrors) {
-      throw new Error(
-        `MCP ${name} failed (HTTP ${res.httpStatus}): ${JSON.stringify(res.rpcError || res.data)}`
-      );
+      const { message, pii } = summarizeProbeToolError(name, res);
+      const err = new Error(message);
+      err.httpStatus = res.httpStatus ?? null;
+      err.latencyMs =
+        typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)
+          ? res.latencyMs
+          : 0;
+      err.pii = pii;
+      throw err;
     }
     return res;
   };
@@ -4163,12 +4553,36 @@ export async function runExtendedMcpToolsProbe({
           : 'pass';
       return { httpStatus, latencyMs, status, scored };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const msg = redactAndBoundErrorText(rawMsg, MAX_PROBE_ERROR_DETAIL_LENGTH);
+      const httpStatus =
+        err && typeof err === 'object' && typeof err.httpStatus === 'number'
+          ? err.httpStatus
+          : null;
+      const latencyMs =
+        err &&
+        typeof err === 'object' &&
+        typeof err.latencyMs === 'number' &&
+        Number.isFinite(err.latencyMs)
+          ? err.latencyMs
+          : 0;
+      const pii =
+        err &&
+        typeof err === 'object' &&
+        err.pii &&
+        typeof err.pii.piiFree === 'boolean' &&
+        Array.isArray(err.pii.findings)
+          ? err.pii
+          : checkStructuredHygiene({ error: rawMsg }).pii;
+      const errors = [`probe_error:${msg}`];
+      if (!pii.piiFree) {
+        errors.push(`pii_detected:${pii.findings.join(',')}`);
+      }
       return {
-        httpStatus: null,
-        latencyMs: 0,
+        httpStatus,
+        latencyMs,
         status: 'fail',
-        scored: buildExtendedResult(name, [`probe_error:${msg}`]),
+        scored: buildExtendedResult(name, errors, { pii }),
       };
     }
   };
@@ -4216,6 +4630,12 @@ export async function runExtendedMcpToolsProbe({
           scored: scoreEffectivePriceResponse(res.data, {
             ...baseEvalOpts(),
             expectedSlug: slug,
+            expectedInputs: {
+              discount_mode: 'fixed',
+              discount_amount_vnd: 500_000,
+              trade_in_enabled: false,
+              installment_term: 'cash',
+            },
           }),
         };
       },
