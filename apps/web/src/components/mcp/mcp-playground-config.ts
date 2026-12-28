@@ -2,6 +2,7 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
+  sanitizeLoneSurrogates,
   setOwnProperty,
 } from '@/lib/client-guards';
 import {
@@ -23,7 +24,55 @@ export type McpToolPresetId =
   | 'optimize_combo_cart'
   | 'get_price_history_summary'
   | 'verify_product_origin'
-  | 'match_shopping_intent';
+  | 'match_shopping_intent'
+  | 'advise_buy_or_wait';
+
+export type McpAgentRecipeId =
+  | 'genuine-deal-to-buy-or-wait'
+  | 'intent-match-to-origin-verify'
+  | 'audit-url-to-combo-cart';
+
+export interface McpAgentRecipeStep {
+  readonly id: string;
+  readonly toolId: McpToolPresetId;
+  readonly label: Readonly<Record<McpPlaygroundLocale, string>>;
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
+export interface McpAgentRecipe {
+  readonly id: McpAgentRecipeId;
+  readonly title: Readonly<Record<McpPlaygroundLocale, string>>;
+  readonly description: Readonly<Record<McpPlaygroundLocale, string>>;
+  readonly steps: readonly McpAgentRecipeStep[];
+}
+
+export type AiDigestInspectorFormat = 'json' | 'markdown';
+
+export type AiDigestInspectorErrorKind =
+  | 'invalid_query'
+  | 'timeout'
+  | 'too_large'
+  | 'network_error'
+  | 'invalid_json'
+  | 'aborted'
+  | null;
+
+export interface ParsedAiDigestResponse {
+  readonly ok: boolean;
+  readonly statusCode: number;
+  readonly httpOk: boolean;
+  readonly format: AiDigestInspectorFormat;
+  readonly locale: McpPlaygroundLocale;
+  readonly limit: number;
+  readonly requestUrl: string;
+  readonly freshness: string | null;
+  readonly latencyMs: number | null;
+  readonly byteLength: number;
+  readonly truncated: boolean;
+  readonly errorKind: AiDigestInspectorErrorKind;
+  readonly errorMessage: string | null;
+  readonly output: string;
+}
 
 export type McpClientConfigId =
   | 'claude-desktop'
@@ -57,6 +106,10 @@ export interface McpPlaygroundCopy {
   readonly subtitle: string;
   readonly presetsLabel: string;
   readonly previewTag: string;
+  readonly recipesLabel: string;
+  readonly recipesHint: string;
+  readonly recipeStepPrefix: string;
+  readonly recipeLoadedAnnouncement: string;
   readonly argsLabel: string;
   readonly argsHint: string;
   readonly resetArgsButton: string;
@@ -101,6 +154,28 @@ export interface McpPlaygroundCopy {
   readonly configPathLabel: string;
   readonly endpointLabel: string;
   readonly noAuthNote: string;
+  readonly digestBadge: string;
+  readonly digestTitle: string;
+  readonly digestSubtitle: string;
+  readonly digestFormatAriaLabel: string;
+  readonly digestLocaleLabel: string;
+  readonly digestLocaleAriaLabel: string;
+  readonly digestLimitLabel: string;
+  readonly digestLimitAriaLabel: string;
+  readonly digestRunButton: string;
+  readonly digestRunningButton: string;
+  readonly digestCancelButton: string;
+  readonly digestCopyCurlButton: string;
+  readonly digestCopyCurlAriaLabel: string;
+  readonly digestCopyOutputButton: string;
+  readonly digestCopyOutputAriaLabel: string;
+  readonly digestEmptyTitle: string;
+  readonly digestEmptyBody: string;
+  readonly digestFreshnessLabel: string;
+  readonly digestInvalidQuery: string;
+  readonly digestCopiedCurlAnnouncement: string;
+  readonly digestCopiedOutputAnnouncement: string;
+  readonly digestTruncatedNotice: string;
 }
 
 export type McpResponseErrorKind =
@@ -133,6 +208,15 @@ export interface McpJsonRpcRequest {
 
 export const MCP_PLAYGROUND_ENDPOINT = '/api/mcp';
 export const MCP_PLAYGROUND_CANONICAL_URL = MCP_CANONICAL_ENDPOINT_URL;
+export const AI_DIGEST_INSPECTOR_PATH = '/api/v1/rate/ai-digest';
+export const AI_DIGEST_INSPECTOR_CANONICAL_ORIGIN = 'https://rate.vn';
+export const AI_DIGEST_INSPECTOR_DEFAULT_LIMIT = 5;
+export const AI_DIGEST_INSPECTOR_MIN_LIMIT = 1;
+export const AI_DIGEST_INSPECTOR_MAX_LIMIT = 20;
+export const AI_DIGEST_INSPECTOR_FORMATS: readonly AiDigestInspectorFormat[] = [
+  'json',
+  'markdown',
+];
 export const MCP_PLAYGROUND_TIMEOUT_MS = 15_000;
 export const MCP_PLAYGROUND_MAX_RESPONSE_BYTES = 1_048_576;
 export const MCP_PLAYGROUND_MAX_ARGS_CHARS = 8_192;
@@ -145,6 +229,8 @@ export const MCP_PLAYGROUND_FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const SAFE_TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,63}$/;
+const SAFE_CATEGORY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const PRINTABLE_ASCII_HEADER_RE = /^[\x20-\x7E]+$/;
 const TOOL_NOT_FOUND_TEXT_RE =
   /unknown tool|tool not found|not registered|unsupported tool|does not exist|method not found/i;
 const DEFAULT_FALLBACK_ENDPOINT = 'https://mcp.rate.vn';
@@ -159,6 +245,11 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Gọi thử các công cụ MCP chỉ đọc trực tiếp trên trình duyệt qua Streamable HTTP (/api/mcp), xem kết quả JSON hoặc Markdown và sao chép lệnh cURL trong 1 chạm.',
     presetsLabel: 'Chọn công cụ mẫu (chỉ đọc)',
     previewTag: 'Sắp mở',
+    recipesLabel: 'Kịch bản agent nhiều bước (nạp tham số 1 chạm)',
+    recipesHint:
+      'Chọn từng bước để tự động nạp công cụ và tham số JSON mẫu vào khung chạy bên dưới.',
+    recipeStepPrefix: 'Bước',
+    recipeLoadedAnnouncement: 'Đã nạp bước kịch bản vào playground.',
     argsLabel: 'Tham số JSON (params.arguments)',
     argsHint: 'Mọi công cụ đều chỉ đọc, không cần API key và giới hạn 15 giây.',
     resetArgsButton: 'Đặt lại mẫu',
@@ -192,7 +283,7 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Phản hồi vượt quá giới hạn an toàn 1 MB nên đã được cắt gọn để bảo vệ trình duyệt.',
     toolNotFoundTitle: 'Công cụ này chưa được đăng ký trên máy chủ hiện tại',
     toolNotFoundBody:
-      'Máy chủ chưa bật công cụ này (ví dụ match_shopping_intent đang chờ triển khai). Bạn có thể thử 6 công cụ mẫu đang hoạt động khác ngay bên trên.',
+      'Máy chủ hiện tại chưa đăng ký công cụ này. Bạn có thể chọn một trong 8 công cụ mẫu đang hoạt động ngay bên trên.',
     copiedLabel: 'Đã sao chép',
     copyFailedLabel: 'Không thể sao chép',
     copiedCurlAnnouncement: 'Đã sao chép lệnh cURL.',
@@ -208,6 +299,32 @@ export const MCP_PLAYGROUND_COPY: Readonly<
     configPathLabel: 'Tệp cấu hình',
     endpointLabel: 'Endpoint',
     noAuthNote: 'Miễn phí, chỉ đọc, không cần API key',
+    digestBadge: 'API RAG cho nhà phát triển',
+    digestTitle: 'Kiểm tra /api/v1/rate/ai-digest',
+    digestSubtitle:
+      'Công cụ thăm dò API dành cho kỹ sư tích hợp RAG và AI agent trên trang /mcp: xem trước dữ liệu deal thật, cảnh báo giảm giá ảo và chênh lệch giá theo định dạng JSON hoặc Markdown (thang 5 sao).',
+    digestFormatAriaLabel: 'Chọn định dạng phản hồi ai-digest',
+    digestLocaleLabel: 'Ngôn ngữ dữ liệu',
+    digestLocaleAriaLabel: 'Chọn ngôn ngữ cho ai-digest',
+    digestLimitLabel: 'Giới hạn mục',
+    digestLimitAriaLabel: 'Chọn số lượng mục tối đa từ 1 đến 20',
+    digestRunButton: 'Tải digest',
+    digestRunningButton: 'Đang tải...',
+    digestCancelButton: 'Hủy',
+    digestCopyCurlButton: 'Sao chép cURL',
+    digestCopyCurlAriaLabel: 'Sao chép lệnh cURL cho ai-digest',
+    digestCopyOutputButton: 'Sao chép',
+    digestCopyOutputAriaLabel: 'Sao chép phản hồi ai-digest',
+    digestEmptyTitle: 'Chưa có dữ liệu digest',
+    digestEmptyBody:
+      'Chọn định dạng JSON hoặc Markdown, ngôn ngữ và giới hạn mục rồi bấm "Tải digest" để gọi trực tiếp /api/v1/rate/ai-digest.',
+    digestFreshnessLabel: 'Độ tươi dữ liệu',
+    digestInvalidQuery:
+      'Tham số ai-digest không hợp lệ. Chỉ chấp nhận format json/markdown, locale vi/en và limit từ 1 đến 20.',
+    digestCopiedCurlAnnouncement: 'Đã sao chép lệnh cURL ai-digest.',
+    digestCopiedOutputAnnouncement: 'Đã sao chép nội dung ai-digest.',
+    digestTruncatedNotice:
+      'Phản hồi ai-digest vượt quá giới hạn an toàn 1 MB nên đã được cắt gọn.',
   },
   en: {
     badge: 'Interactive Sandbox',
@@ -216,6 +333,11 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Execute live read-only MCP tool calls directly from your browser via Streamable HTTP (/api/mcp), inspect formatted JSON or extracted Markdown, and copy cURL snippets in one click.',
     presetsLabel: 'Select a read-only tool preset',
     previewTag: 'Coming soon',
+    recipesLabel: 'Multi-step agent recipes (1-click arg loader)',
+    recipesHint:
+      'Click any step to load its tool preset and localized JSON arguments into the runner below.',
+    recipeStepPrefix: 'Step',
+    recipeLoadedAnnouncement: 'Loaded recipe step into the playground.',
     argsLabel: 'JSON Arguments (params.arguments)',
     argsHint:
       'Every tool is stateless, read-only, zero-auth, and capped at 15s.',
@@ -250,7 +372,7 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'The response exceeded the 1 MB browser safety cap and was truncated.',
     toolNotFoundTitle: 'This tool is not registered on the current server yet',
     toolNotFoundBody:
-      'The server has not enabled this tool yet (for example match_shopping_intent awaits rollout). Try one of the other 6 live presets above.',
+      'The current server has not registered this tool yet. Try one of the 8 live tool presets above.',
     copiedLabel: 'Copied',
     copyFailedLabel: 'Copy failed',
     copiedCurlAnnouncement: 'Copied cURL command.',
@@ -266,6 +388,32 @@ export const MCP_PLAYGROUND_COPY: Readonly<
     configPathLabel: 'Config file',
     endpointLabel: 'Endpoint',
     noAuthNote: 'Public, read-only, no API key required',
+    digestBadge: 'Developer RAG API Probe',
+    digestTitle: 'Inspect /api/v1/rate/ai-digest',
+    digestSubtitle:
+      'Developer-only endpoint probe on /mcp for RAG and AI agent builders: preview verified genuine deals, fake-sale traps, and price spreads as JSON or Markdown (5-star scale).',
+    digestFormatAriaLabel: 'Select ai-digest response format',
+    digestLocaleLabel: 'Digest locale',
+    digestLocaleAriaLabel: 'Select locale for ai-digest',
+    digestLimitLabel: 'Item limit',
+    digestLimitAriaLabel: 'Select maximum items between 1 and 20',
+    digestRunButton: 'Fetch digest',
+    digestRunningButton: 'Fetching...',
+    digestCancelButton: 'Cancel',
+    digestCopyCurlButton: 'Copy cURL',
+    digestCopyCurlAriaLabel: 'Copy ai-digest cURL command',
+    digestCopyOutputButton: 'Copy',
+    digestCopyOutputAriaLabel: 'Copy ai-digest response',
+    digestEmptyTitle: 'No digest loaded yet',
+    digestEmptyBody:
+      'Pick JSON or Markdown, locale, and item limit, then click "Fetch digest" to probe /api/v1/rate/ai-digest live.',
+    digestFreshnessLabel: 'Data freshness',
+    digestInvalidQuery:
+      'Invalid ai-digest query parameters. Expected format json/markdown, locale vi/en, and limit between 1 and 20.',
+    digestCopiedCurlAnnouncement: 'Copied ai-digest cURL command.',
+    digestCopiedOutputAnnouncement: 'Copied ai-digest response.',
+    digestTruncatedNotice:
+      'The ai-digest response exceeded the 1 MB browser safety cap and was truncated.',
   },
 };
 
@@ -381,16 +529,189 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
       en: 'Match shopping intent',
     },
     description: {
-      vi: 'Phân tích câu hỏi tự nhiên để đề xuất sản phẩm phù hợp (tự động hoạt động khi máy chủ bật công cụ).',
-      en: 'Match natural-language buying goals to verified picks (runs live once enabled on the server).',
+      vi: 'Phân tích câu hỏi mua sắm tự nhiên để đề xuất sản phẩm phù hợp còn hàng với đánh giá 5 sao.',
+      en: 'Match natural-language buying goals to verified in-stock picks with 5-star ratings.',
     },
     defaultArgs: {
       query: 'laptop mong nhe duoi 25 trieu cho sinh vien',
       locale: 'vi',
     },
-    previewOnly: true,
+  },
+  {
+    id: 'advise_buy_or_wait',
+    name: 'advise_buy_or_wait',
+    label: {
+      vi: 'Tư vấn mua hay chờ',
+      en: 'Buy or wait advisor',
+    },
+    description: {
+      vi: 'Đánh giá nên mua ngay hay chờ giảm giá dựa trên đáy giá EU Omnibus 30 ngày, chu kỳ 90 ngày, độ tin cậy đánh giá và tồn kho xác thực.',
+      en: 'Advise whether to buy now or wait using 30-day EU Omnibus floors, 90-day price cycles, review trust, and verified stock depth.',
+    },
+    defaultArgs: {
+      slug: 'apple-iphone-16-pro-max-256gb',
+      locale: 'vi',
+    },
   },
 ];
+
+export const MCP_AGENT_RECIPES: readonly McpAgentRecipe[] = [
+  {
+    id: 'genuine-deal-to-buy-or-wait',
+    title: {
+      vi: 'Tìm deal thật -> Tư vấn mua hay chờ',
+      en: 'Find genuine deal -> Check buy-or-wait',
+    },
+    description: {
+      vi: 'Lọc các deal dưới trung vị thị trường trước, sau đó kiểm tra tín hiệu EU Omnibus 30 ngày cho một mã sản phẩm cụ thể.',
+      en: 'Discover verified below-median deals first, then check 30-day EU Omnibus buy-or-wait timing for a product slug.',
+    },
+    steps: [
+      {
+        id: 'find-deals',
+        toolId: 'get_genuine_deals',
+        label: {
+          vi: 'Tìm deal thật',
+          en: 'Find genuine deals',
+        },
+        args: {
+          category: 'smartphones',
+          officialOnly: false,
+          limit: 5,
+          locale: 'vi',
+        },
+      },
+      {
+        id: 'check-buy-or-wait',
+        toolId: 'advise_buy_or_wait',
+        label: {
+          vi: 'Kiểm tra mua hay chờ',
+          en: 'Advise buy or wait',
+        },
+        args: {
+          slug: 'apple-iphone-16-pro-max-256gb',
+          locale: 'vi',
+        },
+      },
+    ],
+  },
+  {
+    id: 'intent-match-to-origin-verify',
+    title: {
+      vi: 'Khớp nhu cầu -> Xác minh xuất xứ',
+      en: 'Intent match -> Origin verify',
+    },
+    description: {
+      vi: 'Tìm gợi ý từ ngôn ngữ tự nhiên, sau đó đối chiếu mã vạch GS1 và bằng chứng DOS Chain (Zero-PII).',
+      en: 'Turn a natural-language buying goal into verified picks, then verify GS1 barcode origin and DOS Chain proof (Zero-PII).',
+    },
+    steps: [
+      {
+        id: 'intent-match',
+        toolId: 'match_shopping_intent',
+        label: {
+          vi: 'Khớp nhu cầu',
+          en: 'Match intent',
+        },
+        args: {
+          query: 'laptop mong nhe duoi 25 trieu cho sinh vien',
+          locale: 'vi',
+        },
+      },
+      {
+        id: 'origin-verify',
+        toolId: 'verify_product_origin',
+        label: {
+          vi: 'Xác minh xuất xứ',
+          en: 'Verify origin',
+        },
+        args: {
+          code: '8934563138165',
+          locale: 'vi',
+        },
+      },
+    ],
+  },
+  {
+    id: 'audit-url-to-combo-cart',
+    title: {
+      vi: 'Kiểm tra URL -> Tối ưu giỏ hàng',
+      en: 'Audit URL -> Optimize combo cart',
+    },
+    description: {
+      vi: 'Đối chiếu giảm giá ảo của một link bán hàng trước khi tính phương án chia đơn tối ưu tổng tiền.',
+      en: 'Audit a store link for inflated discounts before optimizing a multi-store checkout plan.',
+    },
+    steps: [
+      {
+        id: 'audit-url',
+        toolId: 'audit_listing_url',
+        label: {
+          vi: 'Kiểm tra URL',
+          en: 'Audit listing URL',
+        },
+        args: {
+          url: 'https://cellphones.com.vn/iphone-16-pro-max.html',
+          locale: 'vi',
+        },
+      },
+      {
+        id: 'optimize-cart',
+        toolId: 'optimize_combo_cart',
+        label: {
+          vi: 'Tối ưu giỏ hàng',
+          en: 'Optimize cart',
+        },
+        args: {
+          items: ['apple-iphone-16-128gb', 'apple-airpods-pro-2-usb-c'],
+          maxStores: 3,
+          minTrust: 80,
+          shippingVndPerOrder: 0,
+          locale: 'vi',
+        },
+      },
+    ],
+  },
+];
+
+export function getMcpAgentRecipeById(id: string): McpAgentRecipe | null {
+  return MCP_AGENT_RECIPES.find((recipe) => recipe.id === id) ?? null;
+}
+
+export function resolveRecipeStepSelection(
+  recipeId: string,
+  stepIndex: number,
+  locale: McpPlaygroundLocale
+): {
+  readonly recipe: McpAgentRecipe;
+  readonly step: McpAgentRecipeStep;
+  readonly toolId: McpToolPresetId;
+  readonly args: Record<string, unknown>;
+  readonly argsText: string;
+} | null {
+  const recipe = getMcpAgentRecipeById(recipeId);
+  if (!recipe) return null;
+  if (
+    typeof stepIndex !== 'number' ||
+    !Number.isInteger(stepIndex) ||
+    stepIndex < 0 ||
+    stepIndex >= recipe.steps.length
+  ) {
+    return null;
+  }
+  const step = recipe.steps[stepIndex]!;
+  const safeArgs = stripUnsafeJsonKeys(step.args) as Record<string, unknown>;
+  if (Object.hasOwn(safeArgs, 'locale')) {
+    setOwnProperty(safeArgs, 'locale', locale);
+  }
+  return {
+    recipe,
+    step,
+    toolId: step.toolId,
+    args: safeArgs,
+    argsText: JSON.stringify(safeArgs, null, 2),
+  };
+}
 
 export function sanitizeMcpEndpointUrl(rawEndpoint: unknown): string {
   if (typeof rawEndpoint !== 'string') return DEFAULT_FALLBACK_ENDPOINT;
@@ -1161,9 +1482,14 @@ export function extractMcpMarkdown(
           if (!text) continue;
           const maybeJson = parseSafeJson(text);
           if (maybeJson.ok && isPlainRecord(maybeJson.value)) {
-            blocks.push(
-              formatJsonObjectAsMarkdown(maybeJson.value, toolName, locale)
-            );
+            const summaryMd = maybeJson.value.summary_markdown;
+            if (typeof summaryMd === 'string' && summaryMd.trim().length > 0) {
+              blocks.push(summaryMd.trim().replace(/[\u2013\u2014]/g, '-'));
+            } else {
+              blocks.push(
+                formatJsonObjectAsMarkdown(maybeJson.value, toolName, locale)
+              );
+            }
           } else {
             blocks.push(text);
           }
@@ -1577,5 +1903,474 @@ export async function copyMcpTextSafe(
     return true;
   } catch {
     return false;
+  }
+}
+
+export function buildAiDigestInspectorUrl(options: {
+  readonly format?: unknown;
+  readonly locale?: unknown;
+  readonly limit?: unknown;
+  readonly category?: unknown;
+}):
+  | {
+      readonly ok: true;
+      readonly url: string;
+      readonly canonicalUrl: string;
+      readonly format: AiDigestInspectorFormat;
+      readonly locale: McpPlaygroundLocale;
+      readonly limit: number;
+      readonly category: string | null;
+    }
+  | { readonly ok: false; readonly error: string } {
+  const rawFormat = options.format === undefined ? 'json' : options.format;
+  if (rawFormat !== 'json' && rawFormat !== 'markdown') {
+    return { ok: false, error: 'INVALID_FORMAT' };
+  }
+
+  const rawLocale = options.locale === undefined ? 'vi' : options.locale;
+  if (rawLocale !== 'vi' && rawLocale !== 'en') {
+    return { ok: false, error: 'INVALID_LOCALE' };
+  }
+
+  const rawLimit =
+    options.limit === undefined
+      ? AI_DIGEST_INSPECTOR_DEFAULT_LIMIT
+      : options.limit;
+  if (
+    typeof rawLimit !== 'number' ||
+    !Number.isInteger(rawLimit) ||
+    rawLimit < AI_DIGEST_INSPECTOR_MIN_LIMIT ||
+    rawLimit > AI_DIGEST_INSPECTOR_MAX_LIMIT
+  ) {
+    return { ok: false, error: 'INVALID_LIMIT' };
+  }
+
+  let safeCategory: string | null = null;
+  if (options.category !== undefined && options.category !== null) {
+    if (typeof options.category !== 'string') {
+      return { ok: false, error: 'INVALID_CATEGORY' };
+    }
+    const trimmed = options.category.trim().toLowerCase();
+    if (trimmed.length > 0) {
+      if (
+        HAS_CONTROL_CHAR_RE.test(trimmed) ||
+        HAS_LONE_SURROGATE_RE.test(trimmed) ||
+        MCP_PLAYGROUND_FORBIDDEN_KEYS.has(trimmed) ||
+        !SAFE_CATEGORY_SLUG_RE.test(trimmed)
+      ) {
+        return { ok: false, error: 'INVALID_CATEGORY' };
+      }
+      safeCategory = trimmed;
+    }
+  }
+
+  const params = new URLSearchParams();
+  params.set('format', rawFormat);
+  params.set('locale', rawLocale);
+  if (safeCategory) {
+    params.set('category', safeCategory);
+  }
+  params.set('limit', String(rawLimit));
+
+  const query = params.toString();
+  const url = `${AI_DIGEST_INSPECTOR_PATH}?${query}`;
+  const canonicalUrl = `${AI_DIGEST_INSPECTOR_CANONICAL_ORIGIN}${url}`;
+  return {
+    ok: true,
+    url,
+    canonicalUrl,
+    format: rawFormat,
+    locale: rawLocale,
+    limit: rawLimit,
+    category: safeCategory,
+  };
+}
+
+export function formatAiDigestCurlSnippet(options: {
+  readonly format?: unknown;
+  readonly locale?: unknown;
+  readonly limit?: unknown;
+  readonly category?: unknown;
+}): string {
+  const built = buildAiDigestInspectorUrl(options);
+  const target = built.ok
+    ? built.canonicalUrl
+    : `${AI_DIGEST_INSPECTOR_CANONICAL_ORIGIN}${AI_DIGEST_INSPECTOR_PATH}?format=json&locale=vi&limit=${AI_DIGEST_INSPECTOR_DEFAULT_LIMIT}`;
+  const acceptHeader =
+    built.ok && built.format === 'markdown'
+      ? 'text/markdown, text/plain'
+      : 'application/json';
+  return [
+    `curl -sS -X GET '${escapeShellSingleQuoted(target)}' \\`,
+    `  -H 'Accept: ${acceptHeader}'`,
+  ].join('\n');
+}
+
+function sanitizeFreshnessHeader(
+  raw: string | null | undefined
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    trimmed.length > 64 ||
+    HAS_CONTROL_CHAR_RE.test(trimmed) ||
+    HAS_LONE_SURROGATE_RE.test(trimmed) ||
+    !PRINTABLE_ASCII_HEADER_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function parseAiDigestInspectorResponse(
+  rawText: string,
+  statusCode: number,
+  latencyMs: number | null,
+  options: {
+    readonly format: AiDigestInspectorFormat;
+    readonly locale: McpPlaygroundLocale;
+    readonly limit: number;
+    readonly requestUrl: string;
+    readonly freshness?: string | null;
+    readonly truncated?: boolean;
+    readonly byteLength?: number;
+  }
+): ParsedAiDigestResponse {
+  const { format, locale, limit, requestUrl } = options;
+  const copy = MCP_PLAYGROUND_COPY[locale];
+  const safeStatus =
+    Number.isFinite(statusCode) && statusCode >= 0 ? Math.trunc(statusCode) : 0;
+  const httpOk = safeStatus >= 200 && safeStatus < 300;
+  const byteLength = options.byteLength ?? utf8ByteLength(rawText);
+  const truncated = Boolean(
+    options.truncated || byteLength > MCP_PLAYGROUND_MAX_RESPONSE_BYTES
+  );
+  const boundedText = truncated
+    ? sliceUtf8ToMaxBytes(rawText, MCP_PLAYGROUND_MAX_RESPONSE_BYTES)
+    : rawText;
+  const freshness = sanitizeFreshnessHeader(options.freshness);
+
+  if (truncated) {
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      httpOk,
+      format,
+      locale,
+      limit,
+      requestUrl,
+      freshness,
+      latencyMs,
+      byteLength,
+      truncated: true,
+      errorKind: 'too_large',
+      errorMessage: copy.digestTruncatedNotice,
+      output:
+        sanitizeLoneSurrogates(boundedText).slice(
+          0,
+          MCP_PLAYGROUND_MAX_PRETTY_CHARS
+        ) + '\n... (truncated)',
+    };
+  }
+
+  if (!boundedText.trim()) {
+    return {
+      ok: false,
+      statusCode: safeStatus,
+      httpOk,
+      format,
+      locale,
+      limit,
+      requestUrl,
+      freshness,
+      latencyMs,
+      byteLength,
+      truncated: false,
+      errorKind: format === 'json' ? 'invalid_json' : 'network_error',
+      errorMessage:
+        format === 'json' ? copy.statusInvalidJson : copy.statusError,
+      output: '',
+    };
+  }
+
+  if (format === 'json' || !httpOk) {
+    const parsed = parseSafeJson(boundedText);
+    if (parsed.ok) {
+      const pretty = JSON.stringify(parsed.value, null, 2);
+      const capped =
+        pretty.length > MCP_PLAYGROUND_MAX_PRETTY_CHARS
+          ? `${pretty.slice(0, MCP_PLAYGROUND_MAX_PRETTY_CHARS)}\n... (truncated)`
+          : pretty;
+      return {
+        ok: httpOk,
+        statusCode: safeStatus,
+        httpOk,
+        format,
+        locale,
+        limit,
+        requestUrl,
+        freshness,
+        latencyMs,
+        byteLength,
+        truncated: false,
+        errorKind: null,
+        errorMessage: httpOk ? null : copy.statusError,
+        output: capped,
+      };
+    }
+    if (format === 'json') {
+      return {
+        ok: false,
+        statusCode: safeStatus,
+        httpOk,
+        format,
+        locale,
+        limit,
+        requestUrl,
+        freshness,
+        latencyMs,
+        byteLength,
+        truncated: false,
+        errorKind: 'invalid_json',
+        errorMessage: copy.statusInvalidJson,
+        output: JSON.stringify(
+          {
+            status: safeStatus,
+            body: sanitizeLoneSurrogates(boundedText).slice(
+              0,
+              MCP_PLAYGROUND_MAX_PRETTY_CHARS
+            ),
+          },
+          null,
+          2
+        ),
+      };
+    }
+  }
+
+  const normalizedMarkdown = sanitizeLoneSurrogates(boundedText).replace(
+    /[\u2013\u2014]/g,
+    '-'
+  );
+  const cappedMarkdown =
+    normalizedMarkdown.length > MCP_PLAYGROUND_MAX_PRETTY_CHARS
+      ? `${normalizedMarkdown.slice(0, MCP_PLAYGROUND_MAX_PRETTY_CHARS)}\n... (truncated)`
+      : normalizedMarkdown;
+
+  return {
+    ok: httpOk,
+    statusCode: safeStatus,
+    httpOk,
+    format,
+    locale,
+    limit,
+    requestUrl,
+    freshness,
+    latencyMs,
+    byteLength,
+    truncated: false,
+    errorKind: null,
+    errorMessage: httpOk ? null : copy.statusError,
+    output: cappedMarkdown,
+  };
+}
+
+export async function executeAiDigestInspectorCall(options: {
+  readonly format?: unknown;
+  readonly locale?: unknown;
+  readonly limit?: unknown;
+  readonly category?: unknown;
+  readonly uiLocale?: McpPlaygroundLocale;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+}): Promise<ParsedAiDigestResponse> {
+  const fallbackLocale: McpPlaygroundLocale =
+    options.uiLocale === 'en' ? 'en' : options.locale === 'en' ? 'en' : 'vi';
+  const copy = MCP_PLAYGROUND_COPY[fallbackLocale];
+  const built = buildAiDigestInspectorUrl({
+    format: options.format,
+    locale: options.locale,
+    limit: options.limit,
+    category: options.category,
+  });
+
+  if (!built.ok) {
+    return {
+      ok: false,
+      statusCode: 0,
+      httpOk: false,
+      format: options.format === 'markdown' ? 'markdown' : 'json',
+      locale: fallbackLocale,
+      limit: AI_DIGEST_INSPECTOR_DEFAULT_LIMIT,
+      requestUrl: AI_DIGEST_INSPECTOR_PATH,
+      freshness: null,
+      latencyMs: null,
+      byteLength: 0,
+      truncated: false,
+      errorKind: 'invalid_query',
+      errorMessage: copy.digestInvalidQuery,
+      output: JSON.stringify(
+        { error: copy.digestInvalidQuery, code: built.error },
+        null,
+        2
+      ),
+    };
+  }
+
+  const {
+    timeoutMs = MCP_PLAYGROUND_TIMEOUT_MS,
+    maxBytes = MCP_PLAYGROUND_MAX_RESPONSE_BYTES,
+    signal,
+    fetchImpl = fetch,
+    now = () => performance.now(),
+  } = options;
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let callerAborted = false;
+
+  const onCallerAbort = () => {
+    callerAborted = true;
+    controller.abort();
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      return {
+        ok: false,
+        statusCode: 0,
+        httpOk: false,
+        format: built.format,
+        locale: built.locale,
+        limit: built.limit,
+        requestUrl: built.url,
+        freshness: null,
+        latencyMs: null,
+        byteLength: 0,
+        truncated: false,
+        errorKind: 'aborted',
+        errorMessage: null,
+        output: '',
+      };
+    }
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      controller.abort();
+    },
+    Math.max(1, timeoutMs)
+  );
+
+  const start = now();
+  try {
+    const response = await fetchImpl(built.url, {
+      method: 'GET',
+      redirect: 'error',
+      headers: {
+        Accept:
+          built.format === 'markdown'
+            ? 'text/markdown, text/plain'
+            : 'application/json',
+      },
+      signal: controller.signal,
+    });
+
+    const { text, byteLength, truncated } = await readBoundedText(
+      response,
+      maxBytes,
+      controller.signal
+    );
+    const latencyMs = Math.max(0, Math.round(now() - start));
+    const freshness = response.headers?.get?.('x-rate-data-freshness') ?? null;
+    return parseAiDigestInspectorResponse(text, response.status, latencyMs, {
+      format: built.format,
+      locale: built.locale,
+      limit: built.limit,
+      requestUrl: built.url,
+      freshness,
+      truncated,
+      byteLength,
+    });
+  } catch (err) {
+    const isAbort =
+      timedOut ||
+      callerAborted ||
+      (typeof err === 'object' &&
+        err !== null &&
+        'name' in err &&
+        (err as { name?: unknown }).name === 'AbortError');
+    if (timedOut) {
+      return {
+        ok: false,
+        statusCode: 0,
+        httpOk: false,
+        format: built.format,
+        locale: built.locale,
+        limit: built.limit,
+        requestUrl: built.url,
+        freshness: null,
+        latencyMs: Math.max(0, Math.round(now() - start)),
+        byteLength: 0,
+        truncated: false,
+        errorKind: 'timeout',
+        errorMessage: copy.statusTimeout,
+        output: JSON.stringify(
+          { error: copy.statusTimeout, timeoutMs },
+          null,
+          2
+        ),
+      };
+    }
+    if (isAbort) {
+      return {
+        ok: false,
+        statusCode: 0,
+        httpOk: false,
+        format: built.format,
+        locale: built.locale,
+        limit: built.limit,
+        requestUrl: built.url,
+        freshness: null,
+        latencyMs: null,
+        byteLength: 0,
+        truncated: false,
+        errorKind: 'aborted',
+        errorMessage: null,
+        output: '',
+      };
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      statusCode: 0,
+      httpOk: false,
+      format: built.format,
+      locale: built.locale,
+      limit: built.limit,
+      requestUrl: built.url,
+      freshness: null,
+      latencyMs: null,
+      byteLength: 0,
+      truncated: false,
+      errorKind: 'network_error',
+      errorMessage: copy.statusNetworkError,
+      output: JSON.stringify(
+        { error: copy.statusNetworkError, details: detail },
+        null,
+        2
+      ),
+    };
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onCallerAbort);
+    }
   }
 }

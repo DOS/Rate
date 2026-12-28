@@ -7,20 +7,29 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 import {
+  AI_DIGEST_INSPECTOR_DEFAULT_LIMIT,
+  AI_DIGEST_INSPECTOR_FORMATS,
+  MCP_AGENT_RECIPES,
   MCP_CLIENT_CONFIGS,
   MCP_PLAYGROUND_CANONICAL_URL,
   MCP_PLAYGROUND_COPY,
   MCP_PLAYGROUND_MAX_ARGS_CHARS,
   MCP_TOOL_PRESETS,
   copyMcpTextSafe,
+  executeAiDigestInspectorCall,
   executeMcpPlaygroundCall,
+  formatAiDigestCurlSnippet,
   formatMcpCurlSnippet,
   formatPresetArgsJson,
   parseMcpArgumentsInput,
+  resolveRecipeStepSelection,
+  type AiDigestInspectorFormat,
+  type McpAgentRecipeId,
   type McpClientConfigId,
   type McpOutputTab,
   type McpPlaygroundLocale,
   type McpToolPresetId,
+  type ParsedAiDigestResponse,
   type ParsedMcpResponse,
 } from './mcp-playground-config';
 
@@ -28,9 +37,11 @@ export interface McpPlaygroundClientProps {
   readonly locale: McpPlaygroundLocale;
 }
 
-type CopyTarget = 'curl' | 'output' | 'config';
+type CopyTarget =
+  'curl' | 'output' | 'config' | 'digest-curl' | 'digest-output';
 
 const COPY_FEEDBACK_MS = 2000;
+const DIGEST_LIMIT_OPTIONS: readonly number[] = [1, 3, 5, 10, 15, 20];
 
 function handleTablistKeyDown<T extends string>(
   event: React.KeyboardEvent<HTMLButtonElement>,
@@ -72,11 +83,20 @@ export default function McpPlaygroundClient({
   const argsErrorId = useId();
   const outputTabPrefix = useId();
   const clientTabPrefix = useId();
+  const digestFormatTabPrefix = useId();
+  const digestLocaleId = useId();
+  const digestLimitId = useId();
 
   const defaultPreset = MCP_TOOL_PRESETS[0]!;
   const [selectedPresetId, setSelectedPresetId] = useState<McpToolPresetId>(
     defaultPreset.id
   );
+  const [activeRecipeId, setActiveRecipeId] = useState<McpAgentRecipeId | null>(
+    null
+  );
+  const [activeRecipeStepIndex, setActiveRecipeStepIndex] = useState<
+    number | null
+  >(null);
   const [argsText, setArgsText] = useState<string>(() =>
     formatPresetArgsJson(defaultPreset, locale)
   );
@@ -84,6 +104,15 @@ export default function McpPlaygroundClient({
   const [isRunning, setIsRunning] = useState(false);
   const [response, setResponse] = useState<ParsedMcpResponse | null>(null);
   const [outputTab, setOutputTab] = useState<McpOutputTab>('json');
+  const [digestFormat, setDigestFormat] =
+    useState<AiDigestInspectorFormat>('json');
+  const [digestLocale, setDigestLocale] = useState<McpPlaygroundLocale>(locale);
+  const [digestLimit, setDigestLimit] = useState<number>(
+    AI_DIGEST_INSPECTOR_DEFAULT_LIMIT
+  );
+  const [digestLoading, setDigestLoading] = useState(false);
+  const [digestResponse, setDigestResponse] =
+    useState<ParsedAiDigestResponse | null>(null);
   const [selectedClientId, setSelectedClientId] =
     useState<McpClientConfigId>('antigravity');
   const [copyState, setCopyState] = useState<{
@@ -94,12 +123,17 @@ export default function McpPlaygroundClient({
 
   const abortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
+  const digestAbortRef = useRef<AbortController | null>(null);
+  const digestSeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLiveMsgRef = useRef('');
   const mountedRef = useRef(true);
   const outputTabRefs = useRef<
     Partial<Record<McpOutputTab, HTMLButtonElement | null>>
+  >({});
+  const digestFormatTabRefs = useRef<
+    Partial<Record<AiDigestInspectorFormat, HTMLButtonElement | null>>
   >({});
   const clientTabRefs = useRef<
     Partial<Record<McpClientConfigId, HTMLButtonElement | null>>
@@ -110,6 +144,7 @@ export default function McpPlaygroundClient({
     return () => {
       mountedRef.current = false;
       abortRef.current?.abort();
+      digestAbortRef.current?.abort();
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (liveTimerRef.current) clearTimeout(liveTimerRef.current);
     };
@@ -142,6 +177,16 @@ export default function McpPlaygroundClient({
         MCP_PLAYGROUND_CANONICAL_URL
       ),
     [selectedPreset.name, parsedArgsPreview]
+  );
+
+  const digestCurlSnippet = useMemo(
+    () =>
+      formatAiDigestCurlSnippet({
+        format: digestFormat,
+        locale: digestLocale,
+        limit: digestLimit,
+      }),
+    [digestFormat, digestLocale, digestLimit]
   );
 
   const announce = (rawMessage: string) => {
@@ -188,9 +233,85 @@ export default function McpPlaygroundClient({
     requestSeqRef.current += 1;
     setIsRunning(false);
     setSelectedPresetId(preset.id);
+    setActiveRecipeId(null);
+    setActiveRecipeStepIndex(null);
     setArgsText(formatPresetArgsJson(preset, locale));
     setArgsError(null);
     setResponse(null);
+  };
+
+  const handleLoadRecipeStep = (
+    recipeId: McpAgentRecipeId,
+    stepIndex: number
+  ) => {
+    const resolved = resolveRecipeStepSelection(recipeId, stepIndex, locale);
+    if (!resolved) return;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    requestSeqRef.current += 1;
+    setIsRunning(false);
+    setSelectedPresetId(resolved.toolId);
+    setActiveRecipeId(recipeId);
+    setActiveRecipeStepIndex(stepIndex);
+    setArgsText(resolved.argsText);
+    setArgsError(null);
+    setResponse(null);
+    announce(
+      `${copy.recipeLoadedAnnouncement} ${resolved.recipe.title[locale]} (${copy.recipeStepPrefix} ${stepIndex + 1}: ${resolved.step.toolId})`
+    );
+  };
+
+  const handleCancelDigest = () => {
+    digestAbortRef.current?.abort();
+    digestAbortRef.current = null;
+    digestSeqRef.current += 1;
+    setDigestLoading(false);
+  };
+
+  const handleFetchDigest = async () => {
+    digestAbortRef.current?.abort();
+    const controller = new AbortController();
+    digestAbortRef.current = controller;
+    const seq = ++digestSeqRef.current;
+    setDigestLoading(true);
+
+    try {
+      const outcome = await executeAiDigestInspectorCall({
+        format: digestFormat,
+        locale: digestLocale,
+        limit: digestLimit,
+        uiLocale: locale,
+        signal: controller.signal,
+      });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        digestSeqRef.current !== seq ||
+        outcome.errorKind === 'aborted'
+      ) {
+        return;
+      }
+      setDigestResponse(outcome);
+      const statusText = outcome.ok
+        ? copy.statusOk
+        : (outcome.errorMessage ?? copy.statusError);
+      announce(
+        outcome.latencyMs !== null
+          ? `ai-digest: ${statusText} (${outcome.latencyMs} ${copy.latencyUnitMs})`
+          : `ai-digest: ${statusText}`
+      );
+    } finally {
+      if (digestAbortRef.current === controller) {
+        digestAbortRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        digestSeqRef.current === seq
+      ) {
+        setDigestLoading(false);
+      }
+    }
   };
 
   const handleResetArgs = () => {
@@ -294,6 +415,33 @@ export default function McpPlaygroundClient({
                   ? `HTTP ${response.statusCode} - ${copy.statusError}`
                   : copy.statusError;
 
+  const digestStatusVariant = !digestResponse
+    ? 'default'
+    : digestResponse.ok
+      ? 'success'
+      : digestResponse.errorKind === 'timeout' ||
+          digestResponse.errorKind === 'too_large'
+        ? 'warning'
+        : 'danger';
+
+  const digestStatusText = !digestResponse
+    ? null
+    : digestResponse.errorKind === 'timeout'
+      ? copy.statusTimeout
+      : digestResponse.errorKind === 'too_large'
+        ? copy.statusTooLarge
+        : digestResponse.errorKind === 'network_error'
+          ? copy.statusNetworkError
+          : digestResponse.errorKind === 'invalid_json'
+            ? copy.statusInvalidJson
+            : digestResponse.errorKind === 'invalid_query'
+              ? copy.digestInvalidQuery
+              : digestResponse.ok
+                ? `HTTP ${digestResponse.statusCode} - ${copy.statusOk}`
+                : digestResponse.statusCode > 0
+                  ? `HTTP ${digestResponse.statusCode} - ${copy.statusError}`
+                  : copy.statusError;
+
   const outputTabIds: readonly McpOutputTab[] = ['json', 'markdown'];
   const clientTabIds: readonly McpClientConfigId[] = MCP_CLIENT_CONFIGS.map(
     (item) => item.id
@@ -335,7 +483,7 @@ export default function McpPlaygroundClient({
           <div
             role="group"
             aria-label={copy.presetsLabel}
-            className="grid grid-cols-1 gap-[8px] sm:grid-cols-2 lg:grid-cols-3"
+            className="grid grid-cols-1 gap-[8px] sm:grid-cols-2 lg:grid-cols-4"
           >
             {MCP_TOOL_PRESETS.map((preset) => {
               const isSelected = preset.id === selectedPreset.id;
@@ -372,6 +520,96 @@ export default function McpPlaygroundClient({
           <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
             {selectedPreset.description[locale]}
           </p>
+        </div>
+
+        {/* Multi-step Agent Recipes */}
+        <div
+          className="mb-[20px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-elevated/60 p-[12px] sm:p-[16px]"
+          data-testid="mcp-recipes"
+        >
+          <div className="mb-[8px] flex flex-wrap items-center gap-[6px]">
+            <RouteUiIcon
+              name="layers"
+              aria-hidden="true"
+              className="text-ink-primary"
+            />
+            <span className="text-[13px] font-semibold text-fg-primary">
+              {copy.recipesLabel}
+            </span>
+          </div>
+          <p className="mb-[10px]! text-[12px] leading-[1.5]! text-fg-secondary!">
+            {copy.recipesHint}
+          </p>
+          <div className="grid grid-cols-1 gap-[10px] lg:grid-cols-3">
+            {MCP_AGENT_RECIPES.map((recipe) => {
+              const isRecipeActive = activeRecipeId === recipe.id;
+              return (
+                <div
+                  key={recipe.id}
+                  className={cn(
+                    'flex min-w-0 flex-col justify-between rounded-[10px] border-[1px] border-solid p-[10px] transition-colors',
+                    isRecipeActive
+                      ? 'border-ink-primary bg-brand-bg/40'
+                      : 'border-border-strong bg-surface'
+                  )}
+                >
+                  <div>
+                    <div className="text-[13px] font-semibold text-fg-primary">
+                      {recipe.title[locale]}
+                    </div>
+                    <p className="mt-[4px] mb-[10px]! text-[12px] leading-[1.45]! text-fg-secondary!">
+                      {recipe.description[locale]}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-[6px]">
+                    {recipe.steps.map((step, stepIndex) => {
+                      const isStepActive =
+                        isRecipeActive && activeRecipeStepIndex === stepIndex;
+                      return (
+                        <React.Fragment key={step.id}>
+                          {stepIndex > 0 ? (
+                            <RouteUiIcon
+                              name="arrowRight"
+                              aria-hidden="true"
+                              className="shrink-0 text-fg-secondary"
+                            />
+                          ) : null}
+                          <button
+                            type="button"
+                            aria-pressed={isStepActive}
+                            onClick={() =>
+                              handleLoadRecipeStep(recipe.id, stepIndex)
+                            }
+                            className={cn(
+                              'inline-flex min-h-[44px] w-full min-w-0 max-w-full flex-1 flex-col items-start justify-center rounded-[8px] border-[1px] border-solid px-[10px] py-[6px] text-left text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:w-auto sm:flex-initial',
+                              isStepActive
+                                ? 'border-ink-primary bg-ink-primary text-surface'
+                                : 'border-border-strong bg-elevated text-fg-primary hover:border-ink-primary/60'
+                            )}
+                          >
+                            <span className="max-w-full truncate font-semibold">
+                              {copy.recipeStepPrefix} {stepIndex + 1}:{' '}
+                              {step.label[locale]}
+                            </span>
+                            <code
+                              className={cn(
+                                'break-all font-mono text-[10px]',
+                                isStepActive
+                                  ? 'text-surface/90'
+                                  : 'text-ink-primary'
+                              )}
+                            >
+                              {step.toolId}
+                            </code>
+                          </button>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         {/* Arguments + Run Controls */}
@@ -634,6 +872,287 @@ export default function McpPlaygroundClient({
                 </div>
                 <p className="mx-auto mt-[6px] mb-[0px]! max-w-[540px] text-[13px] leading-[1.5]! text-fg-secondary!">
                   {copy.emptyStateBody}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </Card>
+
+      {/* Inline Developer RAG Inspector (/api/v1/rate/ai-digest) */}
+      <Card
+        id="ai-digest-inspector"
+        data-testid="ai-digest-inspector"
+        className="overflow-hidden border-border-subtle bg-surface p-[16px] sm:p-[24px]"
+      >
+        <div className="mb-[16px]">
+          <Badge variant="info" className="mb-[8px]">
+            <RouteUiIcon name="databaseCheck" aria-hidden="true" />
+            <span>{copy.digestBadge}</span>
+          </Badge>
+          <h2 className="mb-[6px]! text-[20px]! leading-tight! font-bold! text-fg-primary! sm:text-[22px]!">
+            {copy.digestTitle}
+          </h2>
+          <p className="mb-[0px]! max-w-[780px] text-[14px] leading-[1.6]! text-fg-secondary!">
+            {copy.digestSubtitle}
+          </p>
+        </div>
+
+        <div className="mb-[16px] grid grid-cols-1 gap-[16px] lg:grid-cols-12">
+          <div className="min-w-0 lg:col-span-7">
+            <div className="mb-[12px] flex flex-wrap items-end gap-[12px]">
+              <div>
+                <div
+                  role="tablist"
+                  aria-label={copy.digestFormatAriaLabel}
+                  className="flex flex-nowrap overflow-x-auto border-b-[1px] border-solid border-border-subtle"
+                >
+                  {AI_DIGEST_INSPECTOR_FORMATS.map((fmt) => {
+                    const isActive = digestFormat === fmt;
+                    const label =
+                      fmt === 'json' ? copy.tabJson : copy.tabMarkdown;
+                    return (
+                      <button
+                        key={fmt}
+                        ref={(el) => {
+                          digestFormatTabRefs.current[fmt] = el;
+                        }}
+                        id={`${digestFormatTabPrefix}-tab-${fmt}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        tabIndex={isActive ? 0 : -1}
+                        onClick={() => setDigestFormat(fmt)}
+                        onKeyDown={(event) =>
+                          handleTablistKeyDown(
+                            event,
+                            AI_DIGEST_INSPECTOR_FORMATS,
+                            fmt,
+                            setDigestFormat,
+                            digestFormatTabRefs
+                          )
+                        }
+                        className={cn(
+                          'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                          isActive
+                            ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
+                            : 'text-fg-secondary hover:text-fg-primary'
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-[4px]">
+                <label
+                  htmlFor={digestLocaleId}
+                  className="text-[12px] font-semibold text-fg-secondary"
+                >
+                  {copy.digestLocaleLabel}
+                </label>
+                <select
+                  id={digestLocaleId}
+                  aria-label={copy.digestLocaleAriaLabel}
+                  value={digestLocale}
+                  onChange={(event) =>
+                    setDigestLocale(event.target.value === 'en' ? 'en' : 'vi')
+                  }
+                  className="min-h-[44px] rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[10px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                >
+                  <option value="vi">vi</option>
+                  <option value="en">en</option>
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-[4px]">
+                <label
+                  htmlFor={digestLimitId}
+                  className="text-[12px] font-semibold text-fg-secondary"
+                >
+                  {copy.digestLimitLabel}
+                </label>
+                <select
+                  id={digestLimitId}
+                  aria-label={copy.digestLimitAriaLabel}
+                  value={digestLimit}
+                  onChange={(event) => {
+                    const next = Number.parseInt(event.target.value, 10);
+                    if (Number.isInteger(next) && next >= 1 && next <= 20) {
+                      setDigestLimit(next);
+                    }
+                  }}
+                  className="min-h-[44px] rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[10px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                >
+                  {DIGEST_LIMIT_OPTIONS.map((num) => (
+                    <option key={num} value={num}>
+                      {num}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-[8px]">
+              <Button
+                type="button"
+                variant="primary"
+                onClick={handleFetchDigest}
+                disabled={digestLoading}
+                className="min-h-[44px] min-w-[140px]"
+              >
+                <RouteUiIcon name="playFill" aria-hidden="true" />
+                <span>
+                  {digestLoading
+                    ? copy.digestRunningButton
+                    : copy.digestRunButton}
+                </span>
+              </Button>
+              {digestLoading ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleCancelDigest}
+                  className="min-h-[44px]"
+                >
+                  <RouteUiIcon name="xCircle" aria-hidden="true" />
+                  <span>{copy.digestCancelButton}</span>
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  handleCopy(
+                    'digest-curl',
+                    digestCurlSnippet,
+                    copy.digestCopiedCurlAnnouncement
+                  )
+                }
+                aria-label={copy.digestCopyCurlAriaLabel}
+                className="min-h-[44px]"
+              >
+                {copyState?.target === 'digest-curl' && copyState.ok ? (
+                  <RouteUiIcon name="check2" aria-hidden="true" />
+                ) : (
+                  <RouteUiIcon name="clipboard" aria-hidden="true" />
+                )}
+                <span>
+                  {copyState?.target === 'digest-curl'
+                    ? copyState.ok
+                      ? copy.copiedLabel
+                      : copy.copyFailedLabel
+                    : copy.digestCopyCurlButton}
+                </span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="min-w-0 lg:col-span-5">
+            <div className="mb-[6px] flex min-h-[24px] items-center text-[13px] font-semibold text-fg-primary">
+              <span>cURL (GET)</span>
+            </div>
+            <pre
+              role="region"
+              aria-label={copy.digestCopyCurlAriaLabel}
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+              tabIndex={0}
+              className="m-0 max-h-[140px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] font-mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+            >
+              <code>{digestCurlSnippet}</code>
+            </pre>
+          </div>
+        </div>
+
+        <div className="border-t-[1px] border-solid border-border-subtle pt-[16px]">
+          <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[10px]">
+            <div className="flex flex-wrap items-center gap-[8px]">
+              <h3 className="m-0 text-[15px]! font-bold! text-fg-primary!">
+                {copy.responseHeading}
+              </h3>
+              {digestStatusText ? (
+                <Badge variant={digestStatusVariant}>{digestStatusText}</Badge>
+              ) : null}
+              {digestResponse?.latencyMs !== null &&
+              digestResponse?.latencyMs !== undefined ? (
+                <Badge variant="default">
+                  {digestResponse.latencyMs} {copy.latencyUnitMs}
+                </Badge>
+              ) : null}
+              {digestResponse?.freshness ? (
+                <Badge variant="default">
+                  {copy.digestFreshnessLabel}: {digestResponse.freshness}
+                </Badge>
+              ) : null}
+            </div>
+
+            {digestResponse && digestResponse.output ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  handleCopy(
+                    'digest-output',
+                    digestResponse.output,
+                    copy.digestCopiedOutputAnnouncement
+                  )
+                }
+                aria-label={copy.digestCopyOutputAriaLabel}
+                className="min-h-[44px]"
+              >
+                {copyState?.target === 'digest-output' && copyState.ok ? (
+                  <RouteUiIcon name="check2" aria-hidden="true" />
+                ) : (
+                  <RouteUiIcon name="clipboard" aria-hidden="true" />
+                )}
+                <span>
+                  {copyState?.target === 'digest-output'
+                    ? copyState.ok
+                      ? copy.copiedLabel
+                      : copy.copyFailedLabel
+                    : copy.digestCopyOutputButton}
+                </span>
+              </Button>
+            ) : null}
+          </div>
+
+          {digestResponse?.truncated ? (
+            <div
+              role="note"
+              className="mb-[12px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[12px] text-[13px] font-medium text-status-warn-fg"
+            >
+              {copy.digestTruncatedNotice}
+            </div>
+          ) : null}
+
+          <div
+            role="tabpanel"
+            aria-labelledby={`${digestFormatTabPrefix}-tab-${digestFormat}`}
+          >
+            {digestResponse ? (
+              <pre
+                role="region"
+                aria-label={copy.digestTitle}
+                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+                tabIndex={0}
+                className={cn(
+                  'm-0 max-h-[420px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] font-mono text-[12px] leading-[1.55] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:text-[13px]',
+                  digestResponse.format === 'markdown'
+                    ? 'whitespace-pre-wrap break-words text-fg-primary'
+                    : 'whitespace-pre text-ink-info'
+                )}
+              >
+                <code>{digestResponse.output}</code>
+              </pre>
+            ) : (
+              <div className="rounded-[10px] border-[1px] border-dashed border-border-strong bg-elevated p-[20px] text-center">
+                <div className="text-[14px] font-semibold text-fg-primary">
+                  {copy.digestEmptyTitle}
+                </div>
+                <p className="mx-auto mt-[6px] mb-[0px]! max-w-[540px] text-[13px] leading-[1.5]! text-fg-secondary!">
+                  {copy.digestEmptyBody}
                 </p>
               </div>
             )}
