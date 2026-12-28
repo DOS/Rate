@@ -818,6 +818,9 @@ test('Wave 210 Codex regression: forbidden origin keys and 15-digit IMEI scan in
     ['custom field encoded', (p) => { p.data.match.sourceUrl = 'https://rate.vn/ref?x=35%36938035643809'; }],
     ['invalid txHash holding IMEI', (p) => { p.data.match.attestation = { txHash: DEFAULT_ORIGIN_LOOKUP_IMEI }; }],
     ['invalid identifierValue holding IMEI', (p) => { p.data.match.matchedIdentifier.identifierValue = DEFAULT_ORIGIN_LOOKUP_IMEI; }],
+    ['numeric certNumber holding IMEI', (p) => { p.data.match.certifications = [{ certNumber: Number(DEFAULT_ORIGIN_LOOKUP_IMEI) }]; }],
+    ['data.notes outside match holding IMEI', (p) => { p.data.notes = DEFAULT_ORIGIN_LOOKUP_IMEI; }],
+    ['top-level extra field holding IMEI', (p) => { p.debug = DEFAULT_ORIGIN_LOOKUP_IMEI; }],
   ]) {
     const payload = JSON.parse(fixture.body);
     mutator(payload);
@@ -833,6 +836,21 @@ test('Wave 210 Codex regression: forbidden origin keys and 15-digit IMEI scan in
       `${label} must not leak IMEI into report`
     );
   }
+
+  // Legitimate thumbnailUrl with adjacent digits (2 + 13 = 15) and supersededByUid Hex32 must PASS.
+  const legitPayload = JSON.parse(fixture.body);
+  legitPayload.data.match.thumbnailUrl = 'https://cdn.rate.vn/products/iphone-16-1725345678901.jpg';
+  legitPayload.data.match.attestation = {
+    attestationUid: '0x123456789012345678901234567890abcdef1234567890abcdef1234567890ab',
+    supersededByUid: '0x35693803564380901234567890abcdef1234567890abcdef1234567890abcdef',
+  };
+  const legitRes = evaluateOriginLookup(JSON.stringify(legitPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(legitRes.pass, true, JSON.stringify(legitRes.checks));
+  assert.equal(checkById(legitRes, 'pii_redaction')?.pass, true);
 });
 
 test('Wave 210 Codex regression: no_imei_echo catches JSON-escaped values and keys without leaking IMEI', () => {
@@ -861,6 +879,29 @@ test('Wave 210 Codex regression: no_imei_echo catches JSON-escaped values and ke
   assert.equal(checkById(keyRes, 'no_imei_echo')?.pass, false);
   assert.equal(checkById(keyRes, 'no_imei_echo')?.sample, '[REDACTED:imei]');
   assert.equal(JSON.stringify(keyRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  // Grouped and percent-encoded echoes must also fail no_imei_echo without leaking the IMEI.
+  for (const [label, errorText] of [
+    ['grouped hyphen', 'Rejected 356938-03-564380-9'],
+    ['grouped space', 'Rejected 356938 03 564380 9'],
+    ['percent-encoded', 'Rejected 35%36938035643809'],
+  ]) {
+    const body = JSON.stringify({
+      ok: false,
+      code: 'IMEI_NOT_ALLOWED',
+      reason: 'imei_rejected',
+      error: errorText,
+    });
+    const res = evaluateOriginLookupImeiNegative(body, {
+      httpStatus: 400,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(res.pass, false, `${label} echo must fail`);
+    assert.equal(checkById(res, 'no_imei_echo')?.pass, false, `${label} must fail no_imei_echo`);
+    assert.equal(checkById(res, 'no_imei_echo')?.sample, '[REDACTED:imei]');
+    assert.equal(JSON.stringify(res).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+  }
 
   // Deeply nested object beyond depth 12 fails closed.
   let nested = { ok: false, code: 'IMEI_NOT_ALLOWED', reason: 'imei_rejected', error: 'Rejected.' };
@@ -956,6 +997,19 @@ test('Wave 210 Codex regression: match.href rejects protocol-relative and cross-
       `badHref ${badHref} must fail canonical_rate_urls`
     );
   }
+
+  // Locale-prefixed href with embedded IMEI and untrusted gtinKind must not leak into report.
+  const leakPayload = JSON.parse(fixture.body);
+  leakPayload.data.match.href = `/vi/${DEFAULT_ORIGIN_LOOKUP_IMEI}`;
+  leakPayload.data.gtinKind = `weird_${DEFAULT_ORIGIN_LOOKUP_IMEI}`;
+  const leakRes = evaluateOriginLookup(JSON.stringify(leakPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(checkById(leakRes, 'canonical_rate_urls')?.pass, false);
+  assert.equal(leakRes.details.gtinKind, null);
+  assert.equal(JSON.stringify(leakRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
 });
 
 test('Wave 210 Codex regression: origin-evidence rejects arrays and invalid rate.product.origin.v1 bundles', () => {
@@ -980,6 +1034,9 @@ test('Wave 210 Codex regression: origin-evidence rejects arrays and invalid rate
     ['missing gtin14', (b) => { delete b.gtin14; }],
     ['invalid verifierTier', (b) => { b.verifierTier = 4; }],
     ['zero activeCertCount', (b) => { b.activeCertCount = 0; }],
+    ['activeCertCount mismatch', (b) => { b.activeCertCount = 1; b.certifications = []; }],
+    ['invalid verificationStatus enum', (b) => { b.certifications[0].verificationStatus = 'verified'; }],
+    ['invalid provenance enum', (b) => { b.certifications[0].provenance = 'official_registry'; }],
     ['missing cert provenance', (b) => { delete b.certifications[0].provenance; }],
   ]) {
     const badObj = JSON.parse(fixture.body);

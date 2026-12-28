@@ -6912,6 +6912,23 @@ const WAVE210_HEX32_EXEMPT_KEYS = new Set([
   'schemaUid',
   'evidenceBundleHash',
   'txHash',
+  'supersededByUid',
+]);
+const WAVE210_ORIGIN_URL_KEYS = new Set([
+  ...WAVE205_URL_KEYS,
+  'thumbnailUrl',
+  'sourceUrl',
+  'officialLookupUrl',
+  'href',
+]);
+const WAVE210_ORIGIN_VERIFICATION_STATUSES = new Set([
+  'authority_matched',
+  'brand_attested',
+]);
+const WAVE210_ORIGIN_PROVENANCES = new Set([
+  'brand_official',
+  'authorized_distributor',
+  'regulatory_registry',
 ]);
 const WAVE210_ORIGIN_FORBIDDEN_KEYS = new Set([
   'imei',
@@ -6926,6 +6943,22 @@ const WAVE210_ORIGIN_FORBIDDEN_KEYS = new Set([
 ]);
 const WAVE210_CONTAINS_IMEI_15_RE = /(?<!\d)\d{15}(?!\d)/;
 const WAVE210_GROUPED_IMEI_15_RE = /(?<!\d)\d(?:[ .-]?\d){14}(?!\d)/;
+const WAVE210_RECOGNIZED_IMEI_GROUPED_RE =
+  /(?<!\d)(?:\d{6}[ .-]\d{2}[ .-]\d{6}[ .-]\d|\d{2}[ .-]\d{6}[ .-]\d{6}[ .-]\d|\d{8}[ .-]\d{6}[ .-]\d)(?!\d)/;
+
+function isValidLuhn15(digits) {
+  if (typeof digits !== 'string' || !WAVE210_IMEI_DIGITS_RE.test(digits)) return false;
+  let sum = 0;
+  for (let i = 0; i < 15; i += 1) {
+    let d = digits.charCodeAt(14 - i) - 48;
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
 
 function resolveCanonicalOriginMatchHref(rawHref) {
   if (typeof rawHref !== 'string') return null;
@@ -6955,7 +6988,7 @@ function resolveCanonicalOriginMatchHref(rawHref) {
   return resolved.href;
 }
 
-function containsOriginFifteenDigitImei(raw, decodeDepth = 0) {
+function containsOriginFifteenDigitImei(raw, decodeDepth = 0, { isUrlKey = false } = {}) {
   if (typeof raw !== 'string' || raw.length === 0) return false;
   const maxChunk = REDACTION_SCAN_WINDOW;
   const overlap = 256;
@@ -6978,10 +7011,25 @@ function containsOriginFifteenDigitImei(raw, decodeDepth = 0) {
       new RegExp(STANDARD_TIMESTAMP_GLOBAL_RE.source, STANDARD_TIMESTAMP_GLOBAL_RE.flags),
       ' '
     );
-    if (
-      WAVE210_CONTAINS_IMEI_15_RE.test(withoutTimestamps) ||
-      WAVE210_GROUPED_IMEI_15_RE.test(withoutTimestamps)
-    ) {
+    if (WAVE210_CONTAINS_IMEI_15_RE.test(withoutTimestamps)) {
+      return true;
+    }
+    if (isUrlKey) {
+      if (WAVE210_RECOGNIZED_IMEI_GROUPED_RE.test(withoutTimestamps)) {
+        return true;
+      }
+      const groupedRe = new RegExp(
+        WAVE210_GROUPED_IMEI_15_RE.source,
+        `${WAVE210_GROUPED_IMEI_15_RE.flags}g`
+      );
+      let gm;
+      while ((gm = groupedRe.exec(withoutTimestamps)) !== null) {
+        const digits = gm[0].replace(/[ .-]/g, '');
+        if (isValidLuhn15(digits)) {
+          return true;
+        }
+      }
+    } else if (WAVE210_GROUPED_IMEI_15_RE.test(withoutTimestamps)) {
       return true;
     }
     if (end >= raw.length) break;
@@ -7000,14 +7048,14 @@ function containsOriginFifteenDigitImei(raw, decodeDepth = 0) {
       if (decodeDepth + 1 >= MAX_URL_DECODE_DEPTH && hasDecodablePercentLayer(decoded)) {
         return true;
       }
-      return containsOriginFifteenDigitImei(decoded, decodeDepth + 1);
+      return containsOriginFifteenDigitImei(decoded, decodeDepth + 1, { isUrlKey });
     }
   }
   return false;
 }
 
-function findOriginMatchImeiIssues(matchValue, expectedGtin, maxIssues = 10) {
-  if (!isPlainObject(matchValue)) return [];
+function findOriginPayloadImeiIssues(rootValue, expectedGtin, maxIssues = 10) {
+  if (rootValue === null || rootValue === undefined) return [];
   const issues = [];
   const seen = new WeakSet();
   let visitedNodes = 0;
@@ -7023,6 +7071,12 @@ function findOriginMatchImeiIssues(matchValue, expectedGtin, maxIssues = 10) {
         return;
       }
     }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      if (containsOriginFifteenDigitImei(String(value))) {
+        issues.push(`${fieldPath}:imei=[REDACTED:imei]`);
+      }
+      return;
+    }
     if (typeof value === 'string') {
       if (keyName !== null && WAVE210_GTIN_EXEMPT_KEYS.has(keyName) && areEquivalentGtins(value, expectedGtin)) {
         return;
@@ -7033,7 +7087,8 @@ function findOriginMatchImeiIssues(matchValue, expectedGtin, maxIssues = 10) {
       if (keyName !== null && WAVE205_OPAQUE_ID_KEYS.has(keyName) && UUID_RE.test(value.trim())) {
         return;
       }
-      if (containsOriginFifteenDigitImei(value)) {
+      const isUrlKey = keyName !== null && WAVE210_ORIGIN_URL_KEYS.has(keyName);
+      if (containsOriginFifteenDigitImei(value, 0, { isUrlKey })) {
         issues.push(`${fieldPath}:imei=[REDACTED:imei]`);
       }
       return;
@@ -7063,9 +7118,9 @@ function findOriginMatchImeiIssues(matchValue, expectedGtin, maxIssues = 10) {
     }
   };
 
-  visit(matchValue, '$.data.match', null, 0);
+  visit(rootValue, '$', null, 0);
   if (scanTruncated && issues.length < maxIssues) {
-    issues.push('$.data.match:scan_truncated=[REDACTED:scan_truncated]');
+    issues.push('$:scan_truncated=[REDACTED:scan_truncated]');
   }
   return issues;
 }
@@ -7080,19 +7135,35 @@ function scanPayloadForSubmittedIdentifier(rootValue, identifier) {
   const maxNodes = 5_000;
   const maxDepth = 12;
 
-  const stringMatches = (str) => {
+  const stringMatches = (str, decodeDepth = 0) => {
     if (str.includes(identifier)) return true;
     const normalized = str
       .normalize('NFKC')
       .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
       .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
-    return normalized.includes(identifier);
+    if (normalized.includes(identifier)) return true;
+    const collapsedDigitSeps = normalized.replace(/(?<=\d)[ .-]+(?=\d)/g, '');
+    if (collapsedDigitSeps.includes(identifier)) return true;
+    if (str.includes('%') && decodeDepth < MAX_URL_DECODE_DEPTH) {
+      const decoded = decodePercentRunsSafely(str);
+      if (decoded !== str) {
+        if (decodeDepth + 1 >= MAX_URL_DECODE_DEPTH && hasDecodablePercentLayer(decoded)) {
+          truncated = true;
+          return false;
+        }
+        return stringMatches(decoded, decodeDepth + 1);
+      }
+    }
+    return false;
   };
 
   const visit = (value, depth) => {
     if (value === null || value === undefined) return false;
     if (typeof value === 'string') {
       return stringMatches(value);
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return stringMatches(String(value));
     }
     if (typeof value !== 'object') return false;
     if (visitedNodes >= maxNodes || depth > maxDepth) {
@@ -7175,11 +7246,30 @@ function validateOriginEvidenceBundleSchema(parsed) {
           errors.push(`certifications[${i}].${field} must be non-empty string`);
         }
       }
+      if (
+        typeof cert.verificationStatus === 'string' &&
+        !WAVE210_ORIGIN_VERIFICATION_STATUSES.has(cert.verificationStatus)
+      ) {
+        errors.push(`certifications[${i}].verificationStatus invalid`);
+      }
+      if (
+        typeof cert.provenance === 'string' &&
+        !WAVE210_ORIGIN_PROVENANCES.has(cert.provenance)
+      ) {
+        errors.push(`certifications[${i}].provenance invalid`);
+      }
       for (const field of optionalCertStrings) {
         if (Object.hasOwn(cert, field) && cert[field] !== undefined && typeof cert[field] !== 'string') {
           errors.push(`certifications[${i}].${field} must be string`);
         }
       }
+    }
+    if (
+      typeof parsed.activeCertCount === 'number' &&
+      Number.isInteger(parsed.activeCertCount) &&
+      parsed.activeCertCount !== parsed.certifications.length
+    ) {
+      errors.push('activeCertCount must equal certifications.length');
     }
   }
   return errors;
@@ -7236,7 +7326,10 @@ export function evaluateOriginLookup(rawBody, options = {}) {
   const data = isPlainObject(parsed) && isPlainObject(parsed.data) ? parsed.data : null;
   const matched = data ? data.matched : null;
   const match = data && isPlainObject(data.match) ? data.match : null;
-  const originImeiIssues = match ? findOriginMatchImeiIssues(match, expectedGtin) : [];
+  const originImeiIssues =
+    parsed !== null && parsed !== undefined
+      ? findOriginPayloadImeiIssues(parsed, expectedGtin)
+      : [];
   const { checks, freshnessResult } = buildWave205RestCommonChecks({
     probeLabel: 'REST origin-lookup',
     httpStatus,
@@ -7357,7 +7450,7 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     if (resolvedMatchHref === null) {
       badUrls.push(redactProbeText(match.href, 120));
     } else if (hasLocalePrefixOnCanonicalRateUrl(resolvedMatchHref)) {
-      badUrls.push(resolvedMatchHref);
+      badUrls.push(redactProbeText(resolvedMatchHref, 120));
     }
   }
   checks.push(
@@ -7383,7 +7476,10 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     details: {
       matched: typeof matched === 'boolean' ? matched : null,
       schemaReady: data && typeof data.schemaReady === 'boolean' ? data.schemaReady : null,
-      gtinKind: data && typeof data.gtinKind === 'string' ? data.gtinKind : null,
+      gtinKind:
+        data && typeof data.gtinKind === 'string' && WAVE210_VALID_GTIN_KINDS.has(data.gtinKind)
+          ? data.gtinKind
+          : null,
       freshnessHeader: freshnessResult.value,
       freshnessKind: freshnessResult.kind,
     },
@@ -9805,8 +9901,8 @@ export function buildDryRunFixtures({
             certNumber: 'CR-2026-0001',
             certType: 'CR',
             issuingAuthority: 'Vietnam Authority of Telecommunications',
-            provenance: 'official_registry',
-            verificationStatus: 'verified',
+            provenance: 'regulatory_registry',
+            verificationStatus: 'authority_matched',
           },
         ],
         expirationTime: 1830297600,
