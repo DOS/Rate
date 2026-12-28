@@ -749,23 +749,30 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
       hasMore: false,
     });
 
-    const timeoutOutcome = await resolveMcpCompletion(
-      {
-        ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
-        argument: { name: 'slug', value: 'iphone' },
-      },
-      {
-        timeoutMs: 25,
-        getCachedMasterProducts: () =>
-          new Promise<MasterProduct[]>((resolve) => {
-            const t = setTimeout(
-              () => resolve([fakeProduct('late-slug')]),
-              250
-            );
-            t.unref();
-          }),
-      }
-    );
+    const stubTimers: Array<ReturnType<typeof setTimeout>> = [];
+    const stubResolvers: Array<(rows: MasterProduct[]) => void> = [];
+    let timeoutOutcome: Awaited<ReturnType<typeof resolveMcpCompletion>>;
+    try {
+      timeoutOutcome = await resolveMcpCompletion(
+        {
+          ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+          argument: { name: 'slug', value: 'iphone' },
+        },
+        {
+          timeoutMs: 25,
+          getCachedMasterProducts: () =>
+            new Promise<MasterProduct[]>((resolve) => {
+              stubResolvers.push(resolve);
+              stubTimers.push(
+                setTimeout(() => resolve([fakeProduct('late-slug')]), 250)
+              );
+            }),
+        }
+      );
+    } finally {
+      for (const timer of stubTimers) clearTimeout(timer);
+      for (const resolve of stubResolvers) resolve([]);
+    }
     assert.equal(timeoutOutcome.kind, 'ok');
     if (timeoutOutcome.kind === 'ok') {
       assert.deepEqual(timeoutOutcome.result.completion, {
@@ -1225,26 +1232,39 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
 
     // Shared deadline stops candidate read if sibling lookup consumes the budget.
     let callCount = 0;
-    const timeoutOutcome = await resolveMcpCompletion(
-      {
-        ref: { type: 'ref/resource', uri: 'rate://versus/{slugA}-vs-{slugB}' },
-        argument: { name: 'slugB', value: '' },
-        context: { arguments: { slugA: 'apple-iphone-16-pro-max-256gb' } },
-      },
-      {
-        timeoutMs: 30,
-        getCachedMasterProducts: () => {
-          callCount += 1;
-          return new Promise<MasterProduct[]>((resolve) => {
-            const t = setTimeout(
-              () => resolve([mixedCatalog[0] as unknown as MasterProduct]),
-              100
-            );
-            t.unref();
-          });
+    const versusTimers: Array<ReturnType<typeof setTimeout>> = [];
+    const versusResolvers: Array<(rows: MasterProduct[]) => void> = [];
+    let timeoutOutcome: Awaited<ReturnType<typeof resolveMcpCompletion>>;
+    try {
+      timeoutOutcome = await resolveMcpCompletion(
+        {
+          ref: {
+            type: 'ref/resource',
+            uri: 'rate://versus/{slugA}-vs-{slugB}',
+          },
+          argument: { name: 'slugB', value: '' },
+          context: { arguments: { slugA: 'apple-iphone-16-pro-max-256gb' } },
         },
-      }
-    );
+        {
+          timeoutMs: 30,
+          getCachedMasterProducts: () => {
+            callCount += 1;
+            return new Promise<MasterProduct[]>((resolve) => {
+              versusResolvers.push(resolve);
+              versusTimers.push(
+                setTimeout(
+                  () => resolve([mixedCatalog[0] as unknown as MasterProduct]),
+                  100
+                )
+              );
+            });
+          },
+        }
+      );
+    } finally {
+      for (const timer of versusTimers) clearTimeout(timer);
+      for (const resolve of versusResolvers) resolve([]);
+    }
     assert.equal(timeoutOutcome.kind, 'ok');
     assert.equal(callCount, 1);
     if (timeoutOutcome.kind === 'ok') {

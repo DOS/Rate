@@ -3430,12 +3430,12 @@ async function loadCrossPlatformDealRadarDataWithStatus(
 
   const masters = mergeMasterCandidates(rawMasters, []);
 
+  // Exclude only explicit non-retail entity types before fetching offers and
+  // itemLinks; defer category-level exclusion to computeCrossPlatformDealRadarFromData
+  // so a retail master with a stale place/organization category is retained when
+  // its linked canonical Item resolves to a retail category (DOS/Rate#6127).
   const retailMasters = masters.filter(
-    (m) =>
-      !isNonRetailCategoryOrEntity(
-        getMasterProductCategorySlug(m, categorySlugById),
-        m.entity_type
-      )
+    (m) => m.entity_type !== 'place' && m.entity_type !== 'organization'
   );
   const retailMasterIdSet = new Set<string>();
   for (const m of retailMasters) {
