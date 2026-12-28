@@ -294,6 +294,10 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       assert.equal(outLateOversized.includes('fragment'), false, `got: ${outLateOversized}`);
       assert.equal(outLateOversized, 'Bearer [REDACTED] [REDACTED] [truncated]');
 
+      // Oversized secret with >266 KiB leading control/whitespace chars still redacts its tail
+      const wsPaddedOversized = `${'\n'.repeat(300_000)}TOP_SECRET_TAIL_999`;
+      assert.equal(redactSecrets(wsPaddedOversized, [wsPaddedOversized]), '[REDACTED]');
+
       // Whitespace-padded raw candidate with length >= 6 and trimmed length < 6 remains redacted
       assert.equal(redactSecrets('fatal abcde done', ['abcde ']), 'fatal [REDACTED]done');
     });
@@ -415,8 +419,17 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         redactSecrets('err Bearer "foo authorization=\\"secret_tail\\" end" ok'),
         'err Bearer [REDACTED] ok'
       );
+      // Single-pass atomic scan: KV prefix inside quoted / JSON-escaped Bearer never unescapes or leaks tail
+      assert.equal(
+        redactSecrets('Bearer "foo api_key=bar\\" real_secret_tail_999"'),
+        'Bearer [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('Bearer \\"foo api_key=bar\\\\\\" tail_secret_999\\"'),
+        'Bearer [REDACTED]'
+      );
 
-      // Empty Authorization / Bearer header before another header never swallows next header key
+      // Empty headers before another header never swallow the next header key
       const headerVal = makeOpaque('opaque', 'Header', 'Secret', '5937');
       assert.equal(
         redactSecrets(`Authorization:\r\nX-Api-Key: ${headerVal}`),
@@ -425,6 +438,22 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       assert.equal(
         redactSecrets(`Authorization: Bearer\r\nX-Api-Key: ${headerVal}`),
         'Authorization: Bearer X-Api-Key: [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`X-Api-Key:\r\nAuthorization: ${headerVal}`),
+        'X-Api-Key: Authorization: [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`apikey:\r\nX-Api-Key: ${headerVal}`),
+        'apikey: X-Api-Key: [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`Authorization:\r\npassword: ${headerVal}`),
+        'Authorization: password: [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`Bearer\r\nX-Api-Key: ${headerVal}`),
+        'Bearer X-Api-Key: [REDACTED]'
       );
 
       // Ambiguous values resembling key names (without a real header boundary) are redacted
@@ -436,7 +465,18 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         redactSecrets('password=one&authorization=Bearer opaqueSecond'),
         'password=[REDACTED]&authorization=[REDACTED]'
       );
+      assert.equal(
+        redactSecrets('Bearer tok1&authorization=Bearer opaqueSecond'),
+        'Bearer [REDACTED]&authorization=[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('Basic tok1&x-api-key: opaqueSecond'),
+        'Basic [REDACTED]&x-api-key: [REDACTED]'
+      );
       assert.equal(redactSecrets('password=foo&bar ok'), 'password=[REDACTED] ok');
+      assert.equal(redactSecrets('password=foo&key:mySecretTail'), 'password=[REDACTED]');
+      assert.equal(redactSecrets('password=foo&token:mySecretTail'), 'password=[REDACTED]');
+      assert.equal(redactSecrets('password=foo&secret:mySecretTail'), 'password=[REDACTED]');
       assert.equal(
         redactSecrets('password=one&token=opaqueQueryTok'),
         'password=[REDACTED]&token=[REDACTED]'

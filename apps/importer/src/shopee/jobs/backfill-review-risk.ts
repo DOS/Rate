@@ -689,25 +689,30 @@ function redactCandidatesAndUrlsWithLimit(
 const AUTH_OR_KV_PREFIX_RE =
   /(?:(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?|\b(Bearer|Basic)\s+)/gi;
 
-const EMPTY_AUTH_HEADER_PREFIX_RE = /^authorization:\s+$/i;
+const HEADER_STYLE_PREFIX_RE = /:\s+$/;
 
-const NEXT_SENSITIVE_HEADER_RE = /^(?:authorization|x-api-key|apikey|api_key):\s+\S/i;
+const NEXT_SENSITIVE_HEADER_RE =
+  /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password):\s+\S/i;
 
 const AMPERSAND_NEXT_SENSITIVE_FIELD_RE =
-  /^(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password|access_token|token|secret|key)\s*[:=]/i;
+  /^(?:(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\?["'])?\s*[:=]|(?:access_token|token|secret|key)=[^&\s"'`,;)}])/i;
 
 function isEmptyHeaderBoundary(
   kvPrefix: string | undefined,
+  authScheme: string | undefined,
   input: string,
   valStart: number
 ): boolean {
-  if (kvPrefix === undefined || !EMPTY_AUTH_HEADER_PREFIX_RE.test(kvPrefix)) {
+  if (
+    authScheme === undefined &&
+    (kvPrefix === undefined || !HEADER_STYLE_PREFIX_RE.test(kvPrefix))
+  ) {
     return false;
   }
   if (valStart >= input.length) return false;
   const ch = input[valStart]!;
   if (ch === '"' || ch === "'" || ch === '\\') return false;
-  return NEXT_SENSITIVE_HEADER_RE.test(input.slice(valStart, valStart + 64));
+  return NEXT_SENSITIVE_HEADER_RE.test(input.slice(valStart, valStart + 112));
 }
 
 function startsWithAmpersandSensitiveField(input: string, index: number): boolean {
@@ -810,6 +815,9 @@ function scanSecretValueEnd(input: string, valStart: number, isBearerMode: boole
   let pos = valStart;
   if (isBearerMode) {
     while (pos < input.length && !isBearerUnquotedStopChar(input, pos)) {
+      if (input.charCodeAt(pos) === 0x26 && startsWithAmpersandSensitiveField(input, pos + 1)) {
+        break;
+      }
       pos += 1;
     }
   } else {
@@ -846,7 +854,7 @@ function redactAuthAndKvSecrets(input: string): string {
       }
     }
 
-    if (isEmptyHeaderBoundary(kvPrefix, input, valStart)) {
+    if (isEmptyHeaderBoundary(kvPrefix, authScheme, input, valStart)) {
       AUTH_OR_KV_PREFIX_RE.lastIndex = valStart;
       continue;
     }
@@ -895,11 +903,25 @@ export function redactSecretPatterns(
       if (typeof secret === 'string') {
         const isOversized = secret.length > MAX_REDACT_SCAN_LENGTH;
         if (isOversized) {
-          // Bound oversized secret scanning to MAX_ENV_CREDENTIAL_LENGTH (<= dropMargin) so a
-          // prefix match is guaranteed to fit inside the lookahead window from any offset <= safeLimit.
+          // Advance past leading control/whitespace chars (matching normalizeForRedaction's
+          // leading-whitespace skip) and bound oversized secret probing to MAX_ENV_CREDENTIAL_LENGTH
+          // (<= dropMargin) so a prefix match fits inside the lookahead from any offset <= safeLimit.
+          let lead = 0;
+          while (lead < secret.length) {
+            const code = secret.charCodeAt(lead);
+            if (
+              code <= 0x20 ||
+              (code >= 0x7f && code <= 0x9f) ||
+              (code > 0x7f && /\s/u.test(secret[lead]!))
+            ) {
+              lead += 1;
+            } else {
+              break;
+            }
+          }
           const boundedSlice = secret.slice(
-            0,
-            MAX_REDACT_SCAN_LENGTH + MAX_ENV_CREDENTIAL_LENGTH + 2
+            lead,
+            lead + MAX_REDACT_SCAN_LENGTH + MAX_ENV_CREDENTIAL_LENGTH + 2
           );
           const probe = normalizeForRedaction(boundedSlice, MAX_ENV_CREDENTIAL_LENGTH).text;
           if (probe.length >= 6) {
