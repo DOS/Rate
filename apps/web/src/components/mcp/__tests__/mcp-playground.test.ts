@@ -37,9 +37,10 @@ const mcpDir = join(here, '..');
 const webSrcDir = join(mcpDir, '..', '..');
 
 describe('MCP Playground (DOS/Rate#5956)', () => {
-  it('defines all 8 required read-only tool presets and builds valid JSON-RPC 2.0 requests', () => {
+  it('defines all 21 read-only tool presets (keeping core 8 first) and builds valid JSON-RPC 2.0 requests', () => {
     const names = MCP_TOOL_PRESETS.map((preset) => preset.name);
-    assert.deepEqual(names, [
+    assert.equal(names.length, 21);
+    assert.deepEqual(names.slice(0, 8), [
       'search_verified_catalog',
       'audit_listing_url',
       'get_genuine_deals',
@@ -59,13 +60,19 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
         const parsed = parseMcpArgumentsInput(formatted, locale);
         assert.equal(parsed.ok, true, `${preset.id} (${locale}) args valid`);
         if (parsed.ok) {
-          assert.equal(parsed.args.locale, locale);
+          if (Object.hasOwn(preset.defaultArgs, 'locale')) {
+            assert.equal(parsed.args.locale, locale);
+          } else {
+            assert.equal(Object.hasOwn(parsed.args, 'locale'), false);
+          }
           const rpc = buildMcpJsonRpcRequest(preset.name, parsed.args, 42);
           assert.equal(rpc.jsonrpc, '2.0');
           assert.equal(rpc.id, 42);
           assert.equal(rpc.method, 'tools/call');
           assert.equal(rpc.params.name, preset.name);
-          assert.equal(rpc.params.arguments.locale, locale);
+          if (Object.hasOwn(preset.defaultArgs, 'locale')) {
+            assert.equal(rpc.params.arguments.locale, locale);
+          }
         }
       }
     }

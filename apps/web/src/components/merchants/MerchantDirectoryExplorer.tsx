@@ -9,6 +9,11 @@ import {
   useState,
 } from 'react';
 import { useSearchParams } from 'next/navigation';
+import {
+  isRateAssistantEnabled,
+  openAssistantWithPrompt,
+} from '@/components/assistant/LazyAssistantHost';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { readBoundedJsonResponse } from '@/lib/fetch-response';
@@ -150,6 +155,136 @@ const ALLOWED_SORT_OPTIONS: ReadonlySet<string> = new Set([
   'seeding_asc',
   'followers_desc',
 ]);
+
+const MERCHANT_DASH_RE = /[\u2013\u2014]+/g;
+const MERCHANT_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
+
+function sanitizeMerchantPromptFragment(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return sanitizeInlineText(
+    raw.replace(MERCHANT_DASH_RE, '-').replace(MERCHANT_OUT_OF_10_RE, ''),
+    maxLen,
+    true
+  );
+}
+
+export function getMerchantAssistantCopy(locale: unknown): {
+  readonly label: string;
+  readonly ariaLabel: string;
+} {
+  const isEn =
+    typeof locale === 'string' && locale.trim().toLowerCase().startsWith('en');
+  if (isEn) {
+    return {
+      label: 'Ask DOS Claw to compare trusted stores',
+      ariaLabel: 'Ask DOS Claw to compare trusted stores on Rate',
+    };
+  }
+  return {
+    label: 'Nhờ DOS Claw so sánh gian hàng uy tín',
+    ariaLabel: 'Nhờ DOS Claw so sánh các gian hàng uy tín trên Rate',
+  };
+}
+
+export function buildMerchantAssistantPrompt(input: {
+  readonly locale?: unknown;
+  readonly query?: unknown;
+  readonly platform?: unknown;
+  readonly officialOnly?: boolean;
+  readonly verifiedSafeOnly?: boolean;
+  readonly riskTier?: MerchantRiskTier;
+  readonly seedingTier?: MerchantSeedingTier;
+  readonly sortBy?: MerchantSortOption;
+  readonly visibleStoreNames?: readonly string[];
+}): string {
+  const isEn =
+    typeof input.locale === 'string' &&
+    input.locale.trim().toLowerCase().startsWith('en');
+  const cleanQuery = sanitizeMerchantPromptFragment(input.query, 80);
+  const platformKey =
+    typeof input.platform === 'string'
+      ? input.platform.trim().toLowerCase()
+      : 'all';
+  const platformLabel =
+    platformKey && platformKey !== 'all'
+      ? Object.hasOwn(MARKETPLACE_DISPLAY_LABELS, platformKey)
+        ? MARKETPLACE_DISPLAY_LABELS[
+            platformKey as MultiSellerMarketplacePlatform
+          ]
+        : sanitizeMerchantPromptFragment(platformKey, 32)
+      : '';
+
+  const filters: string[] = [];
+  if (platformLabel) {
+    filters.push(isEn ? `platform ${platformLabel}` : `sàn ${platformLabel}`);
+  }
+  if (cleanQuery) {
+    filters.push(isEn ? `matching "${cleanQuery}"` : `từ khóa "${cleanQuery}"`);
+  }
+  if (input.officialOnly) {
+    filters.push(isEn ? 'official mall only' : 'chỉ gian hàng chính hãng');
+  }
+  if (input.verifiedSafeOnly) {
+    filters.push(
+      isEn ? 'verified safe stores only' : 'chỉ gian hàng đã xác minh an toàn'
+    );
+  }
+  if (input.riskTier && input.riskTier !== 'all') {
+    const riskLabel = isEn
+      ? input.riskTier
+      : input.riskTier === 'safe'
+        ? 'an toàn'
+        : input.riskTier === 'moderate'
+          ? 'trung bình'
+          : 'cảnh báo';
+    filters.push(isEn ? `risk tier: ${riskLabel}` : `mức rủi ro: ${riskLabel}`);
+  }
+  if (input.seedingTier && input.seedingTier !== 'all') {
+    const seedingLabel = isEn
+      ? input.seedingTier
+      : input.seedingTier === 'low'
+        ? 'thấp'
+        : 'cao';
+    filters.push(
+      isEn
+        ? `seeding risk: ${seedingLabel}`
+        : `nguy cơ seeding: ${seedingLabel}`
+    );
+  }
+  if (input.sortBy && input.sortBy !== 'trust_desc') {
+    const sortText =
+      input.sortBy === 'products_desc'
+        ? isEn
+          ? 'most products'
+          : 'nhiều sản phẩm nhất'
+        : input.sortBy === 'seeding_asc'
+          ? isEn
+            ? 'lowest seeding risk'
+            : 'ít seeding nhất'
+          : isEn
+            ? 'most followers'
+            : 'nhiều người theo dõi nhất';
+    filters.push(isEn ? `sorted by ${sortText}` : `sắp xếp theo ${sortText}`);
+  }
+
+  const storeNames = (input.visibleStoreNames ?? [])
+    .map((name) => sanitizeMerchantPromptFragment(name, 50))
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const filterClause = filters.length > 0 ? ` (${filters.join(', ')})` : '';
+  const storesClause =
+    storeNames.length > 0
+      ? isEn
+        ? ` Visible stores: ${storeNames.join(', ')}.`
+        : ` Các gian hàng đang hiển thị: ${storeNames.join(', ')}.`
+      : '';
+
+  if (isEn) {
+    return `Compare trusted stores on Rate${filterClause}.${storesClause} Summarize trust signals, authentic 5-star review quality, seeding risk, and which store is safest to buy from.`;
+  }
+  return `Hãy so sánh các gian hàng uy tín trên Rate${filterClause}.${storesClause} Tóm tắt độ tin cậy, chất lượng đánh giá xác thực thang 5 sao, rủi ro seeding và gợi ý gian hàng an toàn nhất để mua.`;
+}
 
 export function sanitizeMerchantDirectoryId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -2589,6 +2724,27 @@ export default function MerchantDirectoryExplorer({
   const getMerchantRadarStats = (m: MerchantDirectoryExplorerItem) =>
     safeSelectMerchantRadarStats(radarPayload, m);
 
+  const assistantEnabled = isRateAssistantEnabled();
+  const assistantCopy = useMemo(
+    () => getMerchantAssistantCopy(locale),
+    [locale]
+  );
+  const handleAskAssistant = () => {
+    openAssistantWithPrompt(
+      buildMerchantAssistantPrompt({
+        locale,
+        query,
+        platform,
+        officialOnly,
+        verifiedSafeOnly,
+        riskTier,
+        seedingTier,
+        sortBy,
+        visibleStoreNames: cardsToRender.slice(0, 3).map((m) => m.name),
+      })
+    );
+  };
+
   return (
     <div>
       <Suspense fallback={null}>
@@ -2850,7 +3006,23 @@ export default function MerchantDirectoryExplorer({
             </p>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-[8px]">
+        <div className="flex min-w-0 flex-wrap items-center gap-[8px]">
+          {assistantEnabled && (
+            <button
+              type="button"
+              data-testid="merchants-ask-assistant-btn"
+              aria-label={assistantCopy.ariaLabel}
+              onClick={handleAskAssistant}
+              className="inline-flex min-h-[44px] min-w-0 max-w-full cursor-pointer items-center justify-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[12px] py-[8px] text-[13px] leading-[1.2] font-semibold whitespace-normal text-fg-primary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+            >
+              <SpriteIcon
+                name="star"
+                aria-hidden="true"
+                className="shrink-0 text-crimson"
+              />
+              <span>{assistantCopy.label}</span>
+            </button>
+          )}
           <Button
             type="button"
             variant={riskTier === 'warning' ? 'primary' : 'outline'}

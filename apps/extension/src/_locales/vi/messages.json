@@ -1329,5 +1329,108 @@
   },
   "pricingReasonLowStoreRating": {
     "message": "Điểm đánh giá gian hàng thấp"
+  },
+  "buyOrWaitEyebrow": {
+    "message": "Tư vấn AI Rate"
+  },
+  "buyOrWaitHeading": {
+    "message": "Mua ngay hay chờ?"
+  },
+  "buyOrWaitVerdictBuyNow": {
+    "message": "Mua ngay"
+  },
+  "buyOrWaitVerdictGoodPrice": {
+    "message": "Giá tốt"
+  },
+  "buyOrWaitVerdictWaitForDrop": {
+    "message": "Chờ giảm thêm"
+  },
+  "buyOrWaitVerdictAvoidInflated": {
+    "message": "Tránh nâng giá ảo"
+  },
+  "buyOrWaitConfidenceLabel": {
+    "message": "Độ tin cậy"
+  },
+  "buyOrWaitBandHigh": {
+    "message": "Cao"
+  },
+  "buyOrWaitBandMedium": {
+    "message": "Trung bình"
+  },
+  "buyOrWaitBandLow": {
+    "message": "Thấp"
+  },
+  "buyOrWaitInsufficientBadge": {
+    "message": "Dữ liệu sớm"
+  },
+  "buyOrWaitInsufficientNotice": {
+    "message": "Chưa đủ 30 ngày lịch sử giá xác minh chuẩn EU Omnibus. Tạm ẩn giá mục tiêu tự động ghim."
+  },
+  "buyOrWaitWindowTruncatedBadge": {
+    "message": "Dữ liệu bị cắt"
+  },
+  "buyOrWaitWindowTruncatedNotice": {
+    "message": "Cửa sổ lịch sử giá chạm giới hạn phân trang nên tạm ẩn giá mục tiêu và khuyến nghị mua ngay."
+  },
+  "buyOrWaitBlackoutGapNotice": {
+    "message": "Lịch sử giá có khoảng trống dữ liệu trong cửa sổ 30 ngày nên tạm ẩn giá mục tiêu tự động ghim."
+  },
+  "buyOrWaitNoInStockNotice": {
+    "message": "Hiện chưa có nơi bán còn hàng đã xác minh để gợi ý giá mục tiêu."
+  },
+  "buyOrWaitOmnibusCertifiedBadge": {
+    "message": "Chuẩn Omnibus 30 ngày"
+  },
+  "buyOrWaitObservedDays": {
+    "message": "$DAYS$ ngày giá",
+    "placeholders": {
+      "days": {
+        "content": "$1"
+      }
+    }
+  },
+  "buyOrWaitPercentile90d": {
+    "message": "90 ngày: P$PCT$",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      }
+    }
+  },
+  "buyOrWaitInStockCount": {
+    "message": "$COUNT$ còn hàng",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "buyOrWaitTargetPriceLabel": {
+    "message": "Giá mục tiêu gợi ý"
+  },
+  "buyOrWaitPinSmartTarget": {
+    "message": "Ghim giá mục tiêu AI"
+  },
+  "buyOrWaitPinSmartTargetActive": {
+    "message": "Đã ghim $TARGET$",
+    "placeholders": {
+      "target": {
+        "content": "$1"
+      }
+    }
+  },
+  "buyOrWaitOpenOnRate": {
+    "message": "Mở trên Rate"
+  },
+  "buyOrWaitConfidenceAria": {
+    "message": "Độ tin cậy: $PCT$, mức $BAND$",
+    "placeholders": {
+      "pct": {
+        "content": "$1"
+      },
+      "band": {
+        "content": "$2"
+      }
+    }
   }
 }
