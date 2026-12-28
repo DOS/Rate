@@ -3055,12 +3055,20 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
       }
     }
 
+    const categoryMembershipStatus =
+      categoryErrors.length > 0
+        ? 'failed'
+        : categoryMemberMatches.length > 0
+          ? 'verified'
+          : 'inconclusive';
     checks.push(
       makeCheck(
         'category_membership_valid',
         categoryErrors.length === 0,
         categoryErrors.length === 0
-          ? `Category membership check passed for "${expectedCatLower}" (${categoryMemberMatches.length} confirmed, ${unverifiedCategorySlugs.length} unverified, 0 cross-category).`
+          ? categoryMembershipStatus === 'verified'
+            ? `Category membership check passed for "${expectedCatLower}" (${categoryMemberMatches.length} confirmed, ${unverifiedCategorySlugs.length} unverified, 0 cross-category).`
+            : `No cross-category conflict detected for "${expectedCatLower}" (0 confirmed, ${unverifiedCategorySlugs.length} unverified; inconclusive without matching catalog evidence).`
           : `Category membership check failed: ${categoryErrors.join('; ')}.`,
         crossCategoryMismatches[0] ?? `${categoryMemberMatches.length}/${values.length}`
       )
@@ -3119,6 +3127,14 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
       expectedLocale,
       expectedCategory: expectedCatLower,
       categoryMembershipEvaluated: hasCategoryEvidence,
+      categoryMembershipStatus: !hasCategoryEvidence
+        ? 'not_evaluated'
+        : crossCategoryMismatches.length > 0 ||
+            checks.find((c) => c.id === 'category_membership_valid')?.pass === false
+          ? 'failed'
+          : categoryMemberMatches.length > 0
+            ? 'verified'
+            : 'inconclusive',
       categoryMemberMatchCount: categoryMemberMatches.length,
       crossCategoryMismatches,
       unverifiedCategorySlugs,
@@ -3702,7 +3718,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       resourceTemplateCount: cardTemplateUris.length,
       resourceTemplateUris: cardTemplateUris,
       resourceTemplatesParityEvaluated: templateParityEvaluated,
-      resourceTemplatesParityPassed: templateParityErrors.length === 0,
+      resourceTemplatesParityPassed: templateParityEvaluated && templateParityErrors.length === 0,
       parityEvaluated,
       parityPassed: parityEvaluated && parityMismatches.length === 0,
       parityMismatches,
@@ -3740,6 +3756,11 @@ export function buildDryRunFixtures({
   }));
 
   const catSlug = category === 'all' ? 'smartphones' : category;
+  const primaryItemSlug = catSlug === 'smartphones' ? slug : `${catSlug}-sample-item`;
+  const primaryTrapSlug =
+    catSlug === 'smartphones' ? 'samsung-galaxy-s25-ultra-256gb' : `${catSlug}-trap-item`;
+  const primarySpreadSlug =
+    catSlug === 'smartphones' ? 'google-pixel-9-pro-256gb' : `${catSlug}-spread-item`;
   const digestPayload = {
     ok: true,
     data: {
@@ -3770,13 +3791,13 @@ export function buildDryRunFixtures({
       ],
       genuineDeals: [
         {
-          id: `deal-${slug}`,
+          id: `deal-${primaryItemSlug}`,
           verdict: 'genuine_all_time_low',
-          productSlug: slug,
+          productSlug: primaryItemSlug,
           productName: 'Apple iPhone 16 256GB',
           brand: 'Apple',
           categorySlug: catSlug,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${slug}`,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${primaryItemSlug}`,
           platform: 'fptshop',
           merchantName: 'FPT Shop',
           isOfficialMall: true,
@@ -3799,13 +3820,13 @@ export function buildDryRunFixtures({
       ],
       fakeSaleTraps: [
         {
-          id: 'trap-galaxy-s25-ultra',
+          id: `trap-${primaryTrapSlug}`,
           verdict: 'inflated_fake_sale',
-          productSlug: 'samsung-galaxy-s25-ultra-256gb',
+          productSlug: primaryTrapSlug,
           productName: 'Samsung Galaxy S25 Ultra 256GB',
           brand: 'Samsung',
           categorySlug: catSlug,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/samsung-galaxy-s25-ultra-256gb`,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${primaryTrapSlug}`,
           platform: 'shopee',
           merchantName: 'Example Store',
           isOfficialMall: false,
@@ -3828,12 +3849,12 @@ export function buildDryRunFixtures({
       ],
       priceSpreadLeaders: [
         {
-          id: 'spread-pixel-9-pro',
-          productSlug: 'google-pixel-9-pro-256gb',
+          id: `spread-${primarySpreadSlug}`,
+          productSlug: primarySpreadSlug,
           productName: 'Google Pixel 9 Pro 256GB',
           brand: 'Google',
           categorySlug: catSlug,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/google-pixel-9-pro-256gb`,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${primarySpreadSlug}`,
           currency: 'VND',
           platformCount: 4,
           offerCount: 8,
@@ -3880,7 +3901,7 @@ export function buildDryRunFixtures({
       ? '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |'
       : '| Sản phẩm | Cửa hàng | Giá | So với trung vị | Chuyên gia | Kết luận |',
     '| --- | --- | --- | --- | --- | --- |',
-    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${slug}) | FPT Shop (fptshop) | ${isEn ? '21,990,000 VND' : '21.990.000 ₫'} | ${isEn ? '-6.39%' : '-6,39%'} | ${isEn ? '★ 4.3' : '★ 4,3'} | ${isEn ? 'Lowest current price' : 'Giá thấp nhất hiện tại'} |`,
+    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${primaryItemSlug}) | FPT Shop (fptshop) | ${isEn ? '21,990,000 VND' : '21.990.000 ₫'} | ${isEn ? '-6.39%' : '-6,39%'} | ${isEn ? '★ 4.3' : '★ 4,3'} | ${isEn ? 'Lowest current price' : 'Giá thấp nhất hiện tại'} |`,
     '',
     isEn ? '## Fake-Sale Traps' : '## Cảnh báo giảm giá ảo',
     '',
@@ -3888,7 +3909,7 @@ export function buildDryRunFixtures({
       ? '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |'
       : '| Sản phẩm | Cửa hàng | Giá bán | Giá gốc | Ghi giảm | Giá gốc so với trung vị | Chuyên gia |',
     '| --- | --- | --- | --- | --- | --- | --- |',
-    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/samsung-galaxy-s25-ultra-256gb) | Example Store (shopee) | ${isEn ? '29,990,000 VND' : '29.990.000 ₫'} | ${isEn ? '39,990,000 VND' : '39.990.000 ₫'} | ${isEn ? '-25.01%' : '-25,01%'} | ${isEn ? '+31.16%' : '+31,16%'} | ${isEn ? '★ 4.5' : '★ 4,5'} |`,
+    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${primaryTrapSlug}) | Example Store (shopee) | ${isEn ? '29,990,000 VND' : '29.990.000 ₫'} | ${isEn ? '39,990,000 VND' : '39.990.000 ₫'} | ${isEn ? '-25.01%' : '-25,01%'} | ${isEn ? '+31.16%' : '+31,16%'} | ${isEn ? '★ 4.5' : '★ 4,5'} |`,
     '',
     isEn ? '## Cross-Platform Price Spreads' : '## Chênh lệch giá giữa các sàn',
     '',
@@ -3896,7 +3917,7 @@ export function buildDryRunFixtures({
       ? '| Product | Lowest | Highest | Spread | Platforms |'
       : '| Sản phẩm | Thấp nhất | Cao nhất | Chênh lệch | Số sàn |',
     '| --- | --- | --- | --- | --- |',
-    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/google-pixel-9-pro-256gb) | ${isEn ? '22,990,000 VND (cellphones)' : '22.990.000 ₫ (cellphones)'} | ${isEn ? '27,990,000 VND (nguyenkim)' : '27.990.000 ₫ (nguyenkim)'} | ${isEn ? '21.75%' : '21,75%'} | 4 |`,
+    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${primarySpreadSlug}) | ${isEn ? '22,990,000 VND (cellphones)' : '22.990.000 ₫ (cellphones)'} | ${isEn ? '27,990,000 VND (nguyenkim)' : '27.990.000 ₫ (nguyenkim)'} | ${isEn ? '21.75%' : '21,75%'} | 4 |`,
     '',
     isEn ? '## Category Counts' : '## Số lượng theo danh mục',
     '',
@@ -5557,7 +5578,9 @@ export async function runAgentContractProbe(options = {}) {
       mcpResourceTemplatesDetails,
       maxLatencyMs,
     });
-    serverCardParityPassed = Boolean(probe.details.parityPassed);
+    serverCardParityPassed =
+      Boolean(probe.details.parityPassed) &&
+      Boolean(probe.details.resourceTemplatesParityPassed);
     probes.push(probe);
   } catch (error) {
     probes.push(
