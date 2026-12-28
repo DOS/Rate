@@ -14,6 +14,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NextRequest } from 'next/server';
 import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
+import {
+  DATA_FRESHNESS_HEADER,
+  PUBLIC_API_ENDPOINTS,
+} from '@/server/rate/agent-telemetry';
+import { RATE_DATA_FRESHNESS_HEADER_SPEC } from '@/server/rate/openapi';
 import { sanitizeOpenApiValue } from '@/server/rate/openapi-route';
 import * as openapiRoute from '../openapi/route';
 import * as openapiJsonRoute from '../openapi.json/route';
@@ -433,9 +438,189 @@ function testSanitizeOpenApiValueGuards() {
   });
 }
 
+async function testFreshnessHeaderOpenApiParity() {
+  // Endpoints in PUBLIC_API_ENDPOINTS whose route handlers do not yet set the
+  // X-Rate-Data-Freshness header at runtime. Self-checked below so OpenAPI
+  // stays honest and this allowlist must be updated when they are wired up.
+  const uninstrumentedGetEndpoints = new Set<string>([
+    '/api/v1/rate/origin-lookup',
+    '/api/v1/rate/origin-evidence/[uid]',
+  ]);
+  const instrumentedPostEndpoints = new Set<string>([
+    '/api/v1/rate/watchlist/intent-match',
+    '/api/v1/rate/watchlist/intent-check',
+  ]);
+  const uninstrumentedPostEndpoints = new Set<string>([
+    '/api/v1/rate/watchlist/intent-parse',
+  ]);
+  const headerEmissionRe =
+    /headers\.set\(DATA_FRESHNESS_HEADER|\[DATA_FRESHNESS_HEADER\]|withPublicApiTelemetry|setHeaderCaseInsensitive\(headers,\s*DATA_FRESHNESS_HEADER|'X-Rate-Data-Freshness'\s*:/;
+
+  const testDir = dirname(fileURLToPath(import.meta.url));
+  const rateApiDir = join(testDir, '..');
+
+  const res = await openapiJsonRoute.GET(
+    new Request('https://rate.vn/api/v1/rate/openapi.json')
+  );
+  assert.equal(res.status, 200);
+  const spec = (await res.json()) as {
+    components?: { headers?: Record<string, unknown> };
+    paths: Record<
+      string,
+      Record<
+        string,
+        {
+          responses?: Record<
+            string,
+            {
+              headers?: Record<string, unknown>;
+              content?: Record<string, unknown>;
+            }
+          >;
+        }
+      >
+    >;
+  };
+
+  assert.equal(PUBLIC_API_ENDPOINTS.length, 28);
+  assert.deepEqual(
+    spec.components?.headers?.[DATA_FRESHNESS_HEADER],
+    RATE_DATA_FRESHNESS_HEADER_SPEC,
+    'components.headers must expose RATE_DATA_FRESHNESS_HEADER_SPEC'
+  );
+
+  let verifiedGetCount = 0;
+  for (const endpoint of PUBLIC_API_ENDPOINTS) {
+    const openApiPath = endpoint.replace(/\[([^\]]+)\]/g, '{$1}');
+    const pathItem = spec.paths[openApiPath];
+    assert.ok(pathItem, `Missing OpenAPI path item for ${openApiPath}`);
+
+    const getOp = pathItem.get;
+    if (getOp) {
+      const okHeaders = getOp.responses?.['200']?.headers;
+      if (uninstrumentedGetEndpoints.has(endpoint)) {
+        assert.equal(
+          okHeaders?.[DATA_FRESHNESS_HEADER],
+          undefined,
+          `${openApiPath} must not advertise ${DATA_FRESHNESS_HEADER} until its route emits it`
+        );
+        const relRoute = endpoint.replace('/api/v1/rate/', '');
+        const routeSrc = readFileSync(
+          join(rateApiDir, relRoute, 'route.ts'),
+          'utf8'
+        );
+        assert.equal(
+          headerEmissionRe.test(routeSrc),
+          false,
+          `${endpoint} now appears to emit ${DATA_FRESHNESS_HEADER}; remove it from uninstrumentedGetEndpoints and document it in openapi.ts`
+        );
+      } else {
+        assert.deepEqual(
+          okHeaders?.[DATA_FRESHNESS_HEADER],
+          RATE_DATA_FRESHNESS_HEADER_SPEC,
+          `GET ${openApiPath} 200 response must declare ${DATA_FRESHNESS_HEADER}`
+        );
+        verifiedGetCount += 1;
+      }
+      continue;
+    }
+
+    const postOp = pathItem.post;
+    assert.ok(
+      postOp,
+      `PUBLIC_API_ENDPOINTS entry ${openApiPath} must document GET or POST`
+    );
+    const okHeaders = postOp.responses?.['200']?.headers;
+    if (instrumentedPostEndpoints.has(endpoint)) {
+      assert.deepEqual(
+        okHeaders?.[DATA_FRESHNESS_HEADER],
+        RATE_DATA_FRESHNESS_HEADER_SPEC,
+        `POST ${openApiPath} 200 response must declare ${DATA_FRESHNESS_HEADER}`
+      );
+    } else if (uninstrumentedPostEndpoints.has(endpoint)) {
+      assert.equal(
+        okHeaders?.[DATA_FRESHNESS_HEADER],
+        undefined,
+        `POST ${openApiPath} must not advertise ${DATA_FRESHNESS_HEADER} until its route emits it`
+      );
+      const relRoute = endpoint.replace('/api/v1/rate/', '');
+      const routeSrc = readFileSync(
+        join(rateApiDir, relRoute, 'route.ts'),
+        'utf8'
+      );
+      assert.equal(
+        headerEmissionRe.test(routeSrc),
+        false,
+        `${endpoint} now appears to emit ${DATA_FRESHNESS_HEADER}; update openapi.ts and uninstrumentedPostEndpoints`
+      );
+    } else {
+      assert.fail(
+        `Unexpected POST-only PUBLIC_API_ENDPOINTS entry: ${endpoint}`
+      );
+    }
+  }
+
+  assert.equal(verifiedGetCount, 23);
+
+  // /api/v1/rate/openapi.json alias shares openapi-route.ts and emits unknown.
+  assert.deepEqual(
+    spec.paths['/api/v1/rate/openapi.json']?.get?.responses?.['200']?.headers?.[
+      DATA_FRESHNESS_HEADER
+    ],
+    RATE_DATA_FRESHNESS_HEADER_SPEC
+  );
+
+  // Verify /api/v1/rate/merchants/{id} documents listings[].master_product.updated_at (#6213/#6221)
+  const merchantGet = spec.paths['/api/v1/rate/merchants/{id}']?.get as {
+    responses?: {
+      '200'?: {
+        content?: {
+          'application/json'?: {
+            schema?: {
+              properties?: {
+                data?: {
+                  allOf?: Array<{
+                    properties?: {
+                      listings?: {
+                        items?: {
+                          properties?: {
+                            master_product?: {
+                              properties?: Record<string, unknown>;
+                            };
+                          };
+                        };
+                      };
+                    };
+                  }>;
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+  };
+  const merchantDataAllOf =
+    merchantGet.responses?.['200']?.content?.['application/json']?.schema
+      ?.properties?.data?.allOf ?? [];
+  const listingsObj = merchantDataAllOf.find(
+    (entry) => entry.properties?.listings
+  );
+  const masterUpdatedAt = listingsObj?.properties?.listings?.items?.properties
+    ?.master_product?.properties?.updated_at as
+    { type?: unknown; format?: unknown; description?: unknown } | undefined;
+  assert.ok(
+    masterUpdatedAt,
+    '/api/v1/rate/merchants/{id} must document listings[].master_product.updated_at'
+  );
+  assert.deepEqual(masterUpdatedAt.type, ['string', 'null']);
+  assert.equal(masterUpdatedAt.format, 'date-time');
+}
+
 async function main() {
   testStaticZeroDuplication();
   await testRouteSpecAndHeaderParity();
+  await testFreshnessHeaderOpenApiParity();
   await testErrorFallbackAndPrototypePollutionParity();
   testSanitizeOpenApiValueGuards();
   console.log('✅ openapi-route-parity suite passed');

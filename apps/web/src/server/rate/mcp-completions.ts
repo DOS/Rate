@@ -20,6 +20,7 @@ import { isParseableVersusPair } from '@/lib/item-compare';
 import { splitModelKey } from '@repo/shared-data';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-api';
 import type { MasterProduct, MasterProductFilterParams } from '@/lib/rate-api';
+import { startMonotonicTimer } from './agent-telemetry';
 import { SUPPORTED_PLATFORM_SLUGS } from './api-handler';
 import type {
   ListPublicBusinessesOptions,
@@ -504,6 +505,15 @@ function emptyCompletionPayload(): McpCompletionPayload {
   };
 }
 
+function createCompletionDeadline(timeoutMs: number): () => number {
+  const budgetMs = Math.min(Math.max(timeoutMs, 1), 5_000);
+  const elapsedMs = startMonotonicTimer();
+  return () => {
+    const remaining = budgetMs - elapsedMs();
+    return Number.isFinite(remaining) ? Math.round(remaining) : remaining;
+  };
+}
+
 async function withTimeout<T>(
   operation: () => Promise<T>,
   timeoutMs: number
@@ -626,8 +636,9 @@ async function readLiveProductSlugs(
 ): Promise<LiveSlugReadResult> {
   const fn = readers?.getCachedMasterProducts;
   if (typeof fn !== 'function') return { slugs: [], truncated: false };
-  const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
-  const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
+  const getRemainingMs = createCompletionDeadline(
+    readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS
+  );
   const prefixLower = options.prefix.trim().toLowerCase();
   const prefixFolded = foldVietnameseCompletionText(options.prefix.trim());
   const searchQueries = buildProductSearchQueries(
@@ -636,7 +647,7 @@ async function readLiveProductSlugs(
   );
 
   for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
-    const remainingMs = deadlineMs - Date.now();
+    const remainingMs = getRemainingMs();
     if (remainingMs <= 0) break;
     const search = searchQueries[qIdx];
     const params: MasterProductFilterParams = {
@@ -823,14 +834,14 @@ async function resolveVersusSibling(
   fn: (params?: MasterProductFilterParams) => Promise<MasterProduct[]>,
   siblingSlug: string,
   contextCategory: CanonicalCategorySlug | undefined,
-  deadlineMs: number
+  getRemainingMs: () => number
 ): Promise<ResolvedVersusSibling | null> {
   const searchQueries = buildProductSearchQueries(
     siblingSlug,
     contextCategory !== undefined
   );
   for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
-    const remainingMs = deadlineMs - Date.now();
+    const remainingMs = getRemainingMs();
     if (remainingMs <= 0) return null;
     const search = searchQueries[qIdx];
     const params: MasterProductFilterParams = {
@@ -888,8 +899,9 @@ async function resolveVersusCompletion(
 
   const otherArgName = argumentName === 'slugA' ? 'slugB' : 'slugA';
   const rawOtherSlug = extractContextString(contextArgs, otherArgName);
-  const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
-  const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
+  const getRemainingMs = createCompletionDeadline(
+    readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS
+  );
 
   let sibling: ResolvedVersusSibling | undefined;
   if (rawOtherSlug !== null) {
@@ -901,7 +913,7 @@ async function resolveVersusCompletion(
       fn,
       cleanOther,
       contextCategory,
-      deadlineMs
+      getRemainingMs
     );
     if (!resolved) {
       return emptyCompletionPayload();
@@ -919,7 +931,7 @@ async function resolveVersusCompletion(
   const excluded = sibling ? new Set<string>([sibling.slug]) : undefined;
 
   for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
-    const remainingMs = deadlineMs - Date.now();
+    const remainingMs = getRemainingMs();
     if (remainingMs <= 0) break;
     const search = searchQueries[qIdx];
     const params: MasterProductFilterParams = {
@@ -1021,8 +1033,9 @@ async function readLiveBusinessSlugs(
 ): Promise<LiveSlugReadResult> {
   const fn = readers?.listPublicBusinesses;
   if (typeof fn !== 'function') return { slugs: [], truncated: false };
-  const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
-  const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
+  const getRemainingMs = createCompletionDeadline(
+    readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS
+  );
   const rawLower = prefix.trim().normalize('NFC').toLowerCase();
   const normalizedPrefix = normalizeBusinessSlugPrefixQuery(prefix);
   const foldedPrefix = foldVietnameseCompletionText(normalizedPrefix);
@@ -1071,7 +1084,7 @@ async function readLiveBusinessSlugs(
   }
 
   for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
-    const remainingMs = deadlineMs - Date.now();
+    const remainingMs = getRemainingMs();
     if (remainingMs <= 0) break;
     const q = searchQueries[qIdx];
     const options: ListPublicBusinessesOptions = {

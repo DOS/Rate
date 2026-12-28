@@ -64,6 +64,9 @@ export const PUBLIC_API_ENDPOINTS = [
   '/api/v1/rate/chains/[slug]/branches',
   '/api/v1/rate/item-size/[slug]',
   '/api/v1/rate/lookup',
+  '/api/v1/rate/requests',
+  '/api/v1/rate/reviews',
+  '/api/v1/rate/openapi',
 ] as const;
 
 export type PublicApiEndpoint = (typeof PUBLIC_API_ENDPOINTS)[number];
@@ -530,6 +533,41 @@ export function recordPublicApiCallMetric(
   emitSafeMetric(PUBLIC_API_DURATION_METRIC, duration, tags, input.emit);
 }
 
+/**
+ * Runs a public read handler and guarantees, without ever changing its body,
+ * status or other headers, that the response carries `X-Rate-Data-Freshness`
+ * (`'unknown'` unless the handler set it) and that exactly one bounded metric
+ * pair is emitted. A rejecting handler is recorded as `error` and rethrown.
+ */
+export async function withPublicApiTelemetry<T extends Response>(
+  endpoint: PublicApiEndpoint,
+  request: unknown,
+  handle: () => Promise<T>
+): Promise<T> {
+  const readElapsedMs = startMonotonicTimer();
+  const userAgent = extractRequestUserAgent(request);
+  let outcome: TelemetryOutcome = 'error';
+  try {
+    const response = await handle();
+    outcome = classifyHttpOutcome(response.status);
+    try {
+      if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+        response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+      }
+    } catch {
+      // Never let freshness header enforcement break a built response.
+    }
+    return response;
+  } finally {
+    recordPublicApiCallMetric({
+      endpoint,
+      userAgent,
+      outcome,
+      durationMs: readElapsedMs(),
+    });
+  }
+}
+
 function isGregorianLeapYear(year: number): boolean {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 }
@@ -884,6 +922,27 @@ export function safeExtractRecordsFreshness(
     return typeof freshness === 'string' && freshness.length > 0
       ? freshness
       : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+/**
+ * Like `safeExtractRecordsFreshness`, but also reads `created_at` and
+ * `edited_at`, the only timestamps buyer reviews and review requests carry.
+ */
+export function safeExtractCreatedRecordsFreshness(records: unknown): string {
+  try {
+    const candidates: unknown[] = [
+      safeExtractRecordsFreshness(records, undefined, { chunked: true }),
+    ];
+    forEachDenseOwnItem(records, 500, (entry) => {
+      if (isPlainRecord(entry)) {
+        appendItem(candidates, safeGetOwn(entry, 'created_at'));
+        appendItem(candidates, safeGetOwn(entry, 'edited_at'));
+      }
+    });
+    return resolveNewestFreshnessIso(candidates);
   } catch {
     return DATA_FRESHNESS_UNKNOWN;
   }

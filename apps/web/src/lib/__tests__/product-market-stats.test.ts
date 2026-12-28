@@ -195,7 +195,7 @@ async function main() {
   const api = read('../rate-api.ts');
   assert.match(
     api,
-    /'id, slug, name, model, brand, category_id, metadata, specifications, min_price, max_price, merchant_count'/,
+    /'id, slug, name, model, brand, category_id, metadata, specifications, min_price, max_price, merchant_count, updated_at'/,
     'compareMasterProducts reads the stored stats'
   );
 
