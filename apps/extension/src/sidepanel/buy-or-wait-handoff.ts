@@ -31,9 +31,17 @@ export const MAX_AI_DEAL_HUNT_INTENT_LEN = 300;
 export const AI_DEAL_HUNT_MIN_PRICE_VND = 1_000;
 export const AI_DEAL_HUNT_DEFAULT_DISCOUNT_PCT = 5;
 export const AI_DEAL_HUNT_WATCHLIST_HASH = '#shopping-intent';
+export const SMART_TARGET_STEP_PCT = 5;
+export const SMART_TARGET_MIN_FLOOR_VND = 10_000;
+export const SMART_TARGET_HIT_BADGE_TEXT = 'HIT';
+export const SMART_TARGET_HIT_BADGE_COLOR = '#2dba69';
 const MAX_PRODUCT_NAME_CODE_POINTS = 80;
+const MAX_COMPARE_SLUG_LENGTH = 120;
 const MAX_RELATIVE_HREF_LENGTH = 2_048;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_COMPARE_SLUG_RE = /^[a-z0-9][a-z0-9._-]*[a-z0-9]$/i;
+const RESERVED_COMPARE_SLUGS_RE =
+  /^(?:__proto__|constructor|prototype|toString|valueOf|null|undefined|nan|infinity|-infinity|true|false|0+)$/i;
 const EM_EN_DASH_RE = /[\u2013\u2014]+/g;
 const RATING_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
 const FORMAT_CONTROL_RE = /[\p{Cc}\p{Cf}]+/gu;
@@ -51,6 +59,13 @@ export interface BuyOrWaitHandoffCopy {
   readonly aiDealHuntLabel: string;
   readonly aiDealHuntProminentLabel: string;
   readonly aiDealHuntAriaPrefix: string;
+  readonly compareAlternativesLabel: string;
+  readonly stepperGroupAria: string;
+  readonly stepperDownLabel: string;
+  readonly stepperUpLabel: string;
+  readonly stepperDownAria: string;
+  readonly stepperUpAria: string;
+  readonly hitBadgeTitle: string;
   readonly targetReachedPill: string;
   readonly defaultProductLabel: string;
   readonly formatSingleQuery: (name: string, maxPriceHint: string) => string;
@@ -65,6 +80,13 @@ const HANDOFF_COPY: Readonly<
     aiDealHuntLabel: 'AI s\u0103n deal t\u01b0\u01a1ng t\u1ef1',
     aiDealHuntProminentLabel: 'AI s\u0103n deal r\u1ebb h\u01a1n',
     aiDealHuntAriaPrefix: 'Nh\u1edd AI s\u0103n deal t\u01b0\u01a1ng t\u1ef1',
+    compareAlternativesLabel: 'So s\u00e1nh thay th\u1ebf',
+    stepperGroupAria: '\u0110i\u1ec1u ch\u1ec9nh gi\u00e1 m\u1ee5c ti\u00eau',
+    stepperDownLabel: '-5%',
+    stepperUpLabel: '+5%',
+    stepperDownAria: '-5%: Gi\u1ea3m gi\u00e1 m\u1ee5c ti\u00eau 5%',
+    stepperUpAria: '+5%: T\u0103ng gi\u00e1 m\u1ee5c ti\u00eau 5%',
+    hitBadgeTitle: 'Rate: \u0110\u00e3 ch\u1ea1m m\u1ee5c ti\u00eau gi\u00e1',
     targetReachedPill: '\u0110\u00e3 ch\u1ea1m m\u1ee5c ti\u00eau',
     defaultProductLabel: 's\u1ea3n ph\u1ea9m n\u00e0y',
     formatSingleQuery: (name, maxPriceHint) =>
@@ -85,6 +107,13 @@ const HANDOFF_COPY: Readonly<
     aiDealHuntLabel: 'AI Deal Hunt',
     aiDealHuntProminentLabel: 'Hunt a Better Deal with AI',
     aiDealHuntAriaPrefix: 'AI Hunt Similar Deals',
+    compareAlternativesLabel: 'Compare Alternatives',
+    stepperGroupAria: 'Adjust target price',
+    stepperDownLabel: '-5%',
+    stepperUpLabel: '+5%',
+    stepperDownAria: '-5%: Lower target price by 5%',
+    stepperUpAria: '+5%: Raise target price by 5%',
+    hitBadgeTitle: 'Rate: Target price reached',
     targetReachedPill: 'Target Reached',
     defaultProductLabel: 'this product',
     formatSingleQuery: (name, maxPriceHint) =>
@@ -395,6 +424,107 @@ export interface SmartTargetReachedInput {
   livePriceVnd?: unknown;
   pinnedTargetVnd?: unknown;
   currency?: unknown;
+}
+
+export interface ExtensionCompareAlternativesInput {
+  apiBaseUrl?: unknown;
+  categorySlug?: unknown;
+  slug?: unknown;
+}
+
+/**
+ * Validates a product slug for safe inclusion in Rate compare URLs and
+ * toolbar badge status messages.
+ */
+export function sanitizeCompareSlug(rawSlug: unknown): string | null {
+  if (typeof rawSlug !== 'string') return null;
+  if (stripLoneSurrogates(rawSlug) !== rawSlug || /\p{Cc}/u.test(rawSlug)) {
+    return null;
+  }
+  const trimmed = rawSlug.trim();
+  if (
+    trimmed.length < 2 ||
+    trimmed.length > MAX_COMPARE_SLUG_LENGTH ||
+    trimmed.includes('..') ||
+    RESERVED_COMPARE_SLUGS_RE.test(trimmed) ||
+    !VALID_COMPARE_SLUG_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Builds an HTML-attribute-safe absolute URL targeting
+ * `https://rate.vn/compare?cat=<category>&slugs=<slug>` on the allowlisted Rate
+ * origin. Returns `null` for non-retail categories (place/org/bank-savings),
+ * unknown categories, unsafe slugs, or prototype-poisoned inputs.
+ */
+export function buildExtensionCompareAlternativesHref(
+  input: ExtensionCompareAlternativesInput | null | undefined
+): string | null {
+  if (!isPlainRecord(input)) {
+    return null;
+  }
+  const rawApiBase = safeGetOwn(input, 'apiBaseUrl');
+  const safeBaseUrl = normalizeAllowedApiBaseUrl(
+    typeof rawApiBase === 'string' ? rawApiBase : null
+  );
+  const categorySlug = sanitizeHandoffCategorySlug(
+    safeGetOwn(input, 'categorySlug')
+  );
+  if (categorySlug === null) {
+    return null;
+  }
+  const slug = sanitizeCompareSlug(safeGetOwn(input, 'slug'));
+  if (slug === null) {
+    return null;
+  }
+  const relativePath = `/compare?cat=${encodeSurrogateSafeUriComponent(categorySlug, 64)}&slugs=${encodeSurrogateSafeUriComponent(slug, MAX_COMPARE_SLUG_LENGTH)}`;
+  return resolveSafeApiRelativeUrl(safeBaseUrl, relativePath, relativePath);
+}
+
+/**
+ * Adjusts a pinned Smart Target price in VND by `deltaPct` percent, rounding
+ * deterministically to the standard VND step and clamping within
+ * `[minFloorVnd, MAX_VALID_EXTENSION_VND_PRICE]`.
+ */
+export function stepSmartTargetPriceVnd(
+  currentVnd: unknown,
+  deltaPct: unknown,
+  minFloorVnd: unknown = SMART_TARGET_MIN_FLOOR_VND
+): number | null {
+  const current = safePositiveFiniteNumber(currentVnd);
+  if (current === null || current > MAX_VALID_EXTENSION_VND_PRICE) {
+    return null;
+  }
+  if (
+    typeof deltaPct !== 'number' ||
+    !Number.isFinite(deltaPct) ||
+    Object.is(deltaPct, -0)
+  ) {
+    return null;
+  }
+  const requestedFloor = safePositiveFiniteNumber(minFloorVnd);
+  const floor = Math.min(
+    MAX_VALID_EXTENSION_VND_PRICE,
+    Math.max(
+      AI_DEAL_HUNT_MIN_PRICE_VND,
+      Math.round(requestedFloor ?? SMART_TARGET_MIN_FLOOR_VND)
+    )
+  );
+  const raw = current * (1 + deltaPct / 100);
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return floor;
+  }
+  const step = pickVndRoundingStep(raw);
+  const rounded = Math.round(raw / step) * step;
+  if (!Number.isSafeInteger(rounded)) {
+    return raw > MAX_VALID_EXTENSION_VND_PRICE
+      ? MAX_VALID_EXTENSION_VND_PRICE
+      : floor;
+  }
+  return Math.min(MAX_VALID_EXTENSION_VND_PRICE, Math.max(floor, rounded));
 }
 
 /**

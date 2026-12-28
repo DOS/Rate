@@ -1813,7 +1813,7 @@ async function testCitationInlineActionChips(): Promise<void> {
     'iphone-17-pro@256gb'
   );
   // Two variants of the same Item must NOT emit a self-versus link, while a pinned
-  // variant paired with another Item preserves `slug@variantKey` in `/compare?cat=...&ids=...`.
+  // variant paired with another Item preserves `slug@variantKey` in `/compare?cat=...&slugs=...`.
   assert.equal(resolveAssistantCitedVersusHref(variantCited), null);
   const pinnedVersus = resolveAssistantCitedVersusHref([
     variantCited[0]!,
@@ -1824,7 +1824,7 @@ async function testCitationInlineActionChips(): Promise<void> {
   assert.equal(pinnedVersus.slugB, 'samsung-galaxy-s24-ultra-256gb');
   assert.equal(
     pinnedVersus.href,
-    '/compare?cat=smartphones&ids=iphone-17-pro%40512gb%2Csamsung-galaxy-s24-ultra-256gb'
+    '/compare?cat=smartphones&slugs=iphone-17-pro%40512gb%2Csamsung-galaxy-s24-ultra-256gb'
   );
 
   // Deduplicates when bare URL appears before a labeled Markdown link and upgrades display name.
@@ -1846,7 +1846,7 @@ async function testCitationInlineActionChips(): Promise<void> {
   // Cross-category pair (1 smartphone + 1 laptop) must NOT emit a 1v1 versus link.
   assert.equal(resolveAssistantCitedVersusHref([cited[0]!, cited[2]!]), null);
 
-  // Slugs containing `-vs-` safely fall back to `/compare?cat=...&ids=...`.
+  // Slugs containing `-vs-` safely fall back to `/compare?cat=...&slugs=...`.
   const dashVsFallback = resolveAssistantCitedVersusHref([
     {
       slug: 'special-vs-edition-phone',
@@ -1860,7 +1860,7 @@ async function testCitationInlineActionChips(): Promise<void> {
   assert.ok(dashVsFallback);
   assert.equal(
     dashVsFallback.href,
-    '/compare?cat=smartphones&ids=special-vs-edition-phone%2Capple-iphone-16-pro-max-256gb'
+    '/compare?cat=smartphones&slugs=special-vs-edition-phone%2Capple-iphone-16-pro-max-256gb'
   );
 
   // Non-retail place and organization categories are excluded from Watch Price eligibility.

@@ -23,6 +23,16 @@ import {
   scoreFreshness,
   scoreVariantMatch,
 } from './scorer.mjs';
+import {
+  BUY_OR_WAIT_VERDICTS,
+  checkFreshnessTimestamp,
+  checkHygieneCompliance,
+  checkStructuredHygiene,
+  scoreComboCartResponse,
+  scoreDigestMarkdownResource,
+  scoreGenuineDealsResponse,
+  scoreOriginVerifyResponse,
+} from './ai-feature-scorer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -31,6 +41,21 @@ const MCP_PROTOCOL_VERSION = '2025-06-18';
 const PROBE_USER_AGENT =
   'Rate-AI-Shopping-Accuracy-Benchmark/1.0 (+https://rate.vn)';
 const DEFAULT_MAX_GROUND_TRUTH_AGE_HOURS = 48;
+const DEFAULT_AI_TOOLS_CATEGORY = 'smartphones';
+const DEFAULT_AI_TOOLS_SLUG = 'apple-iphone-16-pro-max-256gb';
+const DEFAULT_AI_TOOLS_COMBO_ITEMS = Object.freeze([
+  'apple-iphone-16-pro-max-256gb',
+  'apple-airpods-pro-2-usb-c',
+]);
+const DEFAULT_AI_TOOLS_INTENT_QUERY =
+  'dien thoai Samsung duoi 25tr RAM 8GB deal that';
+const DEFAULT_AI_TOOLS_INTENT_CONSTRAINTS = Object.freeze({
+  brand: 'samsung',
+  maxPriceVnd: 25_000_000,
+  minRamGb: 8,
+});
+const BUY_OR_WAIT_VERDICT_SET = new Set(BUY_OR_WAIT_VERDICTS);
+const VALID_CONFIDENCE_BANDS = new Set(['high', 'medium', 'low']);
 
 const MARKETPLACE_AUTH_DOMAINS = ['shopee.vn', 'lazada.vn', 'tiktok.com'];
 
@@ -342,6 +367,20 @@ export class RateMcpProbeClient {
       isError: Boolean(rpcRes.result?.isError || rpcRes.rpcError),
       rpcError: rpcRes.rpcError,
       data: structured,
+    };
+  }
+
+  async readResource(uri) {
+    const rpcRes = await this.rpc('resources/read', { uri });
+    const contents = Array.isArray(rpcRes.result?.contents)
+      ? rpcRes.result.contents
+      : [];
+    return {
+      httpStatus: rpcRes.httpStatus,
+      latencyMs: rpcRes.latencyMs,
+      isError: Boolean(rpcRes.result?.isError || rpcRes.rpcError),
+      rpcError: rpcRes.rpcError,
+      contents,
     };
   }
 }
@@ -752,6 +791,809 @@ function selectVariantOfferAndIdentity(
   };
 }
 
+function isCanonicalRateCitation(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password &&
+      (parsed.port === '' || parsed.port === '443') &&
+      parsed.hostname.toLowerCase() === 'rate.vn'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function scoreShoppingIntentToolResponse(data, options = {}) {
+  const errors = [];
+  if (!data || typeof data !== 'object') {
+    return {
+      pass: false,
+      score: 0,
+      tool: 'match_shopping_intent',
+      matchCount: 0,
+      citationsValid: false,
+      freshnessValid: false,
+      piiFree: true,
+      hygiene: checkHygieneCompliance(''),
+      errors: ['response_must_be_object'],
+    };
+  }
+  if (data.ok !== true) errors.push('ok_must_be_true');
+  if (data.tool !== 'match_shopping_intent') {
+    errors.push('unexpected_tool_name');
+  }
+  let citationsValid = isCanonicalRateCitation(data.canonical_citation_url);
+  if (!citationsValid) errors.push('missing_or_foreign_canonical_citation_url');
+  const obsCheck = checkFreshnessTimestamp(data.observed_at, options);
+  let freshnessValid = obsCheck.valid;
+  if (!obsCheck.valid) errors.push(`observed_at_${obsCheck.reason}`);
+  if (!data.criteria || typeof data.criteria !== 'object') {
+    errors.push('missing_criteria_object');
+  }
+  const constraints = options.expectedConstraints ?? null;
+  if (constraints && data.criteria && typeof data.criteria === 'object') {
+    if (constraints.brand) {
+      const brands = Array.isArray(data.criteria.brands)
+        ? data.criteria.brands.map((b) => String(b).toLowerCase())
+        : [];
+      if (!brands.includes(constraints.brand.toLowerCase())) {
+        errors.push(`criteria_missing_brand:${constraints.brand}`);
+      }
+    }
+    if (
+      typeof constraints.maxPriceVnd === 'number' &&
+      data.criteria.max_price_vnd !== constraints.maxPriceVnd
+    ) {
+      errors.push('criteria_max_price_mismatch');
+    }
+    if (
+      typeof constraints.minRamGb === 'number' &&
+      data.criteria.min_ram_gb !== constraints.minRamGb
+    ) {
+      errors.push('criteria_min_ram_mismatch');
+    }
+  }
+  const matches = Array.isArray(data.matches) ? data.matches : null;
+  if (!matches) errors.push('matches_must_be_array');
+  if ((matches?.length ?? 0) > 0) {
+    const freshnessCheck = checkFreshnessTimestamp(data.freshness, options);
+    if (!freshnessCheck.valid) {
+      freshnessValid = false;
+      errors.push(`freshness_${freshnessCheck.reason}`);
+    }
+  }
+  for (let i = 0; i < (matches?.length ?? 0); i += 1) {
+    const item = matches[i];
+    if (!isCanonicalRateCitation(item?.canonical_citation_url)) {
+      citationsValid = false;
+      errors.push(`match_${i}_missing_or_foreign_citation_url`);
+    }
+    const itemFresh = checkFreshnessTimestamp(item?.observed_at, options);
+    if (!itemFresh.valid) {
+      freshnessValid = false;
+      errors.push(`match_${i}_observed_at_${itemFresh.reason}`);
+    }
+    if (
+      item?.rating_stars_5 !== null &&
+      item?.rating_stars_5 !== undefined &&
+      (typeof item.rating_stars_5 !== 'number' ||
+        item.rating_stars_5 < 0 ||
+        item.rating_stars_5 > 5)
+    ) {
+      errors.push(`match_${i}_rating_out_of_5_star_scale`);
+    }
+    if (constraints) {
+      if (constraints.brand) {
+        const wanted = constraints.brand.toLowerCase();
+        const brandStr = String(item?.brand ?? '').toLowerCase();
+        const nameText = `${item?.name ?? ''} ${item?.display_name ?? ''}`.toLowerCase();
+        const escaped = wanted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const wholeWordRe = new RegExp(`\\b${escaped}\\b`, 'i');
+        if (!brandStr.includes(wanted) && !wholeWordRe.test(nameText)) {
+          errors.push(`match_${i}_brand_mismatch`);
+        }
+      }
+      if (typeof constraints.maxPriceVnd === 'number') {
+        if (
+          typeof item?.lowest_verified_price_vnd !== 'number' ||
+          !Number.isFinite(item.lowest_verified_price_vnd)
+        ) {
+          errors.push(`match_${i}_missing_price`);
+        } else if (item.lowest_verified_price_vnd > constraints.maxPriceVnd) {
+          errors.push(`match_${i}_price_exceeds_budget`);
+        }
+      }
+      if (typeof constraints.minRamGb === 'number') {
+        if (
+          typeof item?.ram_gb !== 'number' ||
+          !Number.isFinite(item.ram_gb)
+        ) {
+          errors.push(`match_${i}_missing_ram`);
+        } else if (item.ram_gb < constraints.minRamGb) {
+          errors.push(`match_${i}_ram_below_minimum`);
+        }
+      }
+    }
+  }
+  if (typeof data.summary_markdown !== 'string' || !data.summary_markdown.trim()) {
+    errors.push('missing_summary_markdown');
+  }
+  const { hygiene, pii } = checkStructuredHygiene(data);
+  if (!hygiene.pass) {
+    errors.push(
+      `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
+    );
+  }
+  if (!pii.piiFree) {
+    errors.push(`pii_detected:${pii.findings.join(',')}`);
+  }
+  const pass = errors.length === 0;
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    tool: 'match_shopping_intent',
+    matchCount: matches?.length ?? 0,
+    citationsValid,
+    freshnessValid,
+    piiFree: pii.piiFree,
+    hygiene,
+    errors,
+  };
+}
+
+function scoreBuyOrWaitToolResponse(data, options = {}) {
+  const errors = [];
+  if (!data || typeof data !== 'object') {
+    return {
+      pass: false,
+      score: 0,
+      tool: 'advise_buy_or_wait',
+      verdict: null,
+      insufficientData: false,
+      citationsValid: false,
+      freshnessValid: false,
+      piiFree: true,
+      hygiene: checkHygieneCompliance(''),
+      errors: ['response_must_be_object'],
+    };
+  }
+  if (data.ok !== true) errors.push('ok_must_be_true');
+  if (data.tool !== 'advise_buy_or_wait') {
+    errors.push('unexpected_tool_name');
+  }
+  const citationsValid = isCanonicalRateCitation(data.canonical_citation_url);
+  if (!citationsValid) errors.push('missing_or_foreign_canonical_citation_url');
+  const obsCheck = checkFreshnessTimestamp(data.observed_at, options);
+  const freshnessValid = obsCheck.valid;
+  if (!obsCheck.valid) errors.push(`observed_at_${obsCheck.reason}`);
+  if (!BUY_OR_WAIT_VERDICT_SET.has(data.verdict)) {
+    errors.push(`invalid_verdict:${String(data.verdict)}`);
+  }
+  if (!VALID_CONFIDENCE_BANDS.has(data.confidenceBand)) {
+    errors.push(`invalid_confidence_band:${String(data.confidenceBand)}`);
+  }
+  if (!data.signals || typeof data.signals !== 'object') {
+    errors.push('missing_signals_object');
+  }
+  if (
+    typeof options.expectedSlug === 'string' &&
+    options.expectedSlug.trim() &&
+    String(data.slug ?? '').trim().toLowerCase() !==
+      options.expectedSlug.trim().toLowerCase()
+  ) {
+    errors.push('slug_mismatch');
+  }
+  if (typeof data.summary_markdown !== 'string' || !data.summary_markdown.trim()) {
+    errors.push('missing_summary_markdown');
+  }
+  const { hygiene, pii } = checkStructuredHygiene(data);
+  if (!hygiene.pass) {
+    errors.push(
+      `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
+    );
+  }
+  if (!pii.piiFree) {
+    errors.push(`pii_detected:${pii.findings.join(',')}`);
+  }
+  const pass = errors.length === 0;
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    tool: 'advise_buy_or_wait',
+    verdict: typeof data.verdict === 'string' ? data.verdict : null,
+    insufficientData: data.insufficientData === true,
+    citationsValid,
+    freshnessValid,
+    piiFree: pii.piiFree,
+    hygiene,
+    errors,
+  };
+}
+
+export function buildOfflineAiToolsDryRunFixtures({
+  category = DEFAULT_AI_TOOLS_CATEGORY,
+  slug = DEFAULT_AI_TOOLS_SLUG,
+  comboItems = DEFAULT_AI_TOOLS_COMBO_ITEMS,
+  intentQuery = DEFAULT_AI_TOOLS_INTENT_QUERY,
+  observedAt = new Date().toISOString(),
+} = {}) {
+  const safeCategory = String(category || DEFAULT_AI_TOOLS_CATEGORY)
+    .trim()
+    .toLowerCase();
+  const safeSlug = String(slug || DEFAULT_AI_TOOLS_SLUG).trim();
+  const items =
+    Array.isArray(comboItems) && comboItems.length >= 2
+      ? comboItems.slice(0, 5)
+      : [...DEFAULT_AI_TOOLS_COMBO_ITEMS];
+  const digestUri =
+    safeCategory === 'all'
+      ? 'rate://digest/deals'
+      : `rate://digest/deals/${safeCategory}`;
+  const linkCategory =
+    safeCategory === 'all' ? DEFAULT_AI_TOOLS_CATEGORY : safeCategory;
+  const digestCanonicalUrl =
+    safeCategory === 'all'
+      ? 'https://rate.vn/deals'
+      : `https://rate.vn/deals?cat=${encodeURIComponent(safeCategory)}`;
+
+  const digestMarkdown = [
+    '# Rate AI Deal Digest',
+    '',
+    `- Generated at: ${observedAt}`,
+    `- Canonical URL: ${digestCanonicalUrl}`,
+    `- Category: ${safeCategory}`,
+    '- Clusters analyzed: 12',
+    '- Offers analyzed: 48',
+    '- Merchants analyzed: 8',
+    '- Comparison scope: current market offers (current_market_offers).',
+    '- Rating scale: all ratings use a 5-star scale.',
+    '',
+    '## Verified Genuine Deals',
+    '',
+    '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |',
+    '| --- | --- | --- | --- | --- | --- |',
+    `| [iPhone 16 Pro Max 256GB](https://rate.vn/${linkCategory}/${safeSlug}) | CellphoneS (cellphones) | 28,990,000 VND | -9.4% | ★ 4.6 | Best deal |`,
+    '',
+    '## Fake-Sale Traps',
+    '',
+    '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    `| [Galaxy S25 Ultra 256GB](https://rate.vn/${linkCategory}/samsung-galaxy-s25-ultra-256gb) | Laz Store (lazada) | 29,990,000 VND | 38,990,000 VND | -23.1% | +18.2% | ★ 4.4 |`,
+    '',
+    '## Cross-Platform Price Spreads',
+    '',
+    '| Product | Lowest | Highest | Spread | Platforms |',
+    '| --- | --- | --- | --- | --- |',
+    `| [iPhone 16 Pro Max 256GB](https://rate.vn/${linkCategory}/${safeSlug}) | 28,990,000 VND (cellphones) | 32,990,000 VND (fptshop) | 13.8% | 4 |`,
+    '',
+    '## Category Counts',
+    '',
+    `- ${linkCategory}: 3 (genuine: 1, traps: 1, spreads: 1)`,
+    '',
+  ].join('\n');
+
+  return {
+    match_shopping_intent: {
+      ok: true,
+      tool: 'match_shopping_intent',
+      query: intentQuery,
+      locale: 'vi',
+      criteria: {
+        category_slug: safeCategory,
+        min_price_vnd: null,
+        max_price_vnd: 25_000_000,
+        min_ram_gb: 8,
+        min_storage_gb: null,
+        brands: ['samsung'],
+        trusted_only: false,
+        genuine_deals_only: true,
+        min_stars_5: null,
+        keywords: [],
+      },
+      summary_chips: [{ key: 'budget', kind: 'price', label: 'Duoi 25tr' }],
+      total_candidates_scanned: 18,
+      count: 1,
+      matches: [
+        {
+          slug: 'samsung-galaxy-s25-256gb',
+          name: 'Samsung Galaxy S25 256GB',
+          display_name: 'Samsung Galaxy S25 256GB',
+          brand: 'Samsung',
+          category_slug: safeCategory,
+          canonical_citation_url: `https://rate.vn/${safeCategory}/samsung-galaxy-s25-256gb`,
+          currency: 'VND',
+          lowest_verified_price_vnd: 20_990_000,
+          ram_gb: 12,
+          rating_stars_5: 4.5,
+          rating_source: 'buyer',
+          rating_stars_text: '★ 4.5',
+          observed_at: observedAt,
+        },
+      ],
+      summary_markdown:
+        `### Ket qua tim kiem theo nhu cau: "${intentQuery}"\n\n` +
+        `1. **[Samsung Galaxy S25 256GB](https://rate.vn/${safeCategory}/samsung-galaxy-s25-256gb)** - 20.990.000 d - ★ 4.5`,
+      freshness: observedAt,
+      canonical_citation_url: `https://rate.vn/${safeCategory}/samsung-galaxy-s25-256gb`,
+      observed_at: observedAt,
+    },
+    advise_buy_or_wait: {
+      ok: true,
+      tool: 'advise_buy_or_wait',
+      slug: safeSlug,
+      locale: 'vi',
+      currency: 'VND',
+      verdict: 'good_price',
+      dataStatus: 'ok',
+      insufficientData: false,
+      confidence: 82,
+      confidenceBand: 'high',
+      suggestedTargetPriceVnd: 28_500_000,
+      reasons: ['Gia hien tai thap hon trung vi 90 ngay gan 6%.'],
+      signals: {
+        omnibusStatus: 'certified',
+        observedSpanDays: 45,
+        validObservationCount: 28,
+        lowestInStockPriceVnd: 28_990_000,
+      },
+      summary_markdown:
+        `### Tu van mua ngay hay cho: ${safeSlug}\n` +
+        `- Ket luan: **Gia tot** (\`good_price\`) - Do tin cay: 82% (Cao)\n` +
+        `Nguon: [rate.vn](https://rate.vn/${safeCategory}/${safeSlug}) | Cap nhat: ${observedAt}`,
+      canonical_citation_url: `https://rate.vn/${safeCategory}/${safeSlug}`,
+      observed_at: observedAt,
+    },
+    get_genuine_deals: {
+      ok: true,
+      tool: 'get_genuine_deals',
+      category_filter: safeCategory,
+      platform_filter: 'all',
+      total_clusters_analyzed: 12,
+      total_offers_analyzed: 48,
+      total_merchants_analyzed: 8,
+      returned_count: 1,
+      max_limit: 10,
+      canonical_citation_url: 'https://rate.vn/deals',
+      observed_at: observedAt,
+      price_observed_at: observedAt,
+      deals: [
+        {
+          id: 'dry-deal-1',
+          verdict: 'best_market_deal',
+          product_slug: safeSlug,
+          product_name: 'iPhone 16 Pro Max 256GB',
+          display_name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          category: safeCategory,
+          platform: 'cellphones',
+          merchant_id: 'm-cellphones',
+          merchant_name: 'CellphoneS',
+          is_official_mall: true,
+          merchant_risk_score: 10,
+          price_current_vnd: 28_990_000,
+          market_median_price_vnd: 31_990_000,
+          savings_vs_median_vnd: 3_000_000,
+          savings_vs_median_pct: 9.4,
+          canonical_citation_url: `https://rate.vn/${safeCategory}/${safeSlug}`,
+          price_observed_at: observedAt,
+          observed_at: observedAt,
+        },
+      ],
+    },
+    optimize_combo_cart: {
+      ok: true,
+      tool: 'optimize_combo_cart',
+      query: {
+        items,
+        officialOnly: false,
+        minTrust: 0,
+        maxStores: 2,
+        shippingVndPerOrder: 30_000,
+        locale: 'vi',
+      },
+      canonical_citation_url: 'https://rate.vn/compare',
+      observed_at: observedAt,
+      price_observed_at: observedAt,
+      freshness_source: 'offer_verification',
+      items: items.map((itemSlug, idx) => ({
+        requested_slug: itemSlug,
+        resolved_slug: itemSlug,
+        item_slug: itemSlug,
+        name: itemSlug,
+        display_name: itemSlug,
+        found: true,
+        offer_count: 3,
+        canonical_citation_url: `https://rate.vn/${idx === 0 ? safeCategory : 'earbuds'}/${itemSlug}`,
+        observed_at: observedAt,
+        price_observed_at: observedAt,
+        freshness_source: 'offer_verification',
+      })),
+      missing_slugs: [],
+      uncovered_slugs: [],
+      single_store_best: {
+        kind: 'single_store',
+        distinct_store_count: 1,
+        items_subtotal_vnd: 34_480_000,
+        shipping_vnd: 30_000,
+        total_vnd: 34_510_000,
+        all_official: true,
+        avg_trust_score: 92,
+        allocations: items.map((itemSlug, idx) => ({
+          item_slug: itemSlug,
+          platform: 'cellphones',
+          merchant_name: 'CellphoneS',
+          price_vnd: idx === 0 ? 28_990_000 : 5_490_000,
+          canonical_citation_url: 'https://rate.vn/merchants/m-cellphones',
+          observed_at: observedAt,
+          price_observed_at: observedAt,
+        })),
+      },
+      multi_store_optimal: {
+        kind: 'multi_store',
+        distinct_store_count: 2,
+        items_subtotal_vnd: 34_180_000,
+        shipping_vnd: 60_000,
+        total_vnd: 34_240_000,
+        all_official: true,
+        avg_trust_score: 90,
+        allocations: items.map((itemSlug, idx) => ({
+          item_slug: itemSlug,
+          platform: idx === 0 ? 'cellphones' : 'fptshop',
+          merchant_name: idx === 0 ? 'CellphoneS' : 'FPT Shop',
+          price_vnd: idx === 0 ? 28_990_000 : 5_190_000,
+          canonical_citation_url:
+            idx === 0
+              ? 'https://rate.vn/merchants/m-cellphones'
+              : 'https://rate.vn/merchants/m-fptshop',
+          observed_at: observedAt,
+          price_observed_at: observedAt,
+        })),
+      },
+      merchant_badges: [
+        {
+          merchant_id: 'm-cellphones',
+          verified_safe: true,
+          audit_scope: 'merchant_wide',
+          canonical_citation_url: 'https://rate.vn/merchants/m-cellphones',
+        },
+      ],
+    },
+    verify_product_origin: {
+      ok: true,
+      tool: 'verify_product_origin',
+      found: true,
+      lookup_kind: 'product_slug',
+      schema_ready: true,
+      product: {
+        slug: safeSlug,
+        name: 'iPhone 16 Pro Max 256GB',
+        display_name: 'iPhone 16 Pro Max 256GB',
+        category: safeCategory,
+      },
+      gtin: '0195949822964',
+      gtin_kind: 'GTIN-13',
+      gs1_country: 'US',
+      origin_country: 'CN',
+      origin_status: 'resolved',
+      origin_provenance: 'manufacturer_declaration',
+      brand_mpn: 'MYWV3VN/A',
+      market_code: 'VN/A',
+      authorized_distributor: 'Apple Vietnam',
+      regulatory_certifications: [],
+      dos_chain_attestation: null,
+      canonical_citation_url: `https://rate.vn/${safeCategory}/${safeSlug}`,
+      attribution_hint: `Cite Rate (https://rate.vn/${safeCategory}/${safeSlug}) for verified product origin, barcode/GTIN, regulatory certification, DOS Chain attestation, and 5-star rating data. Keep GS1 registration country distinct from physical manufacturing country.`,
+      observed_at: observedAt,
+    },
+    digest_deals_category: {
+      uri: digestUri,
+      mimeType: 'text/markdown',
+      text: digestMarkdown,
+    },
+  };
+}
+
+/**
+ * Probes the 5 Wave 192-195 AI/automation MCP tools plus the category deal
+ * digest resource (`rate://digest/deals/{category}`).
+ * Supports offline `dryRun: true` (zero network calls) and live Streamable HTTP
+ * JSON-RPC execution via `RateMcpProbeClient`.
+ */
+export async function runAiToolsProbe({
+  client = null,
+  mcpUrl = DEFAULT_MCP_URL,
+  delayMs = 1150,
+  fetchImpl = globalThis.fetch,
+  dryRun = false,
+  category = DEFAULT_AI_TOOLS_CATEGORY,
+  slug = DEFAULT_AI_TOOLS_SLUG,
+  comboItems = DEFAULT_AI_TOOLS_COMBO_ITEMS,
+  originCode = DEFAULT_AI_TOOLS_SLUG,
+  intentQuery = DEFAULT_AI_TOOLS_INTENT_QUERY,
+  maxFreshnessHours = DEFAULT_MAX_FRESHNESS_HOURS,
+  allowRpcErrors = false,
+  evaluatedAt = null,
+  initializeIfNeeded = true,
+} = {}) {
+  const startedAt = new Date().toISOString();
+  const explicitEvaluatedAt = evaluatedAt;
+  const fixtureTimestamp = explicitEvaluatedAt ?? startedAt;
+  const resolveEvalNow = () => explicitEvaluatedAt ?? new Date().toISOString();
+  const safeCategory = String(category || DEFAULT_AI_TOOLS_CATEGORY)
+    .trim()
+    .toLowerCase();
+  const digestUri =
+    safeCategory === 'all'
+      ? 'rate://digest/deals'
+      : `rate://digest/deals/${safeCategory}`;
+
+  let fixtures = null;
+  let activeClient = client;
+
+  if (dryRun) {
+    fixtures = buildOfflineAiToolsDryRunFixtures({
+      category: safeCategory,
+      slug,
+      comboItems,
+      intentQuery,
+      observedAt: fixtureTimestamp,
+    });
+  } else {
+    if (!activeClient) {
+      activeClient = new RateMcpProbeClient({ mcpUrl, delayMs, fetchImpl });
+    }
+    if (initializeIfNeeded) {
+      const initRes = await activeClient.rpc('initialize', {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: {
+          name: 'rate-ai-shopping-accuracy-benchmark',
+          version: '1.0.0',
+        },
+      });
+      if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
+        throw new Error(
+          `MCP initialize failed for AI tools probe (HTTP ${initRes.httpStatus}): ${JSON.stringify(initRes.rpcError)}`
+        );
+      }
+    }
+  }
+
+  const buildFailedEntry = (toolOrResource, errorMessage, httpStatus = null, latencyMs = 0) => ({
+    httpStatus,
+    latencyMs,
+    status: 'fail',
+    scored: {
+      pass: false,
+      score: 0,
+      tool: toolOrResource,
+      citationsValid: false,
+      freshnessValid: false,
+      piiFree: true,
+      hygiene: checkHygieneCompliance(''),
+      errors: [errorMessage],
+    },
+  });
+
+  const invokeTool = async (name, args) => {
+    if (dryRun) {
+      return {
+        httpStatus: 200,
+        latencyMs: 0,
+        isError: false,
+        rpcError: null,
+        data: fixtures[name],
+      };
+    }
+    const res = await activeClient.callTool(name, args);
+    if ((res.httpStatus !== 200 || res.isError) && !allowRpcErrors) {
+      throw new Error(
+        `MCP ${name} failed (HTTP ${res.httpStatus}): ${JSON.stringify(res.rpcError || res.data)}`
+      );
+    }
+    return res;
+  };
+
+  const invokeResource = async (uri) => {
+    if (dryRun) {
+      return {
+        httpStatus: 200,
+        latencyMs: 0,
+        isError: false,
+        rpcError: null,
+        contents: [fixtures.digest_deals_category],
+      };
+    }
+    const res = await activeClient.readResource(uri);
+    if ((res.httpStatus !== 200 || res.isError) && !allowRpcErrors) {
+      throw new Error(
+        `MCP resources/read failed for ${uri} (HTTP ${res.httpStatus}): ${JSON.stringify(res.rpcError)}`
+      );
+    }
+    return res;
+  };
+
+  const runCheck = async (name, runner, isNoDataFn) => {
+    try {
+      const { httpStatus, latencyMs, scored } = await runner();
+      const status = !scored.pass
+        ? 'fail'
+        : isNoDataFn(scored)
+          ? 'no_data'
+          : 'pass';
+      return { httpStatus, latencyMs, status, scored };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return buildFailedEntry(name, `probe_error:${msg}`);
+    }
+  };
+
+  const tools = {
+    match_shopping_intent: await runCheck(
+      'match_shopping_intent',
+      async () => {
+        const res = await invokeTool('match_shopping_intent', {
+          query: intentQuery,
+          locale: 'vi',
+          limit: 5,
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreShoppingIntentToolResponse(res.data, {
+            maxFreshnessHours,
+            evaluatedAt: resolveEvalNow(),
+            expectedConstraints:
+              intentQuery === DEFAULT_AI_TOOLS_INTENT_QUERY
+                ? DEFAULT_AI_TOOLS_INTENT_CONSTRAINTS
+                : null,
+          }),
+        };
+      },
+      (scored) => scored.matchCount === 0
+    ),
+    advise_buy_or_wait: await runCheck(
+      'advise_buy_or_wait',
+      async () => {
+        const res = await invokeTool('advise_buy_or_wait', {
+          slug,
+          locale: 'vi',
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreBuyOrWaitToolResponse(res.data, {
+            expectedSlug: slug,
+            maxFreshnessHours,
+            evaluatedAt: resolveEvalNow(),
+          }),
+        };
+      },
+      (scored) => scored.insufficientData === true
+    ),
+    get_genuine_deals: await runCheck(
+      'get_genuine_deals',
+      async () => {
+        const res = await invokeTool('get_genuine_deals', {
+          category: safeCategory,
+          limit: 5,
+          locale: 'vi',
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreGenuineDealsResponse(res.data, {
+            expectedCategory: safeCategory,
+            maxLimit: 10,
+            maxFreshnessHours,
+            evaluatedAt: resolveEvalNow(),
+          }),
+        };
+      },
+      (scored) => scored.dealCount === 0
+    ),
+    optimize_combo_cart: await runCheck(
+      'optimize_combo_cart',
+      async () => {
+        const res = await invokeTool('optimize_combo_cart', {
+          items: [...comboItems],
+          maxStores: 2,
+          locale: 'vi',
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreComboCartResponse(res.data, {
+            expectedItems: comboItems,
+            minItems: 2,
+            maxItems: 5,
+            maxStores: 2,
+            maxFreshnessHours,
+            evaluatedAt: resolveEvalNow(),
+          }),
+        };
+      },
+      (scored) => !scored.hasSingleStorePlan && !scored.hasMultiStorePlan
+    ),
+    verify_product_origin: await runCheck(
+      'verify_product_origin',
+      async () => {
+        const res = await invokeTool('verify_product_origin', {
+          code: originCode,
+          locale: 'vi',
+        });
+        return {
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          scored: scoreOriginVerifyResponse(res.data, {
+            expectedSlug: originCode,
+            allowNotFound: true,
+            maxFreshnessHours,
+            evaluatedAt: resolveEvalNow(),
+          }),
+        };
+      },
+      (scored) => !scored.found || scored.originStatus === 'unknown'
+    ),
+  };
+
+  const digestEntry = await runCheck(
+    'digest_markdown',
+    async () => {
+      const res = await invokeResource(digestUri);
+      const digestContent = res.contents[0] ?? null;
+      return {
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        scored: scoreDigestMarkdownResource(digestContent, {
+          expectedCategory: safeCategory === 'all' ? null : safeCategory,
+          maxFreshnessHours,
+          evaluatedAt: resolveEvalNow(),
+        }),
+      };
+    },
+    (scored) => scored.linkCount === 0
+  );
+
+  const resources = {
+    digest_deals_category: {
+      uri: digestUri,
+      ...digestEntry,
+    },
+  };
+
+  const allEntries = [...Object.values(tools), resources.digest_deals_category];
+  const totalChecks = allEntries.length;
+  const passedChecks = allEntries.filter((e) => e.status === 'pass').length;
+  const noDataChecks = allEntries.filter((e) => e.status === 'no_data').length;
+  const failedChecks = allEntries.filter((e) => e.status === 'fail').length;
+  const passRatePct = Math.round((passedChecks / totalChecks) * 10_000) / 100;
+
+  return {
+    schemaVersion: '1.0.0',
+    mode: dryRun ? 'dry_run' : 'live',
+    scoresPopulated: !dryRun,
+    category: safeCategory,
+    digestUri,
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    summary: {
+      totalChecks,
+      passedChecks,
+      noDataChecks,
+      failedChecks,
+      passRatePct,
+      allPassed: failedChecks === 0 && noDataChecks === 0,
+    },
+    tools,
+    resources,
+  };
+}
+
 export async function runRateMcpBenchmark({
   dataset,
   mcpUrl = DEFAULT_MCP_URL,
@@ -760,9 +1602,33 @@ export async function runRateMcpBenchmark({
   allowRpcErrors = false,
   priceTolerancePct = DEFAULT_PRICE_TOLERANCE_PCT,
   maxFreshnessHours = DEFAULT_MAX_FRESHNESS_HOURS,
+  includeAiTools = false,
+  dryRun = false,
+  aiToolsCategory = DEFAULT_AI_TOOLS_CATEGORY,
+  evaluatedAt = null,
   fetchImpl = globalThis.fetch,
   onProgress = null,
 } = {}) {
+  if (dryRun) {
+    const dryRunReport = {
+      schemaVersion: '1.0.0',
+      mode: 'dry_run',
+      scoresPopulated: false,
+      benchmarkName: dataset?.benchmarkName ?? null,
+      totalCases: Array.isArray(dataset?.cases) ? dataset.cases.length : 0,
+      mcpUrl,
+    };
+    if (includeAiTools) {
+      dryRunReport.aiToolsProbe = await runAiToolsProbe({
+        dryRun: true,
+        category: aiToolsCategory,
+        maxFreshnessHours,
+        evaluatedAt: evaluatedAt ?? new Date().toISOString(),
+      });
+    }
+    return dryRunReport;
+  }
+
   const client = new RateMcpProbeClient({ mcpUrl, delayMs, fetchImpl });
   const allowedCitationDomains = buildAllowedCitationDomains(mcpUrl);
   const startedAt = new Date().toISOString();
@@ -1213,7 +2079,7 @@ export async function runRateMcpBenchmark({
     singleRpcCallCount: singleRpcLatencies.length,
   };
 
-  return {
+  const report = {
     schemaVersion: '1.0.0',
     benchmarkName: dataset.benchmarkName,
     groundTruthCapturedDate: dataset.capturedDate,
@@ -1224,6 +2090,23 @@ export async function runRateMcpBenchmark({
     priceDiagnostics,
     cases: caseRecords,
   };
+
+  if (includeAiTools) {
+    report.aiToolsProbe = await runAiToolsProbe({
+      client,
+      mcpUrl,
+      delayMs,
+      fetchImpl,
+      dryRun,
+      category: aiToolsCategory,
+      maxFreshnessHours,
+      allowRpcErrors,
+      evaluatedAt,
+      initializeIfNeeded: false,
+    });
+  }
+
+  return report;
 }
 
 async function main() {
@@ -1235,14 +2118,14 @@ async function main() {
         default: path.join(__dirname, 'cases.pilot.json'),
       },
       'mcp-url': { type: 'string', default: DEFAULT_MCP_URL },
-      out: {
-        type: 'string',
-        default: path.join(__dirname, `pilot-results.${todayIsoDate}.json`),
-      },
+      out: { type: 'string' },
       'delay-ms': { type: 'string', default: '1150' },
       'skip-audit-url': { type: 'boolean', default: false },
       'allow-rpc-errors': { type: 'boolean', default: false },
       'allow-stale-ground-truth': { type: 'boolean', default: false },
+      'include-ai-tools': { type: 'boolean', default: false },
+      'dry-run': { type: 'boolean', default: false },
+      'ai-category': { type: 'string', default: DEFAULT_AI_TOOLS_CATEGORY },
       'max-ground-truth-age-hours': {
         type: 'string',
         default: String(DEFAULT_MAX_GROUND_TRUTH_AGE_HOURS),
@@ -1258,7 +2141,48 @@ async function main() {
     },
   });
 
+  const maxFreshnessHours = Number(values['max-freshness-hours']);
+  if (!Number.isFinite(maxFreshnessHours) || maxFreshnessHours <= 0) {
+    throw new Error(
+      `--max-freshness-hours must be a positive finite number (got "${values['max-freshness-hours']}").`
+    );
+  }
+
   const dataset = JSON.parse(fs.readFileSync(values.cases, 'utf8'));
+
+  if (values['dry-run']) {
+    const dryRunReport = {
+      schemaVersion: '1.0.0',
+      mode: 'dry_run',
+      scoresPopulated: false,
+      benchmarkName: dataset.benchmarkName ?? null,
+      totalCases: Array.isArray(dataset.cases) ? dataset.cases.length : 0,
+      mcpUrl: values['mcp-url'],
+    };
+    if (values['include-ai-tools']) {
+      dryRunReport.aiToolsProbe = await runAiToolsProbe({
+        dryRun: true,
+        category: values['ai-category'],
+        maxFreshnessHours,
+      });
+    }
+    const json = `${JSON.stringify(dryRunReport, null, 2)}\n`;
+    if (values.out) {
+      fs.writeFileSync(values.out, json, 'utf8');
+    } else {
+      process.stdout.write(json);
+    }
+    if (
+      dryRunReport.aiToolsProbe &&
+      !dryRunReport.aiToolsProbe.summary.allPassed
+    ) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  const outPath =
+    values.out || path.join(__dirname, `pilot-results.${todayIsoDate}.json`);
   const maxGtAgeHours = Number(values['max-ground-truth-age-hours']);
   const capturedTimestampsMs = (dataset.cases || [])
     .map((c) => Date.parse(c?.groundTruth?.capturedAt || ''))
@@ -1291,6 +2215,9 @@ async function main() {
     allowRpcErrors: values['allow-rpc-errors'],
     priceTolerancePct: Number(values['tolerance-pct']),
     maxFreshnessHours: Number(values['max-freshness-hours']),
+    includeAiTools: values['include-ai-tools'],
+    dryRun: false,
+    aiToolsCategory: values['ai-category'],
     onProgress: ({ index, total, record }) => {
       const m = record.scored.metrics;
       const slug = record.candidateOutput.matchedSlug || 'NOT_FOUND';
@@ -1309,11 +2236,20 @@ async function main() {
     },
   });
 
-  fs.writeFileSync(values.out, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
-  console.log(`\n[benchmark] Wrote pilot results to ${values.out}`);
+  fs.writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  console.log(`\n[benchmark] Wrote pilot results to ${outPath}`);
   console.log(
     `[benchmark] Summary: hits=${report.summary.catalogHits}/${report.summary.totalCases} (${report.summary.catalogHitRatePct}%), variantMatch=${report.summary.metrics.variantMatch.passRatePct}%, priceWithin2Pct=${report.summary.metrics.priceAccuracy.passRatePct}%, fakeSaleAudit=${report.summary.metrics.fakeSaleDetection.passRatePct}%, freshness<=24h=${report.summary.metrics.freshness.passRatePct}%, citation200=${report.summary.metrics.citationValidity.passRatePct}%, latency p50=${report.summary.latencyMs.p50}ms / p95=${report.summary.latencyMs.p95}ms`
   );
+  if (report.aiToolsProbe) {
+    const s = report.aiToolsProbe.summary;
+    console.log(
+      `[benchmark] AI tools probe: passed=${s.passedChecks}/${s.totalChecks} (${s.passRatePct}%), no_data=${s.noDataChecks}, failed=${s.failedChecks}`
+    );
+    if (s.failedChecks > 0) {
+      process.exitCode = 1;
+    }
+  }
 }
 
 const isDirectRun =
