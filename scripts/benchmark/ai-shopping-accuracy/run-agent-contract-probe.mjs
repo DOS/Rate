@@ -3348,14 +3348,17 @@ function isWellFormedCompletionString(raw) {
   );
 }
 
+function classifyPiiOrInternalId(token) {
+  if (token.includes('@')) return 'email';
+  if (UUID_RE.test(token)) return 'uuid';
+  if (IMEI_OR_SERIAL_DIGITS_RE.test(token)) return 'imei_or_serial';
+  if (PHONE_LIKE_DIGITS_RE.test(token)) return 'phone';
+  if (LONG_NUMERIC_ID_RE.test(token)) return 'numeric_id';
+  return null;
+}
+
 function isPiiOrInternalIdLike(token) {
-  return (
-    token.includes('@') ||
-    UUID_RE.test(token) ||
-    IMEI_OR_SERIAL_DIGITS_RE.test(token) ||
-    PHONE_LIKE_DIGITS_RE.test(token) ||
-    LONG_NUMERIC_ID_RE.test(token)
-  );
+  return classifyPiiOrInternalId(token) !== null;
 }
 
 /**
@@ -3374,8 +3377,7 @@ export function foldVietnameseCompletionText(raw) {
 function normalizeBusinessSlugPrefix(raw) {
   return foldVietnameseCompletionText(raw)
     .trim()
-    .replace(/[\s_]+/g, '-')
-    .replace(/-+/g, '-');
+    .replace(/[\s\-_.]+/g, '-');
 }
 
 function evaluateUtf16LengthList(values, maxValueUtf16Length) {
@@ -3726,7 +3728,11 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
   );
 
   const values = isJsonRpcOk ? completion.values : [];
+  const reportedValues = isJsonRpcOk ? values.slice() : [];
   const slugErrors = [];
+  let firstErrorSample = null;
+  let redactedValueCount = 0;
+  let firstMalformedIndex = null;
   const trimmedQuery = typeof argumentValue === 'string' ? argumentValue.trim() : '';
   const normalizedPrefix = normalizeBusinessSlugPrefix(trimmedQuery);
 
@@ -3745,17 +3751,33 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
 
     const seen = new Set();
     let hasDuplicates = false;
-    let invalidSlug = null;
-    let piiSlug = null;
-    let prefixMismatch = null;
+    let firstDuplicateIndex = null;
+    let invalidSlugInfo = null;
+    let piiSlugInfo = null;
+    let prefixMismatchIndex = null;
 
-    for (const v of values) {
-      if (typeof v !== 'string' || !v.trim() || !isWellFormedCompletionString(v)) {
-        invalidSlug = invalidSlug ?? safeFormatValue(v);
+    for (let i = 0; i < values.length; i += 1) {
+      const v = values[i];
+      if (typeof v !== 'string') {
+        invalidSlugInfo = invalidSlugInfo ?? { index: i, reason: 'non_string' };
+        firstMalformedIndex = firstMalformedIndex ?? i;
+        reportedValues[i] = '[REDACTED:invalid]';
+        redactedValueCount += 1;
         continue;
       }
-      if (isPiiOrInternalIdLike(v)) {
-        piiSlug = piiSlug ?? v;
+      if (!v.trim() || !isWellFormedCompletionString(v)) {
+        const reason = !v.trim() ? 'empty' : 'malformed';
+        invalidSlugInfo = invalidSlugInfo ?? { index: i, reason };
+        firstMalformedIndex = firstMalformedIndex ?? i;
+        reportedValues[i] = '[REDACTED:invalid]';
+        redactedValueCount += 1;
+        continue;
+      }
+      const piiKind = classifyPiiOrInternalId(v);
+      if (piiKind !== null) {
+        piiSlugInfo = piiSlugInfo ?? { index: i, kind: piiKind };
+        reportedValues[i] = `[REDACTED:${piiKind}]`;
+        redactedValueCount += 1;
         continue;
       }
       const lower = v.toLowerCase();
@@ -3765,29 +3787,53 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
         !BUSINESS_SLUG_RE.test(v) ||
         UNSAFE_COMPLETION_TOKENS.has(lower)
       ) {
-        invalidSlug = invalidSlug ?? v;
+        const reason =
+          v !== lower
+            ? 'uppercase'
+            : v.length > maxSlugLength
+              ? 'too_long'
+              : UNSAFE_COMPLETION_TOKENS.has(lower)
+                ? 'unsafe_token'
+                : 'bad_format';
+        invalidSlugInfo = invalidSlugInfo ?? { index: i, reason };
+        reportedValues[i] = '[REDACTED:invalid]';
+        redactedValueCount += 1;
         continue;
       }
       if (seen.has(lower)) {
         hasDuplicates = true;
+        firstDuplicateIndex = firstDuplicateIndex ?? i;
       }
       seen.add(lower);
       if (normalizedPrefix.length > 0 && !v.startsWith(normalizedPrefix)) {
-        prefixMismatch = prefixMismatch ?? v;
+        prefixMismatchIndex = prefixMismatchIndex ?? i;
+        reportedValues[i] = '[REDACTED:prefix_mismatch]';
+        redactedValueCount += 1;
       }
     }
 
-    if (piiSlug !== null) {
-      slugErrors.push(`PII or internal ID-like business slug: ${piiSlug}`);
+    if (piiSlugInfo !== null) {
+      slugErrors.push(
+        `PII or internal ID-like business slug (type=${piiSlugInfo.kind}, index=${piiSlugInfo.index})`
+      );
+      firstErrorSample = firstErrorSample ?? `pii[${piiSlugInfo.kind}]@${piiSlugInfo.index}`;
     }
-    if (invalidSlug !== null) {
-      slugErrors.push(`invalid business slug: ${invalidSlug}`);
+    if (invalidSlugInfo !== null) {
+      slugErrors.push(
+        `invalid business slug (reason=${invalidSlugInfo.reason}, index=${invalidSlugInfo.index})`
+      );
+      firstErrorSample =
+        firstErrorSample ?? `invalid[${invalidSlugInfo.reason}]@${invalidSlugInfo.index}`;
     }
     if (hasDuplicates) {
-      slugErrors.push('duplicate business slug entries');
+      slugErrors.push(`duplicate business slug entries (index=${firstDuplicateIndex})`);
+      firstErrorSample = firstErrorSample ?? `duplicate@${firstDuplicateIndex}`;
     }
-    if (prefixMismatch !== null) {
-      slugErrors.push(`normalized prefix "${normalizedPrefix}" mismatch: ${prefixMismatch}`);
+    if (prefixMismatchIndex !== null) {
+      slugErrors.push(
+        `normalized prefix "${normalizedPrefix}" mismatch (index=${prefixMismatchIndex})`
+      );
+      firstErrorSample = firstErrorSample ?? `prefix_mismatch@${prefixMismatchIndex}`;
     }
   }
 
@@ -3807,7 +3853,9 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
           ? `Business slug completion verified ${values.length} sanitized, PII-free, bounded slug(s).`
           : `No business slugs returned for "${trimmedQuery}" (inconclusive; matching behavior not verified).`
         : `Business slug completion failed: ${slugErrors.join('; ')}.`,
-      slugErrors[0] ?? (verificationStatus === 'inconclusive' ? 'inconclusive' : `${values.length}`)
+      firstErrorSample ??
+        slugErrors[0] ??
+        (verificationStatus === 'inconclusive' ? 'inconclusive' : `${values.length}`)
     )
   );
 
@@ -3815,7 +3863,9 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
   const lengthErrors = [];
   if (!isJsonRpcOk) lengthErrors.push('invalid completion envelope');
   if (lengthCheck.malformedEntry !== null) {
-    lengthErrors.push(`malformed UTF-16 entry: ${lengthCheck.malformedEntry}`);
+    lengthErrors.push(
+      `malformed UTF-16 entry (index=${firstMalformedIndex ?? 0})`
+    );
   }
   if (lengthCheck.violatingEntryCount > 0) {
     lengthErrors.push(
@@ -3829,11 +3879,16 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
       lengthErrors.length === 0
         ? `All ${values.length} business slug(s) satisfy <= ${maxValueUtf16Length} UTF-16 code units (max=${lengthCheck.maxObservedUtf16Length}).`
         : `UTF-16 length hygiene failed: ${lengthErrors.join('; ')}.`,
-      lengthCheck.violatingEntry ?? lengthCheck.malformedEntry ?? String(lengthCheck.maxObservedUtf16Length)
+      lengthCheck.violatingEntry ??
+        (lengthCheck.malformedEntry !== null
+          ? `malformed@${firstMalformedIndex ?? 0}`
+          : String(lengthCheck.maxObservedUtf16Length))
     )
   );
 
   const hygiene = inspectTextHygiene(rawText);
+  const safeHygieneSample = (sample) =>
+    (!isJsonRpcOk || redactedValueCount > 0) && sample ? '[REDACTED]' : sample;
   checks.push(
     makeCheck(
       'hygiene_5star_only',
@@ -3841,7 +3896,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
       !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
         ? 'Zero 10-point ratings and valid 5-star scale in business completion.'
         : 'Forbidden 10-point or >5-star expression found in business completion.',
-      hygiene.tenPointSample ?? hygiene.starScaleSample
+      safeHygieneSample(hygiene.tenPointSample ?? hygiene.starScaleSample)
     )
   );
   checks.push(
@@ -3851,7 +3906,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
       !hygiene.hasDashViolation
         ? 'Zero Unicode em/en-dashes in business completion.'
         : 'Forbidden Unicode em/en-dash or HTML dash entity found in business completion.',
-      hygiene.dashSample
+      safeHygieneSample(hygiene.dashSample)
     )
   );
 
@@ -3887,9 +3942,10 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
       maxValueUtf16Length,
       maxObservedUtf16Length: lengthCheck.maxObservedUtf16Length,
       valueCount: values.length,
+      redactedValueCount,
       total: completion?.total ?? null,
       hasMore: completion?.hasMore ?? null,
-      values,
+      values: reportedValues,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -4117,6 +4173,7 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
 
   let excludedHit = null;
   let prefixMismatch = null;
+  let missingAppendedSegment = null;
   let hasDuplicates = false;
   const requiredPrefix =
     typeof expectedPrefix === 'string' && expectedPrefix.length > 0 ? expectedPrefix : null;
@@ -4145,10 +4202,25 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
         hasDuplicates = true;
       }
       seen.add(lower);
-      if (requiredPrefix !== null && !v.startsWith(requiredPrefix)) {
-        prefixMismatch = prefixMismatch ?? v;
-      }
-      if (excludeSet.size > 0) {
+      if (requiredPrefix !== null) {
+        if (!v.startsWith(requiredPrefix)) {
+          prefixMismatch = prefixMismatch ?? v;
+        } else {
+          const remainder = v.slice(requiredPrefix.length);
+          const appendedBaseTokens = remainder
+            .split(',')
+            .map((segment) => segment.trim().split('@')[0].trim().toLowerCase())
+            .filter(Boolean);
+          if (appendedBaseTokens.length === 0) {
+            missingAppendedSegment = missingAppendedSegment ?? v;
+          } else if (excludeSet.size > 0) {
+            const matchedExcluded = appendedBaseTokens.find((token) => excludeSet.has(token));
+            if (matchedExcluded) {
+              excludedHit = excludedHit ?? matchedExcluded;
+            }
+          }
+        }
+      } else if (excludeSet.size > 0) {
         const parts = v.split(',');
         const lastSegment = parts[parts.length - 1].trim().split('@')[0].trim().toLowerCase();
         if (excludeSet.has(lastSegment)) {
@@ -4161,6 +4233,11 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
     }
     if (prefixMismatch !== null) {
       lengthErrors.push(`missing expected prefix "${requiredPrefix}": ${prefixMismatch}`);
+    }
+    if (missingAppendedSegment !== null) {
+      lengthErrors.push(
+        `empty appended segment after expected prefix "${requiredPrefix}": ${missingAppendedSegment}`
+      );
     }
     if (excludedHit !== null) {
       lengthErrors.push(`excluded value echoed in suggestion segment: ${excludedHit}`);
@@ -4177,6 +4254,7 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
       lengthCheck.violatingEntry ??
         lengthCheck.malformedEntry ??
         prefixMismatch ??
+        missingAppendedSegment ??
         excludedHit ??
         String(lengthCheck.maxObservedUtf16Length)
     )
@@ -4869,7 +4947,48 @@ export function buildDryRunFixtures({
   filteredCategory = DEFAULT_FILTERED_CATEGORY,
   limit = DEFAULT_LIMIT,
   slug = DEFAULT_SLUG,
+  businessSpaceQuery = WAVE200_DEFAULT_BUSINESS_SPACE_QUERY,
+  businessViQuery = WAVE200_DEFAULT_BUSINESS_VI_QUERY,
 } = {}) {
+  const makeDryRunBusinessSlugs = (
+    query,
+    defaultPrefix,
+    defaultSlug,
+    suffix,
+    appendSuffixForCustom
+  ) => {
+    const trimmed = typeof query === 'string' ? query.trim() : '';
+    const prefix = normalizeBusinessSlugPrefix(trimmed);
+    if (!prefix) {
+      return trimmed.length > 0 ? [] : [defaultSlug];
+    }
+    if (prefix === defaultPrefix) {
+      return [defaultSlug];
+    }
+    if (prefix.endsWith('-')) {
+      const candidate = `${prefix}${suffix}`;
+      return [candidate.length <= MAX_MCP_BUSINESS_SLUG_LENGTH ? candidate : prefix];
+    }
+    if (appendSuffixForCustom) {
+      const candidate = `${prefix}-${suffix}`;
+      return [candidate.length <= MAX_MCP_BUSINESS_SLUG_LENGTH ? candidate : prefix];
+    }
+    return [prefix];
+  };
+  const dryRunBusinessSpaceSlugs = makeDryRunBusinessSlugs(
+    businessSpaceQuery,
+    normalizeBusinessSlugPrefix(WAVE200_DEFAULT_BUSINESS_SPACE_QUERY),
+    'fpt-retail',
+    'sample',
+    false
+  );
+  const dryRunBusinessViSlugs = makeDryRunBusinessSlugs(
+    businessViQuery,
+    normalizeBusinessSlugPrefix(WAVE200_DEFAULT_BUSINESS_VI_QUERY),
+    'cong-ty-mau',
+    'mau',
+    true
+  );
   const safeLocale = locale === 'vi' ? 'vi' : 'en';
   const isEn = safeLocale === 'en';
   const freshness = '2026-12-28T04:00:00.000Z';
@@ -5706,8 +5825,8 @@ export function buildDryRunFixtures({
         id: 'dry-run-completion-resource-business-slug-space',
         result: {
           completion: {
-            values: ['fpt-retail'],
-            total: 1,
+            values: dryRunBusinessSpaceSlugs,
+            total: dryRunBusinessSpaceSlugs.length,
             hasMore: false,
           },
         },
@@ -5725,8 +5844,8 @@ export function buildDryRunFixtures({
         id: 'dry-run-completion-resource-business-slug-vi',
         result: {
           completion: {
-            values: ['cong-ty-mau'],
-            total: 1,
+            values: dryRunBusinessViSlugs,
+            total: dryRunBusinessViSlugs.length,
             hasMore: false,
           },
         },
@@ -6122,7 +6241,15 @@ export async function runAgentContractProbe(options = {}) {
   const serverCardPath = '/.well-known/mcp/server-card.json';
 
   const fixtures = dryRun
-    ? buildDryRunFixtures({ locale, category, filteredCategory, limit, slug })
+    ? buildDryRunFixtures({
+        locale,
+        category,
+        filteredCategory,
+        limit,
+        slug,
+        businessSpaceQuery,
+        businessViQuery,
+      })
     : null;
   const paceState = { lastRequestAtMs: 0 };
   const probes = [];
@@ -7291,7 +7418,11 @@ export async function runAgentContractProbe(options = {}) {
     summary: {
       totalProbes: probes.length,
       passedProbes: probes.filter((p) => p.pass).length,
-      inconclusiveProbes: probes.filter((p) => p.details?.verificationStatus === 'inconclusive').length,
+      inconclusiveProbes: probes.filter(
+        (p) =>
+          p.details?.verificationStatus === 'inconclusive' ||
+          p.details?.categoryMembershipStatus === 'inconclusive'
+      ).length,
       totalChecks: allChecks.length,
       passedChecks,
       failedChecks,
