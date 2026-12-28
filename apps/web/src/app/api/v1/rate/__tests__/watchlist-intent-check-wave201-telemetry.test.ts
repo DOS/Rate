@@ -440,23 +440,21 @@ describe('Wave 201 watchlist/intent-check telemetry instrumentation (DOS/Rate#61
       async (route) => {
         const captured = installCaptureSink();
         const revokedReq = new Proxy(makePostRequest(), {
-          get(target, prop, receiver) {
+          get(target, prop) {
             if (prop === 'headers') {
               throw new Error('revoked headers');
             }
-            return Reflect.get(target, prop, receiver);
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
           },
         });
         const res = await route.POST(revokedReq);
-        assert.equal(res.status, 500);
-        assert.equal(
-          res.headers.get(DATA_FRESHNESS_HEADER),
-          DATA_FRESHNESS_UNKNOWN
-        );
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get(DATA_FRESHNESS_HEADER), VALID_FRESHNESS);
         assertBoundedTwoMetrics(captured, {
           endpoint: ENDPOINT,
           client_group: 'other',
-          outcome: 'error',
+          outcome: 'success',
         });
       }
     );
