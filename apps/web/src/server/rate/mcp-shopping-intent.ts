@@ -421,7 +421,42 @@ function shapeBestOffer(offer: ShoppingIntentBestOffer | null) {
   };
 }
 
-function shapeMatchItem(item: ShoppingIntentMatchItem) {
+function resolveRatingSource(
+  item: Pick<ShoppingIntentMatchItem, 'buyerStars5' | 'expertStars5'>
+): 'buyer' | 'expert' | 'none' {
+  if (
+    typeof item.buyerStars5 === 'number' &&
+    Number.isFinite(item.buyerStars5) &&
+    item.buyerStars5 > 0
+  ) {
+    return 'buyer';
+  }
+  if (
+    typeof item.expertStars5 === 'number' &&
+    Number.isFinite(item.expertStars5) &&
+    item.expertStars5 > 0
+  ) {
+    return 'expert';
+  }
+  return 'none';
+}
+
+function formatLabeledStars(
+  item: Pick<
+    ShoppingIntentMatchItem,
+    'ratingStars5' | 'buyerStars5' | 'expertStars5'
+  >,
+  locale: 'vi' | 'en'
+): string | null {
+  const starsText = formatStarsMachine(item.ratingStars5);
+  if (!starsText) return null;
+  if (resolveRatingSource(item) === 'expert') {
+    return locale === 'vi' ? `Chuyên gia ${starsText}` : `Expert ${starsText}`;
+  }
+  return starsText;
+}
+
+function shapeMatchItem(item: ShoppingIntentMatchItem, locale: 'vi' | 'en') {
   const canonicalUrl = toCanonicalRateCitationUrl(item.productHref);
   const ratingStars5 =
     typeof item.ratingStars5 === 'number' && Number.isFinite(item.ratingStars5)
@@ -435,6 +470,7 @@ function shapeMatchItem(item: ShoppingIntentMatchItem) {
     typeof item.expertStars5 === 'number' && Number.isFinite(item.expertStars5)
       ? roundScore(item.expertStars5, 1)
       : null;
+  const ratingSource = resolveRatingSource({ buyerStars5, expertStars5 });
 
   return {
     master_product_id: sanitizeOutputText(item.masterProductId, 128),
@@ -451,7 +487,11 @@ function shapeMatchItem(item: ShoppingIntentMatchItem) {
     ram_gb: item.ramGb,
     storage_gb: item.storageGb,
     rating_stars_5: ratingStars5,
-    rating_stars_text: formatStarsMachine(ratingStars5),
+    rating_source: ratingSource,
+    rating_stars_text: formatLabeledStars(
+      { ratingStars5, buyerStars5, expertStars5 },
+      locale
+    ),
     buyer_stars_5: buyerStars5,
     review_count: item.reviewCount,
     expert_stars_5: expertStars5,
@@ -515,7 +555,7 @@ export function formatShoppingIntentMarkdown(
       locale
     );
     const starLabel =
-      formatStarsMachine(item.ratingStars5) ??
+      formatLabeledStars(item, locale) ??
       (locale === 'vi' ? 'Chưa có đánh giá' : 'No ratings yet');
     const verdictLabel = formatDealVerdictLabel(item.dealVerdict, locale);
     const sellerLabel = item.bestOffer
@@ -671,7 +711,9 @@ export async function executeMatchShoppingIntent(
     );
   }
 
-  const shapedMatches = payload.matches.map((item) => shapeMatchItem(item));
+  const shapedMatches = payload.matches.map((item) =>
+    shapeMatchItem(item, payload.locale)
+  );
   const canonicalCitationUrl =
     shapedMatches[0]?.canonical_citation_url ??
     (mergedCriteria.categorySlug

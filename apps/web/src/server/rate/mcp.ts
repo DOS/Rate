@@ -5580,7 +5580,7 @@ function resolveMcpPromptGet(
         'Workflow Steps:',
         `1. Call \`match_shopping_intent\` with \`query: ${JSON.stringify(goalParsed.value)}\`${budgetVnd !== null ? `, \`max_price_vnd: ${budgetVnd}\`` : ''}, and \`locale: "${locale}"\` to parse constraints and retrieve verified in-stock matches, 5-star ratings, best offers, and EU Omnibus deal verdicts.`,
         `2. Take the top 2 to 4 same-category finalist slugs and call \`compare_devices_by_use_case\` (with \`locale: "${locale}"\`) to evaluate category-scoped specs, market floor prices, and persona-weighted 5-star criteria scores.`,
-        '3. Call `get_merchant_trust_profile` on the top finalist sellers (and `audit_listing_url` if a specific marketplace link is under review) to verify DOSafe scam risk, AI review manipulation risk, and official/verified-safe status.',
+        '3. Call `get_22_store_offers_and_price_truth` on the top finalist slugs to resolve each selected seller exact merchant `id` or `slug`, then call `get_merchant_trust_profile` with that identifier (and `audit_listing_url` if a specific marketplace link is under review) to verify DOSafe scam risk, AI review manipulation risk, and official/verified-safe status.',
         '4. If the plan involves buying 2 or more complementary items (for example phone + earbuds or laptop + monitor), call `optimize_combo_cart` to compare single-store (Plan A) versus multi-store (Plan B) total checkout cost with trusted-seller constraints.',
         '5. Present a concise shopping plan recommending the best match and runner-up with verified in-stock prices (VND), `★ X.X/5` ratings, deal verdicts, merchant trust notes, and canonical `https://rate.vn/...` citations.',
         '',

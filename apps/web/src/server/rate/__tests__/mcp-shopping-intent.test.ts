@@ -305,6 +305,125 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
     assert.equal(/[\u2013\u2014]/.test(md), false);
   });
 
+  it('preserves Expert / Chuyen gia label when rendering expert-only fallback ratings', async () => {
+    const expertOnlyItem = {
+      masterProductId: 'mp-exp-1',
+      slug: 'expert-only-laptop',
+      name: 'Expert Only Laptop',
+      displayName: 'Expert Only Laptop',
+      brand: 'ASUS',
+      categorySlug: 'laptops' as const,
+      productHref: '/laptops/expert-only-laptop',
+      imageUrl: null,
+      currency: 'VND' as const,
+      lowestVerifiedPriceVnd: 19_990_000,
+      maxPriceVnd: 21_990_000,
+      ramGb: 16,
+      storageGb: 512,
+      ratingStars5: 4.5,
+      buyerStars5: null,
+      reviewCount: 0,
+      expertStars5: 4.5,
+      merchantCount: 2,
+      platformCount: 2,
+      bestOffer: null,
+      dealVerdict: 'none' as const,
+      savingsVsMedianPct: null,
+      savingsVsMedianVnd: null,
+      matchedTags: [],
+      matchScore: 70,
+      observedAt: FIXED_NOW_ISO,
+    };
+
+    const viMd = formatShoppingIntentMarkdown(
+      {
+        locale: 'vi',
+        criteria: {
+          categorySlug: 'laptops',
+          minPriceVnd: null,
+          maxPriceVnd: 25_000_000,
+          minRamGb: null,
+          minStorageGb: null,
+          brands: [],
+          trustedMerchantsOnly: false,
+          genuineDealsOnly: false,
+          minStars5: null,
+          keywords: [],
+        },
+        summaryChips: [],
+        totalCandidatesScanned: 1,
+        count: 1,
+        matches: [expertOnlyItem],
+        freshness: FIXED_NOW_ISO,
+      },
+      'laptop'
+    );
+    assert.ok(viMd.includes('Chuyên gia ★ 4.5'));
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(viMd), false);
+
+    const enMd = formatShoppingIntentMarkdown(
+      {
+        locale: 'en',
+        criteria: {
+          categorySlug: 'laptops',
+          minPriceVnd: null,
+          maxPriceVnd: 25_000_000,
+          minRamGb: null,
+          minStorageGb: null,
+          brands: [],
+          trustedMerchantsOnly: false,
+          genuineDealsOnly: false,
+          minStars5: null,
+          keywords: [],
+        },
+        summaryChips: [],
+        totalCandidatesScanned: 1,
+        count: 1,
+        matches: [expertOnlyItem],
+        freshness: FIXED_NOW_ISO,
+      },
+      'laptop'
+    );
+    assert.ok(enMd.includes('Expert ★ 4.5'));
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(enMd), false);
+
+    const res = await executeMatchShoppingIntent(
+      MatchShoppingIntentInputSchema.parse({
+        query: 'laptop 16GB RAM dưới 25tr',
+        locale: 'vi',
+      }),
+      {
+        nowIso: () => FIXED_NOW_ISO,
+        getCachedMasterProducts: async () => [
+          makeLaptopProduct({
+            rating_score: null,
+            user_rating_weighted: null,
+            average_rating: null,
+            total_reviews: 0,
+            authentic_review_count: 0,
+            expert_rating: 9.0,
+          } as unknown as Partial<MasterProduct>),
+        ],
+        getMasterProductOffersBatch: async () =>
+          new Map([['mp-laptop-1', makeLaptopOffers()]]),
+        getCachedCategorySlugById: async () =>
+          new Map([['cat-laptops', 'laptops']]),
+        getItemLinksForMasters: async () => new Map(),
+      }
+    );
+    const matches = res.structuredContent.matches as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0]!.rating_source, 'expert');
+    assert.equal(matches[0]!.rating_stars_text, 'Chuyên gia ★ 4.5');
+    assert.ok(
+      String(res.structuredContent.summary_markdown).includes(
+        'Chuyên gia ★ 4.5'
+      )
+    );
+  });
+
   it('rejects invalid, oversized, non-retail, and prototype-polluting inputs cleanly', async () => {
     const invalidInputs: unknown[] = [
       { query: '' },
@@ -400,6 +519,7 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
     const text = okJson.result.messages[0]!.content.text;
     assert.ok(text.includes('match_shopping_intent'));
     assert.ok(text.includes('compare_devices_by_use_case'));
+    assert.ok(text.includes('get_22_store_offers_and_price_truth'));
     assert.ok(text.includes('get_merchant_trust_profile'));
     assert.ok(text.includes('optimize_combo_cart'));
     assert.ok(text.includes('max_price_vnd: 24000000'));
