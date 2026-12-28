@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
+import {
+  applyCategorySpecTemplate,
+  plausibleOffers,
+} from '@repo/shared-data/rules';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import {
   computeProductRadarSignal,
@@ -9,6 +12,7 @@ import {
   getMasterProductOffersBatch,
 } from '@/server/rate';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
+import { isOfferCurrent, isOfferNonNew } from '@/lib/product-market-stats';
 import type { MasterProduct, MerchantOffer } from '@/lib/rate-api';
 import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
 import { readExpertScoreOrigin } from '@/lib/expert-citations';
@@ -660,6 +664,76 @@ function startMonotonicTimer(): () => number {
   return () => 0;
 }
 
+function safeFilterPlausibleCurrentOffers(offers: unknown): MerchantOffer[] {
+  const dense = denseArrayItems<MerchantOffer>(
+    offers,
+    MAX_LEADERBOARD_RADAR_OFFERS
+  );
+  if (dense.length === 0) return [];
+  const currentNew: MerchantOffer[] = [];
+  for (let i = 0; i < dense.length; i += 1) {
+    const offer = dense[i];
+    if (!isPlainRecord(offer)) continue;
+    try {
+      // Touch offer fields inside the guard because isOfferCurrent/isOfferNonNew
+      // swallow getter throws instead of rejecting malformed offers.
+      void offer.availability;
+      void offer.observed_at;
+      void offer.platform;
+      void (offer as { title?: unknown }).title;
+      void offer.price_current;
+      if (isOfferCurrent(offer) && !isOfferNonNew(offer)) {
+        appendItem(currentNew, offer);
+      }
+    } catch {
+      // Skip malformed offers whose getters throw during freshness or condition checks.
+    }
+  }
+  if (currentNew.length === 0) return [];
+  try {
+    const plausible = plausibleOffers(currentNew);
+    return denseArrayItems<MerchantOffer>(
+      plausible,
+      MAX_LEADERBOARD_RADAR_OFFERS
+    );
+  } catch {
+    return [];
+  }
+}
+
+function buildFreshnessOffersByMasterId(
+  masterIds: readonly string[],
+  offersByMasterId: unknown
+): Map<string, MerchantOffer[]> {
+  const filtered = new Map<string, MerchantOffer[]>();
+  if (
+    !offersByMasterId ||
+    typeof offersByMasterId !== 'object' ||
+    !(offersByMasterId instanceof Map)
+  ) {
+    return filtered;
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < masterIds.length; i += 1) {
+    const masterId = masterIds[i];
+    if (typeof masterId !== 'string' || !masterId || seen.has(masterId)) {
+      continue;
+    }
+    seen.add(masterId);
+    let rawOffers: unknown;
+    try {
+      rawOffers = offersByMasterId.get(masterId);
+    } catch {
+      continue;
+    }
+    const plausibleCurrent = safeFilterPlausibleCurrentOffers(rawOffers);
+    if (plausibleCurrent.length > 0) {
+      filtered.set(masterId, plausibleCurrent);
+    }
+  }
+  return filtered;
+}
+
 function safeExtractRecordsFreshness(
   records: unknown,
   offersByMasterId?: unknown
@@ -968,6 +1042,10 @@ async function handleLeaderboardGet(req: NextRequest) {
         appendItem(pageProducts, entry.product);
       }
     }
+    const freshnessOffersByMasterId = buildFreshnessOffersByMasterId(
+      retailMasterIds,
+      offersByMasterId
+    );
 
     return NextResponse.json(
       {
@@ -981,7 +1059,7 @@ async function handleLeaderboardGet(req: NextRequest) {
           ...PUBLIC_API_NOSNIFF_HEADERS,
           [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(
             pageProducts,
-            offersByMasterId
+            freshnessOffersByMasterId
           ),
           'Cache-Control': filteredCountsDegraded
             ? 'no-store'

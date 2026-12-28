@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
+import {
+  applyCategorySpecTemplate,
+  plausibleOffers,
+} from '@repo/shared-data/rules';
 import {
   RATE_CACHE_TAGS,
   computeProductRadarSignal,
@@ -32,8 +35,10 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
+  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
 } from '@/server/rate/agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -130,7 +135,7 @@ import {
 } from '@/lib/markdown-view';
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
-import { isOfferCurrent } from '@/lib/product-market-stats';
+import { isOfferCurrent, isOfferNonNew } from '@/lib/product-market-stats';
 import { getProductOriginProfileResult } from '@/lib/product-origin-profile';
 import {
   getRateClient,
@@ -300,6 +305,7 @@ function normalizeMarkdownPlaceDetailRow(row: unknown): PlaceDetail | null {
 }
 
 const MAX_MARKDOWN_ERROR_MESSAGE_LENGTH = 256;
+const MAX_MARKDOWN_FRESHNESS_OFFERS = 20_000;
 
 type ParsedMarkdownHttpStatus =
   | { readonly ok: true; readonly status: number | undefined }
@@ -1085,6 +1091,7 @@ function markdownResponse(
     isCookieCustomized?: boolean;
     cacheControl?: string;
     omitQuotaRateLimitHeaders?: boolean;
+    dataFreshness?: string;
     extraHeaders?: Record<string, string>;
   }
 ): NextResponse {
@@ -1106,10 +1113,19 @@ function markdownResponse(
   const ownOmitQuotaRateLimitHeaders =
     Object.hasOwn(options, 'omitQuotaRateLimitHeaders') &&
     options.omitQuotaRateLimitHeaders === true;
+  const ownDataFreshness =
+    Object.hasOwn(options, 'dataFreshness') &&
+    typeof options.dataFreshness === 'string' &&
+    options.dataFreshness.length > 0
+      ? options.dataFreshness
+      : undefined;
   const headers = buildNullProtoHeaders(
     MARKDOWN_BASE_SUCCESS_HEADERS,
     ownExtraHeaders
   );
+  if (ownDataFreshness) {
+    setHeaderCaseInsensitive(headers, DATA_FRESHNESS_HEADER, ownDataFreshness);
+  }
   if (ownOmitQuotaRateLimitHeaders) {
     deleteHeaderCaseInsensitive(headers, 'RateLimit-Limit');
     deleteHeaderCaseInsensitive(headers, 'RateLimit-Remaining');
@@ -1309,6 +1325,120 @@ function startMonotonicTimer(): () => number {
     // Ignore clock read failure.
   }
   return () => 0;
+}
+
+function safeExtractRecordsFreshness(
+  records: unknown,
+  offersByMasterId?: unknown
+): string {
+  try {
+    const freshness = extractRecordsFreshness(records, offersByMasterId);
+    return typeof freshness === 'string' && freshness.length > 0
+      ? freshness
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+function safeResolveFreshnessFromFields(
+  records: unknown,
+  keys: readonly string[]
+): string {
+  try {
+    const candidates: unknown[] = [];
+    const items = safeIsArray(records)
+      ? collectDenseArrayItems<unknown>(records, 200)
+      : [records];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!isPlainRecord(item)) continue;
+      for (let k = 0; k < keys.length; k += 1) {
+        const key = keys[k];
+        if (!key) continue;
+        const val = readOwnProperty(item, key);
+        if (typeof val === 'string') {
+          appendItem(candidates, val);
+        }
+      }
+    }
+    return resolveNewestFreshnessIso(candidates);
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+function safeExtractComboCartFreshness(
+  result: Record<string, unknown>
+): string {
+  try {
+    const collectValues = (raw: unknown): unknown[] => {
+      if (!isPlainRecord(raw)) return [];
+      const values: unknown[] = [];
+      let keys: string[];
+      try {
+        keys = Object.keys(raw);
+      } catch {
+        return values;
+      }
+      for (let i = 0; i < keys.length && i < 256; i += 1) {
+        const key = keys[i];
+        if (key === undefined || UNSAFE_KEYS.has(key)) continue;
+        const val = readOwnProperty(raw, key);
+        if (typeof val === 'string') {
+          appendItem(values, val);
+        }
+      }
+      return values;
+    };
+    const offerValues = collectValues(
+      readOwnProperty(result, 'itemOfferPriceObservedAtBySlug')
+    );
+    const newestOffer = resolveNewestFreshnessIso(offerValues);
+    if (newestOffer !== DATA_FRESHNESS_UNKNOWN) {
+      return newestOffer;
+    }
+    const masterValues = collectValues(
+      readOwnProperty(result, 'masterUpdatedAtById')
+    );
+    return resolveNewestFreshnessIso(masterValues);
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+function safeFilterPlausibleCurrentOffers(
+  offers: readonly MerchantOffer[]
+): MerchantOffer[] {
+  const currentNew: MerchantOffer[] = [];
+  const limit = Math.min(offers.length, MAX_MARKDOWN_FRESHNESS_OFFERS);
+  for (let i = 0; i < limit; i += 1) {
+    const offer = offers[i];
+    if (!isPlainRecord(offer)) continue;
+    try {
+      // Touch offer fields inside the guard because isOfferCurrent/isOfferNonNew
+      // swallow getter throws instead of rejecting malformed offers.
+      void offer.availability;
+      void offer.observed_at;
+      void offer.platform;
+      void (offer as { title?: unknown }).title;
+      void offer.price_current;
+      if (isOfferCurrent(offer) && !isOfferNonNew(offer)) {
+        appendItem(currentNew, offer);
+      }
+    } catch {
+      // Skip malformed offers whose getters throw during freshness or condition checks.
+    }
+  }
+  if (currentNew.length === 0) return [];
+  try {
+    return collectDenseArrayItems<MerchantOffer>(
+      plausibleOffers(currentNew),
+      MAX_MARKDOWN_FRESHNESS_OFFERS
+    );
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -1569,6 +1699,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness(groupedChains),
           ...(sectorFacets === null ||
           branchCounts === null ||
           chainsGroupingDegraded
@@ -1928,6 +2059,11 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: radar
+            ? safeExtractRecordsFreshness(
+                readOwnProperty(radar, 'genuineDeals')
+              )
+            : DATA_FRESHNESS_UNKNOWN,
           ...(radarDegraded ? { cacheControl: 'no-store' } : {}),
         }
       );
@@ -2077,6 +2213,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness(radar),
           ...(userRatingsDegraded || radarDegraded
             ? { cacheControl: 'no-store' }
             : {}),
@@ -2180,6 +2317,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         }),
         {
           isNegotiated: false,
+          dataFreshness: safeExtractComboCartFreshness(comboResult),
           cacheControl: isComboDegraded
             ? 'no-store'
             : 'public, s-maxage=60, stale-while-revalidate=300',
@@ -2252,6 +2390,14 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         rawRanked,
         20
       );
+      const topProducts: unknown[] = [];
+      for (let i = 0; i < topRanked.length; i += 1) {
+        const entry = topRanked[i];
+        const product = readOwnProperty(entry, 'product');
+        if (isPlainRecord(product)) {
+          appendItem(topProducts, product);
+        }
+      }
       return markdownResponse(
         renderLeaderboardMarkdown({
           locale,
@@ -2263,6 +2409,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness(topProducts),
           ...(enrichmentDegraded ? { cacheControl: 'no-store' } : {}),
         }
       );
@@ -2283,6 +2430,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness(businesses),
           ...(readOwnProperty(result, 'degraded') === true
             ? { cacheControl: 'no-store' }
             : {}),
@@ -2317,6 +2465,9 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       const canonicalBusinessPath = `/businesses/${encodeURIComponent(
         sanitizeLoneSurrogates(detail.business.slug)
       )}`;
+      const businessListings = collectDenseArrayItems<unknown>(
+        readOwnProperty(detail, 'listings')
+      );
       return markdownResponse(
         renderBusinessDetailMarkdown({
           locale,
@@ -2328,6 +2479,10 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness([
+            detail.business,
+            ...businessListings,
+          ]),
           ...(isDegraded ? { cacheControl: 'no-store' } : {}),
         }
       );
@@ -2382,6 +2537,19 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         (typeof result.topRespondents)[number]
       >(result.topRespondents, 10);
 
+      const requestsFreshnessRaw =
+        !result.schemaReady || result.primaryReadFailed === true
+          ? DATA_FRESHNESS_UNKNOWN
+          : safeExtractRecordsFreshness(filteredRequests);
+      const requestsFreshness =
+        requestsFreshnessRaw !== DATA_FRESHNESS_UNKNOWN ||
+        !result.schemaReady ||
+        result.primaryReadFailed === true
+          ? requestsFreshnessRaw
+          : safeResolveFreshnessFromFields(filteredRequests, [
+              'updated_at',
+              'created_at',
+            ]);
       return markdownResponse(
         renderRequestsMarkdown({
           locale,
@@ -2398,6 +2566,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: requestsFreshness,
           ...(!result.schemaReady || result.degraded
             ? { cacheControl: 'no-store' }
             : {}),
@@ -2432,6 +2601,29 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       const canonicalReviewerPath = `/reviewers/${encodeURIComponent(
         sanitizeLoneSurrogates(resolvedSlug)
       )}`;
+      const reviewerDirectFreshness = safeExtractRecordsFreshness(profile);
+      const reviewerFreshness =
+        reviewerDirectFreshness !== DATA_FRESHNESS_UNKNOWN
+          ? reviewerDirectFreshness
+          : safeResolveFreshnessFromFields(
+              [
+                profile,
+                ...collectDenseArrayItems<unknown>(
+                  readOwnProperty(profile, 'recentReviews')
+                ),
+                ...collectDenseArrayItems<unknown>(
+                  readOwnProperty(profile, 'recentExpertScores')
+                ),
+              ],
+              [
+                'updatedAt',
+                'publishedAt',
+                'createdAt',
+                'updated_at',
+                'published_at',
+                'created_at',
+              ]
+            );
       return markdownResponse(
         renderReviewerProfileMarkdown({
           locale,
@@ -2439,7 +2631,11 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           canonicalPath: canonicalReviewerPath,
           profile,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          dataFreshness: reviewerFreshness,
+        }
       );
     }
 
@@ -2456,7 +2652,11 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           observedAt,
           merchants,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness(merchants),
+        }
       );
     }
 
@@ -2500,6 +2700,17 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       const canonicalMerchantPath = `/merchants/${encodeURIComponent(
         safeMerchantId
       )}`;
+      const merchantFreshnessRecords: unknown[] = [profile];
+      for (let i = 0; i < denseListings.length; i += 1) {
+        const listing = denseListings[i];
+        if (isPlainRecord(listing)) {
+          appendItem(merchantFreshnessRecords, listing);
+          const mp = readOwnProperty(listing, 'master_product');
+          if (isPlainRecord(mp)) {
+            appendItem(merchantFreshnessRecords, mp);
+          }
+        }
+      }
       return markdownResponse(
         renderMerchantMarkdown({
           locale,
@@ -2511,6 +2722,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness(merchantFreshnessRecords),
           ...(itemSlugsResult.degraded ? { cacheControl: 'no-store' } : {}),
         }
       );
@@ -2594,6 +2806,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness([prodA, prodB]),
           ...(enrichmentDegraded ? { cacheControl: 'no-store' } : {}),
         }
       );
@@ -2622,6 +2835,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness(products),
           ...(groupedProductsRes.degraded ? { cacheControl: 'no-store' } : {}),
         }
       );
@@ -2818,6 +3032,30 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           })
         : getMasterProductHref(product);
 
+      const productFreshnessRecords: unknown[] = [product];
+      if (isPlainRecord(placeDetail)) {
+        appendItem(productFreshnessRecords, placeDetail);
+      }
+      const chainBranchRows = collectDenseArrayItems<unknown>(
+        readOwnProperty(chainBranches, 'branches')
+      );
+      for (let i = 0; i < chainBranchRows.length; i += 1) {
+        const branch = chainBranchRows[i];
+        if (isPlainRecord(branch)) {
+          appendItem(productFreshnessRecords, branch);
+        }
+      }
+      const plausibleFreshOffers = isNonRetail
+        ? []
+        : safeFilterPlausibleCurrentOffers(offers);
+      const freshOffersByMasterId =
+        plausibleFreshOffers.length > 0 &&
+        typeof product.id === 'string' &&
+        product.id.length > 0
+          ? new Map<string, MerchantOffer[]>([
+              [product.id, plausibleFreshOffers],
+            ])
+          : undefined;
       return markdownResponse(
         renderProductMarkdown({
           locale,
@@ -2841,6 +3079,10 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: safeExtractRecordsFreshness(
+            productFreshnessRecords,
+            freshOffersByMasterId
+          ),
           ...(placeEnrichmentFailed ||
           chainEnrichmentFailed ||
           enrichmentDegraded
