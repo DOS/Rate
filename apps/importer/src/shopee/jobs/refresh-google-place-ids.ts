@@ -769,6 +769,14 @@ function isWhitespaceAt(input: string, index: number): boolean {
   return /\s/u.test(input[index]!);
 }
 
+function scanUnquotedEnd(input: string, start: number, unquotedStopChars: string): number {
+  let i = start;
+  while (i < input.length && !isWhitespaceAt(input, i) && !unquotedStopChars.includes(input[i]!)) {
+    i += 1;
+  }
+  return i;
+}
+
 /**
  * Scans a quoted (`"..."`, `'...'`), JSON-escaped-quoted (`\"...\"`, `\'...\'`),
  * or unquoted secret value starting at `start` in strictly O(n) time without regex
@@ -834,36 +842,240 @@ function scanSecretValueEnd(input: string, start: number, unquotedStopChars: str
   }
 
   // Unquoted token
-  let i = start;
-  while (i < input.length && !isWhitespaceAt(input, i) && !unquotedStopChars.includes(input[i]!)) {
-    i += 1;
-  }
-  return i;
+  return scanUnquotedEnd(input, start, unquotedStopChars);
 }
 
-const KEY_VALUE_SECRET_PREFIX_RE =
-  /\b(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]\s*/gi;
+const AUTH_OR_KV_PREFIX_RE =
+  /\b(?:(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]\s*|(Bearer|Basic)\s+)/gi;
 
-const KEY_VALUE_SECRET_PREFIX_ANCHORED_RE =
-  /^(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]/i;
+const AUTH_OR_KV_LOOKAHEAD_RE =
+  /\b(?:(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]\s*|(Bearer|Basic)\s+)/gi;
 
-const AUTH_SCHEME_PREFIX_RE = /^(?:bearer|basic)\s+/i;
-const BEARER_BASIC_PREFIX_RE = /\b(Bearer|Basic)\s+/gi;
+const KEY_VALUE_SECRET_PREFIX_STICKY_RE =
+  /(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]/iy;
+
+const AUTH_SCHEME_PREFIX_STICKY_RE = /(?:bearer|basic)\s+/iy;
 
 function startsWithSecretHeaderKey(input: string, index: number): boolean {
   if (index >= input.length) return false;
   const ch = input[index]!;
   if (ch === '"' || ch === "'" || ch === '\\') return false;
-  return KEY_VALUE_SECRET_PREFIX_ANCHORED_RE.test(input.slice(index, index + 112));
+  KEY_VALUE_SECRET_PREFIX_STICKY_RE.lastIndex = index;
+  return KEY_VALUE_SECRET_PREFIX_STICKY_RE.test(input);
 }
 
-function redactKeyValueSecrets(input: string): string {
-  KEY_VALUE_SECRET_PREFIX_RE.lastIndex = 0;
+function matchAuthSchemePrefixEnd(input: string, index: number): number {
+  if (index >= input.length) return -1;
+  AUTH_SCHEME_PREFIX_STICKY_RE.lastIndex = index;
+  const match = AUTH_SCHEME_PREFIX_STICKY_RE.exec(input);
+  return match ? index + match[0].length : -1;
+}
+
+/**
+ * Single-pass O(n) redactor for both credential key-value pairs and standalone
+ * `Bearer`/`Basic` tokens. Matching whichever prefix starts first prevents inner
+ * key-value tokens inside quoted or JSON-escaped `Bearer`/`Basic` values from
+ * corrupting enclosing quotes, while an amortized O(n) lookahead cursor extends
+ * any token that overlaps a credential key or standalone `Bearer`/`Basic` scheme
+ * whose value continues past the token boundary.
+ */
+function redactAuthAndKeyValueSecrets(input: string): string {
+  AUTH_OR_KV_PREFIX_RE.lastIndex = 0;
+  let lookaheadInitialized = false;
+  let nextLookahead: RegExpExecArray | null = null;
+  const peekAuthOrKvAtOrAfter = (pos: number): RegExpExecArray | null => {
+    if (!lookaheadInitialized) {
+      lookaheadInitialized = true;
+      AUTH_OR_KV_LOOKAHEAD_RE.lastIndex = pos;
+      nextLookahead = AUTH_OR_KV_LOOKAHEAD_RE.exec(input);
+      return nextLookahead;
+    }
+    if (nextLookahead === null) return null;
+    if (nextLookahead.index < pos) {
+      AUTH_OR_KV_LOOKAHEAD_RE.lastIndex = pos;
+      nextLookahead = AUTH_OR_KV_LOOKAHEAD_RE.exec(input);
+    }
+    return nextLookahead;
+  };
+
+  const isQuotedTokenAt = (idx: number): boolean => {
+    if (idx >= input.length) return false;
+    const ch = input[idx]!;
+    return (
+      ch === '"' ||
+      ch === "'" ||
+      (ch === '\\' && idx + 1 < input.length && (input[idx + 1] === '"' || input[idx + 1] === "'"))
+    );
+  };
+
+  const closingDelimStartOf = (openStart: number, tokenEnd: number): number => {
+    if (openStart >= tokenEnd || openStart >= input.length) return tokenEnd;
+    const ch = input[openStart]!;
+    if (
+      ch === '\\' &&
+      openStart + 1 < input.length &&
+      (input[openStart + 1] === '"' || input[openStart + 1] === "'")
+    ) {
+      const quote = input[openStart + 1]!;
+      if (
+        tokenEnd >= openStart + 4 &&
+        input[tokenEnd - 1] === quote &&
+        input[tokenEnd - 2] === '\\'
+      ) {
+        let bs = 0;
+        for (let k = tokenEnd - 2; k >= openStart + 2 && input[k] === '\\'; k -= 1) {
+          bs += 1;
+        }
+        if (bs % 4 === 1) {
+          return tokenEnd - 2;
+        }
+      }
+      return tokenEnd;
+    }
+    if (ch === '"' || ch === "'") {
+      if (tokenEnd >= openStart + 2 && input[tokenEnd - 1] === ch) {
+        let bs = 0;
+        for (let k = tokenEnd - 2; k >= openStart + 1 && input[k] === '\\'; k -= 1) {
+          bs += 1;
+        }
+        if (bs % 2 === 0) {
+          return tokenEnd - 1;
+        }
+      }
+      return tokenEnd;
+    }
+    return tokenEnd;
+  };
+
+  const extendForOverlappingSecrets = (start: number, initialEnd: number): number => {
+    const isInitiallyQuoted = isQuotedTokenAt(start);
+    let end = initialEnd;
+    let scanFrom = start;
+    // Active enclosing quoted token boundary [protectedContentEnd, protectedQuoteEnd):
+    // prefixes ending strictly before protectedContentEnd sit inside the quoted value and
+    // must not break out past its closing quote; prefixes ending right at protectedContentEnd
+    // only extend when non-whitespace/non-delimiter payload immediately follows the closing quote.
+    let protectedContentEnd = isInitiallyQuoted ? closingDelimStartOf(start, initialEnd) : -1;
+    let protectedQuoteEnd = isInitiallyQuoted ? initialEnd : -1;
+    // Invariant: every character in [unquotedRunStart, unquotedRunEnd) is non-whitespace and
+    // not in ',;}"\'', so an unquoted value starting inside that range can resume directly
+    // at unquotedRunEnd with unquoted scanning semantics (never treating a terminating quote
+    // at unquotedRunEnd as a new opening quote, and keeping `&`-chained params strictly O(n)).
+    let unquotedRunStart = isInitiallyQuoted ? -1 : start;
+    let unquotedRunEnd = isInitiallyQuoted ? -1 : initialEnd;
+
+    const scanExtendedValueEnd = (valStart: number, isStandaloneBearer: boolean): number => {
+      const stopChars = isStandaloneBearer ? '"`\',;)}' : ',;}"\'';
+      if (isQuotedTokenAt(valStart)) {
+        const quotedEnd = scanSecretValueEnd(input, valStart, stopChars);
+        if (quotedEnd > protectedQuoteEnd) {
+          protectedContentEnd = closingDelimStartOf(valStart, quotedEnd);
+          protectedQuoteEnd = quotedEnd;
+        }
+        if (quotedEnd > unquotedRunEnd) {
+          unquotedRunStart = -1;
+          unquotedRunEnd = -1;
+        }
+        return quotedEnd;
+      }
+      if (unquotedRunStart !== -1 && valStart >= unquotedRunStart && valStart < unquotedRunEnd) {
+        if (isStandaloneBearer) {
+          // Bearer stop chars are a superset of KV stop chars, so an unquoted Bearer value
+          // starting inside an already-scanned unquoted run cannot extend past unquotedRunEnd.
+          return unquotedRunEnd;
+        }
+        const extended = scanUnquotedEnd(input, unquotedRunEnd, stopChars);
+        unquotedRunEnd = extended;
+        return extended;
+      }
+      const scanned = scanUnquotedEnd(input, valStart, stopChars);
+      unquotedRunStart = valStart;
+      unquotedRunEnd = scanned;
+      return scanned;
+    };
+
+    while (scanFrom < end) {
+      const inner = peekAuthOrKvAtOrAfter(scanFrom);
+      if (!inner || inner.index >= end) {
+        break;
+      }
+      const innerPrefixEnd = inner.index + inner[0].length;
+      if (protectedContentEnd !== -1) {
+        if (innerPrefixEnd < protectedContentEnd) {
+          // Prefix sits wholly inside an enclosing quoted token; do not break out past its closing quote.
+          scanFrom = innerPrefixEnd;
+          continue;
+        }
+        if (innerPrefixEnd === protectedContentEnd) {
+          // Prefix ends right at the closing quote delimiter: only extend if a credential payload
+          // immediately follows that quote (e.g. Bearer "api_key="secret"), not normal spacing/text.
+          const hasImmediatePayload =
+            protectedQuoteEnd < input.length &&
+            !isWhitespaceAt(input, protectedQuoteEnd) &&
+            !',;)}]'.includes(input[protectedQuoteEnd]!);
+          if (!hasImmediatePayload) {
+            scanFrom = innerPrefixEnd;
+            continue;
+          }
+        }
+      }
+      if (startsWithSecretHeaderKey(input, innerPrefixEnd)) {
+        scanFrom = innerPrefixEnd;
+        continue;
+      }
+      if (inner[1] !== undefined) {
+        // Overlapping standalone Bearer/Basic scheme inside the consumed span: extend across its token.
+        const innerValEnd = scanExtendedValueEnd(innerPrefixEnd, true);
+        if (innerValEnd > end) {
+          end = innerValEnd;
+        }
+        scanFrom = innerPrefixEnd;
+        continue;
+      }
+      let innerValStart = innerPrefixEnd;
+      const innerAfterScheme = matchAuthSchemePrefixEnd(input, innerPrefixEnd);
+      if (innerAfterScheme !== -1) {
+        if (startsWithSecretHeaderKey(input, innerAfterScheme)) {
+          scanFrom = innerAfterScheme;
+          continue;
+        }
+        if (scanExtendedValueEnd(innerAfterScheme, false) > innerAfterScheme) {
+          innerValStart = innerAfterScheme;
+        }
+      }
+      const innerValEnd = scanExtendedValueEnd(innerValStart, false);
+      if (innerValEnd > end) {
+        end = innerValEnd;
+      }
+      scanFrom = innerPrefixEnd;
+    }
+    return end;
+  };
+
   let out = '';
   let cursor = 0;
   let matched = false;
   let m: RegExpExecArray | null;
-  while ((m = KEY_VALUE_SECRET_PREFIX_RE.exec(input)) !== null) {
+  while ((m = AUTH_OR_KV_PREFIX_RE.exec(input)) !== null) {
+    const standaloneScheme = m[1];
+    if (standaloneScheme !== undefined) {
+      const valueStart = m.index + m[0].length;
+      if (startsWithSecretHeaderKey(input, valueStart)) {
+        continue;
+      }
+      const rawEnd = scanSecretValueEnd(input, valueStart, '"`\',;)}');
+      if (rawEnd <= valueStart) {
+        continue;
+      }
+      const valueEnd = extendForOverlappingSecrets(valueStart, rawEnd);
+      matched = true;
+      out += input.slice(cursor, m.index);
+      out += `${standaloneScheme} [REDACTED]`;
+      cursor = valueEnd;
+      AUTH_OR_KV_PREFIX_RE.lastIndex = valueEnd;
+      continue;
+    }
+
     const prefixEnd = m.index + m[0].length;
     if (startsWithSecretHeaderKey(input, prefixEnd)) {
       // Empty header (e.g. "Authorization:\r\nX-Api-Key: secret" normalized to spaces):
@@ -871,50 +1083,26 @@ function redactKeyValueSecrets(input: string): string {
       continue;
     }
     let valueStart = prefixEnd;
-    const schemeMatch = AUTH_SCHEME_PREFIX_RE.exec(input.slice(prefixEnd, prefixEnd + 16));
-    if (schemeMatch) {
-      const afterScheme = prefixEnd + schemeMatch[0].length;
+    const afterScheme = matchAuthSchemePrefixEnd(input, prefixEnd);
+    if (afterScheme !== -1) {
       if (startsWithSecretHeaderKey(input, afterScheme)) {
+        AUTH_OR_KV_PREFIX_RE.lastIndex = afterScheme;
         continue;
       }
       if (scanSecretValueEnd(input, afterScheme, ',;}"\'') > afterScheme) {
         valueStart = afterScheme;
       }
     }
-    const valueEnd = scanSecretValueEnd(input, valueStart, ',;}"\'');
-    if (valueEnd <= valueStart) {
+    const rawEnd = scanSecretValueEnd(input, valueStart, ',;}"\'');
+    if (rawEnd <= valueStart) {
       continue;
     }
+    const valueEnd = extendForOverlappingSecrets(valueStart, rawEnd);
     matched = true;
     out += input.slice(cursor, prefixEnd);
     out += '[REDACTED]';
     cursor = valueEnd;
-    KEY_VALUE_SECRET_PREFIX_RE.lastIndex = valueEnd;
-  }
-  if (!matched) return input;
-  return `${out}${input.slice(cursor)}`;
-}
-
-function redactBearerBasicSecrets(input: string): string {
-  BEARER_BASIC_PREFIX_RE.lastIndex = 0;
-  let out = '';
-  let cursor = 0;
-  let matched = false;
-  let m: RegExpExecArray | null;
-  while ((m = BEARER_BASIC_PREFIX_RE.exec(input)) !== null) {
-    const valueStart = m.index + m[0].length;
-    if (startsWithSecretHeaderKey(input, valueStart)) {
-      continue;
-    }
-    const valueEnd = scanSecretValueEnd(input, valueStart, '"`\',;)}');
-    if (valueEnd <= valueStart) {
-      continue;
-    }
-    matched = true;
-    out += input.slice(cursor, m.index);
-    out += `${m[1]!} [REDACTED]`;
-    cursor = valueEnd;
-    BEARER_BASIC_PREFIX_RE.lastIndex = valueEnd;
+    AUTH_OR_KV_PREFIX_RE.lastIndex = valueEnd;
   }
   if (!matched) return input;
   return `${out}${input.slice(cursor)}`;
@@ -1013,7 +1201,7 @@ function redactSecretPatterns(
     ).text;
   }
 
-  const redacted = redactBearerBasicSecrets(redactKeyValueSecrets(out))
+  const redacted = redactAuthAndKeyValueSecrets(out)
     .replace(
       /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
       '[REDACTED]'

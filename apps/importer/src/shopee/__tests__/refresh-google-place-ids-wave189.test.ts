@@ -459,6 +459,100 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
         'hdr Bearer [REDACTED] ok'
       );
       assert.equal(redactSecrets('hdr Bearer \\"sample-value\\\\'), 'hdr Bearer [REDACTED]');
+      // DOS/Rate#5944: single-pass combined scanner prevents inner KV prefixes inside quoted or
+      // JSON-escaped Bearer/Basic tokens from breaking enclosing quotes and leaking tails
+      const quotedTail = makeOpaque('real_', 'secret_', 'tail_', '999');
+      const escapedTail = makeOpaque('tail_', 'secret_', '999');
+      const bearerQuotedWithKv = redactSecrets(`Bearer "foo api_key=bar\\" ${quotedTail}"`);
+      assert.equal(bearerQuotedWithKv, 'Bearer [REDACTED]');
+      assert.equal(bearerQuotedWithKv.includes(quotedTail), false);
+      const bearerEscapedWithKv = redactSecrets(
+        `Bearer \\"foo api_key=bar\\\\\\" ${escapedTail}\\"`
+      );
+      assert.equal(bearerEscapedWithKv, 'Bearer [REDACTED]');
+      assert.equal(bearerEscapedWithKv.includes(escapedTail), false);
+      // DOS/Rate#5944: whitespace-padded Bearer/Basic tokens (>16 chars) redact completely
+      const paddedToken = makeOpaque('my_', 'real_', 'secret_', 'token');
+      const paddedAuthOut = redactSecrets(`Authorization: Bearer           ${paddedToken}`);
+      assert.equal(paddedAuthOut, 'Authorization: [REDACTED]');
+      assert.equal(paddedAuthOut.includes(paddedToken), false);
+      const paddedKvOut = redactSecrets(`api_key=Basic            ${paddedToken}`);
+      assert.equal(paddedKvOut, 'api_key=[REDACTED]');
+      assert.equal(paddedKvOut.includes(paddedToken), false);
+      const paddedEmptyHeaderOut = redactSecrets(
+        `Authorization: Bearer           X-Api-Key: ${paddedToken}`
+      );
+      assert.equal(paddedEmptyHeaderOut, 'Authorization: Bearer           X-Api-Key: [REDACTED]');
+      assert.equal(paddedEmptyHeaderOut.includes(paddedToken), false);
+      // DOS/Rate#5944: overlapping credential keys extending past a standalone Bearer/Basic token
+      // must remain fully redacted without breaking quoted-token protection
+      const overlapFixture = makeOpaque('opaque', 'Overlap', 'Val', '5944');
+      for (const payload of [
+        `Bearer "X-Api-Key": "${overlapFixture}"`,
+        `Basic (password: ${overlapFixture})`,
+        `Bearer abc&api_key="${overlapFixture}"`,
+        `Basic username=tom&password= ${overlapFixture}`,
+        `Basic proxy-authorization: ${overlapFixture}`,
+        `Bearer abc&api_key=Basic ${overlapFixture}`,
+        `Bearer /?api_key="${overlapFixture}"`,
+        `Bearer \\"password\\": \\"${overlapFixture}\\"`,
+      ]) {
+        const redactedOverlap = redactSecrets(payload);
+        assert.equal(
+          redactedOverlap.includes(overlapFixture),
+          false,
+          `leaked fixture in: ${payload} -> ${redactedOverlap}`
+        );
+      }
+      // Inner unclosed single quote inside a double-quoted Bearer must not swallow trailing visible text
+      assert.equal(
+        redactSecrets('Bearer "foo api_key=\'unclosed_single" visible=ok'),
+        'Bearer [REDACTED] visible=ok'
+      );
+      // Repeated standalone Bearer tokens with no KV keys stay strictly linear (< 200 ms)
+      const bearerRepeatStart = performance.now();
+      formatErrorMessage(new Error('Bearer tok '.repeat(15_000)), {});
+      const bearerRepeatDt = performance.now() - bearerRepeatStart;
+      assert.ok(
+        bearerRepeatDt < 200,
+        `15k repeated Bearer tokens took ${bearerRepeatDt.toFixed(1)} ms`
+      );
+      // Long &-separated credential query chain inside an unquoted Bearer token stays strictly O(n) (< 100 ms)
+      const chainedQuery = `Bearer x${'&api_key=v'.repeat(20_000)}&api_key="${overlapFixture}"`;
+      const chainedStart = performance.now();
+      const chainedOut = redactSecrets(chainedQuery);
+      const chainedDt = performance.now() - chainedStart;
+      assert.ok(
+        chainedDt < 100,
+        `20k &-chained credential params took ${chainedDt.toFixed(1)} ms (expected < 100 ms)`
+      );
+      assert.equal(chainedOut, 'Bearer [REDACTED]');
+      assert.equal(chainedOut.includes(overlapFixture), false);
+      // Overlapping KV extension must not swallow a chained standalone auth scheme token
+      const chainedAuthOut = redactSecrets(`api_key=foo&password=Basic Bearer ${overlapFixture}`);
+      assert.equal(chainedAuthOut, 'api_key=[REDACTED]');
+      assert.equal(chainedAuthOut.includes(overlapFixture), false);
+      // Cached unquoted resume must keep a terminating quote as a boundary (never treat it as an opener)
+      assert.equal(
+        redactSecrets('"Bearer abc&api_key=value" HTTP 403 permission denied'),
+        '"Bearer [REDACTED]" HTTP 403 permission denied'
+      );
+      // Quote boundaries introduced during extension protect trailing diagnostic text
+      assert.equal(
+        redactSecrets('Bearer abc&api_key="Bearer " HTTP 403 permission denied'),
+        'Bearer [REDACTED] HTTP 403 permission denied'
+      );
+      assert.equal(
+        redactSecrets('Bearer abc&password="foo api_key=\'unclosed" visible=ok'),
+        'Bearer [REDACTED] visible=ok'
+      );
+      // Credential values starting immediately at a closing quote must still be redacted
+      const closingQuoteOut = redactSecrets(`Bearer "api_key="${overlapFixture}" HTTP 403`);
+      assert.equal(closingQuoteOut, 'Bearer [REDACTED] HTTP 403');
+      assert.equal(closingQuoteOut.includes(overlapFixture), false);
+      const escapedClosingQuoteOut = redactSecrets(`Bearer \\"api_key=\\"${overlapFixture}\\"`);
+      assert.equal(escapedClosingQuoteOut, 'Bearer [REDACTED]');
+      assert.equal(escapedClosingQuoteOut.includes(overlapFixture), false);
       // Periodic 16-candidate KMP scan over 256 KiB stays strictly linear (< 200 ms)
       const periodicCandidates = Array.from({ length: 16 }, (_, i) => `${'ab'.repeat(20)}${i}`);
       const kmpStart = performance.now();
