@@ -88,8 +88,203 @@ test('dry-run mode also passes with Vietnamese locale and category filter', asyn
   });
   assert.equal(report.summary.allPassed, true);
   assert.equal(report.summary.parityPassed, true);
+  assert.equal(report.summary.hygienePassed, true);
+  assert.equal(report.summary.canonicalUrlsPassed, true);
+  assert.equal(report.summary.latencyWithinThreshold, true);
   const jsonProbe = report.probes.find((p) => p.id === 'ai_digest_json');
   assert.equal(jsonProbe.details.canonicalUrl, 'https://rate.vn/deals?cat=smartphones');
+  const mdProbe = report.probes.find((p) => p.id === 'ai_digest_markdown');
+  assert.equal(mdProbe.checks.find((c) => c.id === 'markdown_structure_valid').pass, true);
+});
+
+test('parseAiDigestMarkdown matches accented Vietnamese headings and rejects unaccented ASCII headings', () => {
+  const viFixtures = buildDryRunFixtures({ locale: 'vi' });
+  const parsedAccented = parseAiDigestMarkdown(viFixtures.aiDigestMarkdown.body);
+  assert.equal(parsedAccented.hasHeading, true);
+  assert.equal(parsedAccented.canonicalUrl, 'https://rate.vn/deals');
+  assert.equal(parsedAccented.hasFiveStarNote, true);
+  assert.equal(parsedAccented.sectionHeadersFound, 4);
+  assert.deepEqual(parsedAccented.sections, {
+    genuineDeals: 1,
+    fakeSaleTraps: 1,
+    priceSpreadLeaders: 1,
+    categoryCounts: 1,
+  });
+  assert.deepEqual(parsedAccented.sectionLinks, {
+    genuineDeals: ['https://rate.vn/smartphones/iphone-16-256gb'],
+    fakeSaleTraps: ['https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb'],
+    priceSpreadLeaders: ['https://rate.vn/smartphones/google-pixel-9-pro-256gb'],
+  });
+
+  const unaccentedMd = [
+    '# Ban tin Deal Rate cho AI',
+    '- URL chinh thuc: https://rate.vn/deals',
+    '- Thang danh gia: tat ca diem deu dung thang 5 sao.',
+    '## Deal giam that da kiem chung',
+    '- Khong co.',
+    '## Canh bao giam gia ao',
+    '- Khong co.',
+    '## Chenh lech gia giua cac san',
+    '- Khong co.',
+    '## So luong theo danh muc',
+    '- Khong co.',
+  ].join('\n');
+  const parsedUnaccented = parseAiDigestMarkdown(unaccentedMd);
+  assert.equal(parsedUnaccented.hasHeading, false);
+  assert.equal(parsedUnaccented.canonicalUrl, null);
+  assert.equal(parsedUnaccented.sectionHeadersFound, 0);
+});
+
+test('evaluateAiDigestJson accepts Vietnamese decimal comma ratings up to 5 and rejects >5', () => {
+  const viFixtures = buildDryRunFixtures({ locale: 'vi' });
+  const validJson = JSON.parse(viFixtures.aiDigestJson.body);
+  validJson.data.genuineDeals[0].expertRatingStarsText = '★ 4,3';
+  validJson.data.fakeSaleTraps[0].expertRatingStarsText = '★ 5,0';
+
+  const okRes = evaluateAiDigestJson(validJson, {
+    headers: viFixtures.aiDigestJson.headers,
+    expectedLocale: 'vi',
+    latencyMs: 12,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(okRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, true);
+
+  const overFiveJson = structuredClone(validJson);
+  overFiveJson.data.genuineDeals[0].expertRatingStarsText = '★ 5,1';
+  const badRes = evaluateAiDigestJson(overFiveJson, {
+    headers: viFixtures.aiDigestJson.headers,
+    expectedLocale: 'vi',
+    latencyMs: 12,
+  });
+  assert.equal(badRes.pass, false);
+  assert.equal(badRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+});
+
+test('JSON/Markdown parity catches swapped links across genuine-deal and fake-sale sections and duplicate URLs', () => {
+  const fixtures = buildDryRunFixtures({ locale: 'en' });
+  const jsonProbe = evaluateAiDigestJson(fixtures.aiDigestJson.body, {
+    headers: fixtures.aiDigestJson.headers,
+    latencyMs: 10,
+  });
+  assert.equal(jsonProbe.pass, true);
+
+  const iphoneUrl = 'https://rate.vn/smartphones/iphone-16-256gb';
+  const s25Url = 'https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb';
+  const swappedMd = fixtures.aiDigestMarkdown.body
+    .replace(iphoneUrl, '__SWAP_IPHONE__')
+    .replace(s25Url, iphoneUrl)
+    .replace('__SWAP_IPHONE__', s25Url);
+
+  const swappedProbe = evaluateAiDigestMarkdown(swappedMd, {
+    headers: fixtures.aiDigestMarkdown.headers,
+    jsonProbeDetails: jsonProbe.details,
+    latencyMs: 10,
+  });
+  assert.equal(swappedProbe.pass, false);
+  assert.equal(swappedProbe.details.parity.countsMatch, true);
+  assert.equal(swappedProbe.details.parity.linksMatch, false);
+  assert.equal(swappedProbe.checks.find((c) => c.id === 'json_markdown_parity').pass, false);
+  assert.ok(
+    swappedProbe.details.parity.mismatches.some((m) => m.startsWith('itemLinks.genuineDeals:'))
+  );
+  assert.ok(
+    swappedProbe.details.parity.mismatches.some((m) => m.startsWith('itemLinks.fakeSaleTraps:'))
+  );
+
+  // Stray link outside item sections must also fail parity.
+  const strayLinkMd = `${fixtures.aiDigestMarkdown.body}\n- See also [Extra](https://rate.vn/deals)\n`;
+  const strayProbe = evaluateAiDigestMarkdown(strayLinkMd, {
+    headers: fixtures.aiDigestMarkdown.headers,
+    jsonProbeDetails: jsonProbe.details,
+    latencyMs: 10,
+  });
+  assert.equal(strayProbe.pass, false);
+  assert.equal(strayProbe.details.parity.linksMatch, false);
+
+  // Duplicate URL in JSON must match multiset count in Markdown.
+  const dupJson = JSON.parse(fixtures.aiDigestJson.body);
+  dupJson.data.genuineDeals.push(structuredClone(dupJson.data.genuineDeals[0]));
+  dupJson.data.summary.genuineDealCount = 2;
+  const dupJsonProbe = evaluateAiDigestJson(dupJson, {
+    headers: fixtures.aiDigestJson.headers,
+    latencyMs: 10,
+  });
+  assert.equal(dupJsonProbe.pass, true);
+  const dupMdMissingCopy = evaluateAiDigestMarkdown(fixtures.aiDigestMarkdown.body, {
+    headers: fixtures.aiDigestMarkdown.headers,
+    jsonProbeDetails: dupJsonProbe.details,
+    latencyMs: 10,
+  });
+  assert.equal(dupMdMissingCopy.details.parity.linksMatch, false);
+});
+
+test('all-error and partial-error runs do not report unexecuted summary checks as passed or include null timings', async () => {
+  const allErrorReport = await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'https://rate.vn',
+    delayMs: 0,
+    fetchImpl: async () => {
+      throw new Error('network down');
+    },
+  });
+
+  assert.equal(allErrorReport.summary.allPassed, false);
+  assert.equal(allErrorReport.summary.hygienePassed, false);
+  assert.equal(allErrorReport.summary.canonicalUrlsPassed, false);
+  assert.equal(allErrorReport.summary.parityPassed, false);
+  assert.equal(allErrorReport.summary.latencyWithinThreshold, false);
+  assert.deepEqual(allErrorReport.summary.latencyMs, {
+    min: null,
+    avg: null,
+    p50: null,
+    p95: null,
+    max: null,
+  });
+  assert.ok(allErrorReport.probes.every((p) => p.latencyMs === null));
+
+  const fixtures = buildDryRunFixtures({ locale: 'en' });
+  const partialMock = await startMockServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/api/mcp') {
+      res.writeHead(200, fixtures.mcpToolsList.headers);
+      res.end(fixtures.mcpToolsList.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
+      res.writeHead(200, fixtures.aiDigestJson.headers);
+      res.end(fixtures.aiDigestJson.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
+      res.writeHead(200, fixtures.aiDigestMarkdown.headers);
+      res.end(fixtures.aiDigestMarkdown.body);
+      return;
+    }
+    res.writeHead(302, { location: 'https://evil.example/redirect' });
+    res.end();
+  });
+
+  try {
+    const partialReport = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: partialMock.origin,
+      allowLocalhost: true,
+      delayMs: 0,
+    });
+    assert.equal(partialReport.summary.allPassed, false);
+    assert.equal(partialReport.summary.hygienePassed, false);
+    assert.equal(partialReport.summary.canonicalUrlsPassed, false);
+    assert.equal(partialReport.summary.latencyWithinThreshold, false);
+    const failedProbe = partialReport.probes.find((p) => p.id === 'buy_or_wait');
+    assert.equal(failedProbe.latencyMs, null);
+    const completedLatencies = partialReport.probes
+      .filter((p) => p.id !== 'buy_or_wait')
+      .map((p) => p.latencyMs)
+      .sort((a, b) => a - b);
+    assert.equal(partialReport.summary.latencyMs.min, completedLatencies[0]);
+    assert.equal(partialReport.summary.latencyMs.max, completedLatencies[completedLatencies.length - 1]);
+  } finally {
+    await partialMock.close();
+  }
 });
 
 test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end contract', async () => {
