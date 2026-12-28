@@ -806,6 +806,47 @@ async function testSignedInCookieGetEventsWithoutOriginHeader() {
 
 async function testPageContextSanitizationAndFraming() {
   const config = resolveAssistantConfig(BASE_ENV)!;
+  for (const pageType of ['watchlist', 'mcp'] as const) {
+    const sanitized = sanitizePageContext({
+      pageType,
+      locale: 'vi',
+      pathname: `/${pageType}`,
+    });
+    assert.equal(sanitized.pageType, pageType);
+    const sessionRes = await handleAssistantCreateSession(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          locale: 'vi',
+          pageContext: {
+            pageType,
+            locale: 'vi',
+            pathname: `/${pageType}`,
+          },
+        }),
+      }),
+      makeDeps({
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              type: 'session',
+              id: TEST_SESSION_ID,
+              agent_id: TEST_AGENT_ID,
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } }
+          ),
+      })
+    );
+    assert.equal(
+      sessionRes.status,
+      201,
+      `POST /sessions must accept allowlisted pageType=${pageType}`
+    );
+  }
   const anonId = '33333333333333333333333333333333';
   const cookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(anonId, config.hmacKey)}`;
   const sessionToken = signAssistantSessionToken(
