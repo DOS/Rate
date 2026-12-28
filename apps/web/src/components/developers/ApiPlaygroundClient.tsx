@@ -343,10 +343,13 @@ export function sanitizePlaygroundOutcomeType(
   return null;
 }
 
+export type PlaygroundResponseMediaType = 'application/json' | 'text/markdown';
+
 export interface PlaygroundRequestResult {
   statusCode: number;
   latencyMs: number | null;
   responseJson: string;
+  responseMediaType?: PlaygroundResponseMediaType;
   outcomeType?: PlaygroundOutcomeType;
   aborted?: boolean;
 }
@@ -356,6 +359,7 @@ export interface PlaygroundAcceptedResponseState {
   latencyMs: number | null;
   responseJson: string | null;
   responseDownloadSlug: string;
+  responseMediaType?: PlaygroundResponseMediaType | null;
   outcomeType?: PlaygroundOutcomeType | null;
 }
 
@@ -378,8 +382,12 @@ export interface BuildPlaygroundShareUrlOptions {
   baseUrl?: unknown;
   method: 'GET' | 'POST';
   customPath: string;
+  requestBody?: string;
   snippetMode: 'curl' | 'fetch' | 'python';
-  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[];
+  presets: readonly Pick<
+    ApiPresetEndpoint,
+    'id' | 'method' | 'path' | 'defaultBody'
+  >[];
   hash?: string;
 }
 
@@ -702,6 +710,18 @@ function isLosslessBoundedJsonSource(
   return true;
 }
 
+function isMarkdownPlaygroundPath(safePath: string): boolean {
+  try {
+    const parsed = new URL(safePath, 'https://rate.vn');
+    if (parsed.pathname !== '/api/v1/rate/ai-digest') return false;
+    return (
+      parsed.searchParams.get('format')?.trim().toLowerCase() === 'markdown'
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function buildPlaygroundSnippets(options: {
   method: 'GET' | 'POST';
   customPath: string;
@@ -716,6 +736,14 @@ export function buildPlaygroundSnippets(options: {
     sanitizePlaygroundApiPath(safeCustomPath) ?? '/api/v1/rate/products';
 
   if (safeMethod !== 'POST') {
+    if (isMarkdownPlaygroundPath(safeSnippetPath)) {
+      return {
+        safeSnippetPath,
+        curlSnippet: `curl -X GET "https://rate.vn${safeSnippetPath}" \\\n  -H "Accept: text/markdown"`,
+        fetchSnippet: `const res = await fetch("https://rate.vn${safeSnippetPath}", {\n  headers: { Accept: "text/markdown" },\n});\nconst data = await res.text();`,
+        pythonSnippet: `import requests\n\nres = requests.get(\n    "https://rate.vn${safeSnippetPath}",\n    headers={"Accept": "text/markdown"},\n    timeout=15,\n)\nprint(res.status_code, res.text)`,
+      };
+    }
     return {
       safeSnippetPath,
       curlSnippet: `curl -X GET "https://rate.vn${safeSnippetPath}" \\\n  -H "Accept: application/json"`,
@@ -803,27 +831,141 @@ export function buildPlaygroundSnippets(options: {
   };
 }
 
+const MAX_MATCH_BODY_NODES = 512;
+
+function canonicalizePlaygroundJsonValue(
+  value: unknown,
+  depth: number,
+  budget: { nodes: number; chars: number }
+): string | null {
+  if (depth > MAX_PLAYGROUND_JSON_DEPTH) return null;
+  budget.nodes -= 1;
+  if (budget.nodes < 0) return null;
+  const consume = (chunk: string): string | null => {
+    budget.chars -= chunk.length;
+    return budget.chars < 0 ? null : chunk;
+  };
+  if (value === null || value === undefined) return consume('null');
+  if (typeof value === 'boolean') return consume(value ? 'true' : 'false');
+  if (typeof value === 'number') {
+    return consume(Number.isFinite(value) ? JSON.stringify(value) : 'null');
+  }
+  if (typeof value === 'string') return consume(JSON.stringify(value));
+  if (safeIsArray(value)) {
+    let arrLen = 0;
+    try {
+      arrLen = value.length;
+    } catch {
+      return null;
+    }
+    if (arrLen === 0) return consume('[]');
+    const items: string[] = [];
+    let failed = false;
+    forEachOwnArrayEntry(value, MAX_SNIPPET_ARRAY_ITEMS + 1, (item) => {
+      if (items.length >= MAX_SNIPPET_ARRAY_ITEMS) {
+        failed = true;
+        return false;
+      }
+      const rendered = canonicalizePlaygroundJsonValue(item, depth + 1, budget);
+      if (rendered === null) {
+        failed = true;
+        return false;
+      }
+      items.push(rendered);
+    });
+    if (failed) return null;
+    return consume(`[${items.join(',')}]`);
+  }
+  if (isPlainRecord(value)) {
+    let keys: string[];
+    try {
+      keys = Object.keys(value);
+    } catch {
+      return null;
+    }
+    if (keys.length === 0) return consume('{}');
+    keys.sort();
+    const entries: string[] = [];
+    for (const key of keys) {
+      let ownVal: unknown;
+      try {
+        if (!Object.hasOwn(value, key)) continue;
+        ownVal = value[key];
+      } catch {
+        return null;
+      }
+      const rendered = canonicalizePlaygroundJsonValue(
+        ownVal,
+        depth + 1,
+        budget
+      );
+      if (rendered === null) return null;
+      entries.push(`${JSON.stringify(key)}:${rendered}`);
+    }
+    return consume(`{${entries.join(',')}}`);
+  }
+  return consume('null');
+}
+
+function normalizePlaygroundBodyForMatch(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  const parsed = parseBoundedPlaygroundJson(
+    trimmed,
+    MAX_PLAYGROUND_REQUEST_BODY_CHARS,
+    MAX_PLAYGROUND_JSON_DEPTH
+  );
+  if (!parsed.ok) return trimmed;
+  if (
+    !isLosslessBoundedJsonSource(
+      trimmed,
+      MAX_PLAYGROUND_JSON_DEPTH,
+      MAX_PLAYGROUND_REQUEST_BODY_CHARS
+    )
+  ) {
+    return trimmed;
+  }
+  return (
+    canonicalizePlaygroundJsonValue(parsed.value, 0, {
+      nodes: MAX_MATCH_BODY_NODES,
+      chars: MAX_PLAYGROUND_REQUEST_BODY_CHARS,
+    }) ?? trimmed
+  );
+}
+
 export function findMatchingPlaygroundPreset<
-  T extends Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>,
+  T extends Pick<ApiPresetEndpoint, 'id' | 'method' | 'path' | 'defaultBody'>,
 >(
   presets: readonly T[],
   customMethod: 'GET' | 'POST',
-  customPath: string
+  customPath: string,
+  customBody?: string
 ): T | null {
   if (typeof customPath !== 'string') return null;
   const trimmedPath = customPath.trim();
   const safeMethod = sanitizePlaygroundMethod(customMethod);
-  let matched: T | null = null;
+  const pathMatches: T[] = [];
   forEachOwnArrayEntry(presets, MAX_PLAYGROUND_PRESETS, (entry) => {
     if (!isPlainRecord(entry)) return;
     const entryMethod = readSafeOwnProp(entry, 'method');
     const entryPath = readSafeOwnProp(entry, 'path');
     if (entryMethod === safeMethod && entryPath === trimmedPath) {
-      matched = entry as unknown as T;
-      return false;
+      pathMatches.push(entry as unknown as T);
     }
   });
-  return matched;
+  if (pathMatches.length === 0) return null;
+  if (pathMatches.length === 1) return pathMatches[0]!;
+  if (customBody === undefined) return pathMatches[0]!;
+
+  const normalizedTarget = normalizePlaygroundBodyForMatch(customBody);
+  for (const candidate of pathMatches) {
+    const candidateBody = readSafeOwnProp(candidate, 'defaultBody');
+    if (normalizePlaygroundBodyForMatch(candidateBody) === normalizedTarget) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function findPlaygroundPresetById<
@@ -876,6 +1018,7 @@ export function parsePlaygroundUrlState(
   const rawMethod = params.get('method');
   const rawPath = params.get('path');
   const rawLang = params.get('lang');
+  const isCustomBody = params.get('body')?.trim().toLowerCase() === 'custom';
 
   const presetById =
     rawPreset !== null ? findPlaygroundPresetById(presets, rawPreset) : null;
@@ -928,7 +1071,17 @@ export function parsePlaygroundUrlState(
     path = validPath;
   }
 
-  const resolvedPreset = findMatchingPlaygroundPreset(presets, method, path);
+  const matchBodyArg = presetById
+    ? body
+    : isCustomBody
+      ? ''
+      : fallbackBody
+        ? fallbackBody
+        : undefined;
+  const resolvedPreset =
+    isCustomBody && !presetById
+      ? null
+      : findMatchingPlaygroundPreset(presets, method, path, matchBodyArg);
   if (resolvedPreset) {
     const resolvedBody = readSafeOwnProp(resolvedPreset, 'defaultBody');
     if (
@@ -1027,12 +1180,18 @@ export function buildPlaygroundShareUrl(
   url.searchParams.delete('method');
   url.searchParams.delete('path');
   url.searchParams.delete('lang');
+  url.searchParams.delete('body');
 
   const safeMethod = sanitizePlaygroundMethod(options?.method);
   const safeSnippetMode = sanitizePlaygroundSnippetMode(options?.snippetMode);
   const safePath = sanitizePlaygroundApiPath(options?.customPath);
   const matchedPreset = safePath
-    ? findMatchingPlaygroundPreset(options?.presets ?? [], safeMethod, safePath)
+    ? findMatchingPlaygroundPreset(
+        options?.presets ?? [],
+        safeMethod,
+        safePath,
+        options?.requestBody
+      )
     : null;
 
   if (matchedPreset) {
@@ -1050,6 +1209,26 @@ export function buildPlaygroundShareUrl(
   } else if (safePath) {
     url.searchParams.set('method', safeMethod);
     url.searchParams.set('path', safePath);
+    if (safeMethod === 'POST' && options?.requestBody !== undefined) {
+      let pathMatchCount = 0;
+      forEachOwnArrayEntry(
+        options?.presets ?? [],
+        MAX_PLAYGROUND_PRESETS,
+        (entry) => {
+          if (!isPlainRecord(entry)) return;
+          if (
+            readSafeOwnProp(entry, 'method') === safeMethod &&
+            readSafeOwnProp(entry, 'path') === safePath
+          ) {
+            pathMatchCount += 1;
+            if (pathMatchCount > 1) return false;
+          }
+        }
+      );
+      if (pathMatchCount > 1) {
+        url.searchParams.set('body', 'custom');
+      }
+    }
   }
 
   if (safeSnippetMode !== 'curl') {
@@ -1085,8 +1264,12 @@ export function syncPlaygroundBrowserHistoryUrl(options: {
   win?: PlaygroundHistoryWindowLike | null;
   method: 'GET' | 'POST';
   customPath: string;
+  requestBody?: string;
   snippetMode: 'curl' | 'fetch' | 'python';
-  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[];
+  presets: readonly Pick<
+    ApiPresetEndpoint,
+    'id' | 'method' | 'path' | 'defaultBody'
+  >[];
   lastLocationKeyRef?: { current: string | null } | null;
 }): boolean {
   const target =
@@ -1103,6 +1286,7 @@ export function syncPlaygroundBrowserHistoryUrl(options: {
       baseUrl: target.location.href,
       method: options.method,
       customPath: options.customPath,
+      requestBody: options.requestBody,
       snippetMode: options.snippetMode,
       presets: options.presets,
     });
@@ -1198,14 +1382,19 @@ export async function copyPlaygroundShareLink(options: {
   baseUrl?: unknown;
   method: 'GET' | 'POST';
   customPath: string;
+  requestBody?: string;
   snippetMode: 'curl' | 'fetch' | 'python';
-  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[];
+  presets: readonly Pick<
+    ApiPresetEndpoint,
+    'id' | 'method' | 'path' | 'defaultBody'
+  >[];
   clipboard?: { writeText?: (value: string) => Promise<void> } | null;
 }): Promise<{ ok: boolean; url: string }> {
   const url = buildPlaygroundShareUrl({
     baseUrl: options.baseUrl,
     method: options.method,
     customPath: options.customPath,
+    requestBody: options.requestBody,
     snippetMode: options.snippetMode,
     presets: options.presets,
     hash: '#playground',
@@ -1228,9 +1417,13 @@ export function resolvePlaygroundDownloadSlug(
 }
 
 export function createInitialPlaygroundResponseState(
-  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[],
+  presets: readonly Pick<
+    ApiPresetEndpoint,
+    'id' | 'method' | 'path' | 'defaultBody'
+  >[],
   initialMethod: 'GET' | 'POST',
-  initialPath: string
+  initialPath: string,
+  initialBody?: string
 ): PlaygroundAcceptedResponseState {
   const safeMethod = sanitizePlaygroundMethod(initialMethod);
   const safePathInput =
@@ -1240,7 +1433,8 @@ export function createInitialPlaygroundResponseState(
   const initialPreset = findMatchingPlaygroundPreset(
     presets,
     safeMethod,
-    safePathInput
+    safePathInput,
+    initialBody
   );
   return {
     statusCode: null,
@@ -1268,19 +1462,29 @@ export function selectPresetPlaygroundResponseState(
 }
 
 export function acceptExecutedPlaygroundResponseState(
-  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[],
+  presets: readonly Pick<
+    ApiPresetEndpoint,
+    'id' | 'method' | 'path' | 'defaultBody'
+  >[],
   executedMethod: 'GET' | 'POST',
   executedPath: string,
-  outcome: PlaygroundRequestResult
+  outcome: PlaygroundRequestResult,
+  executedBody?: string
 ): PlaygroundAcceptedResponseState {
   const safeMethod = sanitizePlaygroundMethod(executedMethod);
   const targetPath = sanitizePlaygroundApiPath(executedPath);
   const matched = targetPath
-    ? findMatchingPlaygroundPreset(presets, safeMethod, executedPath)
+    ? findMatchingPlaygroundPreset(
+        presets,
+        safeMethod,
+        executedPath,
+        executedBody
+      )
     : null;
   const rawStatus = readSafeOwnProp(outcome, 'statusCode');
   const rawLatency = readSafeOwnProp(outcome, 'latencyMs');
   const rawJson = readSafeOwnProp(outcome, 'responseJson');
+  const rawMediaType = readSafeOwnProp(outcome, 'responseMediaType');
   const rawOutcomeType = readSafeOwnProp(outcome, 'outcomeType');
   return {
     statusCode: sanitizePlaygroundStatusCode(rawStatus, 500),
@@ -1292,6 +1496,10 @@ export function acceptExecutedPlaygroundResponseState(
     responseDownloadSlug: targetPath
       ? resolvePlaygroundDownloadSlug(matched, targetPath)
       : 'endpoint',
+    responseMediaType:
+      rawMediaType === 'text/markdown' || rawMediaType === 'application/json'
+        ? rawMediaType
+        : null,
     outcomeType:
       sanitizePlaygroundOutcomeType(rawOutcomeType) ?? 'http_response',
   };
@@ -1813,11 +2021,15 @@ export async function executePlaygroundRequest(options: {
 
   try {
     const start = now();
+    const acceptHeader =
+      safeMethod === 'GET' && isMarkdownPlaygroundPath(targetPath)
+        ? 'text/markdown'
+        : 'application/json';
     const fetchInit: RequestInit = {
       method: safeMethod,
       redirect: 'error',
       headers: {
-        Accept: 'application/json',
+        Accept: acceptHeader,
         ...(safeMethod === 'POST'
           ? { 'Content-Type': 'application/json' }
           : {}),
@@ -1953,6 +2165,10 @@ export async function executePlaygroundRequest(options: {
       };
     }
 
+    const parsedMediaType =
+      typeof contentType === 'string'
+        ? (contentType.split(';')[0]?.trim().toLowerCase() ?? '')
+        : '';
     return {
       statusCode,
       latencyMs: elapsed,
@@ -1961,6 +2177,10 @@ export async function executePlaygroundRequest(options: {
         statusCode,
         contentType
       ),
+      responseMediaType:
+        parsedMediaType === 'text/markdown' && readResult.text.trim().length > 0
+          ? 'text/markdown'
+          : 'application/json',
       outcomeType: 'http_response',
     };
   } catch (err) {
@@ -2035,12 +2255,18 @@ export async function runControlledPlaygroundRequest(options: {
     if (!isMounted()) return;
     setIsLoading(false);
     setAcceptedResponse(
-      acceptExecutedPlaygroundResponseState(presets, method, customPath, {
-        statusCode: 400,
-        latencyMs: null,
-        responseJson: JSON.stringify({ error: invalidPathMessage }, null, 2),
-        outcomeType: 'validation_error',
-      })
+      acceptExecutedPlaygroundResponseState(
+        presets,
+        method,
+        customPath,
+        {
+          statusCode: 400,
+          latencyMs: null,
+          responseJson: JSON.stringify({ error: invalidPathMessage }, null, 2),
+          outcomeType: 'validation_error',
+        },
+        requestBody
+      )
     );
     return;
   }
@@ -2078,7 +2304,8 @@ export async function runControlledPlaygroundRequest(options: {
         presets,
         method,
         customPath,
-        outcome
+        outcome,
+        requestBody
       )
     );
   } catch (err) {
@@ -2603,6 +2830,91 @@ export default function ApiPlaygroundClient({
             2
           ),
         },
+        {
+          id: 'buy-or-wait',
+          method: 'GET',
+          title: t('pgPreset18Title'),
+          path: '/api/v1/rate/buy-or-wait?slug=apple-iphone-16-128gb&locale=vi',
+          description: t('pgPreset18Desc'),
+        },
+        {
+          id: 'ai-digest-json',
+          method: 'GET',
+          title: t('pgPreset19Title'),
+          path: '/api/v1/rate/ai-digest?format=json&limit=5&locale=vi',
+          description: t('pgPreset19Desc'),
+        },
+        {
+          id: 'ai-digest-markdown',
+          method: 'GET',
+          title: t('pgPreset20Title'),
+          path: '/api/v1/rate/ai-digest?format=markdown&category=smartphones&limit=5&locale=en',
+          description: t('pgPreset20Desc'),
+        },
+        {
+          id: 'intent-parse',
+          method: 'POST',
+          title: t('pgPreset21Title'),
+          path: '/api/v1/rate/watchlist/intent-parse',
+          description: t('pgPreset21Desc'),
+          defaultBody: JSON.stringify(
+            {
+              query:
+                'điện thoại Samsung dưới 20tr RAM 8GB pin trâu cửa hàng uy tín',
+              locale: 'vi',
+            },
+            null,
+            2
+          ),
+        },
+        {
+          id: 'intent-match',
+          method: 'POST',
+          title: t('pgPreset22Title'),
+          path: '/api/v1/rate/watchlist/intent-match',
+          description: t('pgPreset22Desc'),
+          defaultBody: JSON.stringify(
+            {
+              criteria: {
+                categorySlug: 'smartphones',
+                maxPriceVnd: 25000000,
+                minRamGb: 8,
+                trustedMerchantsOnly: true,
+                genuineDealsOnly: true,
+              },
+              locale: 'vi',
+              limit: 5,
+            },
+            null,
+            2
+          ),
+        },
+        {
+          id: 'origin-lookup',
+          method: 'GET',
+          title: t('pgPreset23Title'),
+          path: '/api/v1/rate/origin-lookup?code=8934563138165',
+          description: t('pgPreset23Desc'),
+        },
+        {
+          id: 'mcp-resources-read',
+          method: 'POST',
+          title: t('pgPreset24Title'),
+          path: '/api/mcp',
+          description: t('pgPreset24Desc'),
+          defaultBody: JSON.stringify(
+            {
+              jsonrpc: '2.0',
+              id: 2,
+              method: 'resources/read',
+              params: {
+                uri: 'rate://digest/deals',
+              },
+            },
+            null,
+            2
+          ),
+        },
       ]),
     [t]
   );
@@ -2625,13 +2937,20 @@ export default function ApiPlaygroundClient({
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [
-    { statusCode, latencyMs, responseJson, responseDownloadSlug },
+    {
+      statusCode,
+      latencyMs,
+      responseJson,
+      responseDownloadSlug,
+      responseMediaType,
+    },
     setAcceptedResponse,
   ] = useState<PlaygroundAcceptedResponseState>(() =>
     createInitialPlaygroundResponseState(
       presetEndpoints,
       safeInitialMethod,
-      safeInitialPath
+      safeInitialPath,
+      safeInitialBody
     )
   );
   const [copiedSnippet, setCopiedSnippet] = useState<boolean>(false);
@@ -2712,7 +3031,8 @@ export default function ApiPlaygroundClient({
             createInitialPlaygroundResponseState(
               presetEndpoints,
               parsed.method,
-              parsed.path
+              parsed.path,
+              parsed.body
             )
           );
         } else if (isPopState) {
@@ -2732,7 +3052,8 @@ export default function ApiPlaygroundClient({
             createInitialPlaygroundResponseState(
               presetEndpoints,
               safeInitialMethod,
-              safeInitialPath
+              safeInitialPath,
+              safeInitialBody
             )
           );
         }
@@ -2751,16 +3072,22 @@ export default function ApiPlaygroundClient({
     syncPlaygroundBrowserHistoryUrl({
       method: customMethod,
       customPath,
+      requestBody,
       snippetMode,
       presets: presetEndpoints,
       lastLocationKeyRef,
     });
-  }, [customMethod, customPath, snippetMode, presetEndpoints]);
+  }, [customMethod, customPath, requestBody, snippetMode, presetEndpoints]);
 
   const matchedPreset = useMemo(
     () =>
-      findMatchingPlaygroundPreset(presetEndpoints, customMethod, customPath),
-    [presetEndpoints, customMethod, customPath]
+      findMatchingPlaygroundPreset(
+        presetEndpoints,
+        customMethod,
+        customPath,
+        requestBody
+      ),
+    [presetEndpoints, customMethod, customPath, requestBody]
   );
   const hasResponse = responseJson !== null;
   const displayedResponse = responseJson ?? t('pgInitialResponseComment');
@@ -2888,14 +3215,19 @@ export default function ApiPlaygroundClient({
     let anchor: HTMLAnchorElement | null = null;
     let appended = false;
     try {
+      const isMarkdown = responseMediaType === 'text/markdown';
       const blob = new Blob([responseJson], {
-        type: 'application/json;charset=utf-8;',
+        type: isMarkdown
+          ? 'text/markdown;charset=utf-8;'
+          : 'application/json;charset=utf-8;',
       });
       url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       anchor = a;
       a.href = url;
-      a.download = `rate-api-${responseDownloadSlug}.json`;
+      a.download = isMarkdown
+        ? `rate-api-${responseDownloadSlug}.md`
+        : `rate-api-${responseDownloadSlug}.json`;
       document.body.appendChild(a);
       appended = true;
       a.click();
@@ -2932,6 +3264,7 @@ export default function ApiPlaygroundClient({
       baseUrl,
       method: customMethod,
       customPath,
+      requestBody,
       snippetMode,
       presets: presetEndpoints,
     });
@@ -3196,9 +3529,10 @@ export default function ApiPlaygroundClient({
                 id={`${fieldId}-request-body`}
                 rows={6}
                 value={requestBody}
-                onChange={(e) =>
-                  setRequestBody(sanitizePlaygroundRequestBody(e.target.value))
-                }
+                onChange={(e) => {
+                  hasUserMutatedRef.current = true;
+                  setRequestBody(sanitizePlaygroundRequestBody(e.target.value));
+                }}
                 className="w-full min-w-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface p-[12px] font-mono text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 placeholder='{"userConsentOptIn": true, ...}'
               />
