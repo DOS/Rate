@@ -1804,10 +1804,48 @@ export function computeCrossPlatformDealRadarFromData(
       continue;
     }
     const safeMasterSlug = master.slug;
-    const categorySlug = getMasterProductCategorySlug(
+    const masterCategorySlug = getMasterProductCategorySlug(
       master,
       safeCategorySlugById
     );
+    const rawItemLink =
+      master.id && safeItemLinks.size > 0
+        ? safeItemLinks.get(master.id)
+        : undefined;
+    const rawItem = isPlainRecord(rawItemLink)
+      ? ownProp(rawItemLink, 'item')
+      : undefined;
+    const rawVariants = isPlainRecord(rawItemLink)
+      ? ownProp(rawItemLink, 'variants')
+      : undefined;
+    const itemLink =
+      isPlainRecord(rawItem) && safeIsArray(rawVariants)
+        ? (rawItemLink as unknown as MasterItemLink)
+        : undefined;
+    const matchedVariant = itemLink
+      ? (itemLink.variants.find((v) => v.id === master.id) ??
+        itemLink.variants.find((v) => v.slug === safeMasterSlug))
+      : undefined;
+    const canonicalTarget = resolveCanonicalItemTarget({
+      slug: safeMasterSlug,
+      categorySlug: masterCategorySlug,
+      itemSlug:
+        itemLink?.item.slug ??
+        (typeof master.item_slug === 'string' ? master.item_slug : null),
+      itemCategorySlug:
+        itemLink?.item.category_id && safeCategorySlugById.size > 0
+          ? safeCategorySlugById.get(itemLink.item.category_id)
+          : null,
+      variantKey:
+        matchedVariant?.variant_key ??
+        (typeof master.variant_key === 'string' ? master.variant_key : null),
+      variantCount: itemLink
+        ? itemLink.variants.length
+        : safeIsArray(master.item_variants)
+          ? master.item_variants.length
+          : null,
+    });
+    const categorySlug = canonicalTarget.categorySlug;
     if (isNonRetailCategoryOrEntity(categorySlug, master.entity_type)) {
       continue;
     }
@@ -1946,29 +1984,6 @@ export function computeCrossPlatformDealRadarFromData(
             ? 'buyer'
             : 'marketplace';
     const imageUrl = resolveSafeProductImageUrl(master);
-    const itemLink = master.id ? safeItemLinks.get(master.id) : undefined;
-    const matchedVariant = itemLink
-      ? (itemLink.variants.find((v) => v.id === master.id) ??
-        itemLink.variants.find((v) => v.slug === safeMasterSlug))
-      : undefined;
-    const canonicalTarget = resolveCanonicalItemTarget({
-      slug: safeMasterSlug,
-      categorySlug,
-      itemSlug:
-        itemLink?.item.slug ??
-        (typeof master.item_slug === 'string' ? master.item_slug : null),
-      itemCategorySlug: itemLink?.item.category_id
-        ? safeCategorySlugById.get(itemLink.item.category_id)
-        : null,
-      variantKey:
-        matchedVariant?.variant_key ??
-        (typeof master.variant_key === 'string' ? master.variant_key : null),
-      variantCount: itemLink
-        ? itemLink.variants.length
-        : safeIsArray(master.item_variants)
-          ? master.item_variants.length
-          : null,
-    });
     const productHref = stripLoneSurrogates(canonicalTarget.href);
     const displayNames = buildLocalizedDisplayNames(master, { categorySlug });
     const canonicalItemFields = {
