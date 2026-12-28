@@ -1247,13 +1247,31 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     ],
   };
   const sessionStore: Record<string, unknown> = {
+    tab_7: {
+      signal: {
+        platform: 'shopee',
+        canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+        price: 29_990_000,
+      },
+      updatedAt: Date.now(),
+      source: 'page',
+    },
     lookup_tab_7: {
       matchStatus: 'exact_listing',
-      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_500_000 },
+      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 28_990_000 },
       priceAssessment: {
         verdict: 'inflated_fake_sale',
-        observedPrice: 27_500_000,
+        observedPrice: 29_990_000,
       },
+    },
+    tab_9: {
+      signal: {
+        platform: 'shopee',
+        canonicalUrl: 'https://shopee.vn/galaxy-s25-i.3.4',
+        price: 30_000_000,
+      },
+      updatedAt: Date.now(),
+      source: 'page',
     },
     lookup_tab_9: {
       matchStatus: 'exact_listing',
@@ -1261,6 +1279,12 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
       priceAssessment: { verdict: 'above_market', observedPrice: 30_000_000 },
     },
   };
+  const tabUrlById = new Map<number, string>([
+    [5, 'https://shopee.vn/iphone-16-pro-i.1.2'],
+    [7, 'https://shopee.vn/iphone-16-pro-i.1.2'],
+    [9, 'https://shopee.vn/galaxy-s25-i.3.4'],
+    [11, 'https://shopee.vn/iphone-16-pro-i.1.2'],
+  ]);
   let activeTabId = 7;
   let onMessageListener: MessageHandler | null = null;
   let onStorageChangedListener:
@@ -1309,6 +1333,12 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
       },
       tabs: {
         query: async () => [{ id: activeTabId, url: 'https://shopee.vn/item' }],
+        get: async (id: number) => {
+          if (closedTabs.has(id)) {
+            throw new Error(`No tab with id: ${id}`);
+          }
+          return { id, url: tabUrlById.get(id) ?? '' };
+        },
         create: async () => ({ id: 99 }),
         onRemoved: {
           addListener: (fn: (tabId: number) => void) => {
@@ -1554,20 +1584,38 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(badgeColorByTab.get(9), '#f59e0b');
 
     // One closed tab must NOT abort badge set or clear for live matching tabs
+    sessionStore.tab_5 = {
+      signal: {
+        platform: 'shopee',
+        canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+        price: 29_990_000,
+      },
+      updatedAt: Date.now(),
+      source: 'page',
+    };
     sessionStore.lookup_tab_5 = {
       matchStatus: 'exact_listing',
-      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_500_000 },
+      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 28_990_000 },
       priceAssessment: {
         verdict: 'inflated_fake_sale',
-        observedPrice: 27_500_000,
+        observedPrice: 29_990_000,
       },
+    };
+    sessionStore.tab_11 = {
+      signal: {
+        platform: 'shopee',
+        canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+        price: 29_990_000,
+      },
+      updatedAt: Date.now(),
+      source: 'page',
     };
     sessionStore.lookup_tab_11 = {
       matchStatus: 'exact_listing',
-      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_500_000 },
+      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 28_990_000 },
       priceAssessment: {
         verdict: 'inflated_fake_sale',
-        observedPrice: 27_500_000,
+        observedPrice: 29_990_000,
       },
     };
     closedTabs.add(5);
@@ -1602,6 +1650,7 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     closedTabs.delete(7);
     closedTabs.delete(5);
     delete sessionStore.lookup_tab_5;
+    delete sessionStore.tab_5;
 
     // tabs.onRemoved removes lookup_tab_<id> and persisted hit entry
     const tabRemovedFn = onTabRemovedListener as
@@ -1634,9 +1683,10 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     assert.equal(badgeTextByTab.get(7), t('badgeFakeSale'));
     assert.equal(titleByTab.get(7), t('actionTitle'));
 
-    // Re-pinning and raising live price above target clears HIT on reload (updateActionBadge)
+    // Live-price parity: min_price 28.99M < target 29.2M while observedPrice is 29.99M MUST keep HIT
+    // across both storage.onChanged (including stale out-of-order events) and reload (updateActionBadge).
     localStore.pinnedAlerts = [
-      { slug: 'iphone-16-pro-256gb', targetPriceVnd: 28_000_000 },
+      { slug: 'iphone-16-pro-256gb', targetPriceVnd: 29_200_000 },
     ];
     await sendMsg(
       {
@@ -1647,8 +1697,91 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
       trustedSender
     );
     assert.equal(badgeTextByTab.get(7), 'HIT');
+    // Stale older onChanged event with 27.8M must NOT clear HIT when latest localStore has 29.2M
+    storageChangedFn!(
+      {
+        pinnedAlerts: {
+          newValue: [
+            { slug: 'iphone-16-pro-256gb', targetPriceVnd: 27_800_000 },
+          ],
+        },
+      },
+      'local'
+    );
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    assert.equal(badgeTextByTab.get(7), 'HIT');
+
+    // Reload with min_price 28.99M and observedPrice 29.99M keeps HIT + title
     const prevFetch = (globalThis as Record<string, unknown>).fetch;
     try {
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matchStatus: 'exact_listing',
+              masterProduct: {
+                id: '11111111-1111-4111-8111-111111111111',
+                slug: 'iphone-16-pro-256gb',
+                min_price: 28_990_000,
+              },
+              priceAssessment: {
+                verdict: 'inflated_fake_sale',
+                observedPrice: 29_990_000,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      activeTabId = 7;
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.get(7), 'HIT');
+      assert.equal(badgeColorByTab.get(7), '#2dba69');
+      assert.ok(titleByTab.get(7)?.includes('Rate:'));
+
+      // Cheaper buyable offer in allOffers keeps HIT even when min_price & observedPrice exceed target
+      localStore.pinnedAlerts = [
+        { slug: 'iphone-16-pro-256gb', targetPriceVnd: 29_000_000 },
+      ];
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matchStatus: 'exact_listing',
+              masterProduct: {
+                id: '11111111-1111-4111-8111-111111111111',
+                slug: 'iphone-16-pro-256gb',
+                min_price: 29_990_000,
+              },
+              priceAssessment: {
+                verdict: 'inflated_fake_sale',
+                observedPrice: 30_500_000,
+              },
+              allOffers: [
+                {
+                  price_current: 28_500_000,
+                  currency: 'VND',
+                  is_in_stock: true,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.get(7), 'HIT');
+
+      // Raising live price above target clears HIT on reload (updateActionBadge)
+      localStore.pinnedAlerts = [
+        { slug: 'iphone-16-pro-256gb', targetPriceVnd: 28_000_000 },
+      ];
       (globalThis as Record<string, unknown>).fetch = async () =>
         new Response(
           JSON.stringify({
@@ -1668,23 +1801,6 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
-      sessionStore.tab_7 = {
-        signal: {
-          platform: 'shopee',
-          canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
-          externalItemId: '2',
-          externalShopId: '1',
-          title: 'iPhone 16 Pro 256GB',
-          selectedVariant: null,
-          price: 31_000_000,
-          originalPrice: null,
-          ratingStar: 4.9,
-          ratingCount: 100,
-        },
-        updatedAt: Date.now(),
-        source: 'page',
-      };
-      activeTabId = 7;
       await sendMsg(
         { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
         trustedSender
@@ -1699,6 +1815,37 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
         (globalThis as Record<string, unknown>).fetch = prevFetch;
       }
     }
+
+    // Tab that navigated away to an unrelated site must NOT receive HIT badge; stale lookup is dropped
+    sessionStore.tab_12 = {
+      signal: {
+        platform: 'shopee',
+        canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+        price: 27_000_000,
+      },
+      updatedAt: Date.now(),
+      source: 'page',
+    };
+    sessionStore.lookup_tab_12 = {
+      matchStatus: 'exact_listing',
+      masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_000_000 },
+      priceAssessment: {
+        verdict: 'genuine_deal',
+        observedPrice: 27_000_000,
+      },
+    };
+    tabUrlById.set(12, 'https://example.com/');
+    const navResp = await sendMsg(
+      {
+        type: 'RATE_SMART_TARGET_STATUS',
+        slug: 'iphone-16-pro-256gb',
+        reached: true,
+      },
+      trustedSender
+    );
+    assert.equal(navResp.ok, true);
+    assert.equal(badgeTextByTab.has(12), false);
+    assert.equal('lookup_tab_12' in sessionStore, false);
   } finally {
     if (prevChrome === undefined) delete g.chrome;
     else g.chrome = prevChrome;
