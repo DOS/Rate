@@ -223,9 +223,9 @@ function main() {
       `${loc}: the compact header row keeps the subtitle`
     );
     assert.ok(
-      empty.includes('data-testid="download-reviews-csv-btn"') &&
-        empty.includes(dict.openWriteFormBtn!),
-      `${loc}: the header keeps export and write review`
+      empty.includes(dict.openWriteFormBtn!) &&
+        !empty.includes('data-testid="download-reviews-csv-btn"'),
+      `${loc}: the header keeps write review and omits consumer export (#5981)`
     );
     assert.ok(
       empty.length < data.length,

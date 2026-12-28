@@ -383,7 +383,8 @@ describe('Modern Web UI/UX Wave G SSR ergonomics & Inspect facade parity', () =>
       );
 
       for (const html of [facadeHtml, clientHtml]) {
-        assert.match(html, /class="rate-export-menu ml-auto"/);
+        assert.doesNotMatch(html, /class="rate-export-menu/);
+        assert.match(html, /data-inspect(?:-facade)?-control="copy-link"/);
         assert.match(html, /snap-x snap-proximity/);
         assert.match(html, /shrink-0 snap-start/);
         assert.match(html, /role="progressbar"/);

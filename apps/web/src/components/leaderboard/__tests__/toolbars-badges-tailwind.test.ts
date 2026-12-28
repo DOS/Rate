@@ -345,14 +345,22 @@ async function main() {
         'border-[var(--rate-input-border)]',
         'data-slot="button"',
         'data-testid="catalog-1v1-go-btn"',
-        'details class="rate-export-menu ml-auto"',
-        'data-testid="copy-catalog-md-btn"',
-        'data-testid="download-catalog-csv-btn"',
-        'data-testid="download-catalog-json-btn"',
       ]) {
         assert.ok(
           catalogHtml.includes(expected),
           `${locale}: CategoryCatalogToolbar SSR HTML must include ${expected}`
+        );
+      }
+      for (const removed of [
+        'class="rate-export-menu',
+        'data-testid="copy-catalog-md-btn"',
+        'data-testid="download-catalog-csv-btn"',
+        'data-testid="download-catalog-json-btn"',
+      ]) {
+        assert.equal(
+          catalogHtml.includes(removed),
+          false,
+          `${locale}: CategoryCatalogToolbar must omit ${removed} (DOS/Rate#5982)`
         );
       }
       assert.match(
@@ -525,24 +533,11 @@ async function main() {
           })
         )
       );
-      for (const expected of [
-        'details class="rate-export-menu"',
-        'data-slot="button"',
-        'data-testid="copy-specs-md-btn"',
-        'data-testid="download-specs-csv-btn"',
-        'data-testid="download-specs-json-btn"',
-      ]) {
-        assert.ok(
-          specsHtml.includes(expected),
-          `${locale}: ProductSpecsExportToolbar SSR HTML must include ${expected}`
-        );
-      }
-      assert.doesNotMatch(specsHtml, /\bstyle="/);
-      assertNoLegacyBootstrap(
-        extractHtmlClasses(specsHtml),
-        `${locale}: ProductSpecsExportToolbar`
+      assert.equal(
+        specsHtml,
+        '',
+        `${locale}: ProductSpecsExportToolbar returns null after removing consumer exports (DOS/Rate#5982)`
       );
-      assertFiveStarRule(specsHtml, `${locale}: ProductSpecsExportToolbar`);
 
       // 3d. MerchantShareAuditButton
       const merchantShareHtml = renderToStaticMarkup(

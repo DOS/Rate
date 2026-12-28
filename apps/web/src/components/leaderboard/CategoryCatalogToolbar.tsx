@@ -1,14 +1,11 @@
 'use client';
 
-import '@/components/elementary/export-menu.css';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocale, useTranslations } from 'next-intl';
+import { useMemo, useState } from 'react';
+import { useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
-import { escapeCsvCell } from '@/lib/csv-safe';
 import {
   isRecordAutomatedBenchmarkOnly,
   readExpertScoreOrigin,
@@ -37,7 +34,6 @@ import {
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain-shell';
 import {
-  getRadarSignal,
   radarCsvCells,
   radarExportFields,
   radarMarkdownCell,
@@ -45,7 +41,6 @@ import {
   type CrossPlatformDealRadarResponse,
   type RadarSignal,
 } from '@/lib/deal-radar-client';
-import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import {
   canonicalVersusOrder,
   isParseableVersusPair,
@@ -1496,55 +1491,12 @@ export default function CategoryCatalogToolbar({
   categorySlug,
   categoryTitle,
   products,
-  dealRadar,
+  dealRadar: _dealRadar,
   itemSlugBySlug,
 }: CategoryCatalogToolbarProps) {
   const t = useTranslations('catalog');
-  const locale = normalizeCatalogLocale(useLocale());
   const [slugA, setSlugA] = useState<string>('');
   const [slugB, setSlugB] = useState<string>('');
-  const [copiedCatalogMd, setCopiedCatalogMd] = useState(false);
-
-  const mountedRef = useRef(true);
-  const copiedMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copiedMdSeqRef = useRef(0);
-  const objectUrlRevokerRef = useRef<CatalogDeferredObjectUrlRevoker | null>(
-    null
-  );
-
-  const clearCopiedMdTimer = () => {
-    if (copiedMdTimerRef.current !== null) {
-      clearTimeout(copiedMdTimerRef.current);
-      copiedMdTimerRef.current = null;
-    }
-  };
-
-  const getObjectUrlRevoker = () => {
-    if (objectUrlRevokerRef.current === null) {
-      objectUrlRevokerRef.current = createCatalogDeferredObjectUrlRevoker();
-    }
-    return objectUrlRevokerRef.current;
-  };
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      copiedMdSeqRef.current += 1;
-      clearCopiedMdTimer();
-      objectUrlRevokerRef.current?.flushAll();
-    };
-  }, []);
-
-  const radarIndex = useDealRadarIndex(dealRadar);
-  const radarFor = (slug: string): RadarSignal | null | undefined => {
-    if (!slug) return null;
-    try {
-      return getRadarSignal(radarIndex, slug);
-    } catch {
-      return null;
-    }
-  };
 
   const safeProducts = useMemo(
     () => collectSafeCatalogProducts(products),
@@ -1615,220 +1567,79 @@ export default function CategoryCatalogToolbar({
     return first ? readSafeCatalogRowSlug(first) : '';
   }, [slugB, selectableProductsB]);
 
-  const handleCopyCatalogMarkdown = async () => {
-    if (safeProducts.length === 0) return;
-    await runGuardedCatalogCopy(
-      async () => {
-        const clipboard = readSafeCatalogClipboard();
-        if (!clipboard) return false;
-        let md: string;
-        try {
-          md = buildCatalogMarkdown(
-            safeProducts,
-            safeCategoryTitle,
-            radarFor,
-            locale,
-            t,
-            safeCategorySlug
-          );
-        } catch {
-          return false;
-        }
-        if (!md) return false;
-        return writeCatalogTextToClipboardWithTimeout(clipboard, md);
-      },
-      {
-        mountedRef,
-        seqRef: copiedMdSeqRef,
-        timerRef: copiedMdTimerRef,
-        setCopied: setCopiedCatalogMd,
-        clearTimer: clearCopiedMdTimer,
-        resetDelayMs: CATALOG_COPIED_MD_RESET_DELAY_MS,
-      }
-    );
-  };
-
-  const handleDownloadCatalogCsv = () => {
-    if (safeProducts.length === 0) return;
-    try {
-      const expertScored = safeProducts.filter(
-        (p) => safeResolveExpertRating10(p) !== null
-      );
-      const allAutomated =
-        expertScored.length > 0 &&
-        expertScored.every((p) => safeIsAutomatedBenchmarkOnly(p));
-      const headers = buildCatalogCsvHeaders(
-        resolveCatalogCsvCurrencyMode(safeProducts, safeCategorySlug),
-        { isAutomatedBenchmarkOnly: allAutomated }
-      );
-      const rows = safeProducts.map((p, idx) =>
-        buildCatalogCsvRow(
-          p,
-          idx + 1,
-          safeCategorySlug,
-          radarFor(readSafeCatalogRowSlug(p)),
-          resolvedItemSlugBySlug
-        )
-      );
-
-      const csvContent =
-        '\uFEFF' +
-        [
-          headers.map(escapeCsvCell).join(','),
-          ...rows.map((r) => r.map(escapeCsvCell).join(',')),
-        ].join('\r\n');
-
-      triggerCatalogBlobDownload(
-        csvContent,
-        'text/csv;charset=utf-8;',
-        `rate-catalog-${safeCategorySlug}.csv`,
-        { revoker: getObjectUrlRevoker() }
-      );
-    } catch {
-      // Ignore browser download / Blob API errors
-    }
-  };
-
-  const handleDownloadCategoryJson = () => {
-    if (safeProducts.length === 0) return;
-    try {
-      const payload = {
-        source: 'Rate Category Catalog',
-        categorySlug: safeCategorySlug,
-        categoryTitle: safeCategoryTitle,
-        exportedAt: new Date().toISOString(),
-        productCount: safeProducts.length,
-        products: safeProducts.map((p, idx) =>
-          buildCatalogJsonProductEntry(
-            p,
-            idx + 1,
-            radarFor(readSafeCatalogRowSlug(p)),
-            resolvedItemSlugBySlug,
-            safeCategorySlug
-          )
-        ),
-      };
-      const serialized = JSON.stringify(payload, null, 2);
-      if (typeof serialized !== 'string') return;
-      triggerCatalogBlobDownload(
-        serialized,
-        'application/json;charset=utf-8;',
-        `rate-catalog-${safeCategorySlug}.json`,
-        { revoker: getObjectUrlRevoker() }
-      );
-    } catch {
-      // Ignore browser download / Blob API / JSON serialization errors
-    }
-  };
-
-  if (safeProducts.length === 0) return null;
+  if (
+    safeProducts.length === 0 ||
+    !effectiveSlugA ||
+    !effectiveSlugB ||
+    !isValidCatalogVersusPair(
+      effectiveSlugA,
+      effectiveSlugB,
+      resolvedItemSlugBySlug
+    )
+  ) {
+    return null;
+  }
 
   return (
     <Card className="rate-catalog-toolbar mb-[16px] px-[16px] py-[14px]">
       <div className="flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[12px]">
-        {effectiveSlugA &&
-        effectiveSlugB &&
-        isValidCatalogVersusPair(
-          effectiveSlugA,
-          effectiveSlugB,
-          resolvedItemSlugBySlug
-        ) ? (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-[8px]">
-            <span className="text-[14px] font-semibold text-fg-primary">
-              {t('toolbar.quick1v1Label', { title: safeCategoryTitle })}
-            </span>
-            <Select
-              size="sm"
-              className="w-auto max-w-[190px] text-[14px]"
-              value={effectiveSlugA}
-              onChange={(e) => setSlugA(e.target.value)}
-              aria-label={t('toolbar.selectDeviceAAria')}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-[8px]">
+          <span className="text-[14px] font-semibold text-fg-primary">
+            {t('toolbar.quick1v1Label', { title: safeCategoryTitle })}
+          </span>
+          <Select
+            size="sm"
+            className="w-auto max-w-[190px] text-[14px]"
+            value={effectiveSlugA}
+            onChange={(e) => setSlugA(e.target.value)}
+            aria-label={t('toolbar.selectDeviceAAria')}
+          >
+            {selectableProductsA.map((p) => {
+              const optionSlug = readSafeCatalogRowSlug(p);
+              const rawName = readSafeOwnProp(p, 'name');
+              return (
+                <option key={optionSlug} value={optionSlug}>
+                  {typeof rawName === 'string' ? rawName : ''}
+                </option>
+              );
+            })}
+          </Select>
+          <span
+            className="text-[var(--rate-text-min)] font-bold text-fg-muted uppercase"
+            aria-hidden="true"
+          >
+            vs
+          </span>
+          <Select
+            size="sm"
+            className="w-auto max-w-[190px] text-[14px]"
+            value={effectiveSlugB}
+            onChange={(e) => setSlugB(e.target.value)}
+            aria-label={t('toolbar.selectDeviceBAria')}
+          >
+            {selectableProductsB.map((p) => {
+              const optionSlug = readSafeCatalogRowSlug(p);
+              const rawName = readSafeOwnProp(p, 'name');
+              return (
+                <option key={optionSlug} value={optionSlug}>
+                  {typeof rawName === 'string' ? rawName : ''}
+                </option>
+              );
+            })}
+          </Select>
+          <Button variant="primary" size="sm" asChild>
+            <IntentLink
+              href={versusHref(
+                effectiveSlugA,
+                effectiveSlugB,
+                resolvedItemSlugBySlug
+              )}
+              data-testid="catalog-1v1-go-btn"
             >
-              {selectableProductsA.map((p) => {
-                const optionSlug = readSafeCatalogRowSlug(p);
-                const rawName = readSafeOwnProp(p, 'name');
-                return (
-                  <option key={optionSlug} value={optionSlug}>
-                    {typeof rawName === 'string' ? rawName : ''}
-                  </option>
-                );
-              })}
-            </Select>
-            <span
-              className="text-[var(--rate-text-min)] font-bold text-fg-muted uppercase"
-              aria-hidden="true"
-            >
-              vs
-            </span>
-            <Select
-              size="sm"
-              className="w-auto max-w-[190px] text-[14px]"
-              value={effectiveSlugB}
-              onChange={(e) => setSlugB(e.target.value)}
-              aria-label={t('toolbar.selectDeviceBAria')}
-            >
-              {selectableProductsB.map((p) => {
-                const optionSlug = readSafeCatalogRowSlug(p);
-                const rawName = readSafeOwnProp(p, 'name');
-                return (
-                  <option key={optionSlug} value={optionSlug}>
-                    {typeof rawName === 'string' ? rawName : ''}
-                  </option>
-                );
-              })}
-            </Select>
-            <Button variant="primary" size="sm" asChild>
-              <IntentLink
-                href={versusHref(
-                  effectiveSlugA,
-                  effectiveSlugB,
-                  resolvedItemSlugBySlug
-                )}
-                data-testid="catalog-1v1-go-btn"
-              >
-                {t('toolbar.versusGoBtn')}
-              </IntentLink>
-            </Button>
-          </div>
-        ) : (
-          <div />
-        )}
-
-        <ExportMenu label={t('toolbar.exportMenu')} className="ml-auto">
-          {(close) => (
-            <>
-              <button
-                type="button"
-                onClick={handleCopyCatalogMarkdown}
-                data-testid="copy-catalog-md-btn"
-              >
-                {copiedCatalogMd
-                  ? t('toolbar.copiedMdBtn')
-                  : t('toolbar.copyMdBtn')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleDownloadCatalogCsv();
-                  close();
-                }}
-                data-testid="download-catalog-csv-btn"
-              >
-                {t('toolbar.exportCsvBtn')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  handleDownloadCategoryJson();
-                  close();
-                }}
-                data-testid="download-catalog-json-btn"
-              >
-                {t('toolbar.exportJsonBtn')}
-              </button>
-            </>
-          )}
-        </ExportMenu>
+              {t('toolbar.versusGoBtn')}
+            </IntentLink>
+          </Button>
+        </div>
       </div>
     </Card>
   );

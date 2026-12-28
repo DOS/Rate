@@ -83,11 +83,51 @@
 // scrolling parent.
 @media (min-width: 992px) {
   .rate-catalog-sidebar {
+    --scrollbar-thumb: var(--rate-fg-muted);
+    --scrollbar-track: transparent;
+
     position: sticky;
     top: 5.5rem;
     max-height: calc(100vh - 6.5rem);
     overflow-y: auto;
+    scrollbar-gutter: stable;
     scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+
+    &:hover,
+    &:focus-within {
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+  }
+
+  @supports not (scrollbar-color: auto) {
+    .rate-catalog-sidebar {
+      scrollbar-width: auto;
+    }
+
+    .rate-catalog-sidebar::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    .rate-catalog-sidebar::-webkit-scrollbar-thumb {
+      background: transparent;
+      border-radius: 999px;
+    }
+
+    .rate-catalog-sidebar::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .rate-catalog-sidebar:hover::-webkit-scrollbar-thumb,
+    .rate-catalog-sidebar:focus-within::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+    }
+
+    .rate-catalog-sidebar:hover::-webkit-scrollbar-track,
+    .rate-catalog-sidebar:focus-within::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+    }
   }
 }
 

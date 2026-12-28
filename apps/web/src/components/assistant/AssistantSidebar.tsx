@@ -90,10 +90,19 @@ import {
   type AssistantIntentParseErrorKind,
   type AssistantIntentParseResult,
 } from './assistant-intent-handoff';
+import { parseVerifiedObservedAtIso } from './assistant-citation-freshness';
 import {
-  formatCitationFreshnessBadge,
-  parseVerifiedObservedAtIso,
-} from './assistant-citation-freshness';
+  AssistantActionCard,
+  AssistantUrlAuditPanel,
+} from './AssistantActionCard';
+import {
+  detectInspectableEcommerceUrl,
+  extractAssistantActionCardData,
+  parseInspectMiniAuditPayload,
+  type AssistantDealBadgeKind,
+  type DetectedInspectableUrl,
+  type InspectMiniAuditResult,
+} from './assistant-action-cards';
 import {
   extractAssistantPageContext,
   getAssistantContextLabel,
@@ -129,6 +138,14 @@ export interface AssistantCitationMeta {
   readonly variantKey?: string;
   readonly observed_at?: string | null;
   readonly price_observed_at?: string | null;
+  readonly buyerRating?: number | null;
+  readonly reviewCount?: number | null;
+  readonly expertScore10?: number | null;
+  readonly expertScoreOrigin?:
+    'external_expert' | 'automated_benchmark' | 'mixed';
+  readonly lowestPrice?: number | null;
+  readonly currency?: 'VND' | 'PCT';
+  readonly dealBadge?: AssistantDealBadgeKind | null;
 }
 
 export interface AssistantChatMessage {
@@ -1771,15 +1788,104 @@ function mergeAssistantCitationMetaLists(
       const observedAt =
         parseVerifiedObservedAtIso(readSafeOwnProp(entry, 'observed_at')) ??
         parseVerifiedObservedAtIso(readSafeOwnProp(entry, 'price_observed_at'));
-      if (!observedAt) continue;
+      const buyerRating = parseSafeDecimalNumber(
+        readSafeOwnProp(entry, 'bayesian_rating_5') ??
+          readSafeOwnProp(entry, 'buyerRating') ??
+          readSafeOwnProp(entry, 'buyer_rating') ??
+          readSafeOwnProp(entry, 'avg_rating')
+      );
+      const validBuyerRating =
+        buyerRating !== null && buyerRating > 0 && buyerRating <= 5
+          ? buyerRating
+          : undefined;
+      const reviewCountRaw = parseSafeDecimalNumber(
+        readSafeOwnProp(entry, 'authentic_review_count') ??
+          readSafeOwnProp(entry, 'reviewCount') ??
+          readSafeOwnProp(entry, 'review_count')
+      );
+      const validReviewCount =
+        reviewCountRaw !== null &&
+        reviewCountRaw >= 0 &&
+        reviewCountRaw <= 10_000_000
+          ? Math.round(reviewCountRaw)
+          : undefined;
+      const expertScoreRaw = parseSafeDecimalNumber(
+        readSafeOwnProp(entry, 'expertScore10') ??
+          readSafeOwnProp(entry, 'expert_score_10') ??
+          readSafeOwnProp(entry, 'expert_rating_10')
+      );
+      const validExpertScore =
+        expertScoreRaw !== null && expertScoreRaw > 0 && expertScoreRaw <= 10
+          ? expertScoreRaw
+          : undefined;
+      const rawOrigin =
+        readSafeOwnProp(entry, 'expertScoreOrigin') ??
+        readSafeOwnProp(entry, 'expert_score_origin');
+      const validOrigin =
+        rawOrigin === 'external_expert' ||
+        rawOrigin === 'automated_benchmark' ||
+        rawOrigin === 'mixed'
+          ? rawOrigin
+          : undefined;
+      const rawCurrency = readSafeOwnProp(entry, 'currency');
+      const validCurrency =
+        typeof rawCurrency === 'string' &&
+        rawCurrency.trim().toUpperCase() === 'PCT'
+          ? 'PCT'
+          : rawCurrency === 'VND'
+            ? 'VND'
+            : undefined;
+      const isBaitPrice = readSafeOwnProp(entry, 'is_bait_price') === true;
+      const rawPrice = isBaitPrice
+        ? null
+        : parseSafeDecimalNumber(
+            readSafeOwnProp(entry, 'verified_min_price_vnd') ??
+              readSafeOwnProp(entry, 'lowestPrice') ??
+              readSafeOwnProp(entry, 'lowest_price') ??
+              readSafeOwnProp(entry, 'min_price') ??
+              readSafeOwnProp(entry, 'price_current')
+          );
+      const maxPrice = validCurrency === 'PCT' ? 100 : MAX_VALID_VND_PRICE;
+      const validPrice =
+        rawPrice !== null && rawPrice > 0 && rawPrice <= maxPrice
+          ? validCurrency === 'PCT'
+            ? Math.round(rawPrice * 100) / 100
+            : Math.round(rawPrice)
+          : undefined;
+      const rawDealBadge =
+        readSafeOwnProp(entry, 'dealBadge') ??
+        readSafeOwnProp(entry, 'deal_badge');
+      const validDealBadge: AssistantDealBadgeKind | undefined =
+        rawDealBadge === 'genuine_all_time_low' ||
+        rawDealBadge === 'best_market_deal' ||
+        rawDealBadge === 'inflated_fake_sale'
+          ? rawDealBadge
+          : undefined;
+      const hasCardData =
+        validBuyerRating !== undefined ||
+        validExpertScore !== undefined ||
+        validPrice !== undefined ||
+        validDealBadge !== undefined;
+      if (!observedAt && !hasCardData) continue;
       const resolved = resolveCitationMetaLookupKey(meta);
       if (!resolved) continue;
       const existing = byKey.get(resolved.exactKey);
-      const bestIso = pickFresherObservedAtIso(
-        existing?.observed_at ?? undefined,
-        observedAt
-      );
-      if (!bestIso) continue;
+      const bestIso = observedAt
+        ? pickFresherObservedAtIso(
+            existing?.observed_at ?? undefined,
+            observedAt
+          )
+        : (existing?.observed_at ?? undefined);
+      // Pair price & deal badge strictly with the winning freshness timestamp so
+      // a stale citation never overwrites a fresher price/deal state.
+      const existingMs = existing?.observed_at
+        ? Date.parse(existing.observed_at)
+        : Number.NaN;
+      const incomingMs = observedAt ? Date.parse(observedAt) : Number.NaN;
+      const incomingWinsFreshness =
+        !existing ||
+        !Number.isFinite(existingMs) ||
+        (Number.isFinite(incomingMs) && incomingMs >= existingMs);
       if (!existing && byKey.size >= MAX_CITATION_META_ITEMS) continue;
       const rawVariant =
         typeof meta.variantKey === 'string' &&
@@ -1788,17 +1894,58 @@ function mergeAssistantCitationMetaLists(
           : resolved.exactKey.includes('?v=')
             ? resolved.exactKey.split('?v=', 2)[1]
             : undefined;
+      const mergedHref =
+        typeof meta.href === 'string' && meta.href.trim()
+          ? meta.href.trim()
+          : existing?.href;
+      const mergedCanonicalUrl =
+        typeof meta.canonical_citation_url === 'string' &&
+        meta.canonical_citation_url.trim()
+          ? meta.canonical_citation_url.trim()
+          : existing?.canonical_citation_url;
+      const nextPrice =
+        incomingWinsFreshness && validPrice !== undefined
+          ? validPrice
+          : existing?.lowestPrice;
+      const nextCurrency =
+        incomingWinsFreshness && validPrice !== undefined
+          ? (validCurrency ?? existing?.currency)
+          : (existing?.currency ?? validCurrency);
+      const nextDealBadge =
+        incomingWinsFreshness && validDealBadge !== undefined
+          ? validDealBadge
+          : existing?.dealBadge;
       byKey.set(resolved.exactKey, {
         slug: resolved.baseSlug,
-        ...(typeof meta.href === 'string' && meta.href.trim()
-          ? { href: meta.href.trim() }
-          : {}),
-        ...(typeof meta.canonical_citation_url === 'string' &&
-        meta.canonical_citation_url.trim()
-          ? { canonical_citation_url: meta.canonical_citation_url.trim() }
+        ...(mergedHref ? { href: mergedHref } : {}),
+        ...(mergedCanonicalUrl
+          ? { canonical_citation_url: mergedCanonicalUrl }
           : {}),
         ...(rawVariant ? { variantKey: rawVariant } : {}),
-        observed_at: bestIso,
+        ...(bestIso ? { observed_at: bestIso } : {}),
+        ...(validBuyerRating !== undefined
+          ? { buyerRating: validBuyerRating }
+          : existing?.buyerRating !== undefined
+            ? { buyerRating: existing.buyerRating }
+            : {}),
+        ...(validReviewCount !== undefined
+          ? { reviewCount: validReviewCount }
+          : existing?.reviewCount !== undefined
+            ? { reviewCount: existing.reviewCount }
+            : {}),
+        ...(validExpertScore !== undefined
+          ? { expertScore10: validExpertScore }
+          : existing?.expertScore10 !== undefined
+            ? { expertScore10: existing.expertScore10 }
+            : {}),
+        ...(validOrigin !== undefined
+          ? { expertScoreOrigin: validOrigin }
+          : existing?.expertScoreOrigin !== undefined
+            ? { expertScoreOrigin: existing.expertScoreOrigin }
+            : {}),
+        ...(nextPrice !== undefined ? { lowestPrice: nextPrice } : {}),
+        ...(nextCurrency !== undefined ? { currency: nextCurrency } : {}),
+        ...(nextDealBadge !== undefined ? { dealBadge: nextDealBadge } : {}),
       });
     }
   };
@@ -1856,44 +2003,135 @@ export function extractAssistantCitationMetadata(
     if (!isPlainRecord(node)) return;
 
     const observedAt = readObservedAtFromRecord(node);
-    if (observedAt) {
-      const rawUrl =
-        readSafeOwnProp(node, 'canonical_citation_url') ??
-        readSafeOwnProp(node, 'href') ??
-        readSafeOwnProp(node, 'url') ??
-        readSafeOwnProp(node, 'product_href') ??
-        readSafeOwnProp(node, 'productHref');
-      const rawSlug =
-        readSafeOwnProp(node, 'slug') ??
-        readSafeOwnProp(node, 'product_slug') ??
-        readSafeOwnProp(node, 'productSlug');
-      const rawVariant =
-        readSafeOwnProp(node, 'variant_key') ??
-        readSafeOwnProp(node, 'variantKey');
-      const parsedUrl =
-        typeof rawUrl === 'string' ? parseCitedCatalogPath(rawUrl) : null;
-      const safeSlug =
-        parsedUrl?.slug ??
-        (typeof rawSlug === 'string'
-          ? sanitizeTraySlug(rawSlug.trim().toLowerCase())
-          : null);
-      const safeVariant =
-        parsedUrl?.variantKey ??
-        (typeof rawVariant === 'string' &&
-        SAFE_CITED_VARIANT_KEY_RE.test(rawVariant.trim())
-          ? rawVariant.trim().toLowerCase()
-          : undefined);
-      if (safeSlug) {
-        collected.push({
-          slug: safeSlug,
-          ...(parsedUrl ? { href: parsedUrl.href } : {}),
-          ...(typeof rawUrl === 'string' && rawUrl.trim()
-            ? { canonical_citation_url: rawUrl.trim() }
-            : {}),
-          ...(safeVariant ? { variantKey: safeVariant } : {}),
-          observed_at: observedAt,
-        });
+    const rawUrl =
+      readSafeOwnProp(node, 'canonical_citation_url') ??
+      readSafeOwnProp(node, 'href') ??
+      readSafeOwnProp(node, 'url') ??
+      readSafeOwnProp(node, 'product_href') ??
+      readSafeOwnProp(node, 'productHref');
+    const rawSlug =
+      readSafeOwnProp(node, 'slug') ??
+      readSafeOwnProp(node, 'product_slug') ??
+      readSafeOwnProp(node, 'productSlug');
+    const rawVariant =
+      readSafeOwnProp(node, 'variant_key') ??
+      readSafeOwnProp(node, 'variantKey');
+    const parsedUrl =
+      typeof rawUrl === 'string' ? parseCitedCatalogPath(rawUrl) : null;
+    // Parse variant-pinned `slug@variant` BEFORE running the action-card probe
+    // so the probe receives the real normalized slug, category, and variant.
+    let rawBaseSlug = '';
+    let pinVariant: string | undefined;
+    if (typeof rawSlug === 'string') {
+      const trimmedSlug = rawSlug.trim().toLowerCase();
+      const atIdx = trimmedSlug.indexOf('@');
+      if (atIdx > 0) {
+        rawBaseSlug = trimmedSlug.slice(0, atIdx);
+        const maybePin = trimmedSlug.slice(atIdx + 1);
+        if (SAFE_CITED_VARIANT_KEY_RE.test(maybePin)) {
+          pinVariant = maybePin;
+        }
+      } else {
+        rawBaseSlug = trimmedSlug;
       }
+    }
+    const safeSlug =
+      parsedUrl?.slug ?? (rawBaseSlug ? sanitizeTraySlug(rawBaseSlug) : null);
+    const safeVariant =
+      parsedUrl?.variantKey ??
+      pinVariant ??
+      (typeof rawVariant === 'string' &&
+      SAFE_CITED_VARIANT_KEY_RE.test(rawVariant.trim())
+        ? rawVariant.trim().toLowerCase()
+        : undefined);
+    const metaCategory =
+      parsedUrl?.categorySlug ??
+      readSafeOwnProp(node, 'category_slug') ??
+      readSafeOwnProp(node, 'categorySlug') ??
+      'smartphones';
+
+    const metaCardProbe = extractAssistantActionCardData(
+      {
+        slug: safeSlug ?? 'probe',
+        categorySlug: metaCategory,
+        ...(safeVariant ? { variantKey: safeVariant } : {}),
+        is_bait_price: readSafeOwnProp(node, 'is_bait_price'),
+        buyerRating:
+          readSafeOwnProp(node, 'bayesian_rating_5') ??
+          readSafeOwnProp(node, 'buyerRating') ??
+          readSafeOwnProp(node, 'buyer_rating') ??
+          readSafeOwnProp(node, 'rating_score') ??
+          readSafeOwnProp(node, 'user_rating_weighted'),
+        average_rating:
+          readSafeOwnProp(node, 'average_rating') ??
+          readSafeOwnProp(node, 'avg_rating'),
+        total_reviews: readSafeOwnProp(node, 'total_reviews'),
+        authentic_review_count: readSafeOwnProp(node, 'authentic_review_count'),
+        reviewCount:
+          readSafeOwnProp(node, 'authentic_review_count') ??
+          readSafeOwnProp(node, 'reviewCount') ??
+          readSafeOwnProp(node, 'review_count') ??
+          readSafeOwnProp(node, 'total_reviews'),
+        expertScore10:
+          readSafeOwnProp(node, 'expertScore10') ??
+          readSafeOwnProp(node, 'expert_score_10') ??
+          readSafeOwnProp(node, 'expert_rating_10'),
+        expert_rating: readSafeOwnProp(node, 'expert_rating'),
+        expertScoreOrigin:
+          readSafeOwnProp(node, 'expertScoreOrigin') ??
+          readSafeOwnProp(node, 'expert_score_origin'),
+        lowestPrice:
+          readSafeOwnProp(node, 'verified_min_price_vnd') ??
+          readSafeOwnProp(node, 'lowestPrice') ??
+          readSafeOwnProp(node, 'lowest_price') ??
+          readSafeOwnProp(node, 'min_price') ??
+          readSafeOwnProp(node, 'price_current'),
+        currency: readSafeOwnProp(node, 'currency'),
+        dealBadge:
+          readSafeOwnProp(node, 'dealBadge') ??
+          readSafeOwnProp(node, 'deal_badge') ??
+          readSafeOwnProp(node, 'price_verdict') ??
+          readSafeOwnProp(node, 'verdict'),
+      },
+      null
+    );
+    const hasCardSignals =
+      metaCardProbe !== null &&
+      (metaCardProbe.buyerRating5 !== null ||
+        metaCardProbe.expertScore10 !== null ||
+        metaCardProbe.lowestPriceVnd !== null ||
+        metaCardProbe.dealBadge !== null);
+    if ((observedAt || hasCardSignals) && safeSlug) {
+      collected.push({
+        slug: safeSlug,
+        ...(parsedUrl ? { href: parsedUrl.href } : {}),
+        ...(typeof rawUrl === 'string' && rawUrl.trim()
+          ? { canonical_citation_url: rawUrl.trim() }
+          : {}),
+        ...(safeVariant ? { variantKey: safeVariant } : {}),
+        ...(observedAt ? { observed_at: observedAt } : {}),
+        ...(metaCardProbe && metaCardProbe.buyerRating5 !== null
+          ? { buyerRating: metaCardProbe.buyerRating5 }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.reviewCount !== null
+          ? { reviewCount: metaCardProbe.reviewCount }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.expertScore10 !== null
+          ? { expertScore10: metaCardProbe.expertScore10 }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.isAutomatedBenchmark
+          ? { expertScoreOrigin: 'automated_benchmark' as const }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.lowestPriceVnd !== null
+          ? {
+              lowestPrice: metaCardProbe.lowestPriceVnd,
+              currency: metaCardProbe.currency,
+            }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.dealBadge !== null
+          ? { dealBadge: metaCardProbe.dealBadge }
+          : {}),
+      });
     }
 
     for (const containerKey of [
@@ -3739,6 +3977,16 @@ export default function AssistantSidebar({
     safeIsArray(initialMessages) ? [...initialMessages] : []
   );
   const [draft, setDraft] = useState('');
+  const [lastSentAuditTarget, setLastSentAuditTarget] =
+    useState<DetectedInspectableUrl | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState(false);
+  const [auditResult, setAuditResult] = useState<InspectMiniAuditResult | null>(
+    null
+  );
+  const [dismissedAuditUrl, setDismissedAuditUrl] = useState<string | null>(
+    null
+  );
   const [streaming, setStreaming] = useState(false);
   const [notice, setNotice] = useState<AssistantNoticeKind | null>(null);
   const [selectedCompareSlugs, setSelectedCompareSlugs] = useState<Set<string>>(
@@ -3829,6 +4077,7 @@ export default function AssistantSidebar({
   const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const watchAbortMapRef = useRef<Map<string, AbortController>>(new Map());
   const intentParseAbortRef = useRef<AbortController | null>(null);
+  const auditAbortRef = useRef<AbortController | null>(null);
   const intentSavingRef = useRef<boolean>(false);
   const intentTriggerBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -3959,6 +4208,8 @@ export default function AssistantSidebar({
       watchAbortMap.clear();
       intentParseAbortRef.current?.abort();
       intentParseAbortRef.current = null;
+      auditAbortRef.current?.abort();
+      auditAbortRef.current = null;
     };
   }, []);
 
@@ -4094,6 +4345,13 @@ export default function AssistantSidebar({
     abortActiveStreamAndInterrupt();
     intentParseAbortRef.current?.abort();
     intentParseAbortRef.current = null;
+    auditAbortRef.current?.abort();
+    auditAbortRef.current = null;
+    setLastSentAuditTarget(null);
+    setAuditLoading(false);
+    setAuditError(false);
+    setAuditResult(null);
+    setDismissedAuditUrl(null);
     setStreaming(false);
     setMessages([]);
     setNotice(null);
@@ -4114,8 +4372,104 @@ export default function AssistantSidebar({
     }
   }, [abortActiveStreamAndInterrupt, persistSessionId]);
 
+  const draftAuditTarget = draft.trim()
+    ? detectInspectableEcommerceUrl(draft)
+    : null;
+  const activeAuditTarget = draftAuditTarget ?? lastSentAuditTarget;
+  const activeAuditUrl = activeAuditTarget?.url ?? null;
+
+  useEffect(() => {
+    auditAbortRef.current?.abort();
+    auditAbortRef.current = null;
+    setAuditLoading(false);
+    setAuditError(false);
+    setAuditResult(null);
+  }, [activeAuditUrl]);
+
+  const handleRunUrlAudit = useCallback(async () => {
+    if (!activeAuditTarget || typeof fetch !== 'function') return;
+    const auditLocale = normalizeAssistantIntentLocale(locale);
+    auditAbortRef.current?.abort();
+    const controller = new AbortController();
+    auditAbortRef.current = controller;
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+    }, 12_000);
+    setAuditLoading(true);
+    setAuditError(false);
+    setAuditResult(null);
+    try {
+      const endpoint = `/api/v1/rate/inspect?q=${encodeURIComponent(activeAuditTarget.url)}&locale=${encodeURIComponent(auditLocale)}`;
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      const readRes = await readBoundedAssistantJsonResponse(
+        res,
+        MAX_ASSISTANT_JSON_RESPONSE_BYTES,
+        controller.signal
+      );
+      if (
+        !mountedRef.current ||
+        auditAbortRef.current !== controller ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      if (!readRes.ok) {
+        setAuditError(true);
+        return;
+      }
+      const parsed = parseInspectMiniAuditPayload(
+        readRes.value,
+        activeAuditTarget.url,
+        auditLocale
+      );
+      if (!parsed) {
+        setAuditError(true);
+        return;
+      }
+      setAuditResult(parsed);
+    } catch {
+      if (
+        mountedRef.current &&
+        auditAbortRef.current === controller &&
+        !controller.signal.aborted
+      ) {
+        setAuditError(true);
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (auditAbortRef.current === controller) {
+        auditAbortRef.current = null;
+        if (mountedRef.current) {
+          setAuditLoading(false);
+        }
+      }
+    }
+  }, [activeAuditTarget, locale]);
+
+  const handleDismissUrlAudit = useCallback(() => {
+    auditAbortRef.current?.abort();
+    auditAbortRef.current = null;
+    setAuditLoading(false);
+    setAuditError(false);
+    setAuditResult(null);
+    if (activeAuditUrl) {
+      setDismissedAuditUrl(activeAuditUrl);
+    }
+    setLastSentAuditTarget(null);
+  }, [activeAuditUrl]);
+
   const sendMessage = useCallback(
     async (rawText: string) => {
+      const sentAudit = detectInspectableEcommerceUrl(rawText);
+      if (sentAudit) {
+        setLastSentAuditTarget(sentAudit);
+        setDismissedAuditUrl((prev) => (prev === sentAudit.url ? null : prev));
+      }
       const freshContext =
         initialContext ?? extractAssistantPageContext(undefined, locale);
       await sendAssistantChatMessage({
@@ -4557,8 +4911,10 @@ export default function AssistantSidebar({
 
         <div className={styles.contextBar} data-testid="assistant-context-bar">
           <span className={styles.contextPill} title={contextLabel}>
-            <span>{t('contextPrefix')}</span>
-            <span>{contextLabel}</span>
+            <span className={styles.contextPillPrefix}>
+              {t('contextPrefix')}
+            </span>
+            <span className={styles.contextPillText}>{contextLabel}</span>
           </span>
           {trayCount > 0 ? (
             <span className={styles.trayBadge}>
@@ -4696,111 +5052,42 @@ export default function AssistantSidebar({
                                   ? tWatchlist('quickToggleTitleWatched')
                                   : tWatchlist('quickToggleTitleUnwatched');
 
-                                const freshnessBadge =
-                                  formatCitationFreshnessBadge(
-                                    item.observed_at,
-                                    normalizedLocale,
-                                    effectiveNowMs
-                                  );
+                                const cardData = extractAssistantActionCardData(
+                                  item,
+                                  msg.citations
+                                );
+                                if (!cardData) return null;
 
                                 return (
-                                  <div
+                                  <AssistantActionCard
                                     key={watchKey || item.slug}
-                                    className={styles.citationItemRow}
-                                    data-testid="assistant-citation-item"
-                                    data-slug={item.slug}
+                                    data={cardData}
+                                    locale={normalizedLocale}
+                                    nowMs={effectiveNowMs}
+                                    compareSelected={isSelected}
+                                    compareLimitAlert={isLimitAlert}
+                                    compareAriaLabel={compareA11y.ariaLabel}
+                                    compareTitle={compareTitle}
+                                    compareVisibleLabel={
+                                      compareA11y.visibleLabel
+                                    }
+                                    onCompareClick={() =>
+                                      handleCitationCompareClick(item)
+                                    }
+                                    canWatchPrice={canWatchPrice}
+                                    watched={isWatched}
+                                    watchPending={isWatchPending}
+                                    watchExpanded={
+                                      activeCustomDraft ? true : undefined
+                                    }
+                                    watchAriaLabel={watchA11y.ariaLabel}
+                                    watchTitle={watchTitle}
+                                    watchVisibleLabel={watchA11y.visibleLabel}
+                                    onWatchClick={() =>
+                                      handleCitationWatchClick(item)
+                                    }
+                                    onNavigate={closeSidebarOnMobileNav}
                                   >
-                                    <div className={styles.citationHeaderRow}>
-                                      <IntentLink
-                                        href={item.href}
-                                        data-slot="link"
-                                        className={styles.citationItemLink}
-                                        onClick={(event) => {
-                                          if (
-                                            !isDesktop &&
-                                            event.button === 0 &&
-                                            !event.metaKey &&
-                                            !event.ctrlKey &&
-                                            !event.shiftKey &&
-                                            !event.altKey
-                                          ) {
-                                            handleClose();
-                                          }
-                                        }}
-                                      >
-                                        {item.name}
-                                      </IntentLink>
-                                      {freshnessBadge ? (
-                                        <time
-                                          dateTime={freshnessBadge.iso}
-                                          title={freshnessBadge.ariaLabel}
-                                          aria-label={freshnessBadge.ariaLabel}
-                                          data-testid="assistant-citation-freshness"
-                                          className={
-                                            styles.citationFreshnessBadge
-                                          }
-                                        >
-                                          {freshnessBadge.label}
-                                        </time>
-                                      ) : null}
-                                    </div>
-                                    <div
-                                      className={styles.citationChips}
-                                      role="group"
-                                      aria-label={item.name}
-                                    >
-                                      <button
-                                        type="button"
-                                        data-testid="assistant-citation-compare-btn"
-                                        data-selected={
-                                          isSelected ? 'true' : 'false'
-                                        }
-                                        title={compareTitle}
-                                        aria-label={compareA11y.ariaLabel}
-                                        aria-pressed={compareA11y.ariaPressed}
-                                        className={`${styles.citationChip} ${
-                                          isLimitAlert
-                                            ? styles.citationChipWarn
-                                            : isSelected
-                                              ? styles.citationChipActive
-                                              : ''
-                                        }`}
-                                        onClick={() =>
-                                          handleCitationCompareClick(item)
-                                        }
-                                      >
-                                        {compareA11y.visibleLabel}
-                                      </button>
-                                      {canWatchPrice ? (
-                                        <button
-                                          type="button"
-                                          data-testid="assistant-citation-watch-btn"
-                                          data-watched={
-                                            isWatched ? 'true' : 'false'
-                                          }
-                                          disabled={isWatchPending}
-                                          aria-busy={
-                                            isWatchPending ? 'true' : undefined
-                                          }
-                                          aria-expanded={
-                                            activeCustomDraft ? true : undefined
-                                          }
-                                          title={watchTitle}
-                                          aria-label={watchA11y.ariaLabel}
-                                          aria-pressed={watchA11y.ariaPressed}
-                                          className={`${styles.citationChip} ${
-                                            isWatched || activeCustomDraft
-                                              ? styles.citationChipActive
-                                              : ''
-                                          }`}
-                                          onClick={() =>
-                                            handleCitationWatchClick(item)
-                                          }
-                                        >
-                                          {watchA11y.visibleLabel}
-                                        </button>
-                                      ) : null}
-                                    </div>
                                     {activeCustomDraft ? (
                                       <form
                                         className={styles.citationTargetPopover}
@@ -4882,7 +5169,7 @@ export default function AssistantSidebar({
                                         </button>
                                       </form>
                                     ) : null}
-                                  </div>
+                                  </AssistantActionCard>
                                 );
                               })}
                               {versusTarget ? (
@@ -5332,6 +5619,20 @@ export default function AssistantSidebar({
                 </section>
               ) : null}
             </div>
+          ) : null}
+
+          {activeAuditTarget && dismissedAuditUrl !== activeAuditTarget.url ? (
+            <AssistantUrlAuditPanel
+              detected={activeAuditTarget}
+              locale={normalizedLocale}
+              nowMs={effectiveNowMs}
+              loading={auditLoading}
+              error={auditError}
+              result={auditResult}
+              onRunAudit={() => void handleRunUrlAudit()}
+              onDismiss={handleDismissUrlAudit}
+              onNavigate={closeSidebarOnMobileNav}
+            />
           ) : null}
 
           <form className={styles.composer} onSubmit={handleSubmit}>

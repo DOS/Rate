@@ -26,12 +26,6 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
   Sheet,
@@ -369,31 +363,7 @@ export default function DealFinderWorkspace({
     resolvedInitialState.sort
   );
   const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(false);
-  const [copiedMarkdown, setCopiedMarkdown] = useState<boolean>(false);
-  const [copiedRadarMd, setCopiedRadarMd] = useState<boolean>(false);
   const [selectedRadarStore, setSelectedRadarStore] = useState<string>('all');
-  const mountedRef = useRef<boolean>(true);
-  const copiedMarkdownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null
-  );
-  const copiedRadarMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null
-  );
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copiedMarkdownTimerRef.current !== null) {
-        clearTimeout(copiedMarkdownTimerRef.current);
-        copiedMarkdownTimerRef.current = null;
-      }
-      if (copiedRadarMdTimerRef.current !== null) {
-        clearTimeout(copiedRadarMdTimerRef.current);
-        copiedRadarMdTimerRef.current = null;
-      }
-    };
-  }, []);
 
   const safeDealRadar = useMemo(
     () => sanitizeDealRadarPayload(dealRadar),
@@ -668,12 +638,6 @@ export default function DealFinderWorkspace({
     { key: 'endurance', label: t('personaEndurance') },
   ];
 
-  const selectedCategoryLabel =
-    categoryOptions.find((opt) => opt.slug === categoryFilter)?.label ??
-    categoryFilter;
-  const selectedPersonaLabel =
-    personaOptions.find((opt) => opt.key === persona)?.label ?? persona;
-
   const categoryGenuineDeals = useMemo<CrossPlatformDealRadarItem[]>(
     () => filterValidRadarDeals(safeDealRadar?.genuineDeals, categoryFilter),
     [safeDealRadar, categoryFilter]
@@ -742,81 +706,6 @@ export default function DealFinderWorkspace({
     [categoryPriceSpreadLeaders, activeRadarStore]
   );
 
-  const preloadDealsExport = () => {
-    void import('./deals-export').catch(() => {});
-  };
-
-  const handleCopyRadarMarkdown = async () => {
-    if (typeof window === 'undefined' || !safeDealRadar) return;
-    try {
-      const { buildDealRadarMarkdown, copyDealFinderTextWithClipboard } =
-        await import('./deals-export');
-      if (!mountedRef.current) return;
-      const md = buildDealRadarMarkdown({
-        t,
-        locale,
-        categoryLabel: selectedCategoryLabel,
-        totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
-        totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
-        genuineDeals: filteredGenuineDeals,
-        fakeSaleTraps: filteredFakeSaleTraps,
-        priceSpreadLeaders: filteredPriceSpreadLeaders,
-      });
-      const ok = await copyDealFinderTextWithClipboard(md);
-      if (!ok || !mountedRef.current) return;
-      if (copiedRadarMdTimerRef.current !== null) {
-        clearTimeout(copiedRadarMdTimerRef.current);
-        copiedRadarMdTimerRef.current = null;
-      }
-      setCopiedRadarMd(true);
-      copiedRadarMdTimerRef.current = setTimeout(() => {
-        copiedRadarMdTimerRef.current = null;
-        if (mountedRef.current) {
-          setCopiedRadarMd(false);
-        }
-      }, 2200);
-    } catch {
-      // Ignore transient chunk load or clipboard errors.
-    }
-  };
-
-  const handleDownloadRadarCsv = async () => {
-    if (typeof window === 'undefined' || !safeDealRadar) return;
-    try {
-      const { downloadDealRadarCsv } = await import('./deals-export');
-      if (!mountedRef.current) return;
-      downloadDealRadarCsv({
-        categoryFilter,
-        activeRadarStore,
-        genuineDeals: filteredGenuineDeals,
-        fakeSaleTraps: filteredFakeSaleTraps,
-        priceSpreadLeaders: filteredPriceSpreadLeaders,
-        locale,
-      });
-    } catch {
-      // Ignore transient chunk load errors.
-    }
-  };
-
-  const handleDownloadRadarJson = async () => {
-    if (typeof window === 'undefined' || !safeDealRadar) return;
-    try {
-      const { downloadDealRadarJson } = await import('./deals-export');
-      if (!mountedRef.current) return;
-      downloadDealRadarJson({
-        categoryFilter,
-        activeRadarStore,
-        totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
-        totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
-        genuineDeals: filteredGenuineDeals,
-        fakeSaleTraps: filteredFakeSaleTraps,
-        priceSpreadLeaders: filteredPriceSpreadLeaders,
-      });
-    } catch {
-      // Ignore transient chunk load errors.
-    }
-  };
-
   const baseRankedDeals = useMemo(
     () =>
       rankProductsForDealFinder(products, {
@@ -884,86 +773,6 @@ export default function DealFinderWorkspace({
       rank: idx + 1,
     }));
   }, [baseRankedDeals, campaignFilter, radarIndex, sortBy]);
-
-  const handleCopyDealsMarkdown = async () => {
-    if (typeof window === 'undefined' || rankedDeals.length === 0) return;
-    let currentHref = '';
-    try {
-      currentHref = window.location.href;
-    } catch {
-      currentHref = '';
-    }
-    try {
-      const { buildDealsMarkdown, copyDealFinderTextWithClipboard } =
-        await import('./deals-export');
-      if (!mountedRef.current) return;
-      const md = buildDealsMarkdown({
-        t,
-        locale,
-        persona,
-        personaLabel: selectedPersonaLabel,
-        maxBudgetVnd,
-        url: currentHref,
-        rankedDeals,
-        radarIndex,
-      });
-      const ok = await copyDealFinderTextWithClipboard(md);
-      if (!ok || !mountedRef.current) return;
-      if (copiedMarkdownTimerRef.current !== null) {
-        clearTimeout(copiedMarkdownTimerRef.current);
-        copiedMarkdownTimerRef.current = null;
-      }
-      setCopiedMarkdown(true);
-      copiedMarkdownTimerRef.current = setTimeout(() => {
-        copiedMarkdownTimerRef.current = null;
-        if (mountedRef.current) {
-          setCopiedMarkdown(false);
-        }
-      }, 2200);
-    } catch {
-      // Ignore transient chunk load or clipboard errors.
-    }
-  };
-
-  const handleDownloadDealsCsv = async () => {
-    if (typeof window === 'undefined' || rankedDeals.length === 0) return;
-    let currentOrigin = '';
-    try {
-      currentOrigin = window.location.origin;
-    } catch {
-      currentOrigin = '';
-    }
-    try {
-      const { downloadRankedDealsCsv } = await import('./deals-export');
-      if (!mountedRef.current) return;
-      downloadRankedDealsCsv({
-        categoryFilter,
-        persona,
-        origin: currentOrigin,
-        rankedDeals,
-        radarIndex,
-      });
-    } catch {
-      // Ignore transient chunk load errors.
-    }
-  };
-
-  const handleDownloadDealsJson = async () => {
-    if (typeof window === 'undefined' || rankedDeals.length === 0) return;
-    try {
-      const { downloadRankedDealsJson } = await import('./deals-export');
-      if (!mountedRef.current) return;
-      downloadRankedDealsJson({
-        categoryFilter,
-        persona,
-        maxBudgetVnd,
-        rankedDeals,
-        radarIndex,
-      });
-    } catch {
-      // Ignore transient chunk load errors.
-    }
-  };
 
   const hasRadarCard = Boolean(
     safeDealRadar &&
@@ -1309,39 +1118,6 @@ export default function DealFinderWorkspace({
                 </span>
               )}
             </Button>
-            <DropdownMenu data-testid="deals-export-menu">
-              <DropdownMenuTrigger
-                onPointerEnter={preloadDealsExport}
-                onFocus={preloadDealsExport}
-                onClick={preloadDealsExport}
-              >
-                {t('exportMenuLabel')}
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[210px]">
-                <DropdownMenuItem
-                  variant="primary"
-                  disabled={rankedDeals.length === 0}
-                  onSelect={handleCopyDealsMarkdown}
-                  data-testid="deals-copy-md-btn"
-                >
-                  {copiedMarkdown ? t('copiedMdBtn') : t('copyMdBtn')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={rankedDeals.length === 0}
-                  onSelect={handleDownloadDealsCsv}
-                  data-testid="deals-export-csv-btn"
-                >
-                  {t('exportCsvBtn', { count: rankedDeals.length })}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={rankedDeals.length === 0}
-                  onSelect={handleDownloadDealsJson}
-                  data-testid="deals-export-json-btn"
-                >
-                  {t('exportJsonBtn', { count: rankedDeals.length })}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
           </div>
         </div>
 
@@ -1582,38 +1358,6 @@ export default function DealFinderWorkspace({
                   })}
                 </span>
               </h2>
-              <DropdownMenu data-testid="radar-export-menu">
-                <DropdownMenuTrigger
-                  onPointerEnter={preloadDealsExport}
-                  onFocus={preloadDealsExport}
-                  onClick={preloadDealsExport}
-                >
-                  {t('exportMenuLabel')}
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-[230px]">
-                  <DropdownMenuItem
-                    variant="primary"
-                    onSelect={handleCopyRadarMarkdown}
-                    data-testid="radar-copy-md-btn"
-                  >
-                    {copiedRadarMd
-                      ? t('copiedRadarMdBtn')
-                      : t('copyRadarMdBtn')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={handleDownloadRadarCsv}
-                    data-testid="radar-export-csv-btn"
-                  >
-                    {t('exportRadarCsvBtn')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={handleDownloadRadarJson}
-                    data-testid="radar-export-json-btn"
-                  >
-                    {t('exportRadarJsonBtn')}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
             </div>
 
             {radarStoreOptions.length > 1 && (

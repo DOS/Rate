@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import ExportMenu from '@/components/elementary/ExportMenu';
+import AiDealHuntButton from '@/components/ai/AiDealHuntButton';
 import { Button } from '@/components/ui/button';
 import type ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditButton';
 import type ProductSpecsExportToolbar from '@/components/leaderboard/ProductSpecsExportToolbar';
@@ -1075,255 +1075,16 @@ export function triggerAnchorDownload(
  * triggers immediately while deferring the 795-line spec export module and
  * `@repo/shared-data/rules` spec templates until user interaction.
  */
-export function LazyProductSpecsExportToolbar({
-  productName,
-  productSlug,
-  brand,
-  specifications,
-  keySpecs,
-  categorySlug,
-  radarSignal,
-  customExportRows,
-}: ComponentProps<typeof ProductSpecsExportToolbar>) {
-  const t = useTranslations('productDetail');
-  const locale = useLocale();
-  const [copiedSpecsMd, setCopiedSpecsMd] = useState(false);
-  const mountedRef = useRef(true);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copySeqRef = useRef(0);
-  const csvSeqRef = useRef(0);
-  const jsonSeqRef = useRef(0);
-  const objectUrlRevokerRef = useRef<DeferredObjectUrlRevoker | null>(null);
-  const moduleLoaderRef = useRef<(() => Promise<SpecsExportModules>) | null>(
-    null
-  );
-
-  const clearCopyTimer = () => {
-    if (copyTimerRef.current !== null) {
-      try {
-        clearTimeout(copyTimerRef.current);
-      } catch {
-        // Ignore timer cleanup errors.
-      }
-      copyTimerRef.current = null;
-    }
-  };
-
-  const getObjectUrlRevoker = () => {
-    if (!objectUrlRevokerRef.current) {
-      objectUrlRevokerRef.current = createDeferredObjectUrlRevoker();
-    }
-    return objectUrlRevokerRef.current;
-  };
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      copySeqRef.current += 1;
-      csvSeqRef.current += 1;
-      jsonSeqRef.current += 1;
-      if (copyTimerRef.current !== null) {
-        try {
-          clearTimeout(copyTimerRef.current);
-        } catch {
-          // Ignore timer cleanup errors.
-        }
-        copyTimerRef.current = null;
-      }
-      objectUrlRevokerRef.current?.flushAll();
-    };
-  }, []);
-
-  const loadModules = () => {
-    if (!moduleLoaderRef.current) {
-      moduleLoaderRef.current = createValidatedModuleLoader(
-        () =>
-          Promise.all([
-            import('@/components/leaderboard/ProductSpecsExportToolbar'),
-            import('@/lib/deal-radar-format'),
-          ]),
-        validateSpecsExportModules
-      );
-    }
-    return moduleLoaderRef.current();
-  };
-
-  const preload = () => {
-    void loadModules().catch(() => {
-      // Ignore speculative preload errors; click handler retries.
-    });
-  };
-
-  const handleCopySpecsMarkdown = async () => {
-    const safeRadarSignal = sanitizeLazyExportRadarSignal(radarSignal);
-    await runGuardedLazyCopy(
-      async () => {
-        const [toolbarMod, radarMod] = await loadModules();
-        const safeProductName = toolbarMod.sanitizeSpecExportText(
-          productName,
-          'Unknown',
-          160
-        );
-        const safeBrand = toolbarMod.sanitizeSpecExportText(brand, '-', 80);
-        const rows = toolbarMod.buildProductSpecExportRows(
-          specifications,
-          keySpecs,
-          categorySlug,
-          customExportRows
-        );
-        return toolbarMod.formatSpecsMarkdownTable(
-          safeProductName,
-          safeBrand,
-          radarMod.radarMarkdownCell(safeRadarSignal, locale),
-          rows
-        );
-      },
-      {
-        mountedRef,
-        seqRef: copySeqRef,
-        timerRef: copyTimerRef,
-        setCopied: setCopiedSpecsMd,
-        clearTimer: clearCopyTimer,
-        resetDelayMs: SPECS_COPIED_MD_RESET_DELAY_MS,
-      }
-    );
-  };
-
-  const handleDownloadSpecsCsv = async (close: () => void) => {
-    const safeRadarSignal = sanitizeLazyExportRadarSignal(radarSignal);
-    await runGuardedLazyDownload(
-      loadModules,
-      ([toolbarMod]) => {
-        const safeProductName = toolbarMod.sanitizeSpecExportText(
-          productName,
-          'Unknown',
-          160
-        );
-        const safeBrand = toolbarMod.sanitizeSpecExportText(brand, '-', 80);
-        const safeSlug = toolbarMod.sanitizeSpecDownloadSlug(
-          productSlug,
-          'product'
-        );
-        const rows = toolbarMod.buildProductSpecExportRows(
-          specifications,
-          keySpecs,
-          categorySlug,
-          customExportRows
-        );
-        const csv = toolbarMod.buildSpecsCsvContent(
-          safeSlug,
-          safeProductName,
-          safeBrand,
-          rows,
-          safeRadarSignal
-        );
-        return triggerTextDownload(
-          `rate-specs-${safeSlug}.csv`,
-          csv,
-          'text/csv;charset=utf-8;',
-          { revoker: getObjectUrlRevoker() }
-        );
-      },
-      {
-        mountedRef,
-        seqRef: csvSeqRef,
-        close,
-      }
-    );
-  };
-
-  const handleDownloadSpecsJson = async (close: () => void) => {
-    const safeRadarSignal = sanitizeLazyExportRadarSignal(radarSignal);
-    await runGuardedLazyDownload(
-      loadModules,
-      ([toolbarMod]) => {
-        const safeProductName = toolbarMod.sanitizeSpecExportText(
-          productName,
-          'Unknown',
-          160
-        );
-        const safeBrand = toolbarMod.sanitizeSpecExportText(brand, '-', 80);
-        const safeSlug = toolbarMod.sanitizeSpecDownloadSlug(
-          productSlug,
-          'product'
-        );
-        const payload = toolbarMod.buildSpecsJsonPayload(
-          safeSlug,
-          safeProductName,
-          safeBrand,
-          specifications,
-          keySpecs,
-          categorySlug,
-          safeRadarSignal
-        );
-        const serialized = serializeLazyExportJson(payload);
-        if (serialized === null) return false;
-        return triggerTextDownload(
-          `rate-specs-${safeSlug}.json`,
-          serialized,
-          'application/json;charset=utf-8;',
-          { revoker: getObjectUrlRevoker() }
-        );
-      },
-      {
-        mountedRef,
-        seqRef: jsonSeqRef,
-        close,
-      }
-    );
-  };
-
-  return (
-    <div
-      className="flex flex-wrap items-center gap-[8px]"
-      onPointerDown={preload}
-      onFocus={preload}
-    >
-      <ExportMenu label={t('exportMenu')}>
-        {(close) => (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                void handleCopySpecsMarkdown();
-              }}
-              data-testid="copy-specs-md-btn"
-            >
-              {copiedSpecsMd
-                ? t('specsToolbarCopiedMd')
-                : t('specsToolbarCopyMd')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void handleDownloadSpecsCsv(close);
-              }}
-              data-testid="download-specs-csv-btn"
-            >
-              {t('specsToolbarExportCsv')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void handleDownloadSpecsJson(close);
-              }}
-              data-testid="download-specs-json-btn"
-            >
-              {t('specsToolbarExportJson')}
-            </button>
-          </>
-        )}
-      </ExportMenu>
-    </div>
-  );
+export function LazyProductSpecsExportToolbar(
+  _props: ComponentProps<typeof ProductSpecsExportToolbar>
+) {
+  return null;
 }
 
 /**
  * Lightweight SSR-compatible shell for `ProductShareAuditButton`
- * (DOS/Rate#3740). Renders the exact `<ExportMenu>` and copy-link button DOM
- * immediately while deferring Markdown/CSV/JSON/PNG share helpers until
- * interaction.
+ * (DOS/Rate#3740). Renders the Truth Card PNG, copy-link, and AI Deal Hunt
+ * buttons immediately while deferring share helpers until interaction.
  */
 export function LazyProductShareAuditButton({
   slug,
@@ -1332,43 +1093,22 @@ export function LazyProductShareAuditButton({
   modelKey,
   userScore5,
   expertScore10,
-  isAutomatedBenchmark = false,
-  expertScoreOrigin,
   authenticReviews,
   minPriceVnd,
   currency,
   categorySlug,
   offerCount,
-  keySpecLine,
-  radarSignal,
 }: ComponentProps<typeof ProductShareAuditButton>) {
   const t = useTranslations('productDetail');
   const locale = useLocale();
-  const [copiedMd, setCopiedMd] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const mountedRef = useRef(true);
-  const copiedMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copiedUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copyMdSeqRef = useRef(0);
   const copyUrlSeqRef = useRef(0);
-  const csvSeqRef = useRef(0);
-  const jsonSeqRef = useRef(0);
   const pngSeqRef = useRef(0);
-  const objectUrlRevokerRef = useRef<DeferredObjectUrlRevoker | null>(null);
   const moduleLoaderRef = useRef<
     (() => Promise<ShareAuditExportModules>) | null
   >(null);
-
-  const clearCopiedMdTimer = () => {
-    if (copiedMdTimerRef.current !== null) {
-      try {
-        clearTimeout(copiedMdTimerRef.current);
-      } catch {
-        // Ignore timer cleanup errors.
-      }
-      copiedMdTimerRef.current = null;
-    }
-  };
 
   const clearCopiedUrlTimer = () => {
     if (copiedUrlTimerRef.current !== null) {
@@ -1381,30 +1121,12 @@ export function LazyProductShareAuditButton({
     }
   };
 
-  const getObjectUrlRevoker = () => {
-    if (!objectUrlRevokerRef.current) {
-      objectUrlRevokerRef.current = createDeferredObjectUrlRevoker();
-    }
-    return objectUrlRevokerRef.current;
-  };
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      copyMdSeqRef.current += 1;
       copyUrlSeqRef.current += 1;
-      csvSeqRef.current += 1;
-      jsonSeqRef.current += 1;
       pngSeqRef.current += 1;
-      if (copiedMdTimerRef.current !== null) {
-        try {
-          clearTimeout(copiedMdTimerRef.current);
-        } catch {
-          // Ignore timer cleanup errors.
-        }
-        copiedMdTimerRef.current = null;
-      }
       if (copiedUrlTimerRef.current !== null) {
         try {
           clearTimeout(copiedUrlTimerRef.current);
@@ -1413,7 +1135,6 @@ export function LazyProductShareAuditButton({
         }
         copiedUrlTimerRef.current = null;
       }
-      objectUrlRevokerRef.current?.flushAll();
     };
   }, []);
 
@@ -1437,44 +1158,6 @@ export function LazyProductShareAuditButton({
     void loadModules().catch(() => {
       // Ignore speculative preload errors; click handler retries.
     });
-  };
-
-  const handleCopyMarkdown = async () => {
-    if (typeof window === 'undefined') return;
-    const safeCurrency = normalizeLazyExportCurrency(currency);
-    const safeRadarSignal = sanitizeLazyExportRadarSignal(radarSignal);
-    await runGuardedLazyCopy(
-      async () => {
-        const [shareMod] = await loadModules();
-        const loc = readSafeLazyWindowLocation();
-        return shareMod.buildShareAuditMarkdown({
-          name,
-          brand,
-          modelKey,
-          userScore5,
-          expertScore10,
-          isAutomatedBenchmark,
-          authenticReviews,
-          minPriceVnd,
-          currency: safeCurrency,
-          categorySlug,
-          offerCount,
-          keySpecLine,
-          radarSignal: safeRadarSignal ?? undefined,
-          url: shareMod.sanitizeShareAuditUrl(loc.href ?? ''),
-          locale,
-          t,
-        });
-      },
-      {
-        mountedRef,
-        seqRef: copyMdSeqRef,
-        timerRef: copiedMdTimerRef,
-        setCopied: setCopiedMd,
-        clearTimer: clearCopiedMdTimer,
-        resetDelayMs: SHARE_COPIED_MD_RESET_DELAY_MS,
-      }
-    );
   };
 
   const handleCopyLink = async () => {
@@ -1501,172 +1184,8 @@ export function LazyProductShareAuditButton({
     );
   };
 
-  const handleDownloadProductCsv = async (close: () => void) => {
-    if (typeof window === 'undefined') {
-      safeInvokeClose(close);
-      return;
-    }
-    const safeCurrency = normalizeLazyExportCurrency(currency);
-    const safeRadarSignal = sanitizeLazyExportRadarSignal(radarSignal);
-    await runGuardedLazyDownload(
-      loadModules,
-      ([shareMod, radarMod, csvMod, ratingMod]) => {
-        const {
-          safeUserScore5,
-          safeExpertScore10,
-          safeAuthenticReviews,
-          safeMinPriceVnd,
-          safeOfferCount,
-          safeModelKeyToken,
-        } = shareMod.normalizeShareAuditFields({
-          modelKey,
-          userScore5,
-          expertScore10,
-          authenticReviews,
-          minPriceVnd,
-          currency: safeCurrency,
-          offerCount,
-        });
-        const safeName = shareMod.sanitizeShareAuditText(name, 160);
-        const safeBrand = shareMod.sanitizeShareAuditText(brand, 80);
-        const safeModelKey = shareMod.sanitizeShareAuditText(modelKey, 120);
-        const safeKeySpecLine = keySpecLine
-          ? shareMod.sanitizeShareAuditText(keySpecLine, 240)
-          : '';
-        const headers = [
-          t('shareAuditCsvColDevice'),
-          t('shareAuditCsvColBrand'),
-          t('shareAuditCsvColModelKey'),
-          t('shareAuditCsvColUserScore'),
-          t(
-            isAutomatedBenchmark
-              ? 'shareAuditCsvColAutomatedBenchmarkScore'
-              : 'shareAuditCsvColExpertScore'
-          ),
-          t('shareAuditCsvColAuthenticReviews'),
-          t('shareAuditCsvColMinPrice'),
-          t('shareAuditCsvColOfferCount'),
-          t('shareAuditCsvColKeySpecs'),
-          ...(safeRadarSignal ? radarMod.RADAR_CSV_HEADERS : []),
-        ];
-        // Users read the CSV too: the expert score is in stars, like the page.
-        const expertStars5 = ratingMod.expertScore10ToStars5(safeExpertScore10);
-        const row = [
-          safeName,
-          safeBrand,
-          safeModelKey,
-          safeUserScore5 > 0
-            ? ratingMod.formatScoreFixed(safeUserScore5, 2)
-            : '',
-          expertStars5 != null
-            ? ratingMod.formatScoreFixed(expertStars5, 1)
-            : '',
-          safeAuthenticReviews,
-          safeMinPriceVnd > 0 ? safeMinPriceVnd : '',
-          safeOfferCount,
-          safeKeySpecLine,
-          ...(safeRadarSignal ? radarMod.radarCsvCells(safeRadarSignal) : []),
-        ];
-        const csvContent = `\uFEFF${headers.map((cell) => csvMod.escapeCsvCell(cell)).join(',')}\n${row.map((cell) => csvMod.escapeCsvCell(cell)).join(',')}`;
-        return triggerTextDownload(
-          `rate-product-${safeModelKeyToken}.csv`,
-          csvContent,
-          'text/csv;charset=utf-8;',
-          { revoker: getObjectUrlRevoker() }
-        );
-      },
-      {
-        mountedRef,
-        seqRef: csvSeqRef,
-        close,
-      }
-    );
-  };
-
-  const handleDownloadProductJson = async (close: () => void) => {
-    if (typeof window === 'undefined') {
-      safeInvokeClose(close);
-      return;
-    }
-    const safeCurrency = normalizeLazyExportCurrency(currency);
-    const safeRadarSignal = sanitizeLazyExportRadarSignal(radarSignal);
-    await runGuardedLazyDownload(
-      loadModules,
-      ([shareMod, radarMod]) => {
-        const {
-          safeUserScore5,
-          safeExpertScore10,
-          safeAuthenticReviews,
-          safeMinPriceVnd,
-          safeOfferCount,
-          safeModelKeyToken,
-        } = shareMod.normalizeShareAuditFields({
-          modelKey,
-          userScore5,
-          expertScore10,
-          authenticReviews,
-          minPriceVnd,
-          currency: safeCurrency,
-          offerCount,
-        });
-        const safeName = shareMod.sanitizeShareAuditText(name, 160);
-        const safeBrand = shareMod.sanitizeShareAuditText(brand, 80);
-        const safeModelKey = shareMod.sanitizeShareAuditText(modelKey, 120);
-        const safeKeySpecLine = keySpecLine
-          ? shareMod.sanitizeShareAuditText(keySpecLine, 240)
-          : '';
-        const payload = {
-          source: 'Rate product summary',
-          exportedAt: new Date().toISOString(),
-          product: {
-            name: safeName,
-            brand: safeBrand,
-            modelKey: safeModelKey,
-            userScore5: safeUserScore5 > 0 ? safeUserScore5 : null,
-            expertScore10: safeExpertScore10,
-            expertScoreOrigin:
-              safeExpertScore10 === null
-                ? null
-                : expertScoreOrigin === 'external_expert' ||
-                    expertScoreOrigin === 'automated_benchmark' ||
-                    expertScoreOrigin === 'mixed'
-                  ? expertScoreOrigin
-                  : isAutomatedBenchmark
-                    ? 'automated_benchmark'
-                    : 'external_expert',
-            authenticReviews: safeAuthenticReviews,
-            currency: safeCurrency,
-            minPrice: safeMinPriceVnd,
-            minPriceVnd: safeMinPriceVnd,
-            offerCount: safeOfferCount,
-            keySpecLine: safeKeySpecLine || null,
-            dealRadar: safeRadarSignal
-              ? radarMod.radarExportFields(safeRadarSignal)
-              : null,
-          },
-        };
-        const serialized = serializeLazyExportJson(payload);
-        if (serialized === null) return false;
-        return triggerTextDownload(
-          `rate-product-${safeModelKeyToken}.json`,
-          serialized,
-          'application/json;charset=utf-8;',
-          { revoker: getObjectUrlRevoker() }
-        );
-      },
-      {
-        mountedRef,
-        seqRef: jsonSeqRef,
-        close,
-      }
-    );
-  };
-
-  const handleDownloadTruthCardPng = async (close: () => void) => {
-    if (typeof window === 'undefined') {
-      safeInvokeClose(close);
-      return;
-    }
+  const handleDownloadTruthCardPng = async () => {
+    if (typeof window === 'undefined') return;
     const safeCurrency = normalizeLazyExportCurrency(currency);
     await runGuardedLazyDownload(
       loadModules,
@@ -1696,7 +1215,6 @@ export function LazyProductShareAuditButton({
       {
         mountedRef,
         seqRef: pngSeqRef,
-        close,
       }
     );
   };
@@ -1707,49 +1225,18 @@ export function LazyProductShareAuditButton({
       onPointerDown={preload}
       onFocus={preload}
     >
-      <ExportMenu label={t('exportMenu')}>
-        {(close) => (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                void handleDownloadTruthCardPng(close);
-              }}
-              title={t('shareAuditDownloadPngTitle')}
-              data-testid="product-export-og-png-btn"
-            >
-              {t('shareAuditDownloadPngBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void handleCopyMarkdown();
-              }}
-              title={t('shareAuditCopyMdTitle')}
-            >
-              {copiedMd ? t('shareAuditCopiedMdBtn') : t('shareAuditCopyMdBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void handleDownloadProductCsv(close);
-              }}
-              data-testid="product-export-csv-btn"
-            >
-              CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void handleDownloadProductJson(close);
-              }}
-              data-testid="product-export-json-btn"
-            >
-              JSON
-            </button>
-          </>
-        )}
-      </ExportMenu>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          void handleDownloadTruthCardPng();
+        }}
+        title={t('shareAuditDownloadPngTitle')}
+        data-testid="product-export-og-png-btn"
+      >
+        {t('shareAuditDownloadPngBtn')}
+      </Button>
       <Button
         type="button"
         variant="outline"
@@ -1761,6 +1248,15 @@ export function LazyProductShareAuditButton({
       >
         {copiedUrl ? t('shareAuditCopiedLinkBtn') : t('shareAuditCopyLinkBtn')}
       </Button>
+      <AiDealHuntButton
+        productName={name}
+        brand={brand}
+        categorySlug={categorySlug}
+        lowestVerifiedPrice={minPriceVnd}
+        currency={normalizeLazyExportCurrency(currency)}
+        locale={locale}
+        testId="pdv-ai-deal-hunt-btn"
+      />
     </div>
   );
 }

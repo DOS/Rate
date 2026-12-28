@@ -84,10 +84,9 @@ class ToolbarErrorBoundary extends Component<
 }
 
 export type PendingToolbarFocusTarget =
-  'select-a' | 'select-b' | 'export-summary' | 'go-btn' | null;
+  'select-a' | 'select-b' | 'go-btn' | null;
 
 export interface PendingToolbarInteraction {
-  exportMenuOpen: boolean;
   selectA: string | null;
   selectB: string | null;
   focusTarget: PendingToolbarFocusTarget;
@@ -95,7 +94,6 @@ export interface PendingToolbarInteraction {
 
 export function createEmptyPendingToolbarInteraction(): PendingToolbarInteraction {
   return {
-    exportMenuOpen: false,
     selectA: null,
     selectB: null,
     focusTarget: null,
@@ -167,9 +165,6 @@ export function detectToolbarFocusTarget(
     }
   }
   if (typeof el.closest === 'function') {
-    if (el.closest('details.rate-export-menu summary')) {
-      return 'export-summary';
-    }
     if (el.closest('[data-testid="catalog-1v1-go-btn"]')) {
       return 'go-btn';
     }
@@ -240,33 +235,12 @@ export function observeFacadeInteraction(
     }
   };
 
-  const handleKeyDown = (event: Event) => {
-    if ((event as KeyboardEvent).key === 'Escape') {
-      pending.exportMenuOpen = false;
-    }
+  const handleKeyDown = () => {
     onMount();
   };
 
-  const handleClick = (event: Event) => {
+  const handleClick = () => {
     pointerDownActive = false;
-    const target = event.target as Element | null;
-    const summary =
-      target && typeof target.closest === 'function'
-        ? target.closest('details.rate-export-menu summary')
-        : null;
-    if (summary) {
-      const details = summary.closest(
-        'details.rate-export-menu'
-      ) as HTMLDetailsElement | null;
-      // Native click toggles details.open after this click handler completes.
-      pending.exportMenuOpen = !(details?.open ?? false);
-    } else if (
-      !target ||
-      typeof target.closest !== 'function' ||
-      !target.closest('details.rate-export-menu')
-    ) {
-      pending.exportMenuOpen = false;
-    }
     onMount();
   };
 
@@ -399,10 +373,6 @@ function resolveFocusElement(
       return selects[0] ?? null;
     case 'select-b':
       return selects[1] ?? null;
-    case 'export-summary':
-      return container.querySelector<HTMLElement>(
-        'details.rate-export-menu summary'
-      );
     case 'go-btn':
       return container.querySelector<HTMLElement>(
         '[data-testid="catalog-1v1-go-btn"]'
@@ -423,7 +393,6 @@ export function replayPendingToolbarInteraction(
   pending: PendingToolbarInteraction
 ): () => void {
   const snapshot: PendingToolbarInteraction = { ...pending };
-  pending.exportMenuOpen = false;
   pending.selectA = null;
   pending.selectB = null;
   pending.focusTarget = null;
@@ -452,15 +421,6 @@ export function replayPendingToolbarInteraction(
       }, 0);
     } else {
       applyNativeSelectValue(selects[1], nextB);
-    }
-  }
-
-  if (snapshot.exportMenuOpen) {
-    const details = container.querySelector<HTMLDetailsElement>(
-      'details.rate-export-menu'
-    );
-    if (details && !details.open) {
-      details.open = true;
     }
   }
 

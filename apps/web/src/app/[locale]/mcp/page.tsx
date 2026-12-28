@@ -4,6 +4,7 @@ import JsonLd from '@/components/seo/JsonLd';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
+import LazyMcpPlaygroundClient from '@/components/mcp/LazyMcpPlaygroundClient';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -127,8 +128,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
       'Sao chép cấu hình phù hợp với ứng dụng bạn dùng. Mọi công cụ đều chỉ đọc, trả về nguồn trích dẫn rate.vn và điểm hiển thị chuẩn thang 5 sao.',
     quickstartClaudeDirectoryTitle:
       'Claude Connectors Directory (Cài đặt 1 chạm)',
-    quickstartClaudeDirectoryBody:
-      'Kết nối trực tiếp trên Claude.ai không cần cấu hình JSON hay đăng nhập (19 công cụ chỉ đọc, đã được Anthropic quét kiểm tra).',
+    quickstartClaudeDirectoryBody: `Kết nối trực tiếp trên Claude.ai không cần cấu hình JSON hay đăng nhập (${MCP_TOOL_DEFINITIONS.length} công cụ chỉ đọc, đã được Anthropic quét kiểm tra).`,
     quickstartClaudeDirectoryCta: 'Mở trên Claude.ai',
     quickstartGlamaDirectoryTitle:
       'Glama MCP Directory (Chính chủ đã xác minh)',
@@ -195,8 +195,7 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
       'Pick the snippet for your client. Every tool is stateless and read-only, returns canonical rate.vn citation URLs, and expresses ratings strictly on the 5-star scale.',
     quickstartClaudeDirectoryTitle:
       'Claude Connectors Directory (1-Click Install)',
-    quickstartClaudeDirectoryBody:
-      'Install directly on Claude.ai with zero JSON setup and no sign-in required (19 read-only tools, scanned by Anthropic).',
+    quickstartClaudeDirectoryBody: `Install directly on Claude.ai with zero JSON setup and no sign-in required (${MCP_TOOL_DEFINITIONS.length} read-only tools, scanned by Anthropic).`,
     quickstartClaudeDirectoryCta: 'Open on Claude.ai',
     quickstartGlamaDirectoryTitle: 'Glama MCP Directory (Verified First-Party)',
     quickstartGlamaDirectoryBody:
@@ -557,6 +556,16 @@ export default async function McpServerPage({
               </Card>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Interactive MCP Playground */}
+      <section
+        id="playground"
+        className="border-b-[1px] border-solid border-border-subtle bg-canvas py-[40px]!"
+      >
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+          <LazyMcpPlaygroundClient locale={lang} />
         </div>
       </section>
 

@@ -1,0 +1,284 @@
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  isPlainRecord,
+  safeIsError,
+  sanitizeLoneSurrogates,
+  setOwnProperty,
+} from '@/lib/client-guards';
+import { isRateDataUnavailableError } from '@/lib/isr-guards';
+import {
+  BoundedSlidingWindowRateLimiter,
+  PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
+  extractClientRateLimitKey,
+  jsonApiError,
+  type RateLimitCheckResult,
+  rateLimitExceededResponse,
+} from '@/server/rate/api-handler';
+import {
+  executeBuyOrWaitAdvice,
+  isBuyOrWaitTransientOutageError,
+  parseBuyOrWaitLocaleStrict,
+  parseBuyOrWaitSlug,
+} from '@/server/rate/buy-or-wait';
+
+const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
+const MAX_REQUEST_URL_LENGTH = 8_192;
+const MAX_QUERY_PARAMS = 64;
+const RATE_LIMIT_WINDOW_SECONDS = 60;
+const RATE_LIMIT_MAX_REQUESTS = 60;
+
+const buyOrWaitRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: RATE_LIMIT_WINDOW_SECONDS * 1_000,
+  maxRequests: RATE_LIMIT_MAX_REQUESTS,
+  maxBuckets: 5_000,
+});
+
+const PUBLIC_API_NOSNIFF_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'X-Content-Type-Options': 'nosniff',
+};
+
+const NO_STORE_CORS_HEADERS: Record<string, string> = {
+  ...PUBLIC_API_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+type ExtractedSearchParams =
+  | { readonly kind: 'ok'; readonly params: URLSearchParams }
+  | { readonly kind: 'invalid_url' };
+
+function safeRequestHeaders(request: unknown): Headers {
+  if (request && typeof request === 'object') {
+    try {
+      const candidate = Reflect.get(request, 'headers', request);
+      if (candidate instanceof Headers) {
+        return candidate;
+      }
+    } catch {
+      // Fallback to empty Headers when getter throws.
+    }
+  }
+  return new Headers();
+}
+
+function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
+  if (!request || typeof request !== 'object') {
+    return { kind: 'invalid_url' };
+  }
+  let rawUrl: unknown;
+  try {
+    rawUrl = Reflect.get(request, 'url', request);
+  } catch {
+    return { kind: 'invalid_url' };
+  }
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_REQUEST_URL_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl) ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    !HTTP_ORIGIN_PREFIX_RE.test(rawUrl)
+  ) {
+    return { kind: 'invalid_url' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { kind: 'invalid_url' };
+  }
+  let count = 0;
+  for (const _ of parsed.searchParams.entries()) {
+    count += 1;
+    if (count > MAX_QUERY_PARAMS) {
+      return { kind: 'invalid_url' };
+    }
+  }
+  return { kind: 'ok', params: parsed.searchParams };
+}
+
+function withActiveRateLimitHeaders(
+  rateLimitCheck: RateLimitCheckResult | null
+): Record<string, string> {
+  if (rateLimitCheck) {
+    return {
+      ...buildRateLimitHeaders(rateLimitCheck),
+      'RateLimit-Policy': `${rateLimitCheck.limit};w=${RATE_LIMIT_WINDOW_SECONDS}`,
+    };
+  }
+  return buildPublicPolicyRateLimitHeaders(
+    RATE_LIMIT_MAX_REQUESTS,
+    RATE_LIMIT_WINDOW_SECONDS
+  );
+}
+
+function buildErrorResponse(
+  status: number,
+  error: string,
+  code: string,
+  rateLimitCheck: RateLimitCheckResult | null
+) {
+  const body = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(body, 'ok', false);
+  setOwnProperty(body, 'error', sanitizeLoneSurrogates(error));
+  setOwnProperty(body, 'code', sanitizeLoneSurrogates(code));
+  return NextResponse.json(body, {
+    status,
+    headers: {
+      ...NO_STORE_CORS_HEADERS,
+      ...withActiveRateLimitHeaders(rateLimitCheck),
+    },
+  });
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: {
+      ...PUBLIC_API_NOSNIFF_HEADERS,
+    },
+  });
+}
+
+/**
+ * GET /api/v1/rate/buy-or-wait?slug=<slug>&locale=vi|en
+ * Deterministic AI Buy-or-Wait timing advisor combining EU Omnibus 30-day
+ * prior floor, 90-day cycle percentile, genuine-deal audit, review trust,
+ * and verified stock coverage.
+ */
+export async function GET(request: NextRequest | Request) {
+  let rateLimitCheck: RateLimitCheckResult | null = null;
+  try {
+    const clientIp = extractClientRateLimitKey(safeRequestHeaders(request));
+    rateLimitCheck = buyOrWaitRateLimiter.check(clientIp);
+    if (!rateLimitCheck.allowed) {
+      return rateLimitExceededResponse(
+        'Rate limit exceeded. Maximum 60 buy-or-wait requests per minute.',
+        NO_STORE_CORS_HEADERS,
+        RATE_LIMIT_WINDOW_SECONDS,
+        rateLimitCheck
+      );
+    }
+
+    const extracted = extractBoundedSearchParams(request);
+    if (extracted.kind !== 'ok') {
+      return buildErrorResponse(
+        400,
+        'Invalid buy-or-wait query',
+        'INVALID_QUERY',
+        rateLimitCheck
+      );
+    }
+
+    const slugValues = extracted.params.getAll('slug');
+    if (slugValues.length !== 1) {
+      return buildErrorResponse(
+        400,
+        'Missing or duplicate slug query parameter',
+        'INVALID_SLUG',
+        rateLimitCheck
+      );
+    }
+    const cleanSlug = parseBuyOrWaitSlug(slugValues[0]);
+    if (!cleanSlug) {
+      return buildErrorResponse(
+        400,
+        'Invalid product slug',
+        'INVALID_SLUG',
+        rateLimitCheck
+      );
+    }
+
+    const localeValues = extracted.params.getAll('locale');
+    if (localeValues.length > 1) {
+      return buildErrorResponse(
+        400,
+        'Duplicate locale query parameter',
+        'INVALID_LOCALE',
+        rateLimitCheck
+      );
+    }
+    const locale = parseBuyOrWaitLocaleStrict(localeValues[0]);
+    if (!locale) {
+      return buildErrorResponse(
+        400,
+        'Invalid locale parameter. Expected vi or en.',
+        'INVALID_LOCALE',
+        rateLimitCheck
+      );
+    }
+
+    const result = await executeBuyOrWaitAdvice({
+      slug: cleanSlug,
+      locale,
+    });
+
+    if (!isPlainRecord(result) || result.ok !== true) {
+      if (isPlainRecord(result) && result.code === 'NOT_FOUND') {
+        return buildErrorResponse(
+          404,
+          'Product not found',
+          'NOT_FOUND',
+          rateLimitCheck
+        );
+      }
+      return buildErrorResponse(
+        400,
+        isPlainRecord(result) && typeof result.error === 'string'
+          ? result.error
+          : 'Invalid buy-or-wait query',
+        'INVALID_QUERY',
+        rateLimitCheck
+      );
+    }
+
+    const body = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(body, 'ok', true);
+    setOwnProperty(body, 'data', result.data);
+
+    const rateLimitHeaders = result.degraded
+      ? withActiveRateLimitHeaders(rateLimitCheck)
+      : buildPublicPolicyRateLimitHeaders(
+          RATE_LIMIT_MAX_REQUESTS,
+          RATE_LIMIT_WINDOW_SECONDS
+        );
+
+    return NextResponse.json(body, {
+      status: 200,
+      headers: {
+        ...PUBLIC_API_NOSNIFF_HEADERS,
+        ...rateLimitHeaders,
+        'Cache-Control': result.degraded
+          ? 'no-store'
+          : 'public, s-maxage=120, stale-while-revalidate=300',
+      },
+    });
+  } catch (error) {
+    const errorHeaders: Record<string, string> = {
+      ...NO_STORE_CORS_HEADERS,
+      ...withActiveRateLimitHeaders(rateLimitCheck),
+    };
+    if (
+      isRateDataUnavailableError(error) ||
+      isBuyOrWaitTransientOutageError(error)
+    ) {
+      return buildErrorResponse(
+        503,
+        'Buy-or-wait advisor is temporarily unavailable',
+        'SERVICE_UNAVAILABLE',
+        rateLimitCheck
+      );
+    }
+    return jsonApiError(
+      500,
+      'Failed to compute buy-or-wait advice',
+      safeIsError(error) ? error : undefined,
+      errorHeaders
+    );
+  }
+}

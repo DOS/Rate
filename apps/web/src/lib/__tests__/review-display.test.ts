@@ -1287,29 +1287,22 @@ function main() {
       false,
       `${loc}: omits expert column when no expert score or citations exist (#3428)`
     );
-    const userScoreZeroMatch = emptyExpertZeroAuthHtml.match(
-      /data-testid="jreviews-user-score"[\s\S]*?<\/div>/
-    );
-    assert.ok(
-      userScoreZeroMatch,
-      `${loc}: renders jreviews-user-score container`
-    );
-    assert.ok(
-      userScoreZeroMatch[0].includes('rate-stars-value'),
-      `${loc}: renders star score value when ratingScore is present`
+    assert.equal(
+      emptyExpertZeroAuthHtml.includes('data-testid="review-summary-buyer"'),
+      false,
+      `${loc}: collapses redundant buyer column when summaryCriteria is empty and expert data is absent (#5981)`
     );
     assert.equal(
-      userScoreZeroMatch[0].includes('rate-stars-count'),
+      emptyExpertZeroAuthHtml.includes('data-testid="jreviews-user-score"'),
       false,
-      `${loc}: hides (0) review count beside score when authenticReviewCount === 0`
+      `${loc}: omits redundant jreviews-user-score when right summary column is collapsed (#5981)`
     );
-    assert.equal(
-      userScoreZeroMatch[0].includes('visually-hidden'),
-      false,
-      `${loc}: omits 0-review visually-hidden tooltip when authenticReviewCount === 0`
+    assert.ok(
+      emptyExpertZeroAuthHtml.includes('data-testid="jreviews-overall-score"'),
+      `${loc}: keeps jreviews-overall-score visible when right summary column is collapsed (#5981)`
     );
 
-    // Positive control: authenticReviewCount > 0 renders both score and count.
+    // Positive control: authenticReviewCount > 0 with criteria renders both score and count.
     const positiveAuthHtml = renderReviewsSection(loc, {
       ratingScore: 4.8,
       averageRating: 4.8,
@@ -1317,9 +1310,9 @@ function main() {
       expertRating: null,
       authenticReviewCount: 3,
       reviews: [
-        makeReview('pos-1', {}),
-        makeReview('pos-2', {}),
-        makeReview('pos-3', {}),
+        makeReview('pos-1', { display: 5 }),
+        makeReview('pos-2', { display: 5 }),
+        makeReview('pos-3', { display: 5 }),
       ],
     });
     const userScorePositiveMatch = positiveAuthHtml.match(

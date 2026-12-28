@@ -181,6 +181,25 @@ function buildRateAgentCard() {
         inputModes: ['text/plain', 'application/json'],
         outputModes: ['application/json', 'text/markdown'],
       },
+      {
+        id: 'match-shopping-intent',
+        name: 'Match Natural-Language Shopping Intent',
+        description:
+          'Parse Vietnamese or English natural-language shopping goals with optional budget, spec, trust, and deal overrides to return verified in-stock catalog matches, 5-star ratings, and deal verdicts.',
+        tags: [
+          'shopping-intent',
+          'natural-language',
+          'recommendations',
+          'deals',
+          'vietnam',
+        ],
+        examples: [
+          'Find a 16GB RAM laptop under 25,000,000 VND with genuine discounts from trusted Vietnamese sellers.',
+          'Match a Samsung smartphone with at least 256GB storage and 4.5-star buyer ratings under 15M VND.',
+        ],
+        inputModes: ['text/plain', 'application/json'],
+        outputModes: ['application/json', 'text/markdown'],
+      },
     ],
   };
 }

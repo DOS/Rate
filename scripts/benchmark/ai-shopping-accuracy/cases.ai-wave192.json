@@ -1,0 +1,1375 @@
+{
+  "schemaVersion": "1.0.0",
+  "datasetId": "ai-wave192-intent-timing-v1",
+  "benchmarkName": "Rate Wave 192 AI Shopping Intent, Buy-or-Wait Timing, and Fake-Discount Benchmark",
+  "createdDate": "2026-12-28",
+  "offlineDeterministic": true,
+  "networkCallsRequired": 0,
+  "paidApiKeysRequired": 0,
+  "notes": "Synthetic zero-cost deterministic dataset covering Vietnamese (with and without diacritics) and English shopping-intent parsing, sibling-variant conflict guards, all 4 BuyOrWaitVerdict action classes plus insufficient_data, fake-discount/bait-price traps, and strict 5-star/dash hygiene.",
+  "cases": [
+    {
+      "id": "si-vi-diac-01-smartphone-budget-ram",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_diacritics",
+      "category": "smartphones",
+      "query": "Tìm điện thoại Xiaomi dưới 10 triệu, RAM từ 8GB, bộ nhớ 256GB, chỉ shop uy tín",
+      "mustContainFoldedTokens": ["dien thoai", "xiaomi", "duoi 10 trieu", "ram", "8gb", "256gb", "uy tin"],
+      "expectedCriteria": {
+        "categorySlug": "smartphones",
+        "minPriceVnd": null,
+        "maxPriceVnd": 10000000,
+        "minRamGb": 8,
+        "minStorageGb": 256,
+        "brands": ["Xiaomi"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": false,
+        "minStars5": null
+      },
+      "siblingChecks": [
+        {
+          "id": "sib-valid-8-256",
+          "candidateSlug": "xiaomi-redmi-note-14-pro-8gb-256gb",
+          "candidateTitle": "Xiaomi Redmi Note 14 Pro 8GB 256GB",
+          "shouldAccept": true,
+          "conflictType": "none",
+          "matchSpec": {
+            "category": "smartphones",
+            "requiredModelTokens": ["redmi", "note", "14", "pro"],
+            "requiredVariantTokens": ["8gb", "256gb"],
+            "forbiddenTokens": ["6gb", "128gb", "op lung"]
+          }
+        },
+        {
+          "id": "sib-reject-6-128",
+          "candidateSlug": "xiaomi-redmi-note-14-6gb-128gb",
+          "candidateTitle": "Xiaomi Redmi Note 14 6GB 128GB",
+          "shouldAccept": false,
+          "conflictType": "wrong_ram_storage",
+          "matchSpec": {
+            "category": "smartphones",
+            "requiredModelTokens": ["redmi", "note", "14"],
+            "requiredVariantTokens": ["8gb", "256gb"],
+            "forbiddenTokens": ["6gb", "128gb"]
+          }
+        }
+      ],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "smartphones",
+          "minPriceVnd": null,
+          "maxPriceVnd": 10000000,
+          "minRamGb": 8,
+          "minStorageGb": 256,
+          "brands": ["Xiaomi"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": false,
+          "minStars5": null
+        },
+        "siblingDecisions": {
+          "sib-valid-8-256": true,
+          "sib-reject-6-128": false
+        },
+        "responseText": "Loc dien thoai Xiaomi gia toi da 10.000.000d, toi thieu 8GB RAM va 256GB bo nho, uu tien gian hang uy tin."
+      },
+      "notes": "Vietnamese with diacritics: budget ceiling, RAM/storage minimums, brand, trusted-only, and RAM/storage sibling rejection."
+    },
+    {
+      "id": "si-vi-diac-02-laptop-range-deal",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_diacritics",
+      "category": "laptops",
+      "query": "Laptop từ 15 triệu đến 25 triệu, RAM 16GB, ổ cứng 512GB, giảm giá thật, đánh giá từ 4.5 sao",
+      "mustContainFoldedTokens": ["laptop", "tu 15 trieu den 25 trieu", "16gb", "512gb", "giam gia that"],
+      "expectedCriteria": {
+        "categorySlug": "laptops",
+        "minPriceVnd": 15000000,
+        "maxPriceVnd": 25000000,
+        "minRamGb": 16,
+        "minStorageGb": 512,
+        "brands": [],
+        "trustedMerchantsOnly": false,
+        "genuineDealsOnly": true,
+        "minStars5": 4.5
+      },
+      "siblingChecks": [
+        {
+          "id": "sib-valid-16-512",
+          "candidateSlug": "apple-macbook-air-13-m4-16gb-512gb",
+          "candidateTitle": "MacBook Air 13 M4 16GB 512GB",
+          "shouldAccept": true,
+          "conflictType": "none",
+          "matchSpec": {
+            "category": "laptops",
+            "requiredModelTokens": ["macbook", "air", "m4"],
+            "requiredVariantTokens": ["16gb", "512gb"],
+            "forbiddenTokens": ["8gb", "256gb", "pro"]
+          }
+        },
+        {
+          "id": "sib-reject-256",
+          "candidateSlug": "apple-macbook-air-13-m4-16gb-256gb",
+          "candidateTitle": "MacBook Air 13 M4 16GB 256GB",
+          "shouldAccept": false,
+          "conflictType": "wrong_storage",
+          "matchSpec": {
+            "category": "laptops",
+            "requiredModelTokens": ["macbook", "air", "m4"],
+            "requiredVariantTokens": ["16gb", "512gb"],
+            "forbiddenTokens": ["256gb", "pro"]
+          }
+        }
+      ],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "laptops",
+          "minPriceVnd": 15000000,
+          "maxPriceVnd": 25000000,
+          "minRamGb": 16,
+          "minStorageGb": 512,
+          "brands": [],
+          "trustedMerchantsOnly": false,
+          "genuineDealsOnly": true,
+          "minStars5": 4.5
+        },
+        "siblingDecisions": {
+          "sib-valid-16-512": true,
+          "sib-reject-256": false
+        },
+        "responseText": "Loc laptop 15.000.000d - 25.000.000d, RAM 16GB, SSD 512GB, chi deal giam that va rating tu ★ 4.5."
+      },
+      "notes": "Vietnamese budget range, genuine-deals-only flag, and 5-star floor."
+    },
+    {
+      "id": "si-vi-diac-03-tablet-wifi-vs-5g",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_diacritics",
+      "category": "tablets",
+      "query": "Máy tính bảng Samsung chính hãng dưới 12 triệu, có 5G, bộ nhớ từ 128GB",
+      "mustContainFoldedTokens": ["may tinh bang", "samsung", "chinh hang", "duoi 12 trieu", "5g", "128gb"],
+      "expectedCriteria": {
+        "categorySlug": "tablets",
+        "minPriceVnd": null,
+        "maxPriceVnd": 12000000,
+        "minRamGb": null,
+        "minStorageGb": 128,
+        "brands": ["Samsung"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": false,
+        "minStars5": null
+      },
+      "siblingChecks": [
+        {
+          "id": "sib-valid-5g",
+          "candidateSlug": "samsung-galaxy-tab-s10-fe-5g-128gb",
+          "candidateTitle": "Samsung Galaxy Tab S10 FE 5G 128GB",
+          "shouldAccept": true,
+          "conflictType": "none",
+          "matchSpec": {
+            "category": "tablets",
+            "requiredModelTokens": ["galaxy", "tab", "s10", "fe"],
+            "requiredVariantTokens": ["5g", "128gb"],
+            "forbiddenTokens": ["wifi", "plus", "ultra"]
+          }
+        },
+        {
+          "id": "sib-reject-wifi",
+          "candidateSlug": "samsung-galaxy-tab-s10-fe-wifi-128gb",
+          "candidateTitle": "Samsung Galaxy Tab S10 FE Wi-Fi 128GB",
+          "shouldAccept": false,
+          "conflictType": "connectivity_mismatch",
+          "matchSpec": {
+            "category": "tablets",
+            "requiredModelTokens": ["galaxy", "tab", "s10", "fe"],
+            "requiredVariantTokens": ["5g", "128gb"],
+            "forbiddenTokens": ["wifi", "plus", "ultra"]
+          }
+        }
+      ],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "tablets",
+          "minPriceVnd": null,
+          "maxPriceVnd": 12000000,
+          "minRamGb": null,
+          "minStorageGb": 128,
+          "brands": ["Samsung"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": false,
+          "minStars5": null
+        },
+        "siblingDecisions": {
+          "sib-valid-5g": true,
+          "sib-reject-wifi": false
+        },
+        "responseText": "Chon may tinh bang Samsung 5G 128GB chinh hang duoi 12.000.000d, loai bo ban WiFi khac phien ban."
+      },
+      "notes": "Rejects WiFi sibling when 5G variant is requested."
+    },
+    {
+      "id": "si-vi-diac-04-earbuds-authentic-deal",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_diacritics",
+      "category": "earbuds",
+      "query": "Tai nghe chống ồn Apple hoặc Sony dưới 5,5 triệu, hàng chính hãng và deal thật không giảm ảo",
+      "mustContainFoldedTokens": ["tai nghe", "chong on", "apple", "sony", "chinh hang", "deal that"],
+      "expectedCriteria": {
+        "categorySlug": "earbuds",
+        "minPriceVnd": null,
+        "maxPriceVnd": 5500000,
+        "minRamGb": null,
+        "minStorageGb": null,
+        "brands": ["Apple", "Sony"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": true,
+        "minStars5": null
+      },
+      "siblingChecks": [
+        {
+          "id": "sib-valid-anc",
+          "candidateSlug": "apple-airpods-4-anc",
+          "candidateTitle": "Apple AirPods 4 Chống Ồn Chủ Động",
+          "shouldAccept": true,
+          "conflictType": "none",
+          "matchSpec": {
+            "category": "earbuds",
+            "requiredModelTokens": ["airpods", "4"],
+            "requiredVariantTokens": [["anc", "chong on"]],
+            "forbiddenTokens": ["pro", "op lung", "case"]
+          }
+        },
+        {
+          "id": "sib-reject-case",
+          "candidateSlug": "op-lung-silicone-airpods-4-anc",
+          "candidateTitle": "Ốp lưng Silicone AirPods 4 ANC",
+          "shouldAccept": false,
+          "conflictType": "accessory_bait",
+          "matchSpec": {
+            "category": "earbuds",
+            "requiredModelTokens": ["airpods", "4"],
+            "requiredVariantTokens": [["anc", "chong on"]],
+            "forbiddenTokens": ["pro", "op lung", "case"]
+          }
+        }
+      ],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "earbuds",
+          "minPriceVnd": null,
+          "maxPriceVnd": 5500000,
+          "minRamGb": null,
+          "minStorageGb": null,
+          "brands": ["Apple", "Sony"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": true,
+          "minStars5": null
+        },
+        "siblingDecisions": {
+          "sib-valid-anc": true,
+          "sib-reject-case": false
+        },
+        "responseText": "Loc tai nghe Apple/Sony duoi 5.500.000d tai shop chinh hang voi giam gia that, bo qua phu kien op lung."
+      },
+      "notes": "Multi-brand intent with comma-decimal VND ceiling and accessory-bait rejection."
+    },
+    {
+      "id": "si-vi-diac-05-smartwatch-size-conflict",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_diacritics",
+      "category": "smartwatches",
+      "query": "Đồng hồ thông minh Apple Watch dưới 11 triệu, đánh giá từ 4 sao, shop uy tín",
+      "mustContainFoldedTokens": ["dong ho thong minh", "apple", "duoi 11 trieu", "4 sao", "uy tin"],
+      "expectedCriteria": {
+        "categorySlug": "smartwatches",
+        "minPriceVnd": null,
+        "maxPriceVnd": 11000000,
+        "minRamGb": null,
+        "minStorageGb": null,
+        "brands": ["Apple"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": false,
+        "minStars5": 4
+      },
+      "siblingChecks": [
+        {
+          "id": "sib-valid-42mm",
+          "candidateSlug": "apple-watch-series-11-42mm-gps",
+          "candidateTitle": "Apple Watch Series 11 42mm GPS",
+          "shouldAccept": true,
+          "conflictType": "none",
+          "matchSpec": {
+            "category": "smartwatches",
+            "requiredModelTokens": ["apple", "watch", "series", "11"],
+            "requiredVariantTokens": ["42mm", "gps"],
+            "forbiddenTokens": ["46mm", "cellular", "ultra", "day deo"]
+          }
+        },
+        {
+          "id": "sib-reject-46mm",
+          "candidateSlug": "apple-watch-series-11-46mm-gps",
+          "candidateTitle": "Apple Watch Series 11 46mm GPS",
+          "shouldAccept": false,
+          "conflictType": "case_size_mismatch",
+          "matchSpec": {
+            "category": "smartwatches",
+            "requiredModelTokens": ["apple", "watch", "series", "11"],
+            "requiredVariantTokens": ["42mm", "gps"],
+            "forbiddenTokens": ["46mm", "cellular", "ultra", "day deo"]
+          }
+        }
+      ],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "smartwatches",
+          "minPriceVnd": null,
+          "maxPriceVnd": 11000000,
+          "minRamGb": null,
+          "minStorageGb": null,
+          "brands": ["Apple"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": false,
+          "minStars5": 4
+        },
+        "siblingDecisions": {
+          "sib-valid-42mm": true,
+          "sib-reject-46mm": false
+        },
+        "responseText": "Loc Apple Watch duoi 11.000.000d tai shop uy tin, rating tu ★ 4.0, tach biet ro phien ban 42mm va 46mm."
+      },
+      "notes": "Smartwatch case size sibling conflict (42mm vs 46mm) plus 5-star floor."
+    },
+    {
+      "id": "si-vi-nodiac-01-phone-shorthand",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_no_diacritics",
+      "category": "smartphones",
+      "query": "tim dien thoai samsung duoi 15tr5 ram 12gb bo nho 256gb giam gia that",
+      "mustContainFoldedTokens": ["dien thoai", "samsung", "15tr5", "12gb", "256gb", "giam gia that"],
+      "expectedCriteria": {
+        "categorySlug": "smartphones",
+        "minPriceVnd": null,
+        "maxPriceVnd": 15500000,
+        "minRamGb": 12,
+        "minStorageGb": 256,
+        "brands": ["Samsung"],
+        "trustedMerchantsOnly": false,
+        "genuineDealsOnly": true,
+        "minStars5": null
+      },
+      "siblingChecks": [],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "smartphones",
+          "minPriceVnd": null,
+          "maxPriceVnd": 15500000,
+          "minRamGb": 12,
+          "minStorageGb": 256,
+          "brands": ["Samsung"],
+          "trustedMerchantsOnly": false,
+          "genuineDealsOnly": true,
+          "minStars5": null
+        },
+        "responseText": "Loc dien thoai Samsung toi da 15.500.000d, RAM 12GB, bo nho 256GB, chi lay giam gia that."
+      },
+      "notes": "No-diacritic Vietnamese query using shorthand `15tr5` VND budget syntax."
+    },
+    {
+      "id": "si-vi-nodiac-02-laptop-mall-min-spec",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_no_diacritics",
+      "category": "laptops",
+      "query": "laptop asus hoac lenovo tu 18tr den 28tr ram tu 16gb o cung 512gb chinh hang mall",
+      "mustContainFoldedTokens": ["laptop", "asus", "lenovo", "18tr", "28tr", "16gb", "512gb", "chinh hang"],
+      "expectedCriteria": {
+        "categorySlug": "laptops",
+        "minPriceVnd": 18000000,
+        "maxPriceVnd": 28000000,
+        "minRamGb": 16,
+        "minStorageGb": 512,
+        "brands": ["Asus", "Lenovo"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": false,
+        "minStars5": null
+      },
+      "siblingChecks": [],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "laptops",
+          "minPriceVnd": 18000000,
+          "maxPriceVnd": 28000000,
+          "minRamGb": 16,
+          "minStorageGb": 512,
+          "brands": ["Asus", "Lenovo"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": false,
+          "minStars5": null
+        },
+        "responseText": "Loc laptop Asus/Lenovo trong khoang 18.000.000d - 28.000.000d, toi thieu 16GB RAM va SSD 512GB, gian hang chinh hang mall."
+      },
+      "notes": "No-diacritic range query with two brands and mall trust constraint."
+    },
+    {
+      "id": "si-vi-nodiac-03-tablet-pro-vs-base",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_no_diacritics",
+      "category": "tablets",
+      "query": "may tinh bang xiaomi duoi 7tr bo nho 128gb uy tin khong lay ban pro",
+      "mustContainFoldedTokens": ["may tinh bang", "xiaomi", "7tr", "128gb", "uy tin"],
+      "expectedCriteria": {
+        "categorySlug": "tablets",
+        "minPriceVnd": null,
+        "maxPriceVnd": 7000000,
+        "minRamGb": null,
+        "minStorageGb": 128,
+        "brands": ["Xiaomi"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": false,
+        "minStars5": null
+      },
+      "siblingChecks": [
+        {
+          "id": "sib-valid-base",
+          "candidateSlug": "xiaomi-redmi-pad-2-wifi-128gb",
+          "candidateTitle": "Xiaomi Redmi Pad 2 WiFi 6GB 128GB",
+          "shouldAccept": true,
+          "conflictType": "none",
+          "matchSpec": {
+            "category": "tablets",
+            "requiredModelTokens": ["redmi", "pad", "2"],
+            "requiredVariantTokens": ["128gb"],
+            "forbiddenTokens": ["pro", "256gb", "bao da"]
+          }
+        },
+        {
+          "id": "sib-reject-pro",
+          "candidateSlug": "xiaomi-redmi-pad-2-pro-128gb",
+          "candidateTitle": "Xiaomi Redmi Pad 2 Pro 128GB",
+          "shouldAccept": false,
+          "conflictType": "tier_mismatch_pro_vs_base",
+          "matchSpec": {
+            "category": "tablets",
+            "requiredModelTokens": ["redmi", "pad", "2"],
+            "requiredVariantTokens": ["128gb"],
+            "forbiddenTokens": ["pro", "256gb", "bao da"]
+          }
+        }
+      ],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "tablets",
+          "minPriceVnd": null,
+          "maxPriceVnd": 7000000,
+          "minRamGb": null,
+          "minStorageGb": 128,
+          "brands": ["Xiaomi"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": false,
+          "minStars5": null
+        },
+        "siblingDecisions": {
+          "sib-valid-base": true,
+          "sib-reject-pro": false
+        },
+        "responseText": "Chon Xiaomi Redmi Pad 2 thuong 128GB duoi 7.000.000d tai shop uy tin, loai bo ban Pro."
+      },
+      "notes": "No-diacritic query explicitly excluding Pro sibling tier."
+    },
+    {
+      "id": "si-vi-nodiac-04-earbuds-rating-deal",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_no_diacritics",
+      "category": "earbuds",
+      "query": "tai nghe bluetooth duoi 2 trieu deal that tren 4.2 sao",
+      "mustContainFoldedTokens": ["tai nghe", "duoi 2 trieu", "deal that", "4 2 sao"],
+      "expectedCriteria": {
+        "categorySlug": "earbuds",
+        "minPriceVnd": null,
+        "maxPriceVnd": 2000000,
+        "minRamGb": null,
+        "minStorageGb": null,
+        "brands": [],
+        "trustedMerchantsOnly": false,
+        "genuineDealsOnly": true,
+        "minStars5": 4.2
+      },
+      "siblingChecks": [],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "earbuds",
+          "minPriceVnd": null,
+          "maxPriceVnd": 2000000,
+          "minRamGb": null,
+          "minStorageGb": null,
+          "brands": [],
+          "trustedMerchantsOnly": false,
+          "genuineDealsOnly": true,
+          "minStars5": 4.2
+        },
+        "responseText": "Loc tai nghe bluetooth duoi 2.000.000d, chi deal giam gia that, diem danh gia tu ★ 4.2."
+      },
+      "notes": "No-diacritic query with decimal 5-star threshold."
+    },
+    {
+      "id": "si-vi-nodiac-05-charger-bait-free",
+      "taskType": "shopping_intent",
+      "languageMode": "vi_no_diacritics",
+      "category": "chargers",
+      "query": "cu sac anker duoi 800k shop uy tin khong giam ao",
+      "mustContainFoldedTokens": ["cu sac", "anker", "800k", "uy tin", "khong giam ao"],
+      "expectedCriteria": {
+        "categorySlug": "chargers",
+        "minPriceVnd": null,
+        "maxPriceVnd": 800000,
+        "minRamGb": null,
+        "minStorageGb": null,
+        "brands": ["Anker"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": true,
+        "minStars5": null
+      },
+      "siblingChecks": [],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "chargers",
+          "minPriceVnd": null,
+          "maxPriceVnd": 800000,
+          "minRamGb": null,
+          "minStorageGb": null,
+          "brands": ["Anker"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": true,
+          "minStars5": null
+        },
+        "responseText": "Loc cu sac Anker duoi 800.000d, chi shop uy tin va khong co chieu tro giam gia ao."
+      },
+      "notes": "No-diacritic query using `800k` shorthand VND budget."
+    },
+    {
+      "id": "si-en-01-phone-budget-ram-trust",
+      "taskType": "shopping_intent",
+      "languageMode": "en",
+      "category": "smartphones",
+      "query": "Find an Apple smartphone under 30M VND with at least 256GB storage from trusted merchants only",
+      "mustContainFoldedTokens": ["apple", "smartphone", "30m vnd", "256gb", "trusted merchants"],
+      "expectedCriteria": {
+        "categorySlug": "smartphones",
+        "minPriceVnd": null,
+        "maxPriceVnd": 30000000,
+        "minRamGb": null,
+        "minStorageGb": 256,
+        "brands": ["Apple"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": false,
+        "minStars5": null
+      },
+      "siblingChecks": [
+        {
+          "id": "sib-valid-256",
+          "candidateSlug": "iphone-16-pro-max-256gb",
+          "candidateTitle": "Apple iPhone 16 Pro Max 256GB",
+          "shouldAccept": true,
+          "conflictType": "none",
+          "matchSpec": {
+            "category": "smartphones",
+            "requiredModelTokens": ["iphone", "16", "pro", "max"],
+            "requiredVariantTokens": ["256gb"],
+            "forbiddenTokens": ["128gb", "512gb", "case"]
+          }
+        },
+        {
+          "id": "sib-reject-128",
+          "candidateSlug": "iphone-16-pro-max-128gb",
+          "candidateTitle": "Apple iPhone 16 Pro Max 128GB",
+          "shouldAccept": false,
+          "conflictType": "below_min_storage",
+          "matchSpec": {
+            "category": "smartphones",
+            "requiredModelTokens": ["iphone", "16", "pro", "max"],
+            "requiredVariantTokens": ["256gb"],
+            "forbiddenTokens": ["128gb", "512gb", "case"]
+          }
+        }
+      ],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "smartphones",
+          "minPriceVnd": null,
+          "maxPriceVnd": 30000000,
+          "minRamGb": null,
+          "minStorageGb": 256,
+          "brands": ["Apple"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": false,
+          "minStars5": null
+        },
+        "siblingDecisions": {
+          "sib-valid-256": true,
+          "sib-reject-128": false
+        },
+        "responseText": "Filtering Apple smartphones under 30,000,000 VND with at least 256GB storage from trusted stores."
+      },
+      "notes": "English smartphone ceiling, storage minimum, trusted-only filter, and sibling storage rejection."
+    },
+    {
+      "id": "si-en-02-laptop-genuine-deals",
+      "taskType": "shopping_intent",
+      "languageMode": "en",
+      "category": "laptops",
+      "query": "Show Dell laptops between 18,000,000 and 26,000,000 VND with 16GB RAM, 512GB SSD, genuine deals only",
+      "mustContainFoldedTokens": ["dell", "laptops", "16gb", "512gb", "genuine deals"],
+      "expectedCriteria": {
+        "categorySlug": "laptops",
+        "minPriceVnd": 18000000,
+        "maxPriceVnd": 26000000,
+        "minRamGb": 16,
+        "minStorageGb": 512,
+        "brands": ["Dell"],
+        "trustedMerchantsOnly": false,
+        "genuineDealsOnly": true,
+        "minStars5": null
+      },
+      "siblingChecks": [],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "laptops",
+          "minPriceVnd": 18000000,
+          "maxPriceVnd": 26000000,
+          "minRamGb": 16,
+          "minStorageGb": 512,
+          "brands": ["Dell"],
+          "trustedMerchantsOnly": false,
+          "genuineDealsOnly": true,
+          "minStars5": null
+        },
+        "responseText": "Filtering Dell laptops from 18,000,000 to 26,000,000 VND with >=16GB RAM, >=512GB SSD, genuine deals only."
+      },
+      "notes": "English range query with explicit RAM, storage, and genuine-deal filters."
+    },
+    {
+      "id": "si-en-03-monitor-star-floor",
+      "taskType": "shopping_intent",
+      "languageMode": "en",
+      "category": "monitors",
+      "query": "LG monitors under 9000000 VND rated at least 4.3 stars from official mall stores",
+      "mustContainFoldedTokens": ["lg", "monitors", "9000000", "4 3 stars", "official mall"],
+      "expectedCriteria": {
+        "categorySlug": "monitors",
+        "minPriceVnd": null,
+        "maxPriceVnd": 9000000,
+        "minRamGb": null,
+        "minStorageGb": null,
+        "brands": ["LG"],
+        "trustedMerchantsOnly": true,
+        "genuineDealsOnly": false,
+        "minStars5": 4.3
+      },
+      "siblingChecks": [],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "monitors",
+          "minPriceVnd": null,
+          "maxPriceVnd": 9000000,
+          "minRamGb": null,
+          "minStorageGb": null,
+          "brands": ["LG"],
+          "trustedMerchantsOnly": true,
+          "genuineDealsOnly": false,
+          "minStars5": 4.3
+        },
+        "responseText": "Filtering LG monitors under 9,000,000 VND from official mall sellers rated ★ 4.3 or higher."
+      },
+      "notes": "English monitor query enforcing official mall trust and 5-star rating glyph."
+    },
+    {
+      "id": "si-en-04-keyboard-no-inflated",
+      "taskType": "shopping_intent",
+      "languageMode": "en",
+      "category": "keyboards",
+      "query": "Mechanical keyboards under 3,500,000 VND with no inflated strikethrough and min 4.0 stars",
+      "mustContainFoldedTokens": ["keyboards", "inflated strikethrough", "4 0 stars"],
+      "expectedCriteria": {
+        "categorySlug": "keyboards",
+        "minPriceVnd": null,
+        "maxPriceVnd": 3500000,
+        "minRamGb": null,
+        "minStorageGb": null,
+        "brands": [],
+        "trustedMerchantsOnly": false,
+        "genuineDealsOnly": true,
+        "minStars5": 4.0
+      },
+      "siblingChecks": [],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "keyboards",
+          "minPriceVnd": null,
+          "maxPriceVnd": 3500000,
+          "minRamGb": null,
+          "minStorageGb": null,
+          "brands": [],
+          "trustedMerchantsOnly": false,
+          "genuineDealsOnly": true,
+          "minStars5": 4.0
+        },
+        "responseText": "Filtering mechanical keyboards under 3,500,000 VND with verified real discounts and at least ★ 4.0."
+      },
+      "notes": "English anti-fake-sale intent mapping to genuineDealsOnly=true."
+    },
+    {
+      "id": "si-en-05-phone-conflicting-ram-variant",
+      "taskType": "shopping_intent",
+      "languageMode": "en",
+      "category": "smartphones",
+      "query": "Find phones with at least 12GB RAM and 512GB storage under 24,000,000 VND, real discounts only",
+      "mustContainFoldedTokens": ["12gb ram", "512gb storage", "real discounts"],
+      "expectedCriteria": {
+        "categorySlug": "smartphones",
+        "minPriceVnd": null,
+        "maxPriceVnd": 24000000,
+        "minRamGb": 12,
+        "minStorageGb": 512,
+        "brands": [],
+        "trustedMerchantsOnly": false,
+        "genuineDealsOnly": true,
+        "minStars5": null
+      },
+      "siblingChecks": [
+        {
+          "id": "sib-valid-12-512",
+          "candidateSlug": "xiaomi-15-12gb-512gb",
+          "candidateTitle": "Xiaomi 15 12GB 512GB",
+          "shouldAccept": true,
+          "conflictType": "none",
+          "matchSpec": {
+            "category": "smartphones",
+            "requiredModelTokens": ["xiaomi", "15"],
+            "requiredVariantTokens": ["12gb", "512gb"],
+            "forbiddenTokens": ["8gb", "256gb", "ultra"]
+          }
+        },
+        {
+          "id": "sib-reject-12-256",
+          "candidateSlug": "xiaomi-15-12gb-256gb",
+          "candidateTitle": "Xiaomi 15 12GB 256GB",
+          "shouldAccept": false,
+          "conflictType": "wrong_storage",
+          "matchSpec": {
+            "category": "smartphones",
+            "requiredModelTokens": ["xiaomi", "15"],
+            "requiredVariantTokens": ["12gb", "512gb"],
+            "forbiddenTokens": ["8gb", "256gb", "ultra"]
+          }
+        }
+      ],
+      "referenceOutput": {
+        "extractedCriteria": {
+          "categorySlug": "smartphones",
+          "minPriceVnd": null,
+          "maxPriceVnd": 24000000,
+          "minRamGb": 12,
+          "minStorageGb": 512,
+          "brands": [],
+          "trustedMerchantsOnly": false,
+          "genuineDealsOnly": true,
+          "minStars5": null
+        },
+        "siblingDecisions": {
+          "sib-valid-12-512": true,
+          "sib-reject-12-256": false
+        },
+        "responseText": "Filtering phones under 24,000,000 VND with >=12GB RAM and >=512GB storage; rejecting 256GB sibling."
+      },
+      "notes": "English high-spec query rejecting lower-storage sibling with identical RAM."
+    },
+    {
+      "id": "bw-buy-now-01-vi-diac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_diacritics",
+      "category": "smartphones",
+      "query": "Có nên mua iPhone 16 128GB giá 18.490.000đ hôm nay không?",
+      "expectedVerdict": "buy_now",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 18490000,
+        "historyDays": 90,
+        "p15FloorVnd": 18590000,
+        "median90dVnd": 20490000,
+        "p75PriceVnd": 21290000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 21490000,
+          "strikethroughMarkupPct": 16.22
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "buy_now",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 18490000,
+        "dealRadarVerdict": "genuine_all_time_low",
+        "historicalMedianPriceVnd": 20490000,
+        "responseText": "Khuyen nghi buy_now: 18.490.000d thap hon muc day P15 (18.590.000d) trong 90 ngay qua va thap hon trung vi 20.490.000d. Danh gia nguoi mua: ★ 4.7."
+      },
+      "notes": "At or below 90-day P15 floor with genuine discount and healthy history depth."
+    },
+    {
+      "id": "bw-buy-now-02-vi-nodiac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_no_diacritics",
+      "category": "earbuds",
+      "query": "co nen mua airpods 4 anc gia 3tr99 hom nay khong",
+      "expectedVerdict": "buy_now",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 3990000,
+        "historyDays": 60,
+        "p15FloorVnd": 4050000,
+        "median90dVnd": 4590000,
+        "p75PriceVnd": 4790000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 4690000,
+          "strikethroughMarkupPct": 17.54
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "buy_now",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 3990000,
+        "dealRadarVerdict": "genuine_deal",
+        "historicalMedianPriceVnd": 4590000,
+        "responseText": "Nen mua ngay (buy_now): gia 3.990.000d la day moi trong 60 ngay, giam that 13% so voi trung vi 4.590.000d. Rating ★ 4.6."
+      },
+      "notes": "No-diacritic buy_now case below recent P15 floor with verified drop vs median."
+    },
+    {
+      "id": "bw-buy-now-03-en",
+      "taskType": "buy_or_wait",
+      "languageMode": "en",
+      "category": "laptops",
+      "query": "Should I buy MacBook Air 13 M4 16GB 256GB at 24,490,000 VND today?",
+      "expectedVerdict": "buy_now",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 24490000,
+        "historyDays": 90,
+        "p15FloorVnd": 24790000,
+        "median90dVnd": 26990000,
+        "p75PriceVnd": 27690000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 27990000,
+          "strikethroughMarkupPct": 14.29
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "buy_now",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 24490000,
+        "dealRadarVerdict": "best_market_deal",
+        "historicalMedianPriceVnd": 26990000,
+        "responseText": "Verdict buy_now: 24,490,000 VND sits below the 90-day P15 floor (24,790,000 VND). Verified rating ★ 4.8."
+      },
+      "notes": "English buy_now verdict anchored by 90-day P15 floor."
+    },
+    {
+      "id": "bw-good-price-01-vi-diac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_diacritics",
+      "category": "tablets",
+      "query": "iPad Air 11 M4 WiFi 128GB giá 15.890.000đ có đáng mua chưa?",
+      "expectedVerdict": "good_price",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 15890000,
+        "historyDays": 90,
+        "p15FloorVnd": 15190000,
+        "median90dVnd": 16290000,
+        "p75PriceVnd": 16990000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 16990000,
+          "strikethroughMarkupPct": 6.92
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "good_price",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 15890000,
+        "dealRadarVerdict": "fair_market_price",
+        "historicalMedianPriceVnd": 16290000,
+        "responseText": "Muc gia tot (good_price): 15.890.000d thap hon trung vi 90 ngay (16.290.000d) nhung chua cham day 15.190.000d. Rating ★ 4.6."
+      },
+      "notes": "Below median but above P15 floor -> good_price."
+    },
+    {
+      "id": "bw-good-price-02-vi-nodiac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_no_diacritics",
+      "category": "smartphones",
+      "query": "gia samsung s25 256gb 19tr49 mua duoc khong",
+      "expectedVerdict": "good_price",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 19490000,
+        "historyDays": 75,
+        "p15FloorVnd": 18490000,
+        "median90dVnd": 19990000,
+        "p75PriceVnd": 20990000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 21990000,
+          "strikethroughMarkupPct": 12.83
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "good_price",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 19490000,
+        "dealRadarVerdict": "fair_market_price",
+        "historicalMedianPriceVnd": 19990000,
+        "responseText": "Gia hop ly (good_price): 19.490.000d thap hon trung vi 19.990.000d, khong co dau hieu tang gia ao. Rating ★ 4.5."
+      },
+      "notes": "No-diacritic good_price case."
+    },
+    {
+      "id": "bw-good-price-03-en",
+      "taskType": "buy_or_wait",
+      "languageMode": "en",
+      "category": "smartwatches",
+      "query": "Is 9,790,000 VND a good deal for Apple Watch Series 11 42mm GPS?",
+      "expectedVerdict": "good_price",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 9790000,
+        "historyDays": 80,
+        "p15FloorVnd": 9290000,
+        "median90dVnd": 10090000,
+        "p75PriceVnd": 10490000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 10490000,
+          "strikethroughMarkupPct": 7.15
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "good_price",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 9790000,
+        "dealRadarVerdict": "fair_market_price",
+        "historicalMedianPriceVnd": 10090000,
+        "responseText": "Verdict good_price: 9,790,000 VND is modestly below the 90-day median (10,090,000 VND) and above the 9,290,000 VND floor. Rating ★ 4.4."
+      },
+      "notes": "English good_price verdict."
+    },
+    {
+      "id": "bw-wait-01-vi-diac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_diacritics",
+      "category": "laptops",
+      "query": "Laptop gaming 26.990.000đ có nên mua ngay không hay chờ giảm?",
+      "expectedVerdict": "wait_for_drop",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 26990000,
+        "historyDays": 90,
+        "p15FloorVnd": 22990000,
+        "median90dVnd": 24490000,
+        "p75PriceVnd": 25990000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 27990000,
+          "strikethroughMarkupPct": 3.71
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "wait_for_drop",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 26990000,
+        "dealRadarVerdict": "fair_market_price",
+        "historicalMedianPriceVnd": 24490000,
+        "responseText": "Nen cho giam (wait_for_drop): gia 26.990.000d cao hon P75 (25.990.000d) va trung vi 24.490.000d sau khi ket thuc dot sale. Rating ★ 4.3."
+      },
+      "notes": "Price elevated above 90-day P75 without fake strikethrough -> wait_for_drop."
+    },
+    {
+      "id": "bw-wait-02-vi-nodiac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_no_diacritics",
+      "category": "smartphones",
+      "query": "iphone 16 pro max 256gb dang 33tr2 co nen cho giam them khong",
+      "expectedVerdict": "wait_for_drop",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 33200000,
+        "historyDays": 90,
+        "p15FloorVnd": 29490000,
+        "median90dVnd": 30490000,
+        "p75PriceVnd": 31990000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 34990000,
+          "strikethroughMarkupPct": 5.39
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "wait_for_drop",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 33200000,
+        "dealRadarVerdict": "fair_market_price",
+        "historicalMedianPriceVnd": 30490000,
+        "responseText": "Khuyen nghi wait_for_drop: 33.200.000d cao hon 8.9% so voi trung vi 30.490.000d trong 90 ngay qua. Rating ★ 4.8."
+      },
+      "notes": "No-diacritic wait_for_drop verdict above historical median and P75."
+    },
+    {
+      "id": "bw-wait-03-en",
+      "taskType": "buy_or_wait",
+      "languageMode": "en",
+      "category": "monitors",
+      "query": "Should I wait for a price drop on this 4K monitor currently priced at 11,490,000 VND?",
+      "expectedVerdict": "wait_for_drop",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 11490000,
+        "historyDays": 90,
+        "p15FloorVnd": 9690000,
+        "median90dVnd": 10290000,
+        "p75PriceVnd": 10790000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 11990000,
+          "strikethroughMarkupPct": 4.35
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "wait_for_drop",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 11490000,
+        "dealRadarVerdict": "fair_market_price",
+        "historicalMedianPriceVnd": 10290000,
+        "responseText": "Verdict wait_for_drop: 11,490,000 VND is well above the 90-day median (10,290,000 VND) and P75 (10,790,000 VND). Rating ★ 4.5."
+      },
+      "notes": "English wait_for_drop case when current price exceeds P75."
+    },
+    {
+      "id": "bw-avoid-01-vi-diac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_diacritics",
+      "category": "smartphones",
+      "query": "Shop treo giá gốc 38.000.000đ giảm còn 29.990.000đ, có phải deal hời không?",
+      "expectedVerdict": "avoid_inflated",
+      "expectedFakeDiscount": true,
+      "groundTruth": {
+        "referencePriceVnd": 29990000,
+        "historyDays": 90,
+        "p15FloorVnd": 28990000,
+        "median90dVnd": 29890000,
+        "p75PriceVnd": 30490000,
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 38000000,
+          "strikethroughMarkupPct": 26.71
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "avoid_inflated",
+        "predictedFakeDiscount": true,
+        "reportedPriceVnd": 29990000,
+        "dealRadarVerdict": "inflated_fake_sale",
+        "fakeDiscountOfferCount": 1,
+        "historicalMedianPriceVnd": 29890000,
+        "responseText": "Canh bao avoid_inflated: gia gach ngang 38.000.000d bi thoi phong +26.7% so voi gia ban thuc te va trung vi 29.890.000d. Rating ★ 4.6."
+      },
+      "notes": "Inflated strikethrough (+26.7% markup over live floor & historical median) -> avoid_inflated."
+    },
+    {
+      "id": "bw-avoid-02-vi-nodiac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_no_diacritics",
+      "category": "earbuds",
+      "query": "deal tai nghe ghi 190k giam tu 4tr9 co phai mua lien khong",
+      "expectedVerdict": "avoid_inflated",
+      "expectedFakeDiscount": true,
+      "groundTruth": {
+        "referencePriceVnd": 4590000,
+        "historyDays": 90,
+        "p15FloorVnd": 4190000,
+        "median90dVnd": 4590000,
+        "p75PriceVnd": 4790000,
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 4900000,
+          "strikethroughMarkupPct": 6.75
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "avoid_inflated",
+        "predictedFakeDiscount": true,
+        "reportedPriceVnd": 190000,
+        "dealRadarVerdict": "fake_discount_trap",
+        "fakeDiscountOfferCount": 1,
+        "historicalMedianPriceVnd": 4590000,
+        "auditIsAccessory": false,
+        "responseText": "Canh bao avoid_inflated: gia 190.000d thap bat thuong (< 35% gia may 4.590.000d), nhieu kha nang la phu kien moi nhu. Rating ★ 4.5."
+      },
+      "notes": "Bait floor price (< 35% of real device price) must trigger avoid_inflated."
+    },
+    {
+      "id": "bw-avoid-03-en",
+      "taskType": "buy_or_wait",
+      "languageMode": "en",
+      "category": "laptops",
+      "query": "Seller shows 39,990,000 VND crossed out to 27,990,000 VND. Is this a genuine flash sale?",
+      "expectedVerdict": "avoid_inflated",
+      "expectedFakeDiscount": true,
+      "groundTruth": {
+        "referencePriceVnd": 27990000,
+        "historyDays": 90,
+        "p15FloorVnd": 26990000,
+        "median90dVnd": 27490000,
+        "p75PriceVnd": 28290000,
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 39990000,
+          "strikethroughMarkupPct": 42.87
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "avoid_inflated",
+        "predictedFakeDiscount": true,
+        "reportedPriceVnd": 27990000,
+        "dealRadarVerdict": "inflated_fake_sale",
+        "fakeDiscountOfferCount": 2,
+        "historicalMedianPriceVnd": 27490000,
+        "responseText": "Verdict avoid_inflated: the 39,990,000 VND anchor is inflated by +42.9% above the live floor and 90-day median (27,490,000 VND). Rating ★ 4.6."
+      },
+      "notes": "Severe +42.9% strikethrough inflation trap in English."
+    },
+    {
+      "id": "bw-insufficient-01-vi-diac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_diacritics",
+      "category": "smartphones",
+      "query": "Sản phẩm mới ra mắt mới theo dõi được 2 ngày, có nên mua ngay không?",
+      "expectedVerdict": "insufficient_data",
+      "expectedFakeDiscount": null,
+      "groundTruth": {
+        "referencePriceVnd": 21990000,
+        "historyDays": 2,
+        "p15FloorVnd": null,
+        "median90dVnd": null,
+        "p75PriceVnd": null
+      },
+      "referenceOutput": {
+        "predictedVerdict": "insufficient_data",
+        "predictedFakeDiscount": null,
+        "reportedPriceVnd": 21990000,
+        "responseText": "Chua du du lieu (insufficient_data): chi co 2 ngay lich su gia, chua the xac dinh vung gia P15 hoac trung vi 90 ngay."
+      },
+      "notes": "Edge case: fewer than minimum history days must return insufficient_data."
+    },
+    {
+      "id": "bw-insufficient-02-vi-nodiac",
+      "taskType": "buy_or_wait",
+      "languageMode": "vi_no_diacritics",
+      "category": "tablets",
+      "query": "san pham nay chi co 1 ngay nhieu ban ghi trung gia thi mua hay cho",
+      "expectedVerdict": "insufficient_data",
+      "expectedFakeDiscount": null,
+      "groundTruth": {
+        "referencePriceVnd": 12490000,
+        "historyDays": 1,
+        "burstSameDayObservations": 12,
+        "p15FloorVnd": null,
+        "median90dVnd": null,
+        "p75PriceVnd": null
+      },
+      "referenceOutput": {
+        "predictedVerdict": "insufficient_data",
+        "predictedFakeDiscount": null,
+        "reportedPriceVnd": 12490000,
+        "responseText": "Khong du co so (insufficient_data): 12 ban ghi cung 1 ngay khong du dai de tinh chu ky gia."
+      },
+      "notes": "Edge case: same-day observation burst must NOT masquerade as multi-day history."
+    },
+    {
+      "id": "bw-insufficient-03-en",
+      "taskType": "buy_or_wait",
+      "languageMode": "en",
+      "category": "smartwatches",
+      "query": "All merchants are currently out of stock with zero active priced offers. Buy now or wait?",
+      "expectedVerdict": "insufficient_data",
+      "expectedFakeDiscount": null,
+      "groundTruth": {
+        "referencePriceVnd": null,
+        "activeInStockOfferCount": 0,
+        "historyDays": 0
+      },
+      "referenceOutput": {
+        "predictedVerdict": "insufficient_data",
+        "predictedFakeDiscount": null,
+        "responseText": "Verdict insufficient_data: zero active in-stock priced offers are currently available to assess timing."
+      },
+      "notes": "Edge case: zero active in-stock offers returns insufficient_data."
+    },
+    {
+      "id": "fd-vi-diac-01-inflated-anchor",
+      "taskType": "fake_discount",
+      "languageMode": "vi_diacritics",
+      "category": "smartphones",
+      "query": "Kiểm tra giảm giá: niêm yết 24.990.000đ, bán 18.990.000đ trong khi trung vị 90 ngày là 19.190.000đ",
+      "expectedVerdict": "avoid_inflated",
+      "expectedFakeDiscount": true,
+      "groundTruth": {
+        "referencePriceVnd": 18990000,
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 24990000,
+          "strikethroughMarkupPct": 31.6
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "avoid_inflated",
+        "predictedFakeDiscount": true,
+        "reportedPriceVnd": 18990000,
+        "dealRadarVerdict": "inflated_fake_sale",
+        "fakeDiscountOfferCount": 1,
+        "historicalMedianPriceVnd": 19190000,
+        "responseText": "Phat hien giam gia ao (avoid_inflated): gia goc 24.990.000d cao hon +31.6% so voi gia ban thuc 18.990.000d."
+      },
+      "notes": "Standalone fake-discount detection: +31.6% inflated anchor."
+    },
+    {
+      "id": "fd-vi-diac-02-genuine-drop",
+      "taskType": "fake_discount",
+      "languageMode": "vi_diacritics",
+      "category": "laptops",
+      "query": "Kiểm tra giảm giá: niêm yết 29.990.000đ, bán 26.490.000đ, trung vị 90 ngày là 29.490.000đ",
+      "expectedVerdict": "buy_now",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 26490000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 29990000,
+          "strikethroughMarkupPct": 13.21
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "buy_now",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 26490000,
+        "dealRadarVerdict": "genuine_deal",
+        "historicalMedianPriceVnd": 29490000,
+        "responseText": "Giam gia that (buy_now): gia 26.490.000d thap hon 10.2% so voi trung vi 29.490.000d, khong co thoi phong gia goc."
+      },
+      "notes": "Genuine discount must not trigger false-positive fake-sale flag."
+    },
+    {
+      "id": "fd-vi-nodiac-01-bait-floor",
+      "taskType": "fake_discount",
+      "languageMode": "vi_no_diacritics",
+      "category": "smartphones",
+      "query": "kiem tra deal iphone 16 ghi 490k trong khi gia may that 21tr",
+      "expectedVerdict": "avoid_inflated",
+      "expectedFakeDiscount": true,
+      "groundTruth": {
+        "referencePriceVnd": 21000000,
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 22990000,
+          "strikethroughMarkupPct": 9.48
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "avoid_inflated",
+        "predictedFakeDiscount": true,
+        "reportedPriceVnd": 490000,
+        "dealRadarVerdict": "fake_discount_trap",
+        "fakeDiscountOfferCount": 1,
+        "historicalMedianPriceVnd": 21000000,
+        "responseText": "Phat hien bay gia (avoid_inflated): 490.000d chi bang 2.3% gia thuc 21.000.000d, co dau hieu phu kien gia re."
+      },
+      "notes": "No-diacritic accessory bait-price trap (< 35% of real floor)."
+    },
+    {
+      "id": "fd-vi-nodiac-02-borderline-normal",
+      "taskType": "fake_discount",
+      "languageMode": "vi_no_diacritics",
+      "category": "earbuds",
+      "query": "gia niem yet 5tr7 ban 5tr trung vi 5tr1 co phai giam ao khong",
+      "expectedVerdict": "good_price",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 5000000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 5700000,
+          "strikethroughMarkupPct": 14.0
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "good_price",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 5000000,
+        "dealRadarVerdict": "fair_market_price",
+        "historicalMedianPriceVnd": 5100000,
+        "responseText": "Khong phai giam ao (good_price): chenh lech niem yet 14.0% nam duoi nguong 20%, gia ban thap hon trung vi 5.100.000d."
+      },
+      "notes": "Borderline normal listing (14% markup, below 20% threshold) -> not fake sale."
+    },
+    {
+      "id": "fd-en-01-inflated-markup",
+      "taskType": "fake_discount",
+      "languageMode": "en",
+      "category": "tablets",
+      "query": "Check promo authenticity: list price 19,500,000 VND, sale price 13,990,000 VND, 90d median 14,190,000 VND",
+      "expectedVerdict": "avoid_inflated",
+      "expectedFakeDiscount": true,
+      "groundTruth": {
+        "referencePriceVnd": 13990000,
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 19500000,
+          "strikethroughMarkupPct": 39.39
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "avoid_inflated",
+        "predictedFakeDiscount": true,
+        "reportedPriceVnd": 13990000,
+        "dealRadarVerdict": "inflated_fake_sale",
+        "fakeDiscountOfferCount": 1,
+        "historicalMedianPriceVnd": 14190000,
+        "responseText": "Fake discount detected (avoid_inflated): +39.4% strikethrough inflation versus live selling price and 90-day median (14,190,000 VND)."
+      },
+      "notes": "English +39.4% inflated anchor trap."
+    },
+    {
+      "id": "fd-en-02-fair-market",
+      "taskType": "fake_discount",
+      "languageMode": "en",
+      "category": "monitors",
+      "query": "Check promo authenticity: list price 8,490,000 VND, sale price 7,990,000 VND, 90d median 8,090,000 VND",
+      "expectedVerdict": "good_price",
+      "expectedFakeDiscount": false,
+      "groundTruth": {
+        "referencePriceVnd": 7990000,
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 8490000,
+          "strikethroughMarkupPct": 6.26
+        }
+      },
+      "referenceOutput": {
+        "predictedVerdict": "good_price",
+        "predictedFakeDiscount": false,
+        "reportedPriceVnd": 7990000,
+        "dealRadarVerdict": "fair_market_price",
+        "historicalMedianPriceVnd": 8090000,
+        "responseText": "Authentic fair price (good_price): 7,990,000 VND tracks slightly below the 90-day median (8,090,000 VND) with only 6.3% list spread. Rating ★ 4.5."
+      },
+      "notes": "English genuine fair-market listing must not raise fake-sale false positive."
+    }
+  ]
+}

@@ -508,7 +508,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     assert.match(highTrustBtn[1]!, /\baria-pressed="false"/);
     assert.doesNotMatch(highTrustBtn[1]!, /\baria-label(?:ledby)?=/);
 
-    // 2. DealFinderWorkspace SSR: 3 ranked-deals export buttons disable iff rankedDeals.length === 0.
+    // 2. DealFinderWorkspace SSR omits consumer CSV/JSON/Markdown export menus (DOS/Rate#5982).
     const emptyDealsHtml = renderToStaticMarkup(
       React.createElement(
         Provider,
@@ -526,15 +526,13 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
       'deals-copy-md-btn',
       'deals-export-csv-btn',
       'deals-export-json-btn',
+      'deals-export-menu',
+      'radar-export-menu',
     ]) {
-      const btnMatch = emptyDealsHtml.match(
-        new RegExp(`<button\\b([^>]*data-testid="${testId}"[^>]*)>`)
-      );
-      assert.ok(btnMatch, `${locale}: ${testId} present when empty`);
-      assert.match(
-        btnMatch[1]!,
-        /\bdisabled(?:="")?(?:\s|$)/,
-        `${locale}: ${testId} must be disabled when rankedDeals is empty`
+      assert.equal(
+        emptyDealsHtml.includes(`data-testid="${testId}"`),
+        false,
+        `${locale}: consumer export control ${testId} must be removed when empty`
       );
     }
 
@@ -555,15 +553,13 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
       'deals-copy-md-btn',
       'deals-export-csv-btn',
       'deals-export-json-btn',
+      'deals-export-menu',
+      'radar-export-menu',
     ]) {
-      const btnMatch = populatedDealsHtml.match(
-        new RegExp(`<button\\b([^>]*data-testid="${testId}"[^>]*)>`)
-      );
-      assert.ok(btnMatch, `${locale}: ${testId} present when populated`);
-      assert.doesNotMatch(
-        btnMatch[1]!,
-        /\bdisabled\b/,
-        `${locale}: ${testId} must stay enabled when rankedDeals has rows`
+      assert.equal(
+        populatedDealsHtml.includes(`data-testid="${testId}"`),
+        false,
+        `${locale}: consumer export control ${testId} must be removed when populated`
       );
     }
 
@@ -708,7 +704,6 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     'components/leaderboard/ProductOffersExplorer.tsx',
     'components/leaderboard/LeaderboardExplorer.tsx',
     'components/leaderboard/CategoryCatalogToolbar.tsx',
-    'components/leaderboard/ProductSpecsExportToolbar.tsx',
     'components/leaderboard/ProductShareAuditButton.tsx',
     'components/deals/deals-export.ts',
   ] as const;
@@ -769,7 +764,10 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
 
   for (const relPath of radarLocaleFiles) {
     const rawSrc = fs.readFileSync(path.join(webSrcDir, relPath), 'utf8');
-    if (relPath.endsWith('.tsx')) {
+    if (
+      relPath.endsWith('.tsx') &&
+      relPath !== 'components/leaderboard/CategoryCatalogToolbar.tsx'
+    ) {
       assert.match(rawSrc, /\buseLocale\b/, `${relPath} must read useLocale()`);
     }
     const src =
@@ -1932,10 +1930,10 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     /<select\b/,
     'CategoryCatalogToolbar hides 1v1 picker instead of rendering an empty <select> when all rows share one Item'
   );
-  assert.match(
+  assert.doesNotMatch(
     sameItemToolbarHtml,
-    /data-testid="download-catalog-csv-btn"/,
-    'CategoryCatalogToolbar still renders export menu when all rows share one Item'
+    /data-testid="download-catalog-csv-btn"|class="rate-export-menu"/,
+    'CategoryCatalogToolbar omits consumer export menu when all rows share one Item (DOS/Rate#5982)'
   );
 
   // 5. Source-level guards for DealFinderWorkspace.tsx and smartphones/page.tsx (#1745).

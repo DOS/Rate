@@ -222,6 +222,40 @@
   }
 }
 
+// Keep desktop header single-row without overlap when the 380px assistant push
+// sidebar narrows effective header width on 1024px-1599px viewports (DOS/Rate#5987).
+@media (min-width: 1024px) and (max-width: 1599.98px) {
+  :root[data-rate-assistant-open='true'] {
+    .navigation .nav-brand {
+      margin-right: 0.5rem;
+    }
+
+    .navigation .nav-menu > li > a:where(:not([data-slot])),
+    .rate-nav-dropdown-toggle {
+      padding-left: 6px;
+      padding-right: 6px;
+      font-size: 13px;
+    }
+
+    .navigation .nav-menu.nav-menu-social {
+      gap: 4px !important;
+    }
+
+    .navigation .nav-menu.nav-menu-social [data-testid='cmd-palette-trigger'] {
+      padding-left: 8px;
+      padding-right: 8px;
+      min-width: 36px;
+      width: 36px;
+      justify-content: center;
+
+      > span,
+      > kbd {
+        display: none;
+      }
+    }
+  }
+}
+
 @media (max-width: 991.98px) {
   .rate-nav-dropdown-toggle {
     display: none;

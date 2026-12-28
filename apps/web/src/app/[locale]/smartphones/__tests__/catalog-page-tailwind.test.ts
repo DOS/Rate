@@ -843,7 +843,6 @@ async function main() {
         'class="rate-results-link"',
         'data-lazy-section="category-catalog-toolbar"',
         'data-testid="catalog-1v1-go-btn"',
-        'class="rate-export-menu ml-auto"',
         'data-testid="category-deal-radar"',
         'class="rate-radar-spread-head"',
         'data-testid="category-price-spread-leaders"',

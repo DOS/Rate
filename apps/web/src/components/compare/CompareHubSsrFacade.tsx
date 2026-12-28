@@ -19,6 +19,10 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { TableContainer } from '@/components/ui/table';
+import {
+  buildAiDealHuntBridgeHref,
+  getAiDealHuntCopy,
+} from '@/lib/ai-deal-hunt-bridge';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import {
   isRecordAutomatedBenchmarkOnly,
@@ -906,6 +910,34 @@ export default function CompareHubSsrFacade({
       )
     : null;
 
+  let dealHuntLowestPriceVnd = Number.POSITIVE_INFINITY;
+  for (const p of watchableProducts) {
+    const cur = resolveListingPriceCurrency({ master: p });
+    if (cur !== 'VND') continue;
+    const price = sanitizePriceVnd(p.min_price, cur);
+    if (price > 0 && price < dealHuntLowestPriceVnd) {
+      dealHuntLowestPriceVnd = price;
+    }
+  }
+  const showCompareDealHunt =
+    watchableProducts.length > 0 &&
+    !isNonRetailCategory &&
+    watchableProducts.some(
+      (p) => resolveListingPriceCurrency({ master: p }) === 'VND'
+    );
+  const dealHuntCopy = showCompareDealHunt ? getAiDealHuntCopy(locale) : null;
+  const dealHuntHref = showCompareDealHunt
+    ? buildAiDealHuntBridgeHref({
+        compareNames: watchableProducts.map((p) => p.name),
+        categorySlug: activeCategory,
+        lowestVerifiedPrice: Number.isFinite(dealHuntLowestPriceVnd)
+          ? dealHuntLowestPriceVnd
+          : null,
+        currency: 'VND',
+        locale,
+      })
+    : null;
+
   const scoredCompareCriteria = scoredCategoryCriteriaForProducts(
     activeCategory,
     products.map((p) => ({ product: p }))
@@ -1325,6 +1357,18 @@ export default function CompareHubSsrFacade({
                     {t('comboCartBtn', { count: products.length })}
                   </IntentLink>
                 </Button>
+              )}
+
+              {showCompareDealHunt && dealHuntHref && dealHuntCopy && (
+                <a
+                  href={dealHuntHref}
+                  data-testid="compare-ai-deal-hunt-btn"
+                  data-slot="ai-deal-hunt-button"
+                  aria-label={`${dealHuntCopy.buttonAriaPrefix}: ${watchableProducts.map((p) => p.name).join(', ')}`}
+                  className="inline-flex min-h-[44px] min-w-0 cursor-pointer items-center justify-center gap-[6px] rounded-[var(--rate-radius-btn)] border border-ink-primary/40 bg-brand-bg px-[12px] text-center text-[13px] leading-[1.15] font-semibold whitespace-normal text-ink-primary no-underline transition-colors hover:border-ink-primary hover:bg-brand-bg/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+                >
+                  <span>{dealHuntCopy.buttonLabel}</span>
+                </a>
               )}
             </div>
           </div>

@@ -9,7 +9,6 @@ import {
   useState,
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import ExportMenu from '@/components/elementary/ExportMenu';
 import ContentText from '@/components/elementary/ContentText';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -46,13 +45,7 @@ import type {
   OfferDiscountAnalysis,
   PriceHistoryPoint,
 } from '@/lib/rate-domain';
-import {
-  RADAR_CSV_HEADERS,
-  radarCsvCells,
-  radarExportFields,
-  radarMarkdownCell,
-  type RadarSignal,
-} from '@/lib/deal-radar-format';
+import { radarMarkdownCell, type RadarSignal } from '@/lib/deal-radar-format';
 import {
   discountVerdictCopy,
   type VerdictTranslator,
@@ -62,7 +55,6 @@ import {
   HAS_LONE_SURROGATE_RE,
   safeIsArray,
 } from '@/lib/client-guards';
-import { escapeCsvCell } from '@/lib/csv-safe';
 import {
   collapseWhitespace,
   formatDate,
@@ -1432,7 +1424,6 @@ export default function PriceHistorySection({
   categorySlug,
   currency,
   history,
-  radarSignal,
   offers,
 }: PriceHistorySectionProps) {
   const t = useTranslations('productDetail');
@@ -1566,19 +1557,12 @@ export default function PriceHistorySection({
     PRICE_HISTORY_DEFAULT_LABEL_UNITS
   );
   const labelUnitsRef = useRef<number>(PRICE_HISTORY_DEFAULT_LABEL_UNITS);
-  const mountedRef = useRef<boolean>(true);
   const chartMountedRef = useRef<boolean>(true);
   const chartObserver = useRef<PriceHistoryResizeObserverLike | null>(null);
   const chartObserverCleanupRef = useRef<(() => void) | null>(null);
-  const copySeqRef = useRef<number>(0);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const downloadRevokerRef =
-    useRef<PriceHistoryDeferredObjectUrlRevoker | null>(null);
 
   useEffect(() => {
-    mountedRef.current = true;
     return () => {
-      mountedRef.current = false;
       chartMountedRef.current = false;
       const prevCleanup = chartObserverCleanupRef.current;
       chartObserverCleanupRef.current = null;
@@ -1590,9 +1574,6 @@ export default function PriceHistorySection({
         }
       }
       disconnectPriceHistoryChartObserver(chartObserver);
-      copySeqRef.current += 1;
-      clearPriceHistoryCopyTimer(copyTimerRef);
-      downloadRevokerRef.current?.flushAll();
     };
   }, []);
 
@@ -1776,126 +1757,6 @@ export default function PriceHistorySection({
     labelUnits,
     sectionCurrency,
   ]);
-
-  const [copiedHistoryMd, setCopiedHistoryMd] = useState(false);
-
-  const getDownloadRevoker = (): PriceHistoryDeferredObjectUrlRevoker => {
-    if (!downloadRevokerRef.current) {
-      downloadRevokerRef.current = createPriceHistoryDeferredObjectUrlRevoker();
-    }
-    return downloadRevokerRef.current;
-  };
-
-  const handleCopyPriceHistoryMarkdown = async () => {
-    if (typeof navigator === 'undefined') return;
-    await runGuardedPriceHistoryCopy(
-      async () => {
-        const clipboard = readSafePriceHistoryClipboard();
-        if (!clipboard) return false;
-        let md: string;
-        try {
-          md = buildPriceHistoryMarkdown({
-            productName,
-            currency: sectionCurrency,
-            categorySlug,
-            history,
-            offerAnalyses,
-            radarSignal,
-            t: (key, values) => t(key, values),
-            tVerdict,
-            locale,
-          });
-        } catch {
-          return false;
-        }
-        return writePriceHistoryTextToClipboard(clipboard, md);
-      },
-      {
-        mountedRef,
-        seqRef: copySeqRef,
-        timerRef: copyTimerRef,
-        setCopied: setCopiedHistoryMd,
-      }
-    );
-  };
-
-  const handleDownloadPriceHistoryCsv = () => {
-    if (typeof document === 'undefined' || filteredPoints.length === 0) return;
-    let csvContent: string;
-    try {
-      const isPercent = sectionCurrency === 'PCT';
-      const headers = [
-        'RecordedAt',
-        'ProductID',
-        'Platform',
-        'MerchantName',
-        isPercent ? 'Price' : 'PriceVND',
-        isPercent ? 'OriginalPrice' : 'OriginalPriceVND',
-        'Currency',
-        ...(radarSignal ? RADAR_CSV_HEADERS : []),
-      ];
-      const rows = filteredPoints.map((pt) => [
-        pt.recorded_at,
-        pt.product_id,
-        pt.platform,
-        pt.merchant_name,
-        String(pt.price),
-        String(pt.price_original || ''),
-        sectionCurrency,
-        ...(radarSignal ? radarCsvCells(radarSignal) : []),
-      ]);
-      csvContent =
-        '\uFEFF' +
-        [
-          headers.map(escapeCsvCell).join(','),
-          ...rows.map((r) => r.map(escapeCsvCell).join(',')),
-        ].join('\r\n');
-    } catch {
-      return;
-    }
-
-    const filename = `rate-price-history-${formatPriceHistoryExportDateStamp()}.csv`;
-    triggerPriceHistoryBlobDownload(
-      csvContent,
-      'text/csv;charset=utf-8;',
-      filename,
-      { revoker: getDownloadRevoker() }
-    );
-  };
-
-  const handleDownloadPriceHistoryJson = () => {
-    if (typeof document === 'undefined' || filteredPoints.length === 0) return;
-    let serialized: string | null;
-    try {
-      const payload = {
-        source: 'Rate price history and fake sale check',
-        productName,
-        currency: sectionCurrency,
-        exportedAt: new Date().toISOString(),
-        currentMinPrice: history.currentMinPrice,
-        lowestEverPrice: history.lowestEverPrice,
-        currentMinPriceVnd: history.currentMinPrice,
-        lowestEverPriceVnd: history.lowestEverPrice,
-        fakeDiscountCount: sanitizePriceHistoryCount(history.fakeDiscountCount),
-        genuineDealCount: sanitizePriceHistoryCount(history.genuineDealCount),
-        dealRadar: radarSignal ? radarExportFields(radarSignal) : null,
-        offerAnalyses,
-        points: filteredPoints,
-      };
-      serialized = serializePriceHistoryJsonExport(payload);
-    } catch {
-      return;
-    }
-    if (!serialized) return;
-
-    const filename = `rate-price-history-${formatPriceHistoryExportDateStamp()}.json`;
-    triggerPriceHistoryBlobDownload(
-      serialized,
-      'application/json;charset=utf-8;',
-      filename,
-      { revoker: getDownloadRevoker() }
-    );
-  };
 
   const hasAuditEvidence = validPoints.length > 0 || offerAnalyses.length > 0;
 
@@ -2313,59 +2174,28 @@ export default function PriceHistorySection({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-[8px]">
-          <ExportMenu label={t('exportMenu')}>
-            {(close) => (
-              <>
-                <button
-                  type="button"
-                  onClick={handleCopyPriceHistoryMarkdown}
-                  data-testid="copy-price-history-md-btn"
-                >
-                  {copiedHistoryMd
-                    ? t('priceHistoryCopiedMdBtn')
-                    : t('priceHistoryCopyMdBtn')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleDownloadPriceHistoryCsv();
-                    close();
-                  }}
-                  data-testid="download-price-history-csv-btn"
-                >
-                  {t('priceHistoryExportCsvBtn')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleDownloadPriceHistoryJson();
-                    close();
-                  }}
-                  data-testid="download-price-history-json-btn"
-                >
-                  {t('priceHistoryExportJsonBtn')}
-                </button>
-              </>
+        {(history.fakeDiscountCount > 0 ||
+          hasAuditEvidence ||
+          history.genuineDealCount > 0) && (
+          <div className="flex flex-wrap items-center gap-[8px]">
+            {history.fakeDiscountCount > 0 ? (
+              <Badge variant="danger">
+                {t('priceHistoryFakeAlertBadge', {
+                  count: history.fakeDiscountCount,
+                })}
+              </Badge>
+            ) : hasAuditEvidence ? (
+              <Badge variant="success">{t('priceHistoryCleanBadge')}</Badge>
+            ) : null}
+            {history.genuineDealCount > 0 && (
+              <Badge variant="success">
+                {t('priceHistoryGenuineDealBadge', {
+                  count: history.genuineDealCount,
+                })}
+              </Badge>
             )}
-          </ExportMenu>
-          {history.fakeDiscountCount > 0 ? (
-            <Badge variant="danger">
-              {t('priceHistoryFakeAlertBadge', {
-                count: history.fakeDiscountCount,
-              })}
-            </Badge>
-          ) : hasAuditEvidence ? (
-            <Badge variant="success">{t('priceHistoryCleanBadge')}</Badge>
-          ) : null}
-          {history.genuineDealCount > 0 && (
-            <Badge variant="success">
-              {t('priceHistoryGenuineDealBadge', {
-                count: history.genuineDealCount,
-              })}
-            </Badge>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* 4 KPI Summary Cards */}
@@ -2443,9 +2273,6 @@ export default function PriceHistorySection({
               : hasAuditEvidence
                 ? t('priceHistoryKpiAiAuditTransparent')
                 : t('valueCalcNotAvailable')}
-          </div>
-          <div className="text-[13px] text-fg-secondary">
-            {t('priceHistoryKpiAiAuditSub')}
           </div>
         </Card>
       </div>

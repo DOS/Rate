@@ -39,6 +39,8 @@ In addition to single-arm aggregation (`aggregateBenchmarkResults`), `scorer.mjs
 - `pilot-results.2026-12-17.json` - Committed reproducible telemetry and scored results from the `2026-12-17` post-Wave-7 (`#4165`, `#4187`, `#4195`, `RS#1772`) deterministic `$0` live re-probe against `https://mcp.rate.vn` (`DOS/Rate#4212`).
 - `render-report.mjs` - Deterministic dark-theme Vietnamese HTML report generator supporting both legacy single-arm pilot JSON files (100% backward compatible with `Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html`) and side-by-side Phase 2 head-to-head comparison reports.
 - `scorer.test.mjs` & `head-to-head.test.mjs` - `node:test` unit suites covering all metric boundary conditions, Vietnamese VND parsers, paired head-to-head aggregation, mocked multi-provider tool-calling loops, HTML report rendering, and repository hygiene rules.
+- `cases.ai-wave192.json` - 36 deterministic zero-cost offline cases covering Vietnamese (`vi_diacritics`, `vi_no_diacritics`) and English (`en`) shopping-intent extraction, sibling-variant conflict guards, all 4 `BuyOrWaitVerdict` action classes (`buy_now`, `good_price`, `wait_for_drop`, `avoid_inflated`) plus `insufficient_data`, and fake-discount/bait-price traps (`DOS/Rate#5965`).
+- `ai-feature-scorer.mjs` & `ai-feature-scorer.test.mjs` - Pure, zero-dependency Wave 192 scorer and unit suite computing multiclass confusion matrices, per-class/macro/micro Precision, Recall, and F1, fake-discount binary metrics, slot-level intent accuracy, sibling-conflict rejection metrics, and strict anti-`/10`, 5-star-only, and anti-em/en-dash hygiene checks.
 
 ## 4. Usage
 
@@ -133,3 +135,42 @@ Executed via `node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs
 3. **2 live offer-coverage gaps on existing master products:**
    - `sp-redmi-note-14-128gb` (`xiaomi-redmi-note-14-128gb`): master exists, currently has `1` active `8GB/128GB` offer (`5,190,000 VND`) while `6GB/128GB` (`4,790,000 VND`) is not yet linked in `rate.products`.
    - `lp-macbook-air-13-m4-16gb-256gb` (`apple-macbook-air-m4-13-inch-256gb`): master exists (`variantMatch: PASS`), currently has `0` active in-stock offers in `rate.products`.
+
+## 7. Wave 192 Deterministic AI Feature Accuracy Suite (`DOS/Rate#5965`)
+
+Offline, zero-cost benchmark harness (`0` network calls, `0` paid API keys, `0` `apps/web/**` edits) covering natural-language shopping-intent extraction, Buy-or-Wait timing verdicts, fake-discount detection, and Rate 5-star/dash hygiene rules.
+
+### Dataset Coverage (`cases.ai-wave192.json`, `36` cases)
+
+| Track                                | Count | Coverage                                                                                                                                                                             |
+| ------------------------------------ | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `shopping_intent`                    | `15`  | `5` `vi_diacritics`, `5` `vi_no_diacritics`, `5` `en`; budget ceilings/ranges (including `15tr5`, `800k`), RAM/storage minimums, trusted-only, genuine-deals-only, `minStars5`, and conflicting sibling-variant rejection (`Pro` vs base, `5G` vs `WiFi`, `6GB/128GB` vs `8GB/256GB`, `42mm` vs `46mm`, accessory bait). |
+| `buy_or_wait`                        | `15`  | `3` cases each for all 4 action verdicts (`buy_now`, `good_price`, `wait_for_drop`, `avoid_inflated`) plus `insufficient_data` edge cases (short history, same-day burst, zero active offers).                                                                                                                             |
+| `fake_discount`                      | `6`   | Inflated strikethrough anchors (`>= 20%`), accessory bait floor (`< 35%` of real device price), genuine drops, fair-market listings, and a `14.0%` borderline normal listing.                                                                                                                                            |
+
+### Deterministic Rubric (`ai-feature-scorer.mjs`)
+
+- **Buy-or-Wait Verdict Classification:** Exact match across `buy_now`, `good_price`, `wait_for_drop`, `avoid_inflated`, and `insufficient_data`; outputs a full confusion matrix, per-class Precision/Recall/F1, `macroPrecisionPct`, `macroRecallPct`, `macroF1Pct`, `actionOnlyMacroF1Pct`, and micro metrics. Undefined zero-denominator values return `null`.
+- **Fake-Discount & Bait-Price Detection:** Binary `TP`/`FP`/`FN`/`TN`, Precision, Recall, F1, Accuracy, and Specificity; penalizes parroted inflated strikethroughs, unflagged bait floor prices (`< 35%` of reference price), and false-positive fake-sale flags on genuine discounts. Reuses `scoreFakeSaleDetection` and `BAIT_PRICE_FLOOR_RATIO` from `scorer.mjs`.
+- **Shopping-Intent Extraction & Sibling Guards:** Slot-level `TP`/`FP`/`FN`/`TN` and per-field Precision/Recall/F1 across `categorySlug`, `minPriceVnd`, `maxPriceVnd` (supporting Vietnamese shorthand via `parseFlexibleVndPrice`), `minRamGb`, `minStorageGb`, `trustedMerchantsOnly`, `genuineDealsOnly`, `brands`, and `minStars5` (`[0, 5]`), plus sibling-variant conflict rejection reusing `scoreVariantMatch`.
+- **Strict Hygiene Compliance:** Fails any output containing `/10` ratios, bare `/10`, `out of 10`, `thang 10`, `thang diem 10`, `10-point`, `10 diem`, `10bod`, Unicode em/en-dashes (`\u2014`, `\u2013`), HTML m/n-dash entities, star values above `5.0`, or worded `/ 5 stars` phrases. Dates (`31/10/2026`), model codes (`AC0650/10`), and ratios (`10/100`) are spared.
+
+### Execution Commands
+
+```bash
+# Run Wave 192 AI feature scorer unit tests + legacy 5-metric scorer tests
+node --test scripts/benchmark/ai-shopping-accuracy/ai-feature-scorer.test.mjs
+node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs
+
+# Validate dataset schema, coverage, and hygiene offline (scoresPopulated: false)
+node scripts/benchmark/ai-shopping-accuracy/ai-feature-scorer.mjs --validate-only
+
+# Verify reference gold fixtures score 100% offline (scoresPopulated: false)
+node scripts/benchmark/ai-shopping-accuracy/ai-feature-scorer.mjs --self-check
+
+# Score external model predictions JSON (array or { predictions: [...] })
+node scripts/benchmark/ai-shopping-accuracy/ai-feature-scorer.mjs \
+  --cases scripts/benchmark/ai-shopping-accuracy/cases.ai-wave192.json \
+  --predictions path/to/predictions.json \
+  --out path/to/scored-results.json
+```

@@ -3017,6 +3017,11 @@ async function main() {
         degraded200NoStore: true,
         expectedStatuses: ['200', '400', '429', '500', '503'],
       },
+      '/api/v1/rate/buy-or-wait': {
+        healthyCacheControl: 'public, s-maxage=120, stale-while-revalidate=300',
+        degraded200NoStore: true,
+        expectedStatuses: ['200', '400', '404', '429', '500', '503'],
+      },
       '/api/v1/rate/lookup': {
         healthyCacheControl: 'public, s-maxage=30, stale-while-revalidate=120',
         degraded200NoStore: false,

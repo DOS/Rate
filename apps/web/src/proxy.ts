@@ -101,6 +101,7 @@ const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'business',
   'business/listings',
   'businesses',
+  'buy-or-wait',
   'combo-cart',
   'compare',
   'deals',

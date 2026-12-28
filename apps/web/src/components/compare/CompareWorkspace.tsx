@@ -13,6 +13,7 @@ import { flushSync } from 'react-dom';
 import { useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import { useRouter } from '@/lib/navigation';
+import AiDealHuntButton from '@/components/ai/AiDealHuntButton';
 import { CompareIcon, type CompareIconName } from './CompareIcon';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
@@ -5939,6 +5940,27 @@ export default function CompareWorkspace({
     [products, activeCategory]
   );
 
+  const dealHuntLowestPriceVnd = useMemo(() => {
+    let lowest = Number.POSITIVE_INFINITY;
+    for (const p of watchableProducts) {
+      const currency = resolveListingPriceCurrency({ master: p });
+      if (currency !== 'VND') continue;
+      const price = sanitizeComparePriceVnd(p.min_price, currency);
+      if (price > 0 && price < lowest) {
+        lowest = price;
+      }
+    }
+    return Number.isFinite(lowest) ? lowest : null;
+  }, [watchableProducts]);
+
+  const showCompareDealHunt =
+    watchableProducts.length > 0 &&
+    !isOrganizationCategorySlug(activeCategory) &&
+    !isPlaceCategorySlug(activeCategory) &&
+    watchableProducts.some(
+      (p) => resolveListingPriceCurrency({ master: p }) === 'VND'
+    );
+
   const switchInputCls =
     "relative h-[24px] w-[44px] shrink-0 cursor-pointer appearance-none rounded-[9999px] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface transition-colors before:absolute before:top-[3px] before:left-[3px] before:h-[16px] before:w-[16px] before:rounded-[50%] before:bg-fg-secondary before:transition-transform before:content-[''] checked:border-brand checked:bg-brand checked:before:translate-x-[20px] checked:before:bg-brand-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
   const removeBtnCls =
@@ -6555,6 +6577,17 @@ export default function CompareWorkspace({
                     {t('comboCartBtn', { count: products.length })}
                   </IntentLink>
                 </Button>
+              )}
+
+              {showCompareDealHunt && (
+                <AiDealHuntButton
+                  compareNames={watchableProducts.map((p) => p.name)}
+                  categorySlug={activeCategory}
+                  lowestVerifiedPrice={dealHuntLowestPriceVnd}
+                  currency="VND"
+                  locale={locale}
+                  testId="compare-ai-deal-hunt-btn"
+                />
               )}
             </div>
           </div>
