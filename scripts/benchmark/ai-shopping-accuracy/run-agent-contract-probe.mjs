@@ -3402,8 +3402,12 @@ const EMBEDDED_UUID_GLOBAL_RE =
 const EMAIL_IN_TEXT_GLOBAL_RE =
   /[^\s"'`<>()\[\]{},;:@]+@(?:[\p{L}\p{M}\p{N}-]+\.)+[\p{L}\p{M}\p{N}]{2,}|[^\s"'`<>()\[\]{},;:@]+@[\p{L}\p{M}\p{N}-]+/gu;
 const DIGIT_RUN_GLOBAL_RE = /\+?\d(?:[^\p{L}\d]*\d){8,}/gu;
+const LEADING_DIGIT_RUN_RE = /^\+?\d(?:[^\p{L}\d]*\d){8,}/u;
+const LEADING_CONTIGUOUS_DIGIT_RUN_RE = /^(?:\+?84|0)?\d{9,}(?![\p{L}\d])/;
+const LEADING_TIMESTAMP_PREFIX_RE =
+  /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?![\p{L}\d])/;
 const STANDARD_TIMESTAMP_GLOBAL_RE =
-  /(?<![\p{L}\d])(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?: ?[+-](?:[01]\d|2[0-3]):?[0-5]\d|Z)?(?![\p{L}\d]|\.\d)/gu;
+  /(?<![\p{L}\d])(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,9})?( ?[+-](?:[01]\d|2[0-3]):?[0-5]\d|Z)?(?![\p{L}\d]|\.\d)/gu;
 const IMEI_OR_SERIAL_DIGITS_RE = /^\d{14,17}$/;
 const PHONE_LIKE_DIGITS_RE = /^(?:\+?84|0)\d{8,10}$/;
 const LONG_NUMERIC_ID_RE = /^\d{9,}$/;
@@ -3464,12 +3468,57 @@ function isValidCalendarDate(yearStr, monthStr, dayStr) {
   const year = Number(yearStr);
   const month = Number(monthStr);
   const day = Number(dayStr);
+  // Date.UTC maps years 0000-0099 to 1900-1999, intentionally failing closed for sub-100 years.
   const probe = new Date(Date.UTC(year, month - 1, day));
   return (
     probe.getUTCFullYear() === year &&
     probe.getUTCMonth() === month - 1 &&
     probe.getUTCDate() === day
   );
+}
+
+function startsWithValidTimestamp(text) {
+  const match = LEADING_TIMESTAMP_PREFIX_RE.exec(text);
+  if (!match) return false;
+  return isValidCalendarDate(text.slice(0, 4), match[1], match[2]);
+}
+
+function shouldDropTimestampSuffix(suffix, after, isColonTz) {
+  const trimmedSuffix = suffix.trimStart();
+  if (!trimmedSuffix || trimmedSuffix === 'Z' || !after) return false;
+  const trimmedAfter = after.trimStart();
+  if (!trimmedAfter) return false;
+
+  // Avoid consuming the leading year of a hyphen-joined second timestamp (e.g., ts1-2026-12-28 15:27:00).
+  if (trimmedSuffix.startsWith('-') && startsWithValidTimestamp(`${trimmedSuffix.slice(1)}${after}`)) {
+    return true;
+  }
+
+  // Only guard when after actually continues with a digit (with optional non-letter separators).
+  if (!/^[^\p{L}\d]*\d/u.test(after)) return false;
+
+  // Only guard when suffix + after would actually match DIGIT_RUN_GLOBAL_RE.
+  const combinedCandidate = `${trimmedSuffix.replace(/^[.-]/, '')}${after}`;
+  if (!LEADING_DIGIT_RUN_RE.test(combinedCandidate)) return false;
+
+  // Never let an optional TZ or fractional suffix swallow digits joined by a hyphen.
+  if (after.startsWith('-')) return true;
+
+  const afterDigitsStart = after.replace(/^[^\p{L}\d]+/u, '');
+  if (startsWithValidTimestamp(trimmedAfter)) return false;
+
+  if (trimmedSuffix.startsWith('+') || trimmedSuffix.startsWith('-')) {
+    if (!isColonTz) {
+      return !(/^[ ,;)\]]/.test(after) && LEADING_CONTIGUOUS_DIGIT_RUN_RE.test(afterDigitsStart));
+    }
+    return !(LEADING_DIGIT_RUN_RE.test(afterDigitsStart));
+  }
+
+  if (trimmedSuffix.startsWith('.')) {
+    return !LEADING_DIGIT_RUN_RE.test(trimmedAfter);
+  }
+
+  return false;
 }
 
 function redactDigitRunSlice(segment) {
@@ -3483,15 +3532,33 @@ function redactDigitRunSlice(segment) {
 function redactDigitRuns(text) {
   let out = '';
   let lastIndex = 0;
-  for (const tsMatch of text.matchAll(STANDARD_TIMESTAMP_GLOBAL_RE)) {
-    const start = tsMatch.index ?? 0;
+  const tsRe = new RegExp(STANDARD_TIMESTAMP_GLOBAL_RE.source, STANDARD_TIMESTAMP_GLOBAL_RE.flags);
+  let tsMatch;
+  while ((tsMatch = tsRe.exec(text)) !== null) {
+    const start = tsMatch.index;
     const rawTs = tsMatch[0];
     if (!isValidCalendarDate(tsMatch[1], tsMatch[2], tsMatch[3])) {
       continue;
     }
+    const frac = tsMatch[4] ?? '';
+    const tz = tsMatch[5] ?? '';
+    let exemptEnd = start + rawTs.length;
+    if (tz) {
+      const tzStart = exemptEnd - tz.length;
+      if (shouldDropTimestampSuffix(tz, text.slice(exemptEnd), tz.includes(':'))) {
+        exemptEnd = tzStart;
+      }
+    }
+    if (frac && exemptEnd === start + rawTs.length - (tz ? tz.length : 0)) {
+      const fracStart = exemptEnd - frac.length;
+      if (shouldDropTimestampSuffix(frac, text.slice(exemptEnd), false)) {
+        exemptEnd = fracStart;
+      }
+    }
     out += redactDigitRunSlice(text.slice(lastIndex, start));
-    out += rawTs;
-    lastIndex = start + rawTs.length;
+    out += text.slice(start, exemptEnd);
+    lastIndex = exemptEnd;
+    tsRe.lastIndex = exemptEnd;
   }
   out += redactDigitRunSlice(text.slice(lastIndex));
   return out;
