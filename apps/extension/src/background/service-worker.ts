@@ -44,7 +44,13 @@ import {
   ObservationClient,
   PENDING_ERASURE_KEY,
 } from './observation-client.js';
-import { t } from '../i18n.js';
+import {
+  hydrateUiLocale,
+  parseUiLocale,
+  setUiLocale,
+  t,
+  UI_LOCALE_STORAGE_KEY,
+} from '../i18n.js';
 import { resolveActionBadge } from '../verdict-display.js';
 import {
   getBuyOrWaitHandoffCopy,
@@ -1383,6 +1389,69 @@ async function restoreTabBadgeAfterHit(
   }
 }
 
+let uiLocaleHydratePromise: Promise<void> | null = null;
+let uiLocaleHydrateChromeRef: unknown = null;
+
+function currentChromeRef(): unknown {
+  try {
+    return typeof chrome !== 'undefined' ? chrome : null;
+  } catch {
+    return null;
+  }
+}
+
+function ensureUiLocaleHydrated(): Promise<void> {
+  const ref = currentChromeRef();
+  if (uiLocaleHydratePromise && uiLocaleHydrateChromeRef === ref) {
+    return uiLocaleHydratePromise;
+  }
+  uiLocaleHydrateChromeRef = ref;
+  const pending = hydrateUiLocale('vi').then(
+    () => undefined,
+    () => undefined
+  );
+  uiLocaleHydratePromise = pending;
+  return pending;
+}
+
+async function pruneTabFromPinnedPriceMeta(tabId: number): Promise<void> {
+  const tabKeyStr = String(tabId);
+  const pinnedPriceMeta = await readPinnedPriceMeta();
+  if (pinnedPriceMeta.size === 0) return;
+  let metaChanged = false;
+  for (const [slugLower, entry] of [...pinnedPriceMeta.entries()]) {
+    const prevSuperseded = entry.supersededByTab;
+    if (
+      !prevSuperseded ||
+      safeGetOwn(prevSuperseded, tabKeyStr) === undefined
+    ) {
+      continue;
+    }
+    const nextSuperseded: Record<string, number> = {};
+    for (const key of Object.keys(prevSuperseded)) {
+      if (key === tabKeyStr || !POSITIVE_INT_KEY_RE.test(key)) continue;
+      const val = safeNonNegativeSafeNumber(safeGetOwn(prevSuperseded, key));
+      if (val !== null && val > 0) {
+        setOwnProperty(nextSuperseded, key, val);
+      }
+    }
+    if (Object.keys(nextSuperseded).length > 0) {
+      const nextEntry: PinnedPriceMetaEntry = {};
+      if (entry.unavailable === true) nextEntry.unavailable = true;
+      nextEntry.supersededByTab = nextSuperseded;
+      pinnedPriceMeta.set(slugLower, nextEntry);
+    } else if (entry.unavailable === true) {
+      pinnedPriceMeta.set(slugLower, { unavailable: true });
+    } else {
+      pinnedPriceMeta.delete(slugLower);
+    }
+    metaChanged = true;
+  }
+  if (metaChanged) {
+    await writePinnedPriceMeta(pinnedPriceMeta);
+  }
+}
+
 async function removeClosedTabState(rawTabId: number): Promise<void> {
   const tabId = resolvePositiveIntId(rawTabId);
   if (!tabId) return;
@@ -1390,6 +1459,7 @@ async function removeClosedTabState(rawTabId: number): Promise<void> {
     lastBadgeByTab.delete(tabId);
     latestBadgeWriteByTab.delete(tabId);
     await mutatePersistedHitMap((map) => map.delete(tabId));
+    await pruneTabFromPinnedPriceMeta(tabId);
     try {
       const sessionApi = chrome.storage
         .session as typeof chrome.storage.session & {
@@ -1650,6 +1720,8 @@ async function updateActionBadge(
     try {
       const badge = resolveActionBadge(lookup);
       setBoundedTabMap(lastBadgeByTab, tabId, badge);
+      await ensureUiLocaleHydrated();
+      if (!canContinue()) return;
       const lookupSlugLower = readLookupSlugLower(lookup);
       const hitMap = await readPersistedHitMap();
       if (!canContinue()) return;
@@ -1804,7 +1876,11 @@ async function updateActionBadge(
 }
 
 if (typeof chrome !== 'undefined' && chrome.runtime) {
+  void ensureUiLocaleHydrated();
+
   chrome.runtime.onStartup?.addListener(() => {
+    uiLocaleHydratePromise = null;
+    void ensureUiLocaleHydrated();
     void observationClient.retryErasures();
   });
 
@@ -1817,8 +1893,24 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
   chrome.storage?.onChanged?.addListener((changes, areaName) => {
     if (areaName !== 'local' || !isPlainRecord(changes)) return;
+    const localeChange = safeGetOwn(changes, UI_LOCALE_STORAGE_KEY);
+    if (isPlainRecord(localeChange)) {
+      const nextLocale = parseUiLocale(safeGetOwn(localeChange, 'newValue'));
+      if (nextLocale) {
+        setUiLocale(nextLocale);
+        void enqueueSmartTargetStatus(async () => {
+          const hitMap = await readPersistedHitMap();
+          if (hitMap.size === 0) return;
+          const hitTitle = getBuyOrWaitHandoffCopy().hitBadgeTitle;
+          for (const tabId of hitMap.keys()) {
+            await setActionTitleSafely(tabId, hitTitle);
+          }
+        });
+      }
+    }
     if (safeGetOwn(changes, PINNED_ALERTS_KEY) === undefined) return;
     void enqueueSmartTargetStatus(async () => {
+      await ensureUiLocaleHydrated();
       // Read the latest persisted pins instead of changes.newValue so an
       // out-of-order older save event cannot clear a newer HIT badge.
       const latestPinMap = await readAllPinnedTargetsFromLocal();
@@ -2918,6 +3010,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
 
       void enqueueSmartTargetStatus(async () => {
         try {
+          await ensureUiLocaleHydrated();
           if (rawReached) {
             const candidateTabIds =
               await findMatchingTabIdsInSession(cleanSlugLower);

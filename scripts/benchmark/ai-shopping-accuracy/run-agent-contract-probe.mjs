@@ -70,6 +70,9 @@ export const BASELINE_MCP_RESOURCE_TEMPLATES = Object.freeze([
   'rate://reviewers/{slug}',
 ]);
 export const COMPLETION_DIGEST_URI_TEMPLATE = 'rate://digest/deals/{category}';
+export const COMPLETION_PRODUCT_URI_TEMPLATE = 'rate://product/{category}/{slug}';
+export const COMPLETION_VERSUS_URI_TEMPLATE = 'rate://versus/{slugA}-vs-{slugB}';
+export const COMPLETION_PROMPT_BUILD_PLAN = 'build-shopping-plan';
 export const EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT = 19;
 export const MAX_MCP_COMPLETION_VALUES = 100;
 export const REQUIRED_DIGEST_COMPLETION_CATEGORIES = Object.freeze([
@@ -125,7 +128,7 @@ export const CANONICAL_RATE_HOST = 'rate.vn';
 export const DEFAULT_LOCALE = 'en';
 export const DEFAULT_CATEGORY = 'all';
 export const DEFAULT_LIMIT = 5;
-export const DEFAULT_SLUG = 'iphone-16-256gb';
+export const DEFAULT_SLUG = 'apple-iphone-16-pro-max-256gb';
 export const DEFAULT_MAX_LATENCY_MS = 2_500;
 export const DEFAULT_DELAY_MS = 350;
 export const DEFAULT_TIMEOUT_MS = 15_000;
@@ -2476,6 +2479,63 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
   };
 }
 
+function validateCompletionEnvelope(parsed, expectedId) {
+  const completion =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    !parsed.error &&
+    isPlainObject(parsed.result) &&
+    isPlainObject(parsed.result.completion)
+      ? parsed.result.completion
+      : null;
+
+  const isExpectedIdValid =
+    expectedId === undefined
+      ? true
+      : (typeof expectedId === 'string' && expectedId.length > 0) ||
+        (typeof expectedId === 'number' && Number.isFinite(expectedId));
+  const hasMatchingId =
+    isPlainObject(parsed) &&
+    Object.hasOwn(parsed, 'id') &&
+    isExpectedIdValid &&
+    (expectedId !== undefined
+      ? parsed.id === expectedId
+      : (typeof parsed.id === 'string' && parsed.id.length > 0) ||
+        (typeof parsed.id === 'number' && Number.isFinite(parsed.id)));
+  const observedIdLabel =
+    isPlainObject(parsed) && Object.hasOwn(parsed, 'id')
+      ? typeof parsed.id === 'string' || typeof parsed.id === 'number' || parsed.id === null
+        ? JSON.stringify(parsed.id)
+        : typeof parsed.id
+      : 'missing';
+
+  const totalValid =
+    completion !== null &&
+    (completion.hasMore === true
+      ? completion.total === undefined ||
+        (typeof completion.total === 'number' &&
+          Number.isInteger(completion.total) &&
+          completion.total >= (Array.isArray(completion.values) ? completion.values.length : 0))
+      : typeof completion.total === 'number' &&
+        Number.isInteger(completion.total) &&
+        completion.total === (Array.isArray(completion.values) ? completion.values.length : -1));
+
+  const isJsonRpcOk =
+    Boolean(completion) &&
+    hasMatchingId &&
+    Array.isArray(completion.values) &&
+    typeof completion.hasMore === 'boolean' &&
+    completion.values.length <= MAX_MCP_COMPLETION_VALUES &&
+    totalValid;
+
+  return {
+    completion,
+    hasMatchingId,
+    observedIdLabel,
+    isJsonRpcOk,
+  };
+}
+
 /**
  * Evaluates MCP `completion/complete` for `rate://digest/deals/{category}`.
  */
@@ -2518,45 +2578,8 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
     )
   );
 
-  const completion =
-    isPlainObject(parsed) &&
-    parsed.jsonrpc === '2.0' &&
-    !parsed.error &&
-    isPlainObject(parsed.result) &&
-    isPlainObject(parsed.result.completion)
-      ? parsed.result.completion
-      : null;
-
-  const isExpectedIdValid =
-    expectedId === undefined
-      ? true
-      : (typeof expectedId === 'string' && expectedId.length > 0) ||
-        (typeof expectedId === 'number' && Number.isFinite(expectedId));
-  const hasMatchingId =
-    isPlainObject(parsed) &&
-    Object.hasOwn(parsed, 'id') &&
-    isExpectedIdValid &&
-    (expectedId !== undefined
-      ? parsed.id === expectedId
-      : (typeof parsed.id === 'string' && parsed.id.length > 0) ||
-        (typeof parsed.id === 'number' && Number.isFinite(parsed.id)));
-  const observedIdLabel =
-    isPlainObject(parsed) && Object.hasOwn(parsed, 'id')
-      ? typeof parsed.id === 'string' || typeof parsed.id === 'number' || parsed.id === null
-        ? JSON.stringify(parsed.id)
-        : typeof parsed.id
-      : 'missing';
-
-  const isJsonRpcOk =
-    Boolean(completion) &&
-    hasMatchingId &&
-    Array.isArray(completion.values) &&
-    typeof completion.hasMore === 'boolean' &&
-    completion.values.length <= MAX_MCP_COMPLETION_VALUES &&
-    (completion.hasMore === true ||
-      (typeof completion.total === 'number' &&
-        Number.isInteger(completion.total) &&
-        completion.total === completion.values.length));
+  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+    validateCompletionEnvelope(parsed, expectedId);
 
   checks.push(
     makeCheck(
@@ -2697,6 +2720,230 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
       missingCategories,
       unexpectedCategories,
       forbiddenFound,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates MCP `completion/complete` for prompt context (`context.arguments.locale`)
+ * and multi-placeholder resource templates (`rate://product/{category}/{slug}` and
+ * `rate://versus/{slugA}-vs-{slugB}`).
+ */
+export function evaluateMcpContextCompletion(rawResult, options = {}) {
+  const {
+    probeId = 'mcp_completion_context',
+    probeLabel,
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedId,
+    refType = 'ref/resource',
+    refLabel = COMPLETION_PRODUCT_URI_TEMPLATE,
+    argumentName = 'slug',
+    argumentValue = '',
+    contextArguments = {},
+    valueKind = 'slug',
+    expectedLocale = null,
+    excludeValues = [],
+    forbidSubstring = null,
+    requireNonEmpty = true,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const label = probeLabel ?? `MCP completion/complete (${refLabel})`;
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `${label} returned HTTP 200.`
+        : `Expected HTTP 200 from ${label}, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+    validateCompletionEnvelope(parsed, expectedId);
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid JSON-RPC 2.0 completion/complete envelope for ${refLabel}.`
+        : !hasMatchingId && Boolean(completion)
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
+      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+    )
+  );
+
+  const values = isJsonRpcOk ? completion.values : [];
+  const completionErrors = [];
+  const excludeSet = new Set(
+    (Array.isArray(excludeValues) ? excludeValues : [])
+      .map((entry) => String(entry ?? '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const queryLower = String(argumentValue ?? '').trim().toLowerCase();
+
+  if (!isJsonRpcOk) {
+    completionErrors.push('invalid completion envelope');
+  } else {
+    if (requireNonEmpty && values.length === 0) {
+      completionErrors.push('empty completion values');
+    }
+    const seen = new Set();
+    let hasDuplicates = false;
+    let invalidEntry = null;
+    let excludedHit = null;
+    let forbiddenSubHit = null;
+    let prefixMismatch = null;
+
+    for (const v of values) {
+      if (typeof v !== 'string' || !v.trim() || CONTROL_CHAR_RE.test(v)) {
+        invalidEntry = invalidEntry ?? String(v);
+        continue;
+      }
+      if (valueKind === 'slug' && (v.length > 120 || !SLUG_RE.test(v))) {
+        invalidEntry = invalidEntry ?? v;
+        continue;
+      }
+      const lower = v.toLowerCase();
+      if (seen.has(lower)) {
+        hasDuplicates = true;
+      }
+      seen.add(lower);
+      if (excludeSet.has(lower)) {
+        excludedHit = excludedHit ?? v;
+      }
+      if (forbidSubstring && lower.includes(String(forbidSubstring).toLowerCase())) {
+        forbiddenSubHit = forbiddenSubHit ?? v;
+      }
+      if (valueKind === 'slug' && queryLower !== '' && !lower.startsWith(queryLower)) {
+        prefixMismatch = prefixMismatch ?? v;
+      }
+    }
+
+    if (invalidEntry !== null) {
+      completionErrors.push(`invalid completion entry: ${invalidEntry}`);
+    }
+    if (hasDuplicates) {
+      completionErrors.push('duplicate completion entries');
+    }
+    if (excludedHit !== null) {
+      completionErrors.push(`excluded value echoed: ${excludedHit}`);
+    }
+    if (forbiddenSubHit !== null) {
+      completionErrors.push(`forbidden substring "${forbidSubstring}" in value: ${forbiddenSubHit}`);
+    }
+    if (prefixMismatch !== null) {
+      completionErrors.push(`prefix mismatch: ${prefixMismatch}`);
+    }
+
+    if (expectedLocale === 'en' && values.length > 0) {
+      const hasEnMarker = values.some(
+        (v) => typeof v === 'string' && /\b(?:under|VND)\b/i.test(v)
+      );
+      const hasViMarker = values.some(
+        (v) => typeof v === 'string' && /\b(?:duoi|chinh hang|giam gia|chup anh|loc khong khi)\b/i.test(v)
+      );
+      if (!hasEnMarker || hasViMarker) {
+        completionErrors.push('locale context "en" was not reflected in completion values');
+      }
+    } else if (expectedLocale === 'vi' && values.length > 0) {
+      const hasViMarker = values.some(
+        (v) => typeof v === 'string' && (/\bduoi\b/i.test(v) || /\d+tr\b/i.test(v))
+      );
+      const hasEnMarker = values.some(
+        (v) => typeof v === 'string' && /\b(?:under|VND)\b/i.test(v)
+      );
+      if (!hasViMarker || hasEnMarker) {
+        completionErrors.push('locale context "vi" was not reflected in completion values');
+      }
+    }
+  }
+
+  checks.push(
+    makeCheck(
+      'completion_values_valid',
+      completionErrors.length === 0,
+      completionErrors.length === 0
+        ? `completion/complete returned ${values.length} valid suggestion(s) for ${refLabel}.`
+        : `completion/complete validation failed: ${completionErrors.join('; ')}.`,
+      completionErrors[0] ?? `${values.length}`
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in completion/complete.'
+        : 'Forbidden 10-point or >5-star expression found in completion/complete.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in completion/complete.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in completion/complete.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: probeId,
+    label,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      refType,
+      refLabel,
+      argumentName,
+      argumentValue,
+      contextArguments,
+      expectedLocale,
+      valueCount: values.length,
+      total: completion?.total ?? null,
+      hasMore: completion?.hasMore ?? null,
+      values,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -3181,7 +3428,7 @@ export function buildDryRunFixtures({
       ],
       genuineDeals: [
         {
-          id: 'deal-iphone-16-256gb',
+          id: `deal-${slug}`,
           verdict: 'genuine_all_time_low',
           productSlug: slug,
           productName: 'Apple iPhone 16 256GB',
@@ -3768,6 +4015,115 @@ export function buildDryRunFixtures({
         },
       }),
     },
+    mcpCompletionPromptGoalEn: {
+      httpStatus: 200,
+      latencyMs: 8.7,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-prompt-goal-en',
+        result: {
+          completion: {
+            values: [
+              'camera phone under 20M VND from trusted sellers',
+              'laptop with 16GB RAM under 25M VND genuine deal',
+              'noise-cancelling earbuds under 5M VND',
+              '55-inch 4K TV under 15M VND official store',
+              'air purifier for bedroom under 5M VND',
+            ],
+            total: 5,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionPromptGoalVi: {
+      httpStatus: 200,
+      latencyMs: 8.6,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-prompt-goal-vi',
+        result: {
+          completion: {
+            values: [
+              'dien thoai chup anh dep duoi 20tr tu cua hang uy tin',
+              'laptop 16GB RAM duoi 25tr giam gia that',
+              'tai nghe chong on duoi 5tr',
+              'tivi 55 inch 4K duoi 15tr chinh hang',
+              'may loc khong khi cho phong ngu duoi 5tr',
+            ],
+            total: 5,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionResourceProductSlug: {
+      httpStatus: 200,
+      latencyMs: 9.1,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-resource-product-slug',
+        result: {
+          completion: {
+            values: [
+              filteredItemSlug,
+              ...(filteredCategory === 'smartphones'
+                ? ['samsung-galaxy-s25-ultra-256gb', 'google-pixel-9-pro-256gb']
+                : [`${filteredCategory}-pro-item`]
+              ).filter((v) => v !== filteredItemSlug),
+            ],
+            total:
+              filteredCategory === 'smartphones'
+                ? [
+                    filteredItemSlug,
+                    ...['samsung-galaxy-s25-ultra-256gb', 'google-pixel-9-pro-256gb'].filter(
+                      (v) => v !== filteredItemSlug
+                    ),
+                  ].length
+                : 2,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionResourceVersusSlug: (() => {
+      const versusValues = [
+        'apple-iphone-16-pro-max-256gb',
+        'samsung-galaxy-s25-ultra-256gb',
+        'google-pixel-9-pro-256gb',
+      ].filter((v) => v !== slug);
+      return {
+        httpStatus: 200,
+        latencyMs: 9.3,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'dry-run-completion-resource-versus-slug',
+          result: {
+            completion: {
+              values: versusValues,
+              total: versusValues.length,
+              hasMore: false,
+            },
+          },
+        }),
+      };
+    })(),
     aiDigestJson: {
       httpStatus: 200,
       latencyMs: 18.6,
@@ -4354,6 +4710,178 @@ export async function runAgentContractProbe(options = {}) {
     );
   }
 
+  // 8b. MCP completion/complete (ref/prompt build-shopping-plan goal, context locale=en)
+  try {
+    const expectedId = dryRun
+      ? 'dry-run-completion-prompt-goal-en'
+      : 'probe-completion-prompt-goal-en-1';
+    const contextArguments = { locale: 'en' };
+    const res = dryRun
+      ? fixtures.mcpCompletionPromptGoalEn
+      : await postMcp(expectedId, 'completion/complete', {
+          ref: { type: 'ref/prompt', name: COMPLETION_PROMPT_BUILD_PLAN },
+          argument: { name: 'goal', value: '' },
+          context: { arguments: contextArguments },
+        });
+    probes.push(
+      evaluateMcpContextCompletion(res.body, {
+        probeId: 'mcp_completion_prompt_goal_en',
+        probeLabel: `MCP completion/complete (${COMPLETION_PROMPT_BUILD_PLAN}:goal, locale=en)`,
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        expectedId,
+        refType: 'ref/prompt',
+        refLabel: COMPLETION_PROMPT_BUILD_PLAN,
+        argumentName: 'goal',
+        argumentValue: '',
+        contextArguments,
+        valueKind: 'text',
+        expectedLocale: 'en',
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_completion_prompt_goal_en',
+        label: `MCP completion/complete (${COMPLETION_PROMPT_BUILD_PLAN}:goal, locale=en)`,
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 8c. MCP completion/complete (ref/prompt build-shopping-plan goal, context locale=vi)
+  try {
+    const expectedId = dryRun
+      ? 'dry-run-completion-prompt-goal-vi'
+      : 'probe-completion-prompt-goal-vi-1';
+    const contextArguments = { locale: 'vi' };
+    const res = dryRun
+      ? fixtures.mcpCompletionPromptGoalVi
+      : await postMcp(expectedId, 'completion/complete', {
+          ref: { type: 'ref/prompt', name: COMPLETION_PROMPT_BUILD_PLAN },
+          argument: { name: 'goal', value: '' },
+          context: { arguments: contextArguments },
+        });
+    probes.push(
+      evaluateMcpContextCompletion(res.body, {
+        probeId: 'mcp_completion_prompt_goal_vi',
+        probeLabel: `MCP completion/complete (${COMPLETION_PROMPT_BUILD_PLAN}:goal, locale=vi)`,
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        expectedId,
+        refType: 'ref/prompt',
+        refLabel: COMPLETION_PROMPT_BUILD_PLAN,
+        argumentName: 'goal',
+        argumentValue: '',
+        contextArguments,
+        valueKind: 'text',
+        expectedLocale: 'vi',
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_completion_prompt_goal_vi',
+        label: `MCP completion/complete (${COMPLETION_PROMPT_BUILD_PLAN}:goal, locale=vi)`,
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 8d. MCP completion/complete (rate://product/{category}/{slug} with context category)
+  try {
+    const expectedId = dryRun
+      ? 'dry-run-completion-resource-product-slug'
+      : 'probe-completion-resource-product-slug-1';
+    const contextArguments = { category: filteredCategory };
+    const res = dryRun
+      ? fixtures.mcpCompletionResourceProductSlug
+      : await postMcp(expectedId, 'completion/complete', {
+          ref: { type: 'ref/resource', uri: COMPLETION_PRODUCT_URI_TEMPLATE },
+          argument: { name: 'slug', value: '' },
+          context: { arguments: contextArguments },
+        });
+    probes.push(
+      evaluateMcpContextCompletion(res.body, {
+        probeId: 'mcp_completion_resource_product_slug',
+        probeLabel: `MCP completion/complete (${COMPLETION_PRODUCT_URI_TEMPLATE})`,
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        expectedId,
+        refType: 'ref/resource',
+        refLabel: COMPLETION_PRODUCT_URI_TEMPLATE,
+        argumentName: 'slug',
+        argumentValue: '',
+        contextArguments,
+        valueKind: 'slug',
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_completion_resource_product_slug',
+        label: `MCP completion/complete (${COMPLETION_PRODUCT_URI_TEMPLATE})`,
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
+  // 8e. MCP completion/complete (rate://versus/{slugA}-vs-{slugB} with context slugA)
+  try {
+    const expectedId = dryRun
+      ? 'dry-run-completion-resource-versus-slug'
+      : 'probe-completion-resource-versus-slug-1';
+    const contextArguments = { slugA: slug };
+    const res = dryRun
+      ? fixtures.mcpCompletionResourceVersusSlug
+      : await postMcp(expectedId, 'completion/complete', {
+          ref: { type: 'ref/resource', uri: COMPLETION_VERSUS_URI_TEMPLATE },
+          argument: { name: 'slugB', value: '' },
+          context: { arguments: contextArguments },
+        });
+    probes.push(
+      evaluateMcpContextCompletion(res.body, {
+        probeId: 'mcp_completion_resource_versus_slug',
+        probeLabel: `MCP completion/complete (${COMPLETION_VERSUS_URI_TEMPLATE})`,
+        httpStatus: res.httpStatus,
+        latencyMs: res.latencyMs,
+        headers: res.headers,
+        expectedId,
+        refType: 'ref/resource',
+        refLabel: COMPLETION_VERSUS_URI_TEMPLATE,
+        argumentName: 'slugB',
+        argumentValue: '',
+        contextArguments,
+        valueKind: 'slug',
+        excludeValues: [slug],
+        forbidSubstring: '-vs-',
+        maxLatencyMs,
+      })
+    );
+  } catch (error) {
+    probes.push(
+      buildErrorProbeRecord({
+        id: 'mcp_completion_resource_versus_slug',
+        label: `MCP completion/complete (${COMPLETION_VERSUS_URI_TEMPLATE})`,
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      })
+    );
+  }
+
   // 9. REST ai-digest (JSON)
   let jsonProbeDetails = null;
   try {
@@ -4672,6 +5200,10 @@ export async function runAgentContractProbe(options = {}) {
       mcp_resource_read_llms_txt: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
       mcp_resource_templates_list: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
       mcp_completion_complete: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_completion_prompt_goal_en: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_completion_prompt_goal_vi: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_completion_resource_product_slug: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
+      mcp_completion_resource_versus_slug: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
       ai_digest_json: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
       ai_digest_markdown: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
       ai_digest_category_json: ['hygiene_5star_only', 'hygiene_ascii_hyphens'],
@@ -4708,6 +5240,10 @@ export async function runAgentContractProbe(options = {}) {
       mcp_resource_read_llms_txt: ['latency_within_threshold'],
       mcp_resource_templates_list: ['latency_within_threshold'],
       mcp_completion_complete: ['latency_within_threshold'],
+      mcp_completion_prompt_goal_en: ['latency_within_threshold'],
+      mcp_completion_prompt_goal_vi: ['latency_within_threshold'],
+      mcp_completion_resource_product_slug: ['latency_within_threshold'],
+      mcp_completion_resource_versus_slug: ['latency_within_threshold'],
       ai_digest_json: ['latency_within_threshold'],
       ai_digest_markdown: ['latency_within_threshold'],
       ai_digest_category_json: ['latency_within_threshold'],

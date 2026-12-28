@@ -291,6 +291,11 @@ export interface McpPlaygroundCopy {
   readonly completionCurlHeading: string;
   readonly completionHasMoreHint: string;
   readonly completionPlaceholderHint: string;
+  readonly completionContextLabel: string;
+  readonly completionContextEmpty: string;
+  readonly completionApplyAndRunButton: string;
+  readonly completionApplyAndRunAriaPrefix: string;
+  readonly completionAppliedAndRunningAnnouncement: string;
 }
 
 export type McpResponseErrorKind =
@@ -597,6 +602,12 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Đang hiển thị các gợi ý đầu tiên. Nhập thêm ký tự để thu hẹp.',
     completionPlaceholderHint:
       'Chọn một mẫu tài nguyên động để bật gợi ý tự động cho biến {slug}.',
+    completionContextLabel: 'Ngữ cảnh gửi kèm',
+    completionContextEmpty: 'Không có ngữ cảnh phụ',
+    completionApplyAndRunButton: 'Áp dụng & chạy prompt',
+    completionApplyAndRunAriaPrefix: 'Áp dụng gợi ý và chạy prompt',
+    completionAppliedAndRunningAnnouncement:
+      'Đã áp dụng gợi ý và đang chạy prompt',
   },
   en: {
     badge: 'Interactive Sandbox',
@@ -756,6 +767,12 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Showing top suggestions. Type more characters to narrow down.',
     completionPlaceholderHint:
       'Select a dynamic resource template to enable autocomplete for {slug}.',
+    completionContextLabel: 'Active context',
+    completionContextEmpty: 'No extra context',
+    completionApplyAndRunButton: 'Apply & Run Prompt',
+    completionApplyAndRunAriaPrefix: 'Apply suggestion and run prompt',
+    completionAppliedAndRunningAnnouncement:
+      'Applied suggestion and running prompt',
   },
 };
 
@@ -2563,12 +2580,111 @@ export function formatMcpResourceReadCurlSnippet(
   );
 }
 
+export const MCP_COMPLETION_MAX_CONTEXT_ARGS = 10;
+const BIDI_OR_FORMAT_CHARS_RE = /[\p{Cf}\uFEFF]/gu;
+
 function sanitizeCompletionQueryValue(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return sanitizeLoneSurrogates(raw)
+  const cleaned = sanitizeLoneSurrogates(raw)
     .replace(CONTROL_CHARS_RE, '')
-    .trim()
-    .slice(0, MCP_COMPLETION_MAX_QUERY_LENGTH);
+    .replace(BIDI_OR_FORMAT_CHARS_RE, '')
+    .trim();
+  return Array.from(cleaned).slice(0, MCP_COMPLETION_MAX_QUERY_LENGTH).join('');
+}
+
+/**
+ * Produces a stable, key-order-independent serialized key for prompt
+ * completion context arguments so UI invalidation only fires when the
+ * effective context actually changes.
+ */
+export function serializePromptCompletionContextKey(
+  contextArgs: Readonly<Record<string, string>>
+): string {
+  return JSON.stringify(
+    Object.keys(contextArgs)
+      .sort()
+      .map((key) => [key, contextArgs[key] ?? ''])
+  );
+}
+
+/**
+ * Safely extract bounded non-target completion context arguments from the
+ * active prompt JSON input, keeping prompt `locale` (defaulting to the
+ * playground locale) first and dropping unsafe keys or oversized values.
+ */
+export function buildPromptCompletionContextArgs(
+  rawArgsJson: string,
+  targetArgName: string,
+  fallbackLocale: McpPlaygroundLocale = 'vi'
+): Record<string, string> {
+  const safeFallbackLocale: McpPlaygroundLocale =
+    fallbackLocale === 'en' ? 'en' : 'vi';
+  const targetLower =
+    typeof targetArgName === 'string' ? targetArgName.trim().toLowerCase() : '';
+  const ctx: Record<string, string> = Object.create(null) as Record<
+    string,
+    string
+  >;
+
+  let parsedArgs: Record<string, unknown> | null = null;
+  if (
+    typeof rawArgsJson === 'string' &&
+    rawArgsJson.length <= MCP_PLAYGROUND_MAX_ARGS_CHARS
+  ) {
+    const trimmed = rawArgsJson.trim();
+    if (trimmed) {
+      const parsed = parseSafeJson(trimmed);
+      if (parsed.ok && isPlainRecord(parsed.value)) {
+        parsedArgs = parsed.value;
+      }
+    }
+  }
+
+  let count = 0;
+  if (targetLower !== 'locale') {
+    let activeLocale: McpPlaygroundLocale = safeFallbackLocale;
+    if (parsedArgs && Object.hasOwn(parsedArgs, 'locale')) {
+      const rawLocale = parsedArgs.locale;
+      if (
+        typeof rawLocale === 'string' &&
+        rawLocale.length <= MCP_COMPLETION_MAX_QUERY_LENGTH
+      ) {
+        const cleanLocale =
+          sanitizeCompletionQueryValue(rawLocale).toLowerCase();
+        if (cleanLocale === 'vi' || cleanLocale === 'en') {
+          activeLocale = cleanLocale;
+        }
+      }
+    }
+    setOwnProperty(ctx, 'locale', activeLocale);
+    count += 1;
+  }
+
+  if (!parsedArgs) {
+    return ctx;
+  }
+
+  for (const key of Object.keys(parsedArgs)) {
+    if (count >= MCP_COMPLETION_MAX_CONTEXT_ARGS) break;
+    const keyLower = key.toLowerCase();
+    if (keyLower === 'locale' || keyLower === targetLower) continue;
+    if (
+      MCP_PLAYGROUND_FORBIDDEN_KEYS.has(keyLower) ||
+      !SAFE_COMPLETION_ARG_NAME_RE.test(key)
+    ) {
+      continue;
+    }
+    if (!Object.hasOwn(parsedArgs, key)) continue;
+    const rawVal = parsedArgs[key];
+    if (typeof rawVal !== 'string') continue;
+    if (rawVal.length > MCP_COMPLETION_MAX_QUERY_LENGTH) continue;
+    const cleanVal = sanitizeCompletionQueryValue(rawVal);
+    if (!cleanVal) continue;
+    setOwnProperty(ctx, key, cleanVal);
+    count += 1;
+  }
+
+  return ctx;
 }
 
 function isSafeCompletionRef(ref: McpCompletionRef): McpCompletionRef | null {
@@ -3251,6 +3367,66 @@ export function applyPromptArgCompletion(
     sanitizeMcpDisplayText(value, MCP_COMPLETION_MAX_VALUE_LENGTH)
   );
   return { ok: true, text: JSON.stringify(base, null, 2) };
+}
+
+/**
+ * Filters parsed prompt arguments down to the keys declared by the selected
+ * prompt schema (so completion-only context arguments such as `category` on
+ * `advise-buy-or-wait` are never forwarded to `prompts/get`) and applies the
+ * playground fallback `locale` when the prompt accepts `locale` and the caller
+ * omitted or left it blank.
+ */
+export function buildExecutablePromptArgs(
+  rawArgs: Record<string, unknown>,
+  prompt: Pick<McpListedPrompt, 'arguments'> | null | undefined,
+  fallbackLocale: McpPlaygroundLocale = 'vi'
+): Record<string, unknown> {
+  const safeFallbackLocale: McpPlaygroundLocale =
+    fallbackLocale === 'en' ? 'en' : 'vi';
+  const stripped = stripUnsafeJsonKeys(rawArgs);
+  const base: Record<string, unknown> = isPlainRecord(stripped)
+    ? stripped
+    : (Object.create(null) as Record<string, unknown>);
+
+  if (!prompt || !Array.isArray(prompt.arguments)) {
+    return base;
+  }
+
+  const allowedKeys = new Set<string>();
+  for (const spec of prompt.arguments) {
+    if (
+      spec &&
+      typeof spec.name === 'string' &&
+      !MCP_PLAYGROUND_FORBIDDEN_KEYS.has(spec.name.toLowerCase())
+    ) {
+      allowedKeys.add(spec.name);
+    }
+  }
+
+  const out: Record<string, unknown> = Object.create(null) as Record<
+    string,
+    unknown
+  >;
+  for (const key of Object.keys(base)) {
+    if (!allowedKeys.has(key)) continue;
+    setOwnProperty(out, key, base[key]);
+  }
+
+  if (allowedKeys.has('locale')) {
+    const hasLocale = Object.hasOwn(out, 'locale');
+    const rawLocale = hasLocale ? out.locale : undefined;
+    const isAbsentLocale =
+      !hasLocale ||
+      rawLocale === undefined ||
+      rawLocale === null ||
+      (typeof rawLocale === 'string' &&
+        sanitizeCompletionQueryValue(rawLocale).length === 0);
+    if (isAbsentLocale) {
+      setOwnProperty(out, 'locale', safeFallbackLocale);
+    }
+  }
+
+  return out;
 }
 
 export function resolveSelectedResourceTemplate(
