@@ -795,3 +795,297 @@ test('Wave 208 #6272: runAiToolsProbe scans 2nd error text block and text blocks
   assert.equal(alongsideJoined.includes(email), false);
   assert.ok(alongsideJoined.includes('email_detected'));
 });
+
+test('Wave 208 #6284: scorer invalid enums and verdict redact JWT, email, VN phone, CCCD, and IMEI without leaking raw values', async () => {
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJzY29yZXIifQ', 'sig_9876543210abcdef'].join('.');
+  const email = 'scorer.leak@example.com';
+  const vnPhone = '0912 345 678';
+  const vnPhoneIntl = '+84 909.111.222';
+  const cccd = 'CCCD 079123456789';
+  const imeiLabel = 'IMEI 123456789012345';
+  const imeiBare = '987654321098765';
+  const allSecrets = [jwt, email, vnPhone, vnPhoneIntl, cccd, imeiLabel, imeiBare];
+
+  const baseAi = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+
+  // 1. Check each PII class in scoreBuyOrWaitToolResponse verdict & confidenceBand via runAiToolsProbe.
+  const aiCases = [
+    { verdict: jwt, band: email, expectedVerdict: '[redacted-jwt]', expectedBand: '[redacted-email]' },
+    { verdict: email, band: vnPhone, expectedVerdict: '[redacted-email]', expectedBand: '[redacted-phone]' },
+    { verdict: vnPhone, band: vnPhoneIntl, expectedVerdict: '[redacted-phone]', expectedBand: '[redacted-phone]' },
+    { verdict: cccd, band: imeiLabel, expectedVerdict: '[redacted-id]', expectedBand: '[redacted-imei]' },
+    { verdict: imeiBare, band: jwt, expectedVerdict: '[redacted-imei]', expectedBand: '[redacted-jwt]' },
+  ];
+
+  for (const tc of aiCases) {
+    const report = await runAiToolsProbe({
+      mcpUrl: 'https://rate.vn/api/mcp',
+      delayMs: 0,
+      dryRun: false,
+      category: 'smartphones',
+      evaluatedAt: NOW_ISO,
+      fetchImpl: async (_url, init = {}) => {
+        const body = JSON.parse(String(init.body || '{}'));
+        if (body.method === 'initialize') {
+          return jsonRpcOk(body.id, {
+            protocolVersion: '2025-06-18',
+            serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+            capabilities: { tools: {}, resources: {} },
+          });
+        }
+        if (body.method === 'tools/call' && body.params?.name === 'advise_buy_or_wait') {
+          return jsonRpcOk(body.id, {
+            structuredContent: {
+              ...baseAi.advise_buy_or_wait,
+              verdict: tc.verdict,
+              confidenceBand: tc.band,
+            },
+          });
+        }
+        if (body.method === 'resources/read') {
+          return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+        }
+        return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+      },
+    });
+
+    const scored = report.tools.advise_buy_or_wait.scored;
+    assert.equal(report.tools.advise_buy_or_wait.status, 'fail');
+    assert.equal(scored.verdict, null);
+    assert.ok(scored.errors.includes(`invalid_verdict:${tc.expectedVerdict}`));
+    assert.ok(scored.errors.includes(`invalid_confidence_band:${tc.expectedBand}`));
+    const serialized = JSON.stringify(report);
+    for (const secret of allSecrets) {
+      assert.equal(serialized.includes(secret), false, `Raw secret leaked: ${secret}`);
+    }
+    for (const err of scored.errors) {
+      assert.ok(err.length <= 200);
+    }
+  }
+
+  // 2. Valid verdict is still echoed unchanged.
+  const validAiReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+  assert.equal(
+    validAiReport.tools.advise_buy_or_wait.scored.verdict,
+    baseAi.advise_buy_or_wait.verdict
+  );
+
+  // 3. Extended scorer invalid enum fields via runExtendedMcpToolsProbe.
+  const baseExt = buildOfflineExtendedMcpToolsDryRunFixtures({ observedAt: NOW_ISO });
+  const extReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createExtendedMockFetch({
+      calculate_effective_price: {
+        ...baseExt.calculate_effective_price,
+        base_price_source: `${jwt} ${'a'.repeat(240)}`,
+      },
+      get_category_leaderboard: {
+        ...baseExt.get_category_leaderboard,
+        price_segment: `${email} ${'b'.repeat(240)}`,
+        locale: `${vnPhone} ${'c'.repeat(240)}`,
+      },
+      get_price_history_summary: {
+        ...baseExt.get_price_history_summary,
+        price_summary: {
+          ...baseExt.get_price_history_summary.price_summary,
+          window_days: `${cccd} ${'d'.repeat(240)}`,
+        },
+      },
+      get_item_review_highlights: {
+        ...baseExt.get_item_review_highlights,
+        clustered_points: {
+          ...baseExt.get_item_review_highlights.clustered_points,
+          source: `${imeiLabel} ${'e'.repeat(240)}`,
+        },
+      },
+      get_chain_branches: {
+        ...baseExt.get_chain_branches,
+        filters: {
+          ...baseExt.get_chain_branches.filters,
+          sort: `${imeiBare} ${'f'.repeat(240)}`,
+        },
+      },
+    }),
+  });
+
+  const extChecks = [
+    ['calculate_effective_price', 'invalid_base_price_source:[redacted-jwt]'],
+    ['get_category_leaderboard', 'invalid_price_segment:[redacted-email]'],
+    ['get_category_leaderboard', 'invalid_locale:[redacted-phone]'],
+    ['get_price_history_summary', 'invalid_window_days:[redacted-id]'],
+    ['get_item_review_highlights', 'invalid_clustered_points_source:[redacted-imei]'],
+    ['get_chain_branches', 'invalid_sort:[redacted-imei]'],
+  ];
+
+  for (const [toolName, expectedPrefix] of extChecks) {
+    const entry = extReport.tools[toolName];
+    assert.equal(entry.status, 'fail', `${toolName} should fail`);
+    assert.ok(
+      entry.scored.errors.some((e) => e.startsWith(expectedPrefix)),
+      `${toolName} errors missing ${expectedPrefix}: ${JSON.stringify(entry.scored.errors)}`
+    );
+    for (const err of entry.scored.errors) {
+      assert.ok(err.length <= 200, `${toolName} error exceeds 200 chars: ${err.length}`);
+    }
+  }
+
+  const extSerialized = JSON.stringify(extReport);
+  for (const secret of allSecrets) {
+    assert.equal(extSerialized.includes(secret), false, `Extended raw secret leaked: ${secret}`);
+  }
+
+  // 4. Direct scoreEffectivePriceResponse call also redacts & bounds base_price_source.
+  const directScored = scoreEffectivePriceResponse(
+    {
+      ...baseExt.calculate_effective_price,
+      base_price_source: `${email} ${vnPhone}`,
+    },
+    {
+      maxFreshnessHours: 24,
+      evaluatedAt: NOW_ISO,
+      expectedSlug: baseExt.calculate_effective_price.product.slug,
+    }
+  );
+  assert.equal(directScored.pass, false);
+  const directJoined = directScored.errors.join(' | ');
+  assert.equal(directJoined.includes(email), false);
+  assert.equal(directJoined.includes(vnPhone), false);
+  assert.ok(directJoined.includes('invalid_base_price_source:[redacted-email] [redacted-phone]'));
+});
+
+test('Wave 208 #6284: runCheck fallback PII check flags separator-aware VN phones and redacts thrown rawMsg in both probes', async () => {
+  const baseAi = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+  const baseExt = buildOfflineExtendedMcpToolsDryRunFixtures({ observedAt: NOW_ISO });
+
+  const spacedPhone = '0912 345 678';
+  const intlPhone = '+84 909.111.222';
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJ0aHJvd24ifQ', 'sig_abcdef9876543210'].join('.');
+  const email = 'thrown.owner@example.com';
+  const cccd = 'CCCD 079123456789';
+  const imei = 'IMEI 123456789012345';
+  const allSecrets = [spacedPhone, intlPhone, jwt, email, cccd, imei];
+
+  // runAiToolsProbe thrown rawMsg without err.pii
+  const aiReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'match_shopping_intent') {
+          throw new Error(`Dial ${spacedPhone} or ${intlPhone}`);
+        }
+        if (name === 'advise_buy_or_wait') {
+          throw new Error(`Auth ${jwt} ${email} ${cccd} ${imei}`);
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  const aiPhoneEntry = aiReport.tools.match_shopping_intent;
+  assert.equal(aiPhoneEntry.status, 'fail');
+  assert.equal(aiPhoneEntry.scored.piiFree, false);
+  assert.ok(aiPhoneEntry.scored.errors.some((e) => e.includes('phone_detected')));
+  assert.ok(aiPhoneEntry.scored.errors[0].includes('[redacted-phone]'));
+
+  const aiMultiEntry = aiReport.tools.advise_buy_or_wait;
+  assert.equal(aiMultiEntry.status, 'fail');
+  assert.equal(aiMultiEntry.scored.piiFree, false);
+  assert.ok(aiMultiEntry.scored.errors[0].includes('[redacted-jwt]'));
+  assert.ok(aiMultiEntry.scored.errors[0].includes('[redacted-email]'));
+  assert.ok(aiMultiEntry.scored.errors[0].includes('[redacted-id]'));
+  assert.ok(aiMultiEntry.scored.errors[0].includes('[redacted-imei]'));
+
+  const aiSerialized = JSON.stringify(aiReport);
+  for (const secret of allSecrets) {
+    assert.equal(aiSerialized.includes(secret), false, `AI thrown rawMsg leaked: ${secret}`);
+  }
+
+  // runExtendedMcpToolsProbe thrown rawMsg without err.pii
+  const extReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'compare_devices_by_use_case') {
+          throw new Error(`Callback ${spacedPhone}`);
+        }
+        if (name === 'calculate_effective_price') {
+          throw new Error(`Leak ${jwt} ${email} ${cccd} ${imei}`);
+        }
+        return jsonRpcOk(body.id, { structuredContent: baseExt[name] });
+      }
+      return jsonRpcOk(body.id, { isError: true, content: [] });
+    },
+  });
+
+  const extPhoneEntry = extReport.tools.compare_devices_by_use_case;
+  assert.equal(extPhoneEntry.status, 'fail');
+  assert.equal(extPhoneEntry.scored.piiFree, false);
+  assert.ok(extPhoneEntry.scored.errors.some((e) => e.includes('phone_detected')));
+  assert.ok(extPhoneEntry.scored.errors[0].includes('[redacted-phone]'));
+
+  const extMultiEntry = extReport.tools.calculate_effective_price;
+  assert.equal(extMultiEntry.status, 'fail');
+  assert.equal(extMultiEntry.scored.piiFree, false);
+  assert.ok(extMultiEntry.scored.errors[0].includes('[redacted-jwt]'));
+  assert.ok(extMultiEntry.scored.errors[0].includes('[redacted-email]'));
+  assert.ok(extMultiEntry.scored.errors[0].includes('[redacted-id]'));
+  assert.ok(extMultiEntry.scored.errors[0].includes('[redacted-imei]'));
+
+  const extSerialized = JSON.stringify(extReport);
+  for (const secret of allSecrets) {
+    assert.equal(extSerialized.includes(secret), false, `Extended thrown rawMsg leaked: ${secret}`);
+  }
+});
