@@ -18,6 +18,8 @@ export type AssistantPageType =
   | 'category'
   | 'leaderboard'
   | 'deals'
+  | 'watchlist'
+  | 'mcp'
   | 'business'
   | 'merchant'
   | 'chain'
@@ -274,6 +276,14 @@ export function extractAssistantPageContext(
     if (catParam && isCanonicalTrayCategorySlug(catParam.toLowerCase())) {
       category = catParam.toLowerCase();
     }
+  } else if (first === 'watchlist') {
+    pageType = 'watchlist';
+    const catParam = filters?.cat ?? filters?.category;
+    if (catParam && isCanonicalTrayCategorySlug(catParam.toLowerCase())) {
+      category = catParam.toLowerCase();
+    }
+  } else if (first === 'mcp') {
+    pageType = 'mcp';
   } else if (first === 'businesses') {
     pageType = 'business';
     slug = sanitizeRouteSegment(second);
@@ -321,6 +331,8 @@ const PAGE_TYPE_LABELS: Readonly<
     category: 'Danh mục',
     leaderboard: 'Bảng xếp hạng',
     deals: 'Săn deal thật',
+    watchlist: 'Danh sách theo dõi',
+    mcp: 'MCP & AI Agent',
     business: 'Doanh nghiệp',
     merchant: 'Gian hàng',
     chain: 'Chuỗi cửa hàng',
@@ -334,6 +346,8 @@ const PAGE_TYPE_LABELS: Readonly<
     category: 'Category',
     leaderboard: 'Leaderboard',
     deals: 'Deal Radar',
+    watchlist: 'Watchlist',
+    mcp: 'MCP & AI Agent',
     business: 'Business',
     merchant: 'Merchant',
     chain: 'Chain',
@@ -362,14 +376,14 @@ const QUICK_PROMPTS: Readonly<
 > = {
   vi: {
     pdv: [
-      'Giá hôm nay có phải sale ảo không?',
+      'Nên mua ngay hay chờ giảm giá tiếp?',
       'Tóm tắt điểm chê thật từ người mua',
       'So sánh với đối thủ cùng tầm giá',
     ],
     compare: [
       'Trong các máy này nên chọn máy nào đáng tiền nhất?',
       'So sánh điểm người mua (5 sao) và chuyên gia',
-      'Chênh lệch giá thật giữa các sàn thế nào?',
+      'Nên mua ngay hay chờ giảm giá cho máy tốt nhất?',
     ],
     category: [
       'Gợi ý top 3 lựa chọn đáng mua nhất danh mục này',
@@ -382,9 +396,19 @@ const QUICK_PROMPTS: Readonly<
       'Nên xem điểm người mua hay điểm chuyên gia trước?',
     ],
     deals: [
-      'Deal nào hôm nay giảm thật sâu nhất?',
+      'Deal nào hôm nay nên mua ngay, deal nào nên chờ?',
       'Kiểm tra xem có bẫy kê giá rồi giảm không',
       'Lọc nhanh các deal từ gian hàng chính hãng uy tín',
+    ],
+    watchlist: [
+      'Làm sao quyết định nên mua ngay hay chờ giảm giá?',
+      'Nên đặt mức giá mục tiêu thế nào để săn deal thật?',
+      'Cách nhận biết bẫy tăng giá ảo trước đợt sale?',
+    ],
+    mcp: [
+      'Hướng dẫn kết nối Rate MCP server với trợ lý AI',
+      'Các công cụ MCP nào hỗ trợ Buy-or-Wait và kiểm tra giá?',
+      'Ví dụ truy vấn MCP so sánh điểm 5 sao và deal thật',
     ],
     business: [
       'Đánh giá độ uy tín và rủi ro của doanh nghiệp này',
@@ -419,14 +443,14 @@ const QUICK_PROMPTS: Readonly<
   },
   en: {
     pdv: [
-      "Is today's price a real deal or fake discount?",
+      'Should I buy now or wait for a better price?',
       'Summarize real buyer complaints and pros',
       'Compare with the closest rivals at this price',
     ],
     compare: [
       'Which option here gives the best value for money?',
       'Compare buyer 5-star ratings first, then expert ratings',
-      'How do real prices compare across verified stores?',
+      'Buy now or wait for a price drop on the top pick?',
     ],
     category: [
       'Recommend the top 3 picks in this category',
@@ -439,9 +463,19 @@ const QUICK_PROMPTS: Readonly<
       'How do buyer ratings compare with expert ratings here?',
     ],
     deals: [
-      'Which deals today offer the biggest genuine savings?',
+      'Which deals today are buy-now vs wait for a drop?',
       'Spot any inflated list-price traps to avoid',
       'Highlight deals from verified official stores',
+    ],
+    watchlist: [
+      'How to decide buy-now vs wait for a price drop?',
+      'How should I set realistic target prices for real deals?',
+      'How to spot fake-sale price spikes before a sale?',
+    ],
+    mcp: [
+      'How do I connect the Rate MCP server to my AI agent?',
+      'Which MCP tools return Buy-or-Wait and price history?',
+      'Show an example MCP query for 5-star ratings and deals',
     ],
     business: [
       'Assess the trustworthiness and risk profile here',
@@ -575,7 +609,7 @@ export function getAssistantQuickPrompts(
         if (entity) {
           return [
             boundQuickPrompt(
-              `Is ${entity}'s price today a real deal or fake discount?`
+              `Should I buy ${entity} now or wait for a better price?`
             ),
             boundQuickPrompt(
               `Summarize real buyer complaints and pros for ${entity}`
@@ -595,7 +629,7 @@ export function getAssistantQuickPrompts(
             : base[0];
         const p2 = catLabel
           ? boundQuickPrompt(
-              `How do real ${catLabel} prices compare across verified stores?`
+              `Buy now or wait for a price drop on the best ${catLabel}?`
             )
           : base[2];
         return [p0, base[1], p2];
@@ -630,7 +664,7 @@ export function getAssistantQuickPrompts(
         if (catLabel) {
           return [
             boundQuickPrompt(
-              `Which ${catLabel} deals today offer the biggest genuine savings?`
+              `Which ${catLabel} deals today are buy-now vs wait?`
             ),
             base[1],
             boundQuickPrompt(
@@ -696,7 +730,7 @@ export function getAssistantQuickPrompts(
     case 'pdv':
       if (entity) {
         return [
-          boundQuickPrompt(`Giá ${entity} hôm nay có phải sale ảo không?`),
+          boundQuickPrompt(`Nên mua ${entity} ngay hay chờ giảm giá tiếp?`),
           boundQuickPrompt(`Tóm tắt điểm chê thật của ${entity} từ người mua`),
           boundQuickPrompt(`So sánh ${entity} với đối thủ cùng tầm giá`),
         ];
@@ -711,7 +745,7 @@ export function getAssistantQuickPrompts(
           : base[0];
       const p2 = catLabel
         ? boundQuickPrompt(
-            `Chênh lệch giá ${catLabel} thật giữa các sàn thế nào?`
+            `Nên mua ngay hay chờ giảm giá cho ${catLabel} tốt nhất?`
           )
         : base[2];
       return [p0, base[1], p2];
@@ -745,7 +779,9 @@ export function getAssistantQuickPrompts(
     case 'deals':
       if (catLabel) {
         return [
-          boundQuickPrompt(`Deal ${catLabel} nào hôm nay giảm thật sâu nhất?`),
+          boundQuickPrompt(
+            `Deal ${catLabel} nào hôm nay nên mua ngay hay chờ?`
+          ),
           base[1],
           boundQuickPrompt(
             `Lọc nhanh các deal ${catLabel} từ gian hàng chính hãng uy tín`

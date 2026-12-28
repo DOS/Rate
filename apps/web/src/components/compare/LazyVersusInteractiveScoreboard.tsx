@@ -394,14 +394,12 @@ export type ScoreboardFacadeControlDescriptor =
   | { readonly kind: 'preset'; readonly testId: string }
   | { readonly kind: 'toggle-sliders' }
   | { readonly kind: 'copy-md' }
-  | { readonly kind: 'export-csv' }
-  | { readonly kind: 'export-json' }
   | { readonly kind: 'swap' };
 
 export interface PendingScoreboardInteraction {
   presetTestId: string | null;
   toggleSliders: boolean;
-  exportAction: 'copy-md' | 'export-csv' | 'export-json' | null;
+  exportAction: 'copy-md' | null;
   toggleSwap: boolean;
   focusControl: ScoreboardFacadeControlDescriptor | null;
 }
@@ -490,24 +488,18 @@ export function detectScoreboardFacadeControl(
     if (testId === 'versus-weights-toggle-sliders') {
       return { kind: 'toggle-sliders' };
     }
-    if (testId === 'versus-export-csv-btn') {
-      return { kind: 'export-csv' };
-    }
-    if (testId === 'versus-export-json-btn') {
-      return { kind: 'export-json' };
-    }
     if (testId === 'versus-swap-btn') {
       return { kind: 'swap' };
     }
     return null;
   }
 
-  // The Copy 1v1 Markdown button has no data-testid in
-  // VersusInteractiveScoreboard and sits immediately before the CSV button.
+  // The Copy 1v1 verdict button has no data-testid in
+  // VersusInteractiveScoreboard and sits immediately before the swap button.
   const nextSibling = button.nextElementSibling as HTMLElement | null;
   if (
     nextSibling &&
-    readElementAttribute(nextSibling, 'data-testid') === 'versus-export-csv-btn'
+    readElementAttribute(nextSibling, 'data-testid') === 'versus-swap-btn'
   ) {
     return { kind: 'copy-md' };
   }
@@ -530,23 +522,15 @@ function queryLiveScoreboardControl(
       return container.querySelector<HTMLElement>(
         '[data-testid="versus-weights-toggle-sliders"]'
       );
-    case 'export-csv':
-      return container.querySelector<HTMLElement>(
-        '[data-testid="versus-export-csv-btn"]'
-      );
-    case 'export-json':
-      return container.querySelector<HTMLElement>(
-        '[data-testid="versus-export-json-btn"]'
-      );
     case 'swap':
       return container.querySelector<HTMLElement>(
         '[data-testid="versus-swap-btn"]'
       );
     case 'copy-md': {
-      const csvBtn = container.querySelector<HTMLElement>(
-        '[data-testid="versus-export-csv-btn"]'
+      const swapBtn = container.querySelector<HTMLElement>(
+        '[data-testid="versus-swap-btn"]'
       );
-      const prev = csvBtn?.previousElementSibling as HTMLElement | null;
+      const prev = swapBtn?.previousElementSibling as HTMLElement | null;
       if (
         prev &&
         typeof prev.tagName === 'string' &&
@@ -726,12 +710,6 @@ export function observeScoreboardFacadeInteraction(
           break;
         case 'copy-md':
           pending.exportAction = 'copy-md';
-          break;
-        case 'export-csv':
-          pending.exportAction = 'export-csv';
-          break;
-        case 'export-json':
-          pending.exportAction = 'export-json';
           break;
         case 'swap':
           pending.toggleSwap = true;

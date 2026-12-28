@@ -1267,49 +1267,17 @@ export default function CompareHubSsrFacade({
               </Button>
 
               {products.length > 0 && (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline-primary"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    data-compare-action="copy-markdown"
-                  >
-                    {t('copyMarkdownTableBtn')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    data-testid="compare-export-csv-btn"
-                  >
-                    CSV ({products.length})
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    data-testid="compare-export-json-btn"
-                  >
-                    JSON ({products.length})
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] whitespace-nowrap sm:min-h-9"
-                    data-testid="compare-clear-all-btn"
-                    data-compare-action="clear-all"
-                  >
-                    {t('trayClearAll')}
-                  </Button>
-                </>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] whitespace-nowrap sm:min-h-9"
+                  data-testid="compare-clear-all-btn"
+                  data-compare-action="clear-all"
+                >
+                  {t('trayClearAll')}
+                </Button>
               )}
 
               {direct1v1Href && (

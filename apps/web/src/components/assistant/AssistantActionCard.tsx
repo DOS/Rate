@@ -8,8 +8,11 @@ import { formatListingPrice } from '@/lib/locale-format';
 import { formatCitationFreshnessBadge } from './assistant-citation-freshness';
 import {
   getAssistantActionCardCopy,
+  resolveBuyOrWaitConfidenceBandLabel,
+  resolveBuyOrWaitVerdictPresentation,
   type AssistantActionCardData,
   type AssistantBadgeTone,
+  type AssistantBuyOrWaitData,
   type AssistantDealBadgeKind,
   type DetectedInspectableUrl,
   type InspectMiniAuditResult,
@@ -35,6 +38,15 @@ export interface AssistantActionCardProps {
   readonly watchVisibleLabel: string;
   readonly onWatchClick: () => void;
   readonly onNavigate?: (event: ReactMouseEvent<HTMLAnchorElement>) => void;
+  readonly canCheckBuyOrWait?: boolean;
+  readonly buyOrWaitLoading?: boolean;
+  readonly buyOrWaitError?: boolean;
+  readonly buyOrWaitData?: AssistantBuyOrWaitData | null;
+  readonly buyOrWaitWatched?: boolean;
+  readonly buyOrWaitWatchError?: boolean;
+  readonly onCheckBuyOrWait?: () => void;
+  readonly onDismissBuyOrWait?: () => void;
+  readonly onBuyOrWaitWatch?: (data: AssistantBuyOrWaitData) => void;
   readonly children?: ReactNode;
 }
 
@@ -100,9 +112,44 @@ export function AssistantActionCard({
   watchVisibleLabel,
   onWatchClick,
   onNavigate,
+  canCheckBuyOrWait = false,
+  buyOrWaitLoading = false,
+  buyOrWaitError = false,
+  buyOrWaitData = null,
+  buyOrWaitWatched = false,
+  buyOrWaitWatchError = false,
+  onCheckBuyOrWait,
+  onDismissBuyOrWait,
+  onBuyOrWaitWatch,
   children,
 }: AssistantActionCardProps) {
   const copy = getAssistantActionCardCopy(locale);
+  const bowVerdict = buyOrWaitData
+    ? resolveBuyOrWaitVerdictPresentation(buyOrWaitData, locale)
+    : null;
+  const bowBandLabel = buyOrWaitData
+    ? resolveBuyOrWaitConfidenceBandLabel(buyOrWaitData.confidenceBand, locale)
+    : null;
+  const bowTargetPrice =
+    buyOrWaitData &&
+    !buyOrWaitData.insufficientData &&
+    buyOrWaitData.currency === 'VND' &&
+    buyOrWaitData.suggestedTargetPriceVnd !== null
+      ? formatListingPrice(
+          buyOrWaitData.suggestedTargetPriceVnd,
+          'VND',
+          locale,
+          { categorySlug: data.categorySlug }
+        )
+      : null;
+  const canBowWatchTarget = Boolean(
+    buyOrWaitData &&
+    !buyOrWaitData.insufficientData &&
+    buyOrWaitData.currency === 'VND' &&
+    buyOrWaitData.suggestedTargetPriceVnd !== null &&
+    buyOrWaitData.suggestedTargetPriceVnd >= 10_000 &&
+    onBuyOrWaitWatch
+  );
   const freshnessBadge = formatCitationFreshnessBadge(
     data.observedAtIso,
     locale,
@@ -239,7 +286,125 @@ export function AssistantActionCard({
         >
           {copy.inspectLabel}
         </IntentLink>
+
+        {canCheckBuyOrWait && !buyOrWaitData && onCheckBuyOrWait ? (
+          <button
+            type="button"
+            data-testid="assistant-bow-trigger-btn"
+            disabled={buyOrWaitLoading}
+            aria-busy={buyOrWaitLoading ? 'true' : undefined}
+            aria-label={`${copy.bowTriggerLabel}: ${data.name}`}
+            className={styles.citationChip}
+            onClick={onCheckBuyOrWait}
+          >
+            {buyOrWaitLoading ? copy.bowLoadingLabel : copy.bowTriggerLabel}
+          </button>
+        ) : null}
       </div>
+
+      {buyOrWaitError && !buyOrWaitData ? (
+        <p
+          role="status"
+          data-testid="assistant-bow-error"
+          className={styles.urlAuditNote}
+        >
+          {copy.bowErrorLabel}
+        </p>
+      ) : null}
+
+      {buyOrWaitData && bowVerdict && bowBandLabel ? (
+        <section
+          aria-label={copy.bowCardAriaLabel}
+          data-testid="assistant-bow-card"
+          data-verdict={
+            buyOrWaitData.insufficientData
+              ? 'insufficient_data'
+              : buyOrWaitData.verdict
+          }
+          className={styles.urlAuditCard}
+        >
+          <div className={styles.urlAuditHeader}>
+            <div className={styles.urlAuditTitleGroup}>
+              <span
+                className={`${styles.actionStatusBadge} ${resolveToneClass(bowVerdict.tone)}`}
+                data-testid="assistant-bow-verdict"
+              >
+                {bowVerdict.label}
+              </span>
+              <span
+                className={styles.urlAuditStat}
+                data-testid="assistant-bow-confidence"
+              >
+                <span className={styles.urlAuditStatLabel}>
+                  {copy.bowConfidenceLabel}:
+                </span>{' '}
+                <strong>
+                  {buyOrWaitData.confidence}% ({bowBandLabel})
+                </strong>
+              </span>
+            </div>
+            {onDismissBuyOrWait ? (
+              <button
+                type="button"
+                aria-label={copy.bowDismissAria}
+                data-testid="assistant-bow-dismiss-btn"
+                className={styles.urlAuditCloseBtn}
+                onClick={onDismissBuyOrWait}
+              >
+                <span aria-hidden="true">✕</span>
+              </button>
+            ) : null}
+          </div>
+
+          {bowTargetPrice ? (
+            <div className={styles.urlAuditStats}>
+              <span
+                className={styles.urlAuditStat}
+                data-testid="assistant-bow-target-price"
+              >
+                <span className={styles.urlAuditStatLabel}>
+                  {copy.bowTargetPriceLabel}:
+                </span>{' '}
+                <strong>{bowTargetPrice}</strong>
+              </span>
+            </div>
+          ) : null}
+
+          {buyOrWaitData.reasons.length > 0 ? (
+            <p className={styles.urlAuditNote}>{buyOrWaitData.reasons[0]}</p>
+          ) : null}
+
+          {canBowWatchTarget ? (
+            <div className={styles.citationChips}>
+              <button
+                type="button"
+                data-testid="assistant-bow-watch-btn"
+                data-watched={buyOrWaitWatched ? 'true' : 'false'}
+                aria-pressed={buyOrWaitWatched}
+                aria-label={`${buyOrWaitWatched ? copy.bowWatchingLabel : copy.bowWatchBtnLabel}: ${data.name}`}
+                className={`${styles.citationChip} ${
+                  buyOrWaitWatched ? styles.citationChipActive : ''
+                }`}
+                onClick={() => onBuyOrWaitWatch?.(buyOrWaitData)}
+              >
+                {buyOrWaitWatched
+                  ? copy.bowWatchingLabel
+                  : copy.bowWatchBtnLabel}
+              </button>
+            </div>
+          ) : null}
+
+          {buyOrWaitWatchError ? (
+            <p
+              role="alert"
+              data-testid="assistant-bow-watch-error"
+              className={styles.urlAuditNote}
+            >
+              {copy.bowWatchFailedLabel}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
 
       {children}
     </div>

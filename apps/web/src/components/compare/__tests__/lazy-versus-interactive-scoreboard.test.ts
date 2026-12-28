@@ -380,8 +380,14 @@ describe('VersusScoreboardSsrFacade DOM/CLS/5-star/Buyer-before-Expert parity ac
           facadeHtml.includes('data-testid="versus-weights-toggle-sliders"')
         );
         assert.ok(facadeHtml.includes('aria-expanded="false"'));
-        assert.ok(facadeHtml.includes('data-testid="versus-export-csv-btn"'));
-        assert.ok(facadeHtml.includes('data-testid="versus-export-json-btn"'));
+        assert.equal(
+          facadeHtml.includes('data-testid="versus-export-csv-btn"'),
+          false
+        );
+        assert.equal(
+          facadeHtml.includes('data-testid="versus-export-json-btn"'),
+          false
+        );
         assert.ok(facadeHtml.includes('data-testid="versus-swap-btn"'));
         assert.ok(facadeHtml.includes('data-testid="versus-radar-row"'));
 
@@ -727,17 +733,17 @@ describe('facade interaction capture and replay', () => {
     };
   }
 
-  it('detects all scoreboard buttons including the unlabeled Copy Markdown trigger', () => {
+  it('detects all scoreboard buttons including the unlabeled Copy 1v1 verdict trigger', () => {
+    const swapBtn = makeButtonStub({ testId: 'versus-swap-btn' });
+    const copyMdBtn = makeButtonStub({ nextElementSibling: swapBtn });
     const csvBtn = makeButtonStub({ testId: 'versus-export-csv-btn' });
-    const copyMdBtn = makeButtonStub({ nextElementSibling: csvBtn });
+    const jsonBtn = makeButtonStub({ testId: 'versus-export-json-btn' });
     const presetBtn = makeButtonStub({
       testId: 'versus-weights-preset-gaming',
     });
     const slidersBtn = makeButtonStub({
       testId: 'versus-weights-toggle-sliders',
     });
-    const jsonBtn = makeButtonStub({ testId: 'versus-export-json-btn' });
-    const swapBtn = makeButtonStub({ testId: 'versus-swap-btn' });
 
     assert.deepEqual(detectScoreboardFacadeControl(presetBtn as never), {
       kind: 'preset',
@@ -749,33 +755,29 @@ describe('facade interaction capture and replay', () => {
     assert.deepEqual(detectScoreboardFacadeControl(copyMdBtn as never), {
       kind: 'copy-md',
     });
-    assert.deepEqual(detectScoreboardFacadeControl(csvBtn as never), {
-      kind: 'export-csv',
-    });
-    assert.deepEqual(detectScoreboardFacadeControl(jsonBtn as never), {
-      kind: 'export-json',
-    });
+    assert.equal(detectScoreboardFacadeControl(csvBtn as never), null);
+    assert.equal(detectScoreboardFacadeControl(jsonBtn as never), null);
     assert.deepEqual(detectScoreboardFacadeControl(swapBtn as never), {
       kind: 'swap',
     });
   });
 
-  it('holds mount during pointerdown and replays captured preset, sliders, swap, and export clicks once', (t) => {
+  it('holds mount during pointerdown and replays captured preset, sliders, swap, and copy verdict clicks once', (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     t.after(() => t.mock.timers.reset());
     const listeners = new Map<string, Set<EventListener>>();
     const clicks: string[] = [];
     const focuses: string[] = [];
 
-    const liveCsvBtn = makeButtonStub({
-      testId: 'versus-export-csv-btn',
-      onClick: () => clicks.push('csv'),
+    const liveSwapBtn = makeButtonStub({
+      testId: 'versus-swap-btn',
+      onClick: () => clicks.push('swap'),
     });
     const liveCopyMdBtn = makeButtonStub({
-      nextElementSibling: liveCsvBtn,
+      nextElementSibling: liveSwapBtn,
       onClick: () => clicks.push('copy-md'),
     });
-    (liveCsvBtn as Record<string, unknown>).previousElementSibling =
+    (liveSwapBtn as Record<string, unknown>).previousElementSibling =
       liveCopyMdBtn;
     const livePresetBtn = makeButtonStub({
       testId: 'versus-weights-preset-gaming',
@@ -786,10 +788,6 @@ describe('facade interaction capture and replay', () => {
       testId: 'versus-weights-toggle-sliders',
       onClick: () => clicks.push('toggle-sliders'),
       onFocus: () => focuses.push('toggle-sliders'),
-    });
-    const liveSwapBtn = makeButtonStub({
-      testId: 'versus-swap-btn',
-      onClick: () => clicks.push('swap'),
     });
 
     const fakeContainer = {
@@ -808,9 +806,6 @@ describe('facade interaction capture and replay', () => {
         }
         if (sel === '[data-testid="versus-weights-toggle-sliders"]') {
           return liveSlidersBtn;
-        }
-        if (sel === '[data-testid="versus-export-csv-btn"]') {
-          return liveCsvBtn;
         }
         if (sel === '[data-testid="versus-swap-btn"]') {
           return liveSwapBtn;

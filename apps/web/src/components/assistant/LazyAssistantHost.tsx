@@ -8,14 +8,58 @@ export const ASSISTANT_SIDEBAR_ID = 'rate-assistant-sidebar';
 export const ASSISTANT_DESKTOP_WIDTH_PX = 380;
 export const ASSISTANT_DESKTOP_MIN_WIDTH_PX = 1024;
 export const ASSISTANT_WIDTH_CSS_VAR = '--rate-assistant-width';
+export const MAX_ASSISTANT_PREFILL_PROMPT_LEN = 2_000;
+
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const PREFILL_CTRL_CHARS_RE =
+  // eslint-disable-next-line no-control-regex
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]+/g;
 
 const LazyAssistantSidebar = lazy(() => import('./AssistantSidebar'));
 
 let assistantOpen = false;
+let pendingPrompt: string | null = null;
 const openListeners = new Set<() => void>();
+const promptListeners = new Set<() => void>();
+
+function sliceUtf16SafeLocal(value: string, maxLen: number): string {
+  if (value.length <= maxLen) return value;
+  let end = maxLen;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return end > 0 ? value.slice(0, end) : '';
+}
+
+export function sanitizeAssistantPrefillPrompt(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const normalized = raw
+    .replace(/\r\n?/g, '\n')
+    .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .replace(PREFILL_CTRL_CHARS_RE, '')
+    .trim();
+  if (!normalized) return null;
+  const bounded = sliceUtf16SafeLocal(
+    normalized,
+    MAX_ASSISTANT_PREFILL_PROMPT_LEN
+  ).trim();
+  return bounded.length > 0 ? bounded : null;
+}
 
 function notifyOpenListeners(): void {
   for (const listener of Array.from(openListeners)) {
+    try {
+      listener();
+    } catch {
+      // Isolate subscriber errors so remaining listeners still receive updates.
+    }
+  }
+}
+
+function notifyPromptListeners(): void {
+  for (const listener of Array.from(promptListeners)) {
     try {
       listener();
     } catch {
@@ -49,6 +93,38 @@ export function openAssistant(): void {
   notifyOpenListeners();
 }
 
+export function subscribeAssistantPrompt(listener: () => void): () => void {
+  promptListeners.add(listener);
+  return () => {
+    promptListeners.delete(listener);
+  };
+}
+
+export function peekAssistantPendingPrompt(): string | null {
+  return pendingPrompt;
+}
+
+export function consumeAssistantPendingPrompt(): string | null {
+  const value = pendingPrompt;
+  pendingPrompt = null;
+  return value;
+}
+
+/**
+ * Queues a bounded, sanitized prompt for the composer (without auto-sending)
+ * and opens the DOS Claw sidebar. Preserves `openAssistant()` behavior.
+ */
+export function openAssistantWithPrompt(prompt: unknown): boolean {
+  if (!isRateAssistantEnabled()) return false;
+  const sanitized = sanitizeAssistantPrefillPrompt(prompt);
+  if (sanitized !== null) {
+    pendingPrompt = sanitized;
+    notifyPromptListeners();
+  }
+  openAssistant();
+  return sanitized !== null;
+}
+
 export function closeAssistant(): void {
   if (!assistantOpen) return;
   assistantOpen = false;
@@ -63,7 +139,9 @@ export function toggleAssistant(): void {
 
 export function resetAssistantStoreForTests(): void {
   assistantOpen = false;
+  pendingPrompt = null;
   openListeners.clear();
+  promptListeners.clear();
 }
 
 export function isAssistantShortcutEvent(event: {

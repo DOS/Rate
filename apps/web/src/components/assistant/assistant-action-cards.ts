@@ -1,5 +1,8 @@
 import { isCanonicalTrayCategorySlug } from '@/components/compare/compare-tray';
-import { MAX_VALID_VND_PRICE } from '@/lib/category-entity-slugs';
+import {
+  MAX_VALID_VND_PRICE,
+  isNonRetailCategoryOrEntity,
+} from '@/lib/category-entity-slugs';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -156,6 +159,24 @@ export interface AssistantActionCardCopy {
   readonly urlAuditTrustedLabel: string;
   readonly auditCardAriaLabel: string;
   readonly claimedDiscountPrefix: string;
+  readonly bowTriggerLabel: string;
+  readonly bowLoadingLabel: string;
+  readonly bowErrorLabel: string;
+  readonly bowVerdictBuyNow: string;
+  readonly bowVerdictGoodPrice: string;
+  readonly bowVerdictWait: string;
+  readonly bowVerdictAvoid: string;
+  readonly bowVerdictInsufficient: string;
+  readonly bowConfidenceLabel: string;
+  readonly bowConfidenceHigh: string;
+  readonly bowConfidenceMedium: string;
+  readonly bowConfidenceLow: string;
+  readonly bowTargetPriceLabel: string;
+  readonly bowWatchBtnLabel: string;
+  readonly bowWatchingLabel: string;
+  readonly bowWatchFailedLabel: string;
+  readonly bowCardAriaLabel: string;
+  readonly bowDismissAria: string;
 }
 
 const VI_COPY: AssistantActionCardCopy = {
@@ -191,6 +212,25 @@ const VI_COPY: AssistantActionCardCopy = {
   urlAuditTrustedLabel: 'Đáng tin cậy',
   auditCardAriaLabel: 'Kết quả kiểm tra nhanh từ Rate',
   claimedDiscountPrefix: 'Giảm ảo ghi nhận',
+  bowTriggerLabel: 'Mua hay chờ',
+  bowLoadingLabel: 'Đang phân tích...',
+  bowErrorLabel: 'Chưa thể phân tích thời điểm mua lúc này.',
+  bowVerdictBuyNow: 'Mua ngay',
+  bowVerdictGoodPrice: 'Giá tốt',
+  bowVerdictWait: 'Chờ giảm',
+  bowVerdictAvoid: 'Tránh giá ảo',
+  bowVerdictInsufficient: 'Cần thêm dữ liệu',
+  bowConfidenceLabel: 'Độ tin cậy',
+  bowConfidenceHigh: 'Cao',
+  bowConfidenceMedium: 'Trung bình',
+  bowConfidenceLow: 'Thấp',
+  bowTargetPriceLabel: 'Giá mục tiêu',
+  bowWatchBtnLabel: 'Canh giá này',
+  bowWatchingLabel: 'Đang canh giá',
+  bowWatchFailedLabel:
+    'Không thể lưu vào danh sách theo dõi. Vui lòng thử lại.',
+  bowCardAriaLabel: 'Phân tích Mua hay chờ từ Rate',
+  bowDismissAria: 'Ẩn phân tích Mua hay chờ',
 };
 
 const EN_COPY: AssistantActionCardCopy = {
@@ -226,6 +266,24 @@ const EN_COPY: AssistantActionCardCopy = {
   urlAuditTrustedLabel: 'Trusted',
   auditCardAriaLabel: 'Rate quick link audit result',
   claimedDiscountPrefix: 'Claimed discount',
+  bowTriggerLabel: 'Buy or wait',
+  bowLoadingLabel: 'Checking timing...',
+  bowErrorLabel: 'Unable to check buy timing right now.',
+  bowVerdictBuyNow: 'Buy now',
+  bowVerdictGoodPrice: 'Good price',
+  bowVerdictWait: 'Wait for drop',
+  bowVerdictAvoid: 'Avoid inflated',
+  bowVerdictInsufficient: 'Limited data',
+  bowConfidenceLabel: 'Confidence',
+  bowConfidenceHigh: 'High',
+  bowConfidenceMedium: 'Medium',
+  bowConfidenceLow: 'Low',
+  bowTargetPriceLabel: 'Target price',
+  bowWatchBtnLabel: 'Watch target',
+  bowWatchingLabel: 'Watching',
+  bowWatchFailedLabel: 'Could not save to watchlist. Please try again.',
+  bowCardAriaLabel: 'Rate Buy-or-Wait advice',
+  bowDismissAria: 'Hide Buy-or-Wait advice',
 };
 
 export function normalizeAssistantActionLocale(
@@ -1040,4 +1098,381 @@ export function parseInspectMiniAuditPayload(
     isAutomatedBenchmark,
     observedAtIso,
   };
+}
+
+export const ASSISTANT_BUY_OR_WAIT_TIMEOUT_MS = 10_000;
+export const ASSISTANT_BUY_OR_WAIT_CACHE_TTL_MS = 120_000;
+export const ASSISTANT_BUY_OR_WAIT_CACHE_MAX_ENTRIES = 64;
+
+export type AssistantBuyOrWaitVerdict =
+  'buy_now' | 'good_price' | 'wait_for_drop' | 'avoid_inflated';
+
+export type AssistantBuyOrWaitConfidenceBand = 'high' | 'medium' | 'low';
+
+export interface AssistantBuyOrWaitData {
+  readonly slug: string;
+  readonly locale: AssistantActionLocale;
+  readonly currency: 'VND' | 'PCT';
+  readonly verdict: AssistantBuyOrWaitVerdict;
+  readonly insufficientData: boolean;
+  readonly confidence: number;
+  readonly confidenceBand: AssistantBuyOrWaitConfidenceBand;
+  readonly suggestedTargetPriceVnd: number | null;
+  readonly lowestInStockPriceVnd: number | null;
+  readonly percentile90d: number | null;
+  readonly reasons: readonly string[];
+  readonly observedAtIso: string | null;
+}
+
+const VALID_BOW_VERDICTS: ReadonlySet<AssistantBuyOrWaitVerdict> = new Set([
+  'buy_now',
+  'good_price',
+  'wait_for_drop',
+  'avoid_inflated',
+]);
+
+const VALID_BOW_BANDS: ReadonlySet<AssistantBuyOrWaitConfidenceBand> = new Set([
+  'high',
+  'medium',
+  'low',
+]);
+
+const NON_VND_RETAIL_CATEGORIES: ReadonlySet<string> = new Set([
+  'bank-savings',
+  'credit-cards',
+]);
+
+const RATE_RETAIL_URL_IN_TEXT_RE =
+  /https:\/\/(?:www\.)?rate\.vn\/[^\s<>()"'[\]`]+|(?<![a-z0-9:/._-])\/(?:vi\/|en\/|cs\/)?[a-z0-9-]+\/[a-z0-9._-]+(?:\?[^\s<>()"'[\]`]+)?/gi;
+
+export function isRetailBuyOrWaitCategorySlug(categorySlug: unknown): boolean {
+  if (typeof categorySlug !== 'string') return false;
+  const norm = categorySlug.trim().toLowerCase();
+  if (!isCanonicalTrayCategorySlug(norm)) return false;
+  if (isNonRetailCategoryOrEntity(norm)) return false;
+  return !NON_VND_RETAIL_CATEGORIES.has(norm);
+}
+
+/**
+ * Defensively extracts a Rate retail product slug from an internal Rate path
+ * or canonical `https://rate.vn/<category>/<slug>` URL. Rejects non-Rate
+ * hosts, non-HTTPS schemes, credentials, custom ports, traversal segments,
+ * non-retail entity categories, control chars, and lone surrogates.
+ */
+export function extractRateRetailSlug(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  if (
+    input.length === 0 ||
+    input.length > MAX_CANONICAL_URL_CHARS ||
+    HAS_CONTROL_CHAR_RE.test(input) ||
+    HAS_LONE_SURROGATE_RE.test(input)
+  ) {
+    return null;
+  }
+  const trimmed = input.trim().replace(/[).,;:!?]+$/, '');
+  if (!trimmed || DISALLOWED_SCHEME_RE.test(trimmed)) return null;
+
+  let pathname = '';
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//') || trimmed.includes('\\')) return null;
+    pathname = trimmed.split(/[?#]/, 1)[0] ?? '';
+  } else {
+    const safeUrl = safeExternalHttpUrl(trimmed, MAX_CANONICAL_URL_CHARS);
+    if (!safeUrl) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(safeUrl);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username !== '' || parsed.password !== '') return null;
+    if (parsed.port !== '' && parsed.port !== '443') return null;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (host !== 'rate.vn' && host !== 'www.rate.vn') return null;
+    pathname = parsed.pathname;
+  }
+
+  const rawSegments = pathname.split('/').filter(Boolean);
+  const segments =
+    rawSegments.length === 3 &&
+    (rawSegments[0] === 'vi' ||
+      rawSegments[0] === 'en' ||
+      rawSegments[0] === 'cs')
+      ? rawSegments.slice(1)
+      : rawSegments;
+  if (segments.length !== 2) return null;
+
+  const category = segments[0]!.toLowerCase();
+  if (!isRetailBuyOrWaitCategorySlug(category)) return null;
+
+  let decodedSlug = segments[1]!;
+  try {
+    decodedSlug = decodeURIComponent(decodedSlug);
+  } catch {
+    return null;
+  }
+  const slug = normalizeCatalogSlug(decodedSlug);
+  return slug || null;
+}
+
+export function extractRateRetailSlugFromCard(
+  data: AssistantActionCardData | null | undefined
+): string | null {
+  if (!data || !isPlainRecord(data)) return null;
+  if (readSafeOwnProp(data, 'currency') !== 'VND') return null;
+  if (!isRetailBuyOrWaitCategorySlug(readSafeOwnProp(data, 'categorySlug'))) {
+    return null;
+  }
+  const slug = normalizeCatalogSlug(readSafeOwnProp(data, 'slug'));
+  return slug || null;
+}
+
+export function extractRateRetailSlugsFromText(
+  text: unknown,
+  maxCount = 6
+): string[] {
+  if (typeof text !== 'string' || !text) return [];
+  const boundedText = sliceUtf16Safe(
+    stripLoneSurrogates(text),
+    MAX_URL_SCAN_CHARS
+  );
+  const cap =
+    typeof maxCount === 'number' && Number.isFinite(maxCount) && maxCount > 0
+      ? Math.min(Math.floor(maxCount), 12)
+      : 6;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const matches = boundedText.match(RATE_RETAIL_URL_IN_TEXT_RE);
+  if (!matches) return out;
+  for (let i = 0; i < matches.length && out.length < cap; i += 1) {
+    const slug = extractRateRetailSlug(matches[i]!);
+    if (slug && !seen.has(slug)) {
+      seen.add(slug);
+      out.push(slug);
+    }
+  }
+  return out;
+}
+
+/**
+ * Defensive, prototype-safe parser for `GET /api/v1/rate/buy-or-wait`
+ * envelopes. Verifies `ok === true`, slug match (when provided), allowed
+ * verdict and confidence band, bounded numeric fields, ASCII hyphens, and
+ * valid observation timestamp.
+ */
+export function parseBuyOrWaitEnvelope(
+  payload: unknown,
+  expectedSlug?: unknown,
+  fallbackLocale?: unknown
+): AssistantBuyOrWaitData | null {
+  if (!isPlainRecord(payload) || readSafeOwnProp(payload, 'ok') !== true) {
+    return null;
+  }
+  const data = readSafeOwnProp(payload, 'data');
+  if (!isPlainRecord(data)) return null;
+
+  const slug = normalizeCatalogSlug(readSafeOwnProp(data, 'slug'));
+  if (!slug) return null;
+  if (expectedSlug !== undefined) {
+    const normExpected = normalizeCatalogSlug(expectedSlug);
+    if (!normExpected || slug !== normExpected) return null;
+  }
+
+  const rawLocale = readSafeOwnProp(data, 'locale');
+  const locale: AssistantActionLocale =
+    rawLocale === 'en' || rawLocale === 'vi'
+      ? rawLocale
+      : normalizeAssistantActionLocale(fallbackLocale);
+
+  const rawCurrency = readSafeOwnProp(data, 'currency');
+  if (rawCurrency !== 'VND') return null;
+
+  const rawVerdict = readSafeOwnProp(data, 'verdict');
+  if (
+    typeof rawVerdict !== 'string' ||
+    !VALID_BOW_VERDICTS.has(rawVerdict as AssistantBuyOrWaitVerdict)
+  ) {
+    return null;
+  }
+  const verdict = rawVerdict as AssistantBuyOrWaitVerdict;
+
+  const rawDataStatus = readSafeOwnProp(data, 'dataStatus');
+  const insufficientData =
+    readSafeOwnProp(data, 'insufficientData') === true ||
+    rawDataStatus === 'insufficient_data';
+
+  const rawConfidence = parseSafeDecimalNumber(
+    readSafeOwnProp(data, 'confidence')
+  );
+  if (rawConfidence === null || rawConfidence < 0 || rawConfidence > 100) {
+    return null;
+  }
+  const confidence = Math.round(rawConfidence);
+
+  const rawBand = readSafeOwnProp(data, 'confidenceBand');
+  if (
+    typeof rawBand !== 'string' ||
+    !VALID_BOW_BANDS.has(rawBand as AssistantBuyOrWaitConfidenceBand)
+  ) {
+    return null;
+  }
+  const confidenceBand = rawBand as AssistantBuyOrWaitConfidenceBand;
+
+  const rawTarget = parseSafeDecimalNumber(
+    readSafeOwnProp(data, 'suggestedTargetPriceVnd')
+  );
+  const suggestedTargetPriceVnd =
+    !insufficientData &&
+    rawTarget !== null &&
+    rawTarget > 0 &&
+    rawTarget <= MAX_VALID_VND_PRICE
+      ? Math.round(rawTarget)
+      : null;
+
+  const rawSignals = readSafeOwnProp(data, 'signals');
+  const signals = isPlainRecord(rawSignals) ? rawSignals : null;
+  const rawLowest = signals
+    ? parseSafeDecimalNumber(readSafeOwnProp(signals, 'lowestInStockPriceVnd'))
+    : null;
+  const lowestInStockPriceVnd =
+    rawLowest !== null && rawLowest > 0 && rawLowest <= MAX_VALID_VND_PRICE
+      ? Math.round(rawLowest)
+      : null;
+
+  const rawPct = signals
+    ? parseSafeDecimalNumber(readSafeOwnProp(signals, 'percentile90d'))
+    : null;
+  const percentile90d =
+    rawPct !== null && rawPct >= 0 && rawPct <= 100 ? Math.round(rawPct) : null;
+
+  const reasons: string[] = [];
+  const rawReasons = readSafeOwnProp(data, 'reasons');
+  if (safeIsArray(rawReasons)) {
+    const limit = Math.min(rawReasons.length, 4);
+    for (let i = 0; i < limit && reasons.length < 3; i += 1) {
+      const entry = rawReasons[i];
+      if (typeof entry !== 'string') continue;
+      const cleaned = sanitizeInlineText(
+        entry.replace(/[\u2013\u2014]+/g, '-'),
+        240,
+        true
+      );
+      if (cleaned) reasons.push(cleaned);
+    }
+  }
+
+  const observedAtIso = parseVerifiedObservedAtIso(
+    readSafeOwnProp(data, 'observedAt')
+  );
+
+  return {
+    slug,
+    locale,
+    currency: rawCurrency,
+    verdict,
+    insufficientData,
+    confidence,
+    confidenceBand,
+    suggestedTargetPriceVnd,
+    lowestInStockPriceVnd,
+    percentile90d,
+    reasons,
+    observedAtIso,
+  };
+}
+
+export function resolveBuyOrWaitVerdictPresentation(
+  data: AssistantBuyOrWaitData,
+  locale: unknown
+): { readonly label: string; readonly tone: AssistantBadgeTone } {
+  const copy = getAssistantActionCardCopy(locale);
+  if (data.insufficientData) {
+    return { label: copy.bowVerdictInsufficient, tone: 'unknown' };
+  }
+  switch (data.verdict) {
+    case 'buy_now':
+      return { label: copy.bowVerdictBuyNow, tone: 'good' };
+    case 'good_price':
+      return { label: copy.bowVerdictGoodPrice, tone: 'info' };
+    case 'avoid_inflated':
+      return { label: copy.bowVerdictAvoid, tone: 'bad' };
+    case 'wait_for_drop':
+    default:
+      return { label: copy.bowVerdictWait, tone: 'warn' };
+  }
+}
+
+export function resolveBuyOrWaitConfidenceBandLabel(
+  band: AssistantBuyOrWaitConfidenceBand,
+  locale: unknown
+): string {
+  const copy = getAssistantActionCardCopy(locale);
+  switch (band) {
+    case 'high':
+      return copy.bowConfidenceHigh;
+    case 'medium':
+      return copy.bowConfidenceMedium;
+    case 'low':
+    default:
+      return copy.bowConfidenceLow;
+  }
+}
+
+const buyOrWaitCache = new Map<
+  string,
+  { readonly data: AssistantBuyOrWaitData; readonly expiresAt: number }
+>();
+
+export function buildBuyOrWaitCacheKey(
+  slug: string,
+  locale: AssistantActionLocale
+): string {
+  const cleanSlug = normalizeCatalogSlug(slug);
+  const cleanLocale = normalizeAssistantActionLocale(locale);
+  return `${cleanSlug}:${cleanLocale}`;
+}
+
+export function getCachedBuyOrWait(
+  slug: string,
+  locale: AssistantActionLocale,
+  nowMs = Date.now()
+): AssistantBuyOrWaitData | null {
+  const key = buildBuyOrWaitCacheKey(slug, locale);
+  if (key.startsWith(':')) return null;
+  const entry = buyOrWaitCache.get(key);
+  if (!entry) return null;
+  if (nowMs >= entry.expiresAt) {
+    buyOrWaitCache.delete(key);
+    return null;
+  }
+  buyOrWaitCache.delete(key);
+  buyOrWaitCache.set(key, entry);
+  return entry.data;
+}
+
+export function setCachedBuyOrWait(
+  slug: string,
+  locale: AssistantActionLocale,
+  data: AssistantBuyOrWaitData,
+  nowMs = Date.now()
+): void {
+  const key = buildBuyOrWaitCacheKey(slug, locale);
+  if (key.startsWith(':')) return;
+  if (buyOrWaitCache.has(key)) {
+    buyOrWaitCache.delete(key);
+  } else if (buyOrWaitCache.size >= ASSISTANT_BUY_OR_WAIT_CACHE_MAX_ENTRIES) {
+    const oldestKey = buyOrWaitCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      buyOrWaitCache.delete(oldestKey);
+    }
+  }
+  buyOrWaitCache.set(key, {
+    data,
+    expiresAt: nowMs + ASSISTANT_BUY_OR_WAIT_CACHE_TTL_MS,
+  });
+}
+
+export function clearBuyOrWaitCacheForTests(): void {
+  buyOrWaitCache.clear();
 }

@@ -557,6 +557,8 @@ const ALLOWLISTED_PAGE_TYPES = [
   'leaderboard',
   'compare',
   'deals',
+  'watchlist',
+  'mcp',
   'merchant',
   'business',
   'chain',

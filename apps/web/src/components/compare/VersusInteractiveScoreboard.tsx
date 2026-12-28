@@ -53,20 +53,12 @@ import {
   type CategoryCriterionWeights,
 } from '@/lib/use-case-weights-core';
 import UseCaseWeightBar from './UseCaseWeightBar';
-import {
-  getRadarSignal,
-  RADAR_CSV_HEADERS,
-  radarCsvCells,
-  radarExportFields,
-  radarLabel,
-  radarMarkdownCell,
-} from '@/lib/deal-radar-client';
+import { getRadarSignal, radarMarkdownCell } from '@/lib/deal-radar-client';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   safeIsArray,
 } from '@/lib/client-guards';
-import { escapeCsvCell } from '@/lib/csv-safe';
 import { versusPersonaLeadCopy, versusVerdictFor } from '@/lib/versus-verdict';
 import {
   PERSONA_WEIGHTS,
@@ -96,7 +88,6 @@ import {
 } from '@/lib/locale-format';
 import {
   displayedScore5,
-  expertScore10ToStars5,
   formatScoreFixed,
   formatStarsText,
   roundScore,
@@ -1172,9 +1163,6 @@ export default function VersusInteractiveScoreboard({
   const mountedRef = useRef<boolean>(true);
   const copySeqRef = useRef<number>(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const downloadRevokerRef = useRef<VersusDeferredObjectUrlRevoker | null>(
-    null
-  );
   const radarIndex = useDealRadarIndex();
 
   useEffect(() => {
@@ -1183,7 +1171,6 @@ export default function VersusInteractiveScoreboard({
       mountedRef.current = false;
       copySeqRef.current += 1;
       clearVersusCopyTimer(copyTimerRef);
-      downloadRevokerRef.current?.flushAll();
     };
   }, []);
 
@@ -1401,22 +1388,6 @@ export default function VersusInteractiveScoreboard({
   const isAutomatedA = isAutomatedSide(scoreA);
   const isAutomatedB = isAutomatedSide(scoreB);
 
-  // A model with no buyer rating yet keeps its composite (expert and/or
-  // criterion scores) as its overall stars; wherever they show, they say so
-  // (DOS/Rate#1663, JOY 2026-11-16).
-  const overallSourceLabel = (
-    source: VersusOverallScoreSource | null,
-    isAutomated: boolean
-  ) =>
-    source === 'buyers'
-      ? t('overallSourceBuyers')
-      : source === 'expert_criteria'
-        ? t(
-            isAutomated
-              ? 'overallSourceAutomatedBenchmarkBadge'
-              : 'overallSourceExpertBadge'
-          )
-        : '';
   const expertSourceNote = (
     source: VersusOverallScoreSource | null,
     name: string,
@@ -1808,281 +1779,6 @@ export default function VersusInteractiveScoreboard({
     );
   };
 
-  const handleDownloadVersusCsv = () => {
-    if (typeof window === 'undefined') return;
-    try {
-      const sigA = getRadarSignal(radarIndex, scoreA.slug);
-      const sigB = getRadarSignal(radarIndex, scoreB.slug);
-      const cellsA = radarCsvCells(sigA);
-      const cellsB = radarCsvCells(sigB);
-      const headers = [
-        t('csvColCriterion'),
-        t('csvColWeight'),
-        scoreA.name,
-        scoreB.name,
-        t('csvColAdvantage'),
-      ];
-      const shownA = displayedScore5(overallResult.finalA);
-      const shownB = displayedScore5(overallResult.finalB);
-      const expertStarsA = expertScore10ToStars5(scoreA.expertScore10);
-      const expertStarsB = expertScore10ToStars5(scoreB.expertScore10);
-      const rows: Array<Array<string | number>> = [
-        [
-          t('csvRowWeightedScore5'),
-          '-',
-          shownA > 0 ? formatScoreFixed(shownA, 1) : '',
-          shownB > 0 ? formatScoreFixed(shownB, 1) : '',
-          shownA <= 0 && shownB <= 0
-            ? '-'
-            : overallResult.tie
-              ? t('mdRowTie')
-              : overallResult.winner.name,
-        ],
-        // Where each overall score comes from (DOS/Rate#1663).
-        [
-          t('csvRowOverallSource'),
-          '-',
-          overallSourceLabel(overallResult.sourceA, isAutomatedA),
-          overallSourceLabel(overallResult.sourceB, isAutomatedB),
-          '-',
-        ],
-        // The lead under the picked weights, apart from the overall row.
-        ...(customWeightedPair
-          ? [
-              [
-                `${t('yourCustomScoreLabel')} (${activePresetTitle})`,
-                100,
-                formatScoreFixed(customWeightedPair.scoreA5, 2),
-                formatScoreFixed(customWeightedPair.scoreB5, 2),
-                customWeightedPair.isTie
-                  ? t('mdRowTie')
-                  : customWeightedPair.leadName,
-              ],
-            ]
-          : personaResult
-            ? [
-                [
-                  personaLabels[activePersona] ?? personaLabels.custom,
-                  100,
-                  formatScoreFixed(displayedScore5(personaResult.finalA), 1),
-                  formatScoreFixed(displayedScore5(personaResult.finalB), 1),
-                  personaResult.tie ? t('mdRowTie') : personaResult.winner.name,
-                ],
-              ]
-            : []),
-        ...exportCriteriaRows.map((r) => [
-          r.label,
-          r.weightPercent,
-          r.aVal != null ? formatScoreFixed(r.aVal, 1) : '',
-          r.bVal != null ? formatScoreFixed(r.bVal, 1) : '',
-          !r.compared
-            ? ''
-            : r.aWins
-              ? scoreA.name
-              : r.bWins
-                ? scoreB.name
-                : t('mdRowTie'),
-        ]),
-        [
-          t(
-            (expertStarsA != null || expertStarsB != null) &&
-              (expertStarsA == null || isAutomatedA) &&
-              (expertStarsB == null || isAutomatedB)
-              ? 'csvRowAutomatedBenchmarkScore'
-              : 'csvRowExpertScore10'
-          ),
-          '-',
-          expertStarsA != null ? formatScoreFixed(expertStarsA, 1) : '',
-          expertStarsB != null ? formatScoreFixed(expertStarsB, 1) : '',
-          expertStarsA != null && expertStarsB != null
-            ? expertStarsA > expertStarsB
-              ? scoreA.name
-              : expertStarsB > expertStarsA
-                ? scoreB.name
-                : t('mdRowTie')
-            : expertStarsA != null
-              ? scoreA.name
-              : expertStarsB != null
-                ? scoreB.name
-                : '-',
-        ],
-        [
-          t('csvRowMinPriceVnd'),
-          '-',
-          safeMinPriceA > 0 ? safeMinPriceA : '',
-          safeMinPriceB > 0 ? safeMinPriceB : '',
-          priceAdvantageLabel,
-        ],
-        [
-          t('mdRowDealRadar'),
-          '-',
-          radarLabel(sigA, 0, locale),
-          radarLabel(sigB, 0, locale),
-          sigA.verdict === 'genuine_deal'
-            ? scoreA.name
-            : sigB.verdict === 'genuine_deal'
-              ? scoreB.name
-              : '-',
-        ],
-        ...RADAR_CSV_HEADERS.map((hdr, idx) => [
-          hdr,
-          '-',
-          cellsA[idx] ?? '',
-          cellsB[idx] ?? '',
-          '-',
-        ]),
-      ];
-      const csvContent = `\uFEFF${[
-        headers.map(escapeCsvCell).join(','),
-        ...rows.map((r) => r.map(escapeCsvCell).join(',')),
-      ].join('\n')}`;
-      downloadRevokerRef.current ??= createVersusDeferredObjectUrlRevoker();
-      triggerVersusBlobDownload(
-        csvContent,
-        'text/csv;charset=utf-8;',
-        `rate-1v1-${sanitizeVersusExportSlug(scoreA.slug)}-vs-${sanitizeVersusExportSlug(scoreB.slug)}.csv`,
-        { revoker: downloadRevokerRef.current }
-      );
-    } catch {
-      // Ignore CSV export errors
-    }
-  };
-
-  const handleDownloadVersusJson = () => {
-    if (typeof window === 'undefined') return;
-    try {
-      const sigA = getRadarSignal(radarIndex, scoreA.slug);
-      const sigB = getRadarSignal(radarIndex, scoreB.slug);
-      const safeSlugA = sanitizeVersusExportSlug(scoreA.slug);
-      const safeSlugB = sanitizeVersusExportSlug(scoreB.slug);
-      const shownA = displayedScore5(overallResult.finalA);
-      const shownB = displayedScore5(overallResult.finalB);
-      const payload = {
-        source: 'Rate 1v1 Versus Scoreboard',
-        versusSlug: `${safeSlugA}-vs-${safeSlugB}`,
-        persona: activePersona,
-        weights: activeWeights,
-        useCaseMode: weightMode,
-        categoryWeights: normalizeCategoryWeights(
-          catSlug,
-          categoryWeights,
-          sharedCategoryCriteria
-        ).normalizedPercent,
-        customWeightedResult: customWeightedPair
-          ? {
-              tie: customWeightedPair.isTie,
-              winnerSlug: customWeightedPair.isTie
-                ? null
-                : sanitizeVersusExportSlug(customWeightedPair.leadSlug),
-              winnerName: customWeightedPair.isTie
-                ? null
-                : customWeightedPair.leadName,
-              scoreA5: customWeightedPair.scoreA5,
-              scoreB5: customWeightedPair.scoreB5,
-              delta5: customWeightedPair.delta5,
-            }
-          : null,
-        exportedAt: new Date().toISOString(),
-        tie: overallResult.tie,
-        winner: overallResult.tie
-          ? null
-          : {
-              slug: sanitizeVersusExportSlug(overallResult.winner.slug),
-              name: overallResult.winner.name,
-              scoreDelta5:
-                overallResult.delta != null
-                  ? Number(overallResult.delta)
-                  : null,
-            },
-        productA: {
-          slug: safeSlugA,
-          name: scoreA.name,
-          brand: scoreA.brand,
-          weightedScore5: shownA > 0 ? shownA : null,
-          // As the API's `overall_score_source` (DOS/Rate#1663).
-          overallScoreSource: overallResult.sourceA,
-          currency: versusCurrency,
-          expertScore10: scoreA.expertScore10,
-          ...(scoreA.expertScoreOrigin
-            ? { expertScoreOrigin: scoreA.expertScoreOrigin }
-            : {}),
-          minPrice: safeMinPriceA,
-          minPriceVnd: safeMinPriceA,
-          dealRadar: radarExportFields(sigA),
-        },
-        productB: {
-          slug: safeSlugB,
-          name: scoreB.name,
-          brand: scoreB.brand,
-          weightedScore5: shownB > 0 ? shownB : null,
-          overallScoreSource: overallResult.sourceB,
-          currency: versusCurrency,
-          expertScore10: scoreB.expertScore10,
-          ...(scoreB.expertScoreOrigin
-            ? { expertScoreOrigin: scoreB.expertScoreOrigin }
-            : {}),
-          minPrice: safeMinPriceB,
-          minPriceVnd: safeMinPriceB,
-          dealRadar: radarExportFields(sigB),
-        },
-        // The lead under the picked preset or weights; never the winner.
-        personaResult: personaResult
-          ? {
-              tie: personaResult.tie,
-              winnerSlug: personaResult.tie
-                ? null
-                : sanitizeVersusExportSlug(personaResult.winner.slug),
-              scoreA5: displayedScore5(personaResult.finalA) || null,
-              scoreB5: displayedScore5(personaResult.finalB) || null,
-            }
-          : null,
-        criteriaBreakdown: criteriaRows.map((r) => ({
-          key: r.key,
-          label: r.label,
-          weightPercent: activeWeights[r.key],
-          scoreA: r.aVal,
-          scoreB: r.bVal,
-        })),
-        categoryCriteriaBreakdown: visibleCategoryCriteriaRows.map((r) => {
-          const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
-            catSlug,
-            r.key
-          );
-          return {
-            key: r.key,
-            label: r.label,
-            weightPercent: r.weightPercent,
-            scoreA: r.aVal,
-            scoreB: r.bVal,
-            emptyStateA:
-              r.aVal != null
-                ? null
-                : isAutomatedA && isSubjRow
-                  ? notRatedYet
-                  : noData,
-            emptyStateB:
-              r.bVal != null
-                ? null
-                : isAutomatedB && isSubjRow
-                  ? notRatedYet
-                  : noData,
-          };
-        }),
-      };
-      const jsonContent = serializeVersusJsonExport(payload);
-      if (!jsonContent) return;
-      downloadRevokerRef.current ??= createVersusDeferredObjectUrlRevoker();
-      triggerVersusBlobDownload(
-        jsonContent,
-        'application/json;charset=utf-8;',
-        `rate-1v1-${safeSlugA}-vs-${safeSlugB}.json`,
-        { revoker: downloadRevokerRef.current }
-      );
-    } catch {
-      // Ignore JSON export errors
-    }
-  };
-
   // The final verdict reads the overall stars, so it names no weights.
   const verdict = versusVerdictFor(
     overallResult,
@@ -2132,28 +1828,6 @@ export default function VersusInteractiveScoreboard({
         onClick={handleCopy1v1Markdown}
       >
         {copiedVerdict ? t('copied1v1Markdown') : t('copy1v1VerdictBtn')}
-      </Button>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        wrap
-        className="min-h-[44px] sm:min-h-9"
-        onClick={handleDownloadVersusCsv}
-        data-testid="versus-export-csv-btn"
-      >
-        CSV
-      </Button>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        wrap
-        className="min-h-[44px] sm:min-h-9"
-        onClick={handleDownloadVersusJson}
-        data-testid="versus-export-json-btn"
-      >
-        JSON
       </Button>
       <Button
         type="button"

@@ -311,26 +311,6 @@ export default function VersusScoreboardSsrFacade({
         size="sm"
         wrap
         className="min-h-[44px] sm:min-h-9"
-        data-testid="versus-export-csv-btn"
-      >
-        CSV
-      </Button>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        wrap
-        className="min-h-[44px] sm:min-h-9"
-        data-testid="versus-export-json-btn"
-      >
-        JSON
-      </Button>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        wrap
-        className="min-h-[44px] sm:min-h-9"
         aria-pressed={false}
         data-testid="versus-swap-btn"
         title={t('swapDevicesTitle')}

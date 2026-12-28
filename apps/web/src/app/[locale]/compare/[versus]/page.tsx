@@ -65,6 +65,7 @@ import PageShell from '../../components/page-shell';
 import LazyCompareWorkspace from '@/components/compare/LazyCompareWorkspace';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import { LazyVersusInteractiveScoreboard as VersusInteractiveScoreboard } from '@/components/compare/LazyVersusInteractiveScoreboard';
+import LazyVersusAiTimingVerdict from '@/components/compare/LazyVersusAiTimingVerdict';
 import VersusScoreboardSsrFacade from '@/components/compare/VersusScoreboardSsrFacade';
 import { LazyVersusMatchupSwitcher as VersusMatchupSwitcher } from '@/components/compare/LazyVersusMatchupSwitcher';
 import CompareMessages from '@/components/compare/CompareMessages';
@@ -985,11 +986,48 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
               }
             />
 
+            <LazyVersusAiTimingVerdict
+              itemA={{
+                slug: scoreA.slug,
+                name: scoreA.name,
+                brand: scoreA.brand,
+                categorySlug: scoreA.categorySlug,
+                categoryPath: scoreA.categoryPath,
+                thumbnail: scoreA.thumbnail || null,
+                minPrice: Number.isFinite(scoreA.minPrice)
+                  ? scoreA.minPrice
+                  : 0,
+                entityType: scoreA.product?.entity_type,
+                currency: resolveListingPriceCurrency({
+                  master: scoreA.product,
+                  categorySlug: scoreA.categorySlug,
+                }),
+              }}
+              itemB={{
+                slug: scoreB.slug,
+                name: scoreB.name,
+                brand: scoreB.brand,
+                categorySlug: scoreB.categorySlug,
+                categoryPath: scoreB.categoryPath,
+                thumbnail: scoreB.thumbnail || null,
+                minPrice: Number.isFinite(scoreB.minPrice)
+                  ? scoreB.minPrice
+                  : 0,
+                entityType: scoreB.product?.entity_type,
+                currency: resolveListingPriceCurrency({
+                  master: scoreB.product,
+                  categorySlug: scoreB.categorySlug,
+                }),
+              }}
+              locale={locale}
+            />
+
             {canLaunchSwitcherFacade && (
               <VersusMatchupSwitcher
                 currentSlugA={scoreA.slug}
                 currentSlugB={scoreB.slug}
                 categorySlug={catSlug}
+                categoryLabel={localizedCategoryLabel}
                 catalogCandidates={candidateRows}
                 locale={locale}
                 {...itemSlugProps}
@@ -1014,7 +1052,9 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
                         {t('switcherPeerCount', {
                           count: sameCategoryPeers.length,
                         })}{' '}
-                        <code className="text-ink-info!">{catSlug}</code>
+                        <span className="font-medium text-ink-info!">
+                          {localizedCategoryLabel}
+                        </span>
                       </span>
                     </div>
 
