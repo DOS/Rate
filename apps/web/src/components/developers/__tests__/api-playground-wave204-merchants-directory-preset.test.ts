@@ -94,7 +94,7 @@ function getPressedPresetLabels(html: string): string[] {
 }
 
 const MERCHANTS_DIRECTORY_PATH =
-  '/api/v1/rate/merchants/directory?platform=shopee&officialOnly=true&limit=5';
+  '/api/v1/rate/merchants/directory?platform=shopee&official=true&limit=5';
 
 const MERCHANTS_PRESETS: readonly ApiPresetEndpoint[] = [
   {

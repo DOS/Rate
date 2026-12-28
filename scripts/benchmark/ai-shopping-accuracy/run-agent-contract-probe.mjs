@@ -148,6 +148,10 @@ export const DEFAULT_LOCALE = 'en';
 export const DEFAULT_CATEGORY = 'all';
 export const DEFAULT_LIMIT = 5;
 export const DEFAULT_SLUG = 'apple-iphone-16-pro-max-256gb';
+export const DEFAULT_COMBO_CART_ITEMS = Object.freeze([
+  'apple-iphone-16-pro-max-256gb',
+  'apple-airpods-pro-2',
+]);
 export const DEFAULT_MAX_LATENCY_MS = 2_500;
 export const DEFAULT_DELAY_MS = 350;
 export const DEFAULT_TIMEOUT_MS = 15_000;
@@ -522,8 +526,7 @@ function isLatencyWithinThreshold(latencyMs, maxLatencyMs) {
 function sanitizeHeaderValue(value) {
   return String(value ?? '')
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
-    .replace(UNICODE_DASH_RE, '-')
-    .slice(0, 256);
+    .replace(UNICODE_DASH_GLOBAL_RE, '-');
 }
 
 function extractSafeHeaders(headersLike) {
@@ -538,7 +541,7 @@ function extractSafeHeaders(headersLike) {
       if (lowerKey) val = headersLike[lowerKey];
     }
     if (val !== null && val !== undefined && String(val).trim() !== '') {
-      safe[name] = sanitizeHeaderValue(val);
+      safe[name] = redactProbeText(sanitizeHeaderValue(val), 256);
     }
   }
   return safe;
@@ -1846,6 +1849,1190 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
       dataStatus: data?.dataStatus ?? null,
       suggestedTargetPriceVnd: data?.suggestedTargetPriceVnd ?? null,
       canonicalUrl: data?.canonicalUrl ?? null,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+const WAVE205_FRESHNESS_MIN_MS = Date.UTC(2000, 0, 1, 0, 0, 0, 0);
+const WAVE205_FRESHNESS_MAX_MS = Date.UTC(2100, 0, 1, 0, 0, 0, 0);
+const WAVE205_FRESHNESS_ISO_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+const VALID_COMBO_BASE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+const UNSAFE_COMBO_SLUG_TOKENS = new Set([
+  '0',
+  'null',
+  'undefined',
+  'nan',
+  'none',
+  'n/a',
+  'na',
+  'false',
+  'true',
+  'infinity',
+  '-infinity',
+  '__proto__',
+  'constructor',
+  'prototype',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) => key.toLowerCase()),
+]);
+const MAX_URL_DECODE_DEPTH = 4;
+const WAVE205_FORBIDDEN_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'dosaferiskknown',
+  'email',
+  'useremail',
+  'customeremail',
+  'phone',
+  'phonenumber',
+  'userphone',
+  'password',
+  'accesstoken',
+  'refreshtoken',
+  'secret',
+]);
+function normalizeForbiddenKey(key) {
+  const lower = key.toLowerCase();
+  return lower === '__proto__' ? '__proto__' : lower.replace(/[_-]/g, '');
+}
+const WAVE205_URL_EMAIL_GLOBAL_RE =
+  /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
+const WAVE205_IMAGE_ASSET_EXT_RE = /\.(?:webp|png|jpe?g|gif|avif|svg|ico)$/i;
+const WAVE205_OPAQUE_ID_KEYS = new Set([
+  'id',
+  'platform_shop_id',
+  'masterProductId',
+  'master_product_id',
+  'offerId',
+  'offer_id',
+  'merchantId',
+  'merchant_id',
+  'item_id',
+  'cluster_id',
+  'product_id',
+]);
+const WAVE205_DISPLAY_TEXT_KEYS = new Set([
+  'name',
+  'display_name',
+  'brand',
+  'model',
+  'title',
+  'itemName',
+  'offerTitle',
+  'merchantName',
+  'description',
+  'error',
+  'message',
+]);
+const WAVE205_URL_KEYS = new Set([
+  'thumbnail',
+  'logo_url',
+  'url',
+  'offerUrl',
+  'offer_url',
+  'shop_url',
+  'productHref',
+  'product_url',
+  'compare_top_3_url',
+  'canonicalUrl',
+  'canonical_url',
+]);
+const ALNUM_CHAR_RE = /[a-zA-Z0-9]/;
+
+function isSafeComboBaseSlug(token) {
+  if (typeof token !== 'string' || !VALID_COMBO_BASE_SLUG_RE.test(token)) {
+    return false;
+  }
+  const lower = token.toLowerCase();
+  if (
+    /^0+$/.test(token) ||
+    token.endsWith('.') ||
+    token.includes('..') ||
+    Object.prototype.hasOwnProperty.call(Object.prototype, token) ||
+    Object.prototype.hasOwnProperty.call(Object.prototype, lower) ||
+    UNSAFE_COMBO_SLUG_TOKENS.has(lower)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function normalizeComboCartItems(raw) {
+  let list;
+  if (raw === undefined || raw === null) {
+    return [...DEFAULT_COMBO_CART_ITEMS];
+  }
+  if (typeof raw === 'string') {
+    list = raw.split(',').map((part) => part.trim());
+  } else if (Array.isArray(raw)) {
+    list = raw.map((part) => (typeof part === 'string' ? part.trim() : ''));
+  } else {
+    throw new Error('Invalid comboCartItems. Expected 2..5 comma-separated slugs.');
+  }
+  if (list.length < 2 || list.length > 5) {
+    throw new Error(`Invalid comboCartItems count (${list.length}). Expected 2..5 slugs.`);
+  }
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || !isSafeComboBaseSlug(item)) {
+      throw new Error(`Invalid combo-cart item slug "${redactProbeText(item, 60)}".`);
+    }
+    const sensitiveKind = findSensitiveIdentifierInQuery(item, item);
+    if (sensitiveKind !== null) {
+      throw new Error(
+        `Invalid combo-cart item slug: sensitive identifier rejected (${sensitiveKind}).`
+      );
+    }
+    const lower = item.toLowerCase();
+    if (seen.has(lower)) {
+      throw new Error(`Duplicate combo-cart item slug "${redactProbeText(item, 60)}".`);
+    }
+    seen.add(lower);
+  }
+  return list;
+}
+
+/**
+ * Validates `X-Rate-Data-Freshness` header values emitted by Wave 203-205 REST routes.
+ * Accepts ISO-8601 UTC/offset timestamps in [2000-01-01, 2100-01-01] or "unknown"
+ * (unless `allowUnknown: false`), matching server `parseValidIsoTimestampMs` bounds.
+ */
+export function validateDataFreshnessHeader(rawValue, options = {}) {
+  const { allowUnknown = true } = options;
+  if (typeof rawValue !== 'string') {
+    return { valid: false, kind: 'missing', value: null };
+  }
+  if (CONTROL_CHAR_RE.test(rawValue) || hasLoneSurrogate(rawValue)) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(rawValue, 80) };
+  }
+  if (rawValue.length > 64) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(rawValue, 80) };
+  }
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) {
+    return { valid: false, kind: 'missing', value: null };
+  }
+  if (trimmed === 'unknown') {
+    return { valid: Boolean(allowUnknown), kind: 'unknown', value: 'unknown' };
+  }
+  if (trimmed.length < 19 || trimmed.length > 64) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
+  }
+  const match = WAVE205_FRESHNESS_ISO_RE.exec(trimmed);
+  if (!match || !isValidCalendarDate(match[1], match[2], match[3])) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
+  }
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  const hour = Number.parseInt(match[4], 10);
+  const minute = Number.parseInt(match[5], 10);
+  const second = Number.parseInt(match[6], 10);
+  const fracRaw = match[7] ?? '';
+  const tzToken = match[8];
+  if (year < 2000 || year > 2100 || hour > 23 || minute > 59 || second > 59) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
+  }
+  let offsetMinutes = 0;
+  if (tzToken !== 'Z') {
+    const sign = match[9] === '-' ? -1 : 1;
+    const offH = Number.parseInt(match[10], 10);
+    const offM = Number.parseInt(match[11], 10);
+    if (offH > 14 || offM > 59 || (offH === 14 && offM > 0)) {
+      return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
+    }
+    offsetMinutes = sign * (offH * 60 + offM);
+  }
+  const millis = fracRaw ? Number.parseInt(fracRaw.slice(0, 3).padEnd(3, '0'), 10) : 0;
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second, millis) - offsetMinutes * 60_000;
+  if (!Number.isFinite(ms) || ms < WAVE205_FRESHNESS_MIN_MS || ms > WAVE205_FRESHNESS_MAX_MS) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
+  }
+  return { valid: true, kind: 'iso', value: trimmed };
+}
+
+const WAVE205_EMBEDDED_PHONE_RE = /(?<!\d)(?:\+?84|0)(?:[ .-]?\d){8,10}(?!\d)/;
+
+function scanDigitRunsForPiiKinds(text, allowedKinds, { requireNonAlnumBoundary = false } = {}) {
+  const found = [];
+  const tsRe = new RegExp(STANDARD_TIMESTAMP_GLOBAL_RE.source, STANDARD_TIMESTAMP_GLOBAL_RE.flags);
+  const checkSlice = (segment) => {
+    if (!segment) return;
+    const digitRe = new RegExp(DIGIT_RUN_GLOBAL_RE.source, DIGIT_RUN_GLOBAL_RE.flags);
+    let m;
+    while ((m = digitRe.exec(segment)) !== null) {
+      if (requireNonAlnumBoundary) {
+        const prevChar = m.index > 0 ? segment[m.index - 1] : '';
+        const nextIdx = m.index + m[0].length;
+        const nextChar = nextIdx < segment.length ? segment[nextIdx] : '';
+        if (ALNUM_CHAR_RE.test(prevChar) || ALNUM_CHAR_RE.test(nextChar)) {
+          continue;
+        }
+      }
+      const kind = classifyPiiOrInternalId(m[0].replace(/\D/g, ''));
+      if (kind && allowedKinds.has(kind)) {
+        found.push(kind);
+        return;
+      }
+      // Fallback: inspect merged multi-number runs (e.g., "0912345678 24/7", "88 - 0912345678").
+      if (allowedKinds.has('phone')) {
+        const embeddedPhone = WAVE205_EMBEDDED_PHONE_RE.exec(m[0]);
+        if (embeddedPhone) {
+          const subKind = classifyPiiOrInternalId(embeddedPhone[0].replace(/\D/g, ''));
+          if (subKind === 'phone') {
+            found.push('phone');
+            return;
+          }
+        }
+      }
+      const groups = m[0].split(/[^\d+]+/);
+      for (const group of groups) {
+        if (!group) continue;
+        const groupKind = classifyPiiOrInternalId(group.replace(/\D/g, ''));
+        if (groupKind && allowedKinds.has(groupKind)) {
+          found.push(groupKind);
+          return;
+        }
+      }
+    }
+  };
+  let lastIndex = 0;
+  let tsMatch;
+  while ((tsMatch = tsRe.exec(text)) !== null) {
+    const start = tsMatch.index;
+    if (!isValidCalendarDate(tsMatch[1], tsMatch[2], tsMatch[3])) {
+      continue;
+    }
+    const frac = tsMatch[4] ?? '';
+    const tz = tsMatch[5] ?? '';
+    let exemptEnd = start + tsMatch[0].length;
+    if (tz) {
+      const tzStart = exemptEnd - tz.length;
+      if (shouldDropTimestampSuffix(tz, text.slice(exemptEnd), tz.includes(':'))) {
+        exemptEnd = tzStart;
+      }
+    }
+    if (frac && exemptEnd === start + tsMatch[0].length - (tz ? tz.length : 0)) {
+      const fracStart = exemptEnd - frac.length;
+      if (shouldDropTimestampSuffix(frac, text.slice(exemptEnd), false)) {
+        exemptEnd = fracStart;
+      }
+    }
+    checkSlice(text.slice(lastIndex, start));
+    if (found.length > 0) return found;
+    lastIndex = exemptEnd;
+    tsRe.lastIndex = exemptEnd;
+  }
+  checkSlice(text.slice(lastIndex));
+  return found;
+}
+
+const UTF8_LENIENT_DECODER = new TextDecoder('utf-8', { fatal: false });
+
+function decodePercentRunsSafely(value) {
+  if (typeof value !== 'string' || !value.includes('%')) return value;
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      const bytes = Uint8Array.from(run.match(/%[0-9a-f]{2}/gi) ?? [], (h) =>
+        Number.parseInt(h.slice(1), 16)
+      );
+      return UTF8_LENIENT_DECODER.decode(bytes);
+    }
+  });
+}
+
+function hasDecodablePercentLayer(value) {
+  if (typeof value !== 'string' || !value.includes('%')) return false;
+  return decodePercentRunsSafely(value) !== value;
+}
+
+function scanStringForPii(
+  raw,
+  {
+    checkPhone = true,
+    checkUuidAndImei = false,
+    requireNonAlnumBoundary = false,
+    isUrlValue = false,
+    urlDecodeDepth = 0,
+    allowUrlDecode = true,
+  } = {}
+) {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const maxChunk = REDACTION_SCAN_WINDOW;
+  const overlap = 256;
+  const step = maxChunk - overlap;
+  const digitKinds = new Set();
+  if (checkPhone) digitKinds.add('phone');
+  if (checkUuidAndImei) digitKinds.add('imei_or_serial');
+
+  let offset = 0;
+  while (offset < raw.length) {
+    let end = Math.min(raw.length, offset + maxChunk);
+    if (end < raw.length) {
+      const prev = raw.charCodeAt(end - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        end -= 1;
+      }
+    }
+    const chunk = sliceUtf16Safe(raw.slice(offset, end), maxChunk)
+      .normalize('NFKC')
+      .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
+      .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+      .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+
+    if (isUrlValue) {
+      const emailRe = new RegExp(
+        WAVE205_URL_EMAIL_GLOBAL_RE.source,
+        WAVE205_URL_EMAIL_GLOBAL_RE.flags
+      );
+      let emailMatch;
+      while ((emailMatch = emailRe.exec(chunk)) !== null) {
+        if (!WAVE205_IMAGE_ASSET_EXT_RE.test(emailMatch[0])) {
+          return 'email';
+        }
+      }
+    } else {
+      const emailRe = new RegExp(EMAIL_IN_TEXT_GLOBAL_RE.source, EMAIL_IN_TEXT_GLOBAL_RE.flags);
+      if (emailRe.test(chunk)) {
+        return 'email';
+      }
+    }
+    if (checkUuidAndImei) {
+      const uuidRe = new RegExp(EMBEDDED_UUID_GLOBAL_RE.source, EMBEDDED_UUID_GLOBAL_RE.flags);
+      if (uuidRe.test(chunk)) {
+        return 'uuid';
+      }
+    }
+    if (digitKinds.size > 0) {
+      const kinds = scanDigitRunsForPiiKinds(chunk, digitKinds, { requireNonAlnumBoundary });
+      if (kinds.length > 0) {
+        return kinds[0];
+      }
+    }
+    if (end >= raw.length) break;
+    let nextOffset = offset + step;
+    if (nextOffset < raw.length) {
+      const prev = raw.charCodeAt(nextOffset - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        nextOffset -= 1;
+      }
+    }
+    offset = nextOffset > offset ? nextOffset : end;
+  }
+
+  if (
+    isUrlValue &&
+    allowUrlDecode &&
+    (raw.includes('?') || raw.includes('%') || raw.includes('#'))
+  ) {
+    try {
+      const parsedUrl = new URL(raw, CANONICAL_RATE_ORIGIN);
+      for (const component of [parsedUrl.pathname, parsedUrl.hash]) {
+        if (!component || !component.includes('%')) continue;
+        const decoded = decodePercentRunsSafely(component);
+        if (decoded !== component) {
+          if (urlDecodeDepth >= MAX_URL_DECODE_DEPTH) {
+            const leafKind = scanStringForPii(decoded, {
+              checkPhone,
+              checkUuidAndImei: false,
+              requireNonAlnumBoundary: true,
+              isUrlValue: true,
+              allowUrlDecode: false,
+            });
+            if (leafKind) return leafKind;
+            if (hasDecodablePercentLayer(decoded)) return 'url_decode_limit';
+            continue;
+          }
+          const componentKind = scanStringForPii(decoded, {
+            checkPhone,
+            checkUuidAndImei: false,
+            requireNonAlnumBoundary: true,
+            isUrlValue: true,
+            urlDecodeDepth: urlDecodeDepth + 1,
+          });
+          if (componentKind) return componentKind;
+        }
+      }
+      for (const [queryKey, queryVal] of parsedUrl.searchParams.entries()) {
+        for (const paramPart of [queryKey, queryVal]) {
+          if (!paramPart) continue;
+          if (urlDecodeDepth >= MAX_URL_DECODE_DEPTH) {
+            const leafKind = scanStringForPii(paramPart, {
+              checkPhone,
+              checkUuidAndImei: false,
+              requireNonAlnumBoundary: true,
+              isUrlValue: true,
+              allowUrlDecode: false,
+            });
+            if (leafKind) return leafKind;
+            if (hasDecodablePercentLayer(paramPart)) return 'url_decode_limit';
+            continue;
+          }
+          const queryKind = scanStringForPii(paramPart, {
+            checkPhone,
+            checkUuidAndImei: false,
+            requireNonAlnumBoundary: true,
+            isUrlValue: true,
+            urlDecodeDepth: urlDecodeDepth + 1,
+          });
+          if (queryKind) return queryKind;
+        }
+      }
+    } catch {
+      // Malformed URL already scanned raw above.
+    }
+  }
+  return null;
+}
+
+function findPublicPayloadPiiIssues(rootValue, maxIssues = 10) {
+  const issues = [];
+  const seen = new WeakSet();
+  let visitedNodes = 0;
+  let scanTruncated = false;
+  const maxNodes = 5_000;
+  const maxDepth = 12;
+
+  const visit = (value, fieldPath, keyName, depth, inDisplayNames = false) => {
+    if (issues.length >= maxIssues) return;
+    if (value === null || value === undefined) return;
+    if (typeof value === 'object') {
+      if (visitedNodes >= maxNodes || depth > maxDepth) {
+        scanTruncated = true;
+        return;
+      }
+    }
+    if (typeof value === 'string') {
+      const isOpaqueId = keyName !== null && WAVE205_OPAQUE_ID_KEYS.has(keyName);
+      const trimmedStoreKey = keyName === 'storeKey' ? value.trim() : '';
+      const offerKeyUuidIdx = trimmedStoreKey.indexOf(':offer:');
+      const isStoreKeyUuid =
+        keyName === 'storeKey' &&
+        (UUID_RE.test(trimmedStoreKey) ||
+          (offerKeyUuidIdx > 0 &&
+            trimmedStoreKey.indexOf(':') === offerKeyUuidIdx &&
+            UUID_RE.test(trimmedStoreKey.slice(offerKeyUuidIdx + ':offer:'.length))));
+      const isDisplayText =
+        inDisplayNames || (keyName !== null && WAVE205_DISPLAY_TEXT_KEYS.has(keyName));
+      const isUrlKey = keyName !== null && WAVE205_URL_KEYS.has(keyName);
+      const kind = scanStringForPii(value, {
+        checkPhone: !isOpaqueId && !isStoreKeyUuid,
+        checkUuidAndImei: isDisplayText,
+        requireNonAlnumBoundary: isUrlKey,
+        isUrlValue: isUrlKey,
+      });
+      if (kind) {
+        const rendered = isUrlKey
+          ? `[REDACTED:${kind}]`
+          : redactProbeText(value, 60) || `[REDACTED:${kind}]`;
+        issues.push(`${fieldPath}:${kind}=${rendered}`);
+      }
+      return;
+    }
+    if (typeof value !== 'object') return;
+    if (seen.has(value)) return;
+    seen.add(value);
+    visitedNodes += 1;
+
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length && issues.length < maxIssues; i += 1) {
+        visit(value[i], `${fieldPath}[${i}]`, keyName, depth + 1, inDisplayNames);
+      }
+      return;
+    }
+    if (isPlainObject(value)) {
+      const keys = Object.keys(value);
+      for (let i = 0; i < keys.length && issues.length < maxIssues; i += 1) {
+        const key = keys[i];
+        const normalizedKey = normalizeForbiddenKey(key);
+        if (WAVE205_FORBIDDEN_KEYS.has(normalizedKey)) {
+          issues.push(`${fieldPath}.${redactProbeText(key, 40)}:forbidden_key`);
+          continue;
+        }
+        const keyPiiKind = scanStringForPii(key, {
+          checkPhone: true,
+          checkUuidAndImei: true,
+        });
+        if (keyPiiKind) {
+          issues.push(
+            `${fieldPath}.[REDACTED:${keyPiiKind}]:key_${keyPiiKind}=[REDACTED:${keyPiiKind}]`
+          );
+          continue;
+        }
+        visit(
+          value[key],
+          `${fieldPath}.${redactProbeText(key, 40)}`,
+          key,
+          depth + 1,
+          inDisplayNames || key === 'displayNames'
+        );
+      }
+    }
+  };
+
+  visit(rootValue, '$', null, 0);
+  if (scanTruncated && issues.length < maxIssues) {
+    issues.push('$:scan_truncated=[REDACTED:scan_truncated]');
+  }
+  return issues;
+}
+
+function inspectDecodedJsonStringHygiene(rootValue) {
+  const result = {
+    hasTenPointViolation: false,
+    hasStarScaleViolation: false,
+    hasDashViolation: false,
+    tenPointSample: null,
+    starScaleSample: null,
+    dashSample: null,
+  };
+  if (rootValue === null || rootValue === undefined) return result;
+  const seen = new WeakSet();
+  let visitedNodes = 0;
+  const maxNodes = 5_000;
+  const maxDepth = 12;
+
+  const done = () =>
+    result.hasTenPointViolation &&
+    result.hasStarScaleViolation &&
+    result.hasDashViolation;
+
+  const checkText = (str) => {
+    if (!str) return;
+    const h = inspectTextHygiene(str);
+    if (!result.hasTenPointViolation && h.hasTenPointViolation) {
+      result.hasTenPointViolation = true;
+      result.tenPointSample = h.tenPointSample;
+    }
+    if (!result.hasStarScaleViolation && h.hasStarScaleViolation) {
+      result.hasStarScaleViolation = true;
+      result.starScaleSample = h.starScaleSample;
+    }
+    if (!result.hasDashViolation && h.hasDashViolation) {
+      result.hasDashViolation = true;
+      result.dashSample = h.dashSample;
+    }
+  };
+
+  const visit = (value, depth) => {
+    if (done() || value === null || value === undefined) return;
+    if (typeof value === 'string') {
+      checkText(value);
+      return;
+    }
+    if (typeof value !== 'object') return;
+    if (visitedNodes >= maxNodes || depth > maxDepth) {
+      return;
+    }
+    if (seen.has(value)) return;
+    seen.add(value);
+    visitedNodes += 1;
+
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length && !done(); i += 1) {
+        visit(value[i], depth + 1);
+      }
+      return;
+    }
+    if (isPlainObject(value)) {
+      const keys = Object.keys(value);
+      for (let i = 0; i < keys.length && !done(); i += 1) {
+        checkText(keys[i]);
+        if (done()) break;
+        visit(value[keys[i]], depth + 1);
+      }
+    }
+  };
+
+  visit(rootValue, 0);
+  return result;
+}
+
+function buildWave205RestCommonChecks({
+  probeLabel,
+  httpStatus,
+  latencyMs,
+  maxLatencyMs,
+  safeHeaders,
+  rawPayload,
+  parsed,
+  requireTimestampFreshness,
+}) {
+  const checks = [];
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `${probeLabel} returned HTTP 200.`
+        : `Expected HTTP 200 from ${probeLabel}, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      redactProbeText(safeHeaders['x-content-type-options'] ?? '', 64) || null
+    )
+  );
+
+  const freshnessResult = validateDataFreshnessHeader(safeHeaders['x-rate-data-freshness'], {
+    allowUnknown: !requireTimestampFreshness,
+  });
+  let freshnessMessage;
+  if (freshnessResult.valid && freshnessResult.kind === 'iso') {
+    freshnessMessage = `X-Rate-Data-Freshness header valid ISO timestamp (${freshnessResult.value}).`;
+  } else if (freshnessResult.valid && freshnessResult.kind === 'unknown') {
+    freshnessMessage = 'X-Rate-Data-Freshness header present with valid fallback "unknown".';
+  } else if (freshnessResult.kind === 'missing') {
+    freshnessMessage = 'Missing X-Rate-Data-Freshness header.';
+  } else if (freshnessResult.kind === 'unknown') {
+    freshnessMessage = 'X-Rate-Data-Freshness header was "unknown" when timestamp was required.';
+  } else {
+    freshnessMessage = `Invalid X-Rate-Data-Freshness header value (${freshnessResult.value}).`;
+  }
+  checks.push(
+    makeCheck('freshness_header_valid', freshnessResult.valid, freshnessMessage, freshnessResult.value)
+  );
+
+  let piiIssues;
+  if (parsed !== null && parsed !== undefined) {
+    piiIssues = findPublicPayloadPiiIssues(parsed);
+  } else if (rawPayload.error) {
+    piiIssues = ['$:unscannable_payload=[REDACTED:unscannable_payload]'];
+  } else {
+    const rawKind = scanStringForPii(rawPayload.text, {
+      checkPhone: true,
+      checkUuidAndImei: true,
+    });
+    piiIssues = rawKind ? [`$:raw_body:${rawKind}=[REDACTED:${rawKind}]`] : [];
+  }
+  checks.push(
+    makeCheck(
+      'pii_redaction',
+      piiIssues.length === 0,
+      piiIssues.length === 0
+        ? `Zero raw PII or forbidden internal fields detected in ${probeLabel} response.`
+        : `PII/internal-field issue(s) in ${probeLabel}: ${piiIssues.join(', ')}.`,
+      piiIssues[0] ? redactProbeText(piiIssues[0], 200) : null
+    )
+  );
+
+  const rawHygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
+  const decodedHygiene = inspectDecodedJsonStringHygiene(parsed);
+  const hasTenPointViolation =
+    rawHygiene.hasTenPointViolation || decodedHygiene.hasTenPointViolation;
+  const hasStarScaleViolation =
+    rawHygiene.hasStarScaleViolation || decodedHygiene.hasStarScaleViolation;
+  const hasDashViolation =
+    rawHygiene.hasDashViolation || decodedHygiene.hasDashViolation;
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hasTenPointViolation && !hasStarScaleViolation,
+      !hasTenPointViolation && !hasStarScaleViolation
+        ? `Zero 10-point leakage in ${probeLabel} response.`
+        : `Detected 10-point rating leakage or >5-star expression in ${probeLabel} response.`,
+      rawHygiene.tenPointSample ??
+        decodedHygiene.tenPointSample ??
+        rawHygiene.starScaleSample ??
+        decodedHygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hasDashViolation,
+      !hasDashViolation
+        ? `Zero Unicode em/en-dashes in ${probeLabel} response.`
+        : `Forbidden Unicode em/en-dash or HTML dash entity in ${probeLabel} response.`,
+      rawHygiene.dashSample ?? decodedHygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return { checks, freshnessResult };
+}
+
+function parseJsonBodyForRestProbe(rawBody) {
+  if (typeof rawBody === 'string') {
+    try {
+      return JSON.parse(rawBody);
+    } catch {
+      return null;
+    }
+  }
+  return rawBody;
+}
+
+/**
+ * Evaluates GET /api/v1/rate/combo-cart response against Wave 203-205 contract invariants.
+ */
+export function evaluateComboCart(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    items = DEFAULT_COMBO_CART_ITEMS,
+    locale = DEFAULT_LOCALE,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requireTimestampFreshness = false,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const data = isPlainObject(parsed) && parsed.ok === true && isPlainObject(parsed.data)
+    ? parsed.data
+    : null;
+
+  const schemaErrors = [];
+  if (!data) {
+    schemaErrors.push('missing ok=true data object');
+  } else {
+    if (!Array.isArray(data.items)) {
+      schemaErrors.push('items not array');
+    } else {
+      const expectedSlugs = Array.isArray(items)
+        ? items.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+        : typeof items === 'string'
+          ? items
+              .split(',')
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean)
+          : [];
+      const observedSlugs = [];
+      for (let i = 0; i < data.items.length; i += 1) {
+        const entry = data.items[i];
+        if (!isPlainObject(entry)) {
+          schemaErrors.push(`items[${i}] not object`);
+          break;
+        }
+        if (typeof entry.requestedSlug !== 'string' || !entry.requestedSlug.trim()) {
+          schemaErrors.push(`items[${i}].requestedSlug invalid`);
+        } else {
+          observedSlugs.push(entry.requestedSlug.trim().toLowerCase());
+        }
+        if (typeof entry.found !== 'boolean') {
+          schemaErrors.push(`items[${i}].found not boolean`);
+        }
+        if (
+          entry.offerCount !== undefined &&
+          (typeof entry.offerCount !== 'number' || !Number.isInteger(entry.offerCount) || entry.offerCount < 0)
+        ) {
+          schemaErrors.push(`items[${i}].offerCount invalid`);
+        }
+      }
+      if (expectedSlugs.length > 0) {
+        if (data.items.length !== expectedSlugs.length) {
+          schemaErrors.push(
+            `items count mismatch (${data.items.length} vs expected ${expectedSlugs.length})`
+          );
+        } else {
+          const sortedExpected = [...expectedSlugs].sort();
+          const sortedObserved = [...observedSlugs].sort();
+          const slugsMatch = sortedExpected.every((slugVal, idx) => slugVal === sortedObserved[idx]);
+          if (!slugsMatch) {
+            schemaErrors.push('requestedSlug mismatch against requested items');
+          }
+        }
+      }
+    }
+    if (!Array.isArray(data.missingSlugs) || !data.missingSlugs.every((s) => typeof s === 'string')) {
+      schemaErrors.push('missingSlugs invalid');
+    }
+    if (!Array.isArray(data.uncoveredSlugs) || !data.uncoveredSlugs.every((s) => typeof s === 'string')) {
+      schemaErrors.push('uncoveredSlugs invalid');
+    }
+    if (data.singleStoreBest !== null && !isPlainObject(data.singleStoreBest)) {
+      schemaErrors.push('singleStoreBest invalid');
+    }
+    if (data.multiStoreOptimal !== null && !isPlainObject(data.multiStoreOptimal)) {
+      schemaErrors.push('multiStoreOptimal invalid');
+    }
+    if (typeof data.savingsVsSingleStoreVnd !== 'number' || !Number.isFinite(data.savingsVsSingleStoreVnd)) {
+      schemaErrors.push('savingsVsSingleStoreVnd invalid');
+    }
+    if (!Array.isArray(data.merchantBadges)) {
+      schemaErrors.push('merchantBadges not array');
+    }
+    if (data.diagnostics !== undefined && !isPlainObject(data.diagnostics)) {
+      schemaErrors.push('diagnostics invalid');
+    }
+  }
+
+  const { checks: commonChecks, freshnessResult } = buildWave205RestCommonChecks({
+    probeLabel: 'Combo-Cart',
+    httpStatus,
+    latencyMs,
+    maxLatencyMs,
+    safeHeaders,
+    rawPayload,
+    parsed,
+    requireTimestampFreshness,
+  });
+
+  const schemaCheck = makeCheck(
+    'combo_cart_schema',
+    schemaErrors.length === 0,
+    schemaErrors.length === 0
+      ? `Valid combo-cart schema (items=${data.items.length}, badges=${data.merchantBadges.length}).`
+      : `Combo-cart schema error(s): ${redactProbeText(schemaErrors.join(', '), 200)}.`,
+    schemaErrors[0] ? redactProbeText(schemaErrors[0], 200) : null
+  );
+
+  const checks = [
+    commonChecks[0],
+    commonChecks[1],
+    commonChecks[2],
+    schemaCheck,
+    ...commonChecks.slice(3),
+  ];
+
+  const fallbackItems = Array.isArray(items)
+    ? items.map((s) => redactProbeText(String(s), 120)).join(',')
+    : redactProbeText(String(items), 600);
+  const requestPath =
+    options.requestPath ??
+    `/api/v1/rate/combo-cart?items=${encodeURIComponent(fallbackItems)}&locale=${encodeURIComponent(locale)}`;
+
+  return {
+    id: 'combo_cart',
+    label: 'REST combo-cart',
+    method: 'GET',
+    path: requestPath,
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      itemCount: Array.isArray(data?.items) ? data.items.length : null,
+      missingCount: Array.isArray(data?.missingSlugs) ? data.missingSlugs.length : null,
+      uncoveredCount: Array.isArray(data?.uncoveredSlugs) ? data.uncoveredSlugs.length : null,
+      merchantBadgeCount: Array.isArray(data?.merchantBadges) ? data.merchantBadges.length : null,
+      freshness: freshnessResult.value,
+      freshnessKind: freshnessResult.kind,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates GET /api/v1/rate/leaderboard response against Wave 203-205 contract invariants.
+ */
+export function evaluateLeaderboard(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedCategory = DEFAULT_FILTERED_CATEGORY,
+    limit = DEFAULT_LIMIT,
+    locale = DEFAULT_LOCALE,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requireTimestampFreshness = false,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const data = isPlainObject(parsed) && parsed.ok === true && isPlainObject(parsed.data)
+    ? parsed.data
+    : null;
+
+  const schemaErrors = [];
+  if (!data) {
+    schemaErrors.push('missing ok=true data object');
+  } else {
+    if (typeof data.category !== 'string' || !data.category.trim()) {
+      schemaErrors.push(`category=${redactProbeText(data.category, 40)}`);
+    } else if (expectedCategory && expectedCategory !== 'all' && data.category !== expectedCategory) {
+      schemaErrors.push(`category mismatch (${redactProbeText(data.category, 40)})`);
+    }
+    if (typeof data.criterion !== 'string' || !data.criterion.trim()) {
+      schemaErrors.push('criterion invalid');
+    }
+    if (typeof data.price_segment !== 'string') {
+      schemaErrors.push('price_segment invalid');
+    }
+    if (typeof data.brand !== 'string') {
+      schemaErrors.push('brand invalid');
+    }
+    if (
+      typeof data.total_matched !== 'number' ||
+      !Number.isInteger(data.total_matched) ||
+      data.total_matched < 0
+    ) {
+      schemaErrors.push('total_matched invalid');
+    }
+    if (
+      typeof data.returned_count !== 'number' ||
+      !Number.isInteger(data.returned_count) ||
+      data.returned_count < 0
+    ) {
+      schemaErrors.push('returned_count invalid');
+    }
+    if (!Array.isArray(data.items)) {
+      schemaErrors.push('items not array');
+    } else {
+      if (typeof data.returned_count === 'number' && data.items.length !== data.returned_count) {
+        schemaErrors.push(`returned_count mismatch (${data.returned_count} vs ${data.items.length})`);
+      }
+      if (Number.isInteger(limit) && limit > 0 && data.items.length > limit) {
+        schemaErrors.push(`items length ${data.items.length} exceeded limit ${limit}`);
+      }
+      for (let i = 0; i < data.items.length; i += 1) {
+        const entry = data.items[i];
+        if (!isPlainObject(entry)) {
+          schemaErrors.push(`items[${i}] not object`);
+          break;
+        }
+        if (typeof entry.rank !== 'number' || !Number.isInteger(entry.rank) || entry.rank < 1) {
+          schemaErrors.push(`items[${i}].rank invalid`);
+        }
+        if (typeof entry.slug !== 'string' || !entry.slug.trim()) {
+          schemaErrors.push(`items[${i}].slug invalid`);
+        }
+        if (typeof entry.name !== 'string' || typeof entry.display_name !== 'string') {
+          schemaErrors.push(`items[${i}].name/display_name invalid`);
+        }
+        if (typeof entry.category !== 'string') {
+          schemaErrors.push(`items[${i}].category invalid`);
+        }
+        for (const scoreKey of ['user_score_5', 'combined_score_5', 'rating_score_5', 'active_score_5']) {
+          const val = entry[scoreKey];
+          if (val !== null && (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 5)) {
+            schemaErrors.push(`items[${i}].${scoreKey} invalid`);
+          }
+        }
+        if (
+          typeof entry.authentic_review_count !== 'number' ||
+          !Number.isInteger(entry.authentic_review_count) ||
+          entry.authentic_review_count < 0
+        ) {
+          schemaErrors.push(`items[${i}].authentic_review_count invalid`);
+        }
+        if (
+          typeof entry.merchant_count !== 'number' ||
+          !Number.isInteger(entry.merchant_count) ||
+          entry.merchant_count < 0
+        ) {
+          schemaErrors.push(`items[${i}].merchant_count invalid`);
+        }
+      }
+    }
+    if (!Array.isArray(data.podium_top_3) || data.podium_top_3.length > 3) {
+      schemaErrors.push('podium_top_3 invalid');
+    }
+    if (
+      data.compare_top_3_url !== null &&
+      (typeof data.compare_top_3_url !== 'string' || !data.compare_top_3_url.startsWith('/compare?'))
+    ) {
+      schemaErrors.push('compare_top_3_url invalid');
+    }
+  }
+
+  const { checks: commonChecks, freshnessResult } = buildWave205RestCommonChecks({
+    probeLabel: 'Leaderboard',
+    httpStatus,
+    latencyMs,
+    maxLatencyMs,
+    safeHeaders,
+    rawPayload,
+    parsed,
+    requireTimestampFreshness,
+  });
+
+  const schemaCheck = makeCheck(
+    'leaderboard_schema',
+    schemaErrors.length === 0,
+    schemaErrors.length === 0
+      ? `Valid leaderboard schema (category=${data.category}, returned=${data.returned_count}).`
+      : `Leaderboard schema error(s): ${redactProbeText(schemaErrors.join(', '), 200)}.`,
+    schemaErrors[0] ? redactProbeText(schemaErrors[0], 200) : null
+  );
+
+  const checks = [
+    commonChecks[0],
+    commonChecks[1],
+    commonChecks[2],
+    schemaCheck,
+    ...commonChecks.slice(3),
+  ];
+
+  const requestPath =
+    options.requestPath ??
+    `/api/v1/rate/leaderboard?category=${encodeURIComponent(expectedCategory)}&limit=${encodeURIComponent(String(limit))}&locale=${encodeURIComponent(locale)}`;
+
+  return {
+    id: 'leaderboard',
+    label: 'REST leaderboard',
+    method: 'GET',
+    path: requestPath,
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      category: typeof data?.category === 'string' ? redactProbeText(data.category, 64) : null,
+      criterion: typeof data?.criterion === 'string' ? redactProbeText(data.criterion, 64) : null,
+      returnedCount: typeof data?.returned_count === 'number' ? data.returned_count : null,
+      totalMatched: typeof data?.total_matched === 'number' ? data.total_matched : null,
+      freshness: freshnessResult.value,
+      freshnessKind: freshnessResult.kind,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates GET /api/v1/rate/merchants/directory response against Wave 203-205 contract invariants.
+ */
+export function evaluateMerchantsDirectory(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    offset = 0,
+    limit = DEFAULT_LIMIT,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requireTimestampFreshness = false,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const data = isPlainObject(parsed) && parsed.ok === true && isPlainObject(parsed.data)
+    ? parsed.data
+    : null;
+
+  const schemaErrors = [];
+  if (!data) {
+    schemaErrors.push('missing ok=true data object');
+  } else {
+    if (typeof data.matched !== 'number' || !Number.isInteger(data.matched) || data.matched < 0) {
+      schemaErrors.push('matched invalid');
+    }
+    if (typeof data.offset !== 'number' || !Number.isInteger(data.offset) || data.offset < 0) {
+      schemaErrors.push('offset invalid');
+    } else if (Number.isInteger(offset) && data.offset !== offset) {
+      schemaErrors.push(`offset mismatch (${data.offset} vs expected ${offset})`);
+    }
+    if (!Array.isArray(data.items)) {
+      schemaErrors.push('items not array');
+    } else {
+      if (Number.isInteger(limit) && limit > 0 && data.items.length > limit) {
+        schemaErrors.push(`items length ${data.items.length} exceeded limit ${limit}`);
+      }
+      if (
+        typeof data.matched === 'number' &&
+        typeof data.offset === 'number' &&
+        data.offset === 0 &&
+        data.items.length > data.matched
+      ) {
+        schemaErrors.push(`items length ${data.items.length} exceeded matched ${data.matched}`);
+      }
+      for (let i = 0; i < data.items.length; i += 1) {
+        const entry = data.items[i];
+        if (!isPlainObject(entry)) {
+          schemaErrors.push(`items[${i}] not object`);
+          break;
+        }
+        if (typeof entry.id !== 'string' || !entry.id.trim()) {
+          schemaErrors.push(`items[${i}].id invalid`);
+        }
+        if (typeof entry.name !== 'string') {
+          schemaErrors.push(`items[${i}].name invalid`);
+        }
+        if (typeof entry.platform !== 'string' || !entry.platform.trim()) {
+          schemaErrors.push(`items[${i}].platform invalid`);
+        }
+        if (typeof entry.is_official !== 'boolean') {
+          schemaErrors.push(`items[${i}].is_official not boolean`);
+        }
+        for (const scoreKey of ['trust_score', 'dosafe_risk_score', 'review_risk_score']) {
+          const val = entry[scoreKey];
+          if (val !== null && (typeof val !== 'number' || !Number.isFinite(val))) {
+            schemaErrors.push(`items[${i}].${scoreKey} invalid`);
+          }
+        }
+        if (Object.hasOwn(entry, 'dosafe_risk_known')) {
+          schemaErrors.push(`items[${i}].dosafe_risk_known leaked`);
+        }
+      }
+    }
+  }
+
+  const { checks: commonChecks, freshnessResult } = buildWave205RestCommonChecks({
+    probeLabel: 'Merchants directory',
+    httpStatus,
+    latencyMs,
+    maxLatencyMs,
+    safeHeaders,
+    rawPayload,
+    parsed,
+    requireTimestampFreshness,
+  });
+
+  const schemaCheck = makeCheck(
+    'merchants_directory_schema',
+    schemaErrors.length === 0,
+    schemaErrors.length === 0
+      ? `Valid merchants/directory schema (items=${data.items.length}, matched=${data.matched}).`
+      : `Merchants directory schema error(s): ${redactProbeText(schemaErrors.join(', '), 200)}.`,
+    schemaErrors[0] ? redactProbeText(schemaErrors[0], 200) : null
+  );
+
+  const checks = [
+    commonChecks[0],
+    commonChecks[1],
+    commonChecks[2],
+    schemaCheck,
+    ...commonChecks.slice(3),
+  ];
+
+  const requestPath =
+    options.requestPath ??
+    `/api/v1/rate/merchants/directory?offset=${encodeURIComponent(String(offset))}&limit=${encodeURIComponent(String(limit))}`;
+
+  return {
+    id: 'merchants_directory',
+    label: 'REST merchants/directory',
+    method: 'GET',
+    path: requestPath,
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      itemCount: Array.isArray(data?.items) ? data.items.length : null,
+      matched: typeof data?.matched === 'number' ? data.matched : null,
+      offset: typeof data?.offset === 'number' ? data.offset : null,
+      freshness: freshnessResult.value,
+      freshnessKind: freshnessResult.kind,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -5311,9 +6498,11 @@ export function buildDryRunFixtures({
   filteredCategory = DEFAULT_FILTERED_CATEGORY,
   limit = DEFAULT_LIMIT,
   slug = DEFAULT_SLUG,
+  comboCartItems = DEFAULT_COMBO_CART_ITEMS,
   businessSpaceQuery = WAVE200_DEFAULT_BUSINESS_SPACE_QUERY,
   businessViQuery = WAVE200_DEFAULT_BUSINESS_VI_QUERY,
 } = {}) {
+  const safeComboCartItems = normalizeComboCartItems(comboCartItems);
   const makeDryRunBusinessSlugs = (
     query,
     defaultPrefix,
@@ -6342,6 +7531,152 @@ export function buildDryRunFixtures({
       },
       body: JSON.stringify(buyOrWaitPayload),
     },
+    comboCart: {
+      httpStatus: 200,
+      latencyMs: 19.4,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, s-maxage=60, stale-while-revalidate=300',
+        'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': freshness,
+        'ratelimit-limit': '60',
+        'ratelimit-remaining': '59',
+        'ratelimit-policy': '60;w=60',
+      },
+      body: JSON.stringify({
+        ok: true,
+        data: {
+          items: safeComboCartItems.map((requestedSlug) => ({
+            requestedSlug,
+            resolvedSlug: requestedSlug,
+            itemSlug: requestedSlug,
+            productHref: `/smartphones/${requestedSlug}`,
+            found: true,
+            offerCount: 4,
+          })),
+          missingSlugs: [],
+          uncoveredSlugs: [],
+          singleStoreBest: null,
+          multiStoreOptimal: null,
+          savingsVsSingleStoreVnd: 0,
+          merchantBadges: [],
+          diagnostics: {
+            evaluatedOfferCount: safeComboCartItems.length * 4,
+          },
+        },
+      }),
+    },
+    leaderboard: (() => {
+      const allItems = [
+        {
+          rank: 1,
+          slug: 'apple-iphone-16-pro-max-256gb',
+          name: 'iPhone 16 Pro Max 256GB',
+          display_name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          model: 'iPhone 16 Pro Max',
+          category: filteredCategory,
+          active_score_5: 4.7,
+          user_score_5: 4.8,
+          combined_score_5: 4.7,
+          rating_score_5: 4.8,
+          expert_score_10: 9.2,
+          authentic_review_count: 42,
+          merchant_count: 8,
+        },
+        {
+          rank: 2,
+          slug: 'google-pixel-9-pro-256gb',
+          name: 'Pixel 9 Pro 256GB',
+          display_name: 'Pixel 9 Pro 256GB',
+          brand: 'Google',
+          model: 'Pixel 9 Pro',
+          category: filteredCategory,
+          active_score_5: 4.5,
+          user_score_5: 4.6,
+          combined_score_5: 4.5,
+          rating_score_5: 4.6,
+          expert_score_10: 8.8,
+          authentic_review_count: 28,
+          merchant_count: 5,
+        },
+      ];
+      const slicedItems = allItems.slice(0, Math.min(limit, allItems.length));
+      return {
+        httpStatus: 200,
+        latencyMs: 17.9,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'public, s-maxage=300, stale-while-revalidate=600',
+          'x-content-type-options': 'nosniff',
+          'x-rate-data-freshness': freshness,
+        },
+        body: JSON.stringify({
+          ok: true,
+          data: {
+            directory: filteredCategory,
+            category: filteredCategory,
+            criterion: 'overall',
+            price_segment: 'all',
+            brand: 'all',
+            category_criteria_keys: ['performance', 'camera', 'battery'],
+            total_matched: allItems.length,
+            returned_count: slicedItems.length,
+            compare_top_3_url:
+              slicedItems.length >= 2
+                ? `/compare?cat=${encodeURIComponent(filteredCategory)}&slugs=apple-iphone-16-pro-max-256gb,google-pixel-9-pro-256gb`
+                : null,
+            podium_top_3: slicedItems.slice(0, 3),
+            items: slicedItems,
+          },
+        }),
+      };
+    })(),
+    merchantsDirectory: (() => {
+      const allMerchants = [
+        {
+          id: '11111111-1111-4111-8111-000000000101',
+          platform: 'shopee',
+          platform_shop_id: '100200300',
+          name: 'Official Flagship Store',
+          slug: 'official-flagship-store',
+          is_official: true,
+          trust_score: 94,
+          dosafe_risk_score: 5,
+          review_risk_score: 6,
+        },
+        {
+          id: '11111111-1111-4111-8111-000000000102',
+          platform: 'lazada',
+          platform_shop_id: '400500600',
+          name: 'Verified Tech Mall',
+          slug: 'verified-tech-mall',
+          is_official: true,
+          trust_score: 91,
+          dosafe_risk_score: null,
+          review_risk_score: 8,
+        },
+      ];
+      const slicedMerchants = allMerchants.slice(0, Math.min(limit, allMerchants.length));
+      return {
+        httpStatus: 200,
+        latencyMs: 16.2,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'public, s-maxage=60, stale-while-revalidate=300',
+          'x-content-type-options': 'nosniff',
+          'x-rate-data-freshness': freshness,
+        },
+        body: JSON.stringify({
+          ok: true,
+          data: {
+            items: slicedMerchants,
+            matched: allMerchants.length,
+            offset: 0,
+          },
+        }),
+      };
+    })(),
     wellKnownAgentCard: {
       httpStatus: 200,
       latencyMs: 11.1,
@@ -6571,6 +7906,8 @@ export async function runAgentContractProbe(options = {}) {
     strictCategoryMembership = undefined,
     requireCategoryOverlap = false,
     includeWave200ViProbes = false,
+    includeWave205RestProbes = false,
+    comboCartItems = DEFAULT_COMBO_CART_ITEMS,
     businessSpaceQuery = WAVE200_DEFAULT_BUSINESS_SPACE_QUERY,
     businessViQuery = WAVE200_DEFAULT_BUSINESS_VI_QUERY,
     nonRetailVersusCategory = WAVE200_VI_NON_RETAIL_VERSUS_CATEGORY,
@@ -6625,6 +7962,7 @@ export async function runAgentContractProbe(options = {}) {
   }
   assertSafeBusinessQueryOverride(businessSpaceQuery);
   assertSafeBusinessQueryOverride(businessViQuery);
+  const safeComboCartItems = normalizeComboCartItems(comboCartItems);
 
   const validatedOrigin = validateBaseUrl(baseUrl, {
     allowedHosts,
@@ -6675,6 +8013,7 @@ export async function runAgentContractProbe(options = {}) {
         filteredCategory,
         limit,
         slug,
+        comboCartItems: safeComboCartItems,
         businessSpaceQuery,
         businessViQuery,
       })
@@ -7827,6 +9166,97 @@ export async function runAgentContractProbe(options = {}) {
     );
   }
 
+  // Optional Wave 205 REST contract probes (combo-cart, leaderboard, merchants/directory).
+  if (includeWave205RestProbes) {
+    const wave205Specs = [
+      {
+        id: 'combo_cart',
+        label: 'REST combo-cart',
+        requestPath: `/api/v1/rate/combo-cart?items=${encodeURIComponent(safeComboCartItems.join(','))}&locale=${encodeURIComponent(locale)}`,
+        fixtureKey: 'comboCart',
+        evaluate: (res, requestPath) =>
+          evaluateComboCart(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            items: safeComboCartItems,
+            locale,
+            maxLatencyMs,
+            requestPath,
+          }),
+      },
+      {
+        id: 'leaderboard',
+        label: 'REST leaderboard',
+        requestPath: `/api/v1/rate/leaderboard?category=${encodeURIComponent(filteredCategory)}&limit=${encodeURIComponent(String(limit))}&locale=${encodeURIComponent(locale)}`,
+        fixtureKey: 'leaderboard',
+        evaluate: (res, requestPath) =>
+          evaluateLeaderboard(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedCategory: filteredCategory,
+            limit,
+            locale,
+            maxLatencyMs,
+            requestPath,
+          }),
+      },
+      {
+        id: 'merchants_directory',
+        label: 'REST merchants/directory',
+        requestPath: `/api/v1/rate/merchants/directory?offset=0&limit=${encodeURIComponent(String(limit))}`,
+        fixtureKey: 'merchantsDirectory',
+        evaluate: (res, requestPath) =>
+          evaluateMerchantsDirectory(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            offset: 0,
+            limit,
+            maxLatencyMs,
+            requestPath,
+          }),
+      },
+    ];
+
+    for (const spec of wave205Specs) {
+      resetAttempt();
+      try {
+        const res = dryRun
+          ? fixtures[spec.fixtureKey]
+          : await performPacedFetch(`${validatedOrigin}${spec.requestPath}`, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              timeoutMs,
+              maxRetries,
+              maxRetryAfterMs,
+              fetchImpl,
+              sleepImpl,
+              nowImpl,
+              state: paceState,
+              delayMs,
+            });
+        probes.push(spec.evaluate(res, spec.requestPath));
+      } catch (error) {
+        const safeError = new Error(
+          redactProbeText(error instanceof Error ? error.message : safeFormatValue(error), 200)
+        );
+        probes.push(
+          buildErrorProbeRecord({
+            id: spec.id,
+            label: spec.label,
+            method: 'GET',
+            requestPath: spec.requestPath,
+            error: safeError,
+            latencyMs: performance.now() - attemptStartMs,
+            attemptLatencyMs: paceState.lastAttemptLatencyMs,
+          })
+        );
+      }
+    }
+  }
+
   const allChecks = probes.flatMap((probe) =>
     probe.checks.map((check) => ({ probeId: probe.id, probeLabel: probe.label, ...check }))
   );
@@ -7943,6 +9373,7 @@ export async function runAgentContractProbe(options = {}) {
       expectedResourceCount,
       minResourceTemplateCount,
       wave200ViProbesEnabled: Boolean(includeWave200ViProbes),
+      wave205RestProbesEnabled: Boolean(includeWave205RestProbes),
       maxLatencyMs,
       delayMs,
     },
@@ -8025,6 +9456,8 @@ async function main() {
       'expected-resources': { type: 'string', default: String(EXPECTED_MCP_RESOURCE_COUNT) },
       'min-templates': { type: 'string', default: String(BASELINE_MCP_RESOURCE_TEMPLATE_COUNT) },
       'wave200-vi': { type: 'boolean', default: false },
+      'wave205-rest': { type: 'boolean', default: false },
+      'combo-cart-items': { type: 'string' },
       'business-space-query': { type: 'string' },
       'business-vi-query': { type: 'string' },
       'max-latency-ms': { type: 'string', default: String(DEFAULT_MAX_LATENCY_MS) },
@@ -8057,6 +9490,8 @@ async function main() {
         `  --expected-resources <n> Expected MCP static resource count (default: ${EXPECTED_MCP_RESOURCE_COUNT})`,
         `  --min-templates <int>    Minimum MCP resource template count (default: ${BASELINE_MCP_RESOURCE_TEMPLATE_COUNT})`,
         '  --wave200-vi             Include opt-in Wave 200 VI/business/versus/length probes',
+        '  --wave205-rest           Include opt-in Wave 205 REST combo-cart/leaderboard/directory probes',
+        `  --combo-cart-items       Comma-separated 2..5 slugs for combo-cart probe (default: ${DEFAULT_COMBO_CART_ITEMS.join(',')})`,
         `  --business-space-query   Business slug space-to-hyphen query (default: ${WAVE200_DEFAULT_BUSINESS_SPACE_QUERY})`,
         `  --business-vi-query      Business slug Vietnamese query (default: ${WAVE200_DEFAULT_BUSINESS_VI_QUERY})`,
         `  --max-latency-ms <ms>    Latency threshold per endpoint (default: ${DEFAULT_MAX_LATENCY_MS})`,
@@ -8101,6 +9536,8 @@ async function main() {
       BASELINE_MCP_RESOURCE_TEMPLATE_COUNT
     ),
     includeWave200ViProbes: values['wave200-vi'],
+    includeWave205RestProbes: values['wave205-rest'],
+    comboCartItems: values['combo-cart-items'],
     businessSpaceQuery: values['business-space-query'],
     businessViQuery: values['business-vi-query'],
     maxLatencyMs: parseNonNegativeNumber(

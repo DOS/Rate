@@ -35,10 +35,13 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
-  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
   resolveNewestFreshnessIso,
+  safeExtractComboCartFreshness,
+  safeExtractRecordsFreshness,
+  safeFilterPlausibleCurrentOffers,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -565,7 +568,7 @@ function collectDenseArrayItems<T>(value: unknown, maxItems?: number): T[] {
 }
 
 function readOwnProperty(record: unknown, key: string): unknown {
-  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainRecord(record) || isUnsafeKey(key)) return undefined;
   try {
     if (!Object.hasOwn(record, key)) return undefined;
     return record[key];
@@ -575,7 +578,7 @@ function readOwnProperty(record: unknown, key: string): unknown {
 }
 
 function readLocaleMessages(locale: string): LocaleMessagesEntry {
-  if (!UNSAFE_KEYS.has(locale) && Object.hasOwn(LOCALE_MESSAGES, locale)) {
+  if (!isUnsafeKey(locale) && Object.hasOwn(LOCALE_MESSAGES, locale)) {
     return LOCALE_MESSAGES[locale as keyof typeof LOCALE_MESSAGES];
   }
   return LOCALE_MESSAGES.en;
@@ -592,7 +595,7 @@ function sanitizeFilteredReviewCounts(raw: unknown): Record<string, number> {
   }
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (isUnsafeKey(key)) continue;
     try {
       if (!Object.hasOwn(raw, key)) continue;
       const val = raw[key];
@@ -1283,64 +1286,6 @@ export async function OPTIONS() {
   return response;
 }
 
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
-function safeExtractRecordsFreshness(
-  records: unknown,
-  offersByMasterId?: unknown
-): string {
-  try {
-    const freshness = extractRecordsFreshness(records, offersByMasterId);
-    return typeof freshness === 'string' && freshness.length > 0
-      ? freshness
-      : DATA_FRESHNESS_UNKNOWN;
-  } catch {
-    return DATA_FRESHNESS_UNKNOWN;
-  }
-}
-
 function safeResolveFreshnessFromFields(
   records: unknown,
   keys: readonly string[]
@@ -1365,140 +1310,6 @@ function safeResolveFreshnessFromFields(
     return resolveNewestFreshnessIso(candidates);
   } catch {
     return DATA_FRESHNESS_UNKNOWN;
-  }
-}
-
-function safeExtractComboCartFreshness(
-  result: Record<string, unknown>
-): string {
-  try {
-    const offerObservedByKey = readOwnProperty(
-      result,
-      'offerObservedAtByAllocationKey'
-    );
-    const data = readOwnProperty(result, 'data');
-    if (isPlainRecord(offerObservedByKey) && isPlainRecord(data)) {
-      const plans: unknown[] = [];
-      for (const planKey of [
-        'singleStoreBest',
-        'multiStoreOptimal',
-        'multiStoreBest',
-      ] as const) {
-        const plan = readOwnProperty(data, planKey);
-        if (isPlainRecord(plan)) {
-          appendItem(plans, plan);
-        }
-      }
-      const alternatives = collectDenseArrayItems<unknown>(
-        readOwnProperty(data, 'alternatives'),
-        32
-      );
-      for (let i = 0; i < alternatives.length; i += 1) {
-        const alt = alternatives[i];
-        if (isPlainRecord(alt)) {
-          appendItem(plans, alt);
-        }
-      }
-
-      const selectedCandidates: unknown[] = [];
-      for (let p = 0; p < plans.length; p += 1) {
-        const plan = plans[p];
-        if (!isPlainRecord(plan)) continue;
-        const allocations = collectDenseArrayItems<unknown>(
-          readOwnProperty(plan, 'allocations'),
-          64
-        );
-        for (let a = 0; a < allocations.length; a += 1) {
-          const alloc = allocations[a];
-          if (!isPlainRecord(alloc)) continue;
-          const rawItemSlug = readOwnProperty(alloc, 'itemSlug');
-          const rawOfferId = readOwnProperty(alloc, 'offerId');
-          if (
-            typeof rawItemSlug !== 'string' ||
-            typeof rawOfferId !== 'string'
-          ) {
-            continue;
-          }
-          const itemSlug = rawItemSlug.trim().toLowerCase();
-          const offerId = rawOfferId.trim();
-          if (
-            !itemSlug ||
-            !offerId ||
-            isUnsafeKey(itemSlug) ||
-            isUnsafeKey(offerId)
-          ) {
-            continue;
-          }
-          const ts = readOwnProperty(
-            offerObservedByKey,
-            `${itemSlug}::${offerId}`
-          );
-          if (typeof ts === 'string') {
-            appendItem(selectedCandidates, ts);
-          }
-        }
-      }
-
-      const newestSelected = resolveNewestFreshnessIso(selectedCandidates);
-      if (newestSelected !== DATA_FRESHNESS_UNKNOWN) {
-        return newestSelected;
-      }
-    }
-
-    const masterMap = readOwnProperty(result, 'masterUpdatedAtById');
-    if (!isPlainRecord(masterMap)) return DATA_FRESHNESS_UNKNOWN;
-    const masterValues: unknown[] = [];
-    let keys: string[];
-    try {
-      keys = Object.keys(masterMap);
-    } catch {
-      return DATA_FRESHNESS_UNKNOWN;
-    }
-    for (let i = 0; i < keys.length && i < 256; i += 1) {
-      const key = keys[i];
-      if (key === undefined || UNSAFE_KEYS.has(key)) continue;
-      const val = readOwnProperty(masterMap, key);
-      if (typeof val === 'string') {
-        appendItem(masterValues, val);
-      }
-    }
-    return resolveNewestFreshnessIso(masterValues);
-  } catch {
-    return DATA_FRESHNESS_UNKNOWN;
-  }
-}
-
-function safeFilterPlausibleCurrentOffers(
-  offers: readonly MerchantOffer[]
-): MerchantOffer[] {
-  const currentNew: MerchantOffer[] = [];
-  const limit = Math.min(offers.length, MAX_MARKDOWN_FRESHNESS_OFFERS);
-  for (let i = 0; i < limit; i += 1) {
-    const offer = offers[i];
-    if (!isPlainRecord(offer)) continue;
-    try {
-      // Touch offer fields inside the guard because isOfferCurrent/isOfferNonNew
-      // swallow getter throws instead of rejecting malformed offers.
-      void offer.availability;
-      void offer.observed_at;
-      void offer.platform;
-      void (offer as { title?: unknown }).title;
-      void offer.price_current;
-      if (isOfferCurrent(offer) && !isOfferNonNew(offer)) {
-        appendItem(currentNew, offer);
-      }
-    } catch {
-      // Skip malformed offers whose getters throw during freshness or condition checks.
-    }
-  }
-  if (currentNew.length === 0) return [];
-  try {
-    return collectDenseArrayItems<MerchantOffer>(
-      plausibleOffers(currentNew),
-      MAX_MARKDOWN_FRESHNESS_OFFERS
-    );
-  } catch {
-    return [];
   }
 }
 
@@ -2145,7 +1956,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           : '';
       const dealsCategory: CanonicalCategorySlug | 'all' =
         cleanedCat &&
-        !UNSAFE_KEYS.has(cleanedCat) &&
+        !isUnsafeKey(cleanedCat) &&
         isCanonicalCategorySlug(cleanedCat)
           ? cleanedCat
           : 'all';
@@ -2160,7 +1971,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           : '';
       const dealsPlatform =
         cleanedPlatform &&
-        !UNSAFE_KEYS.has(cleanedPlatform) &&
+        !isUnsafeKey(cleanedPlatform) &&
         SUPPORTED_PLATFORM_SLUGS.has(cleanedPlatform)
           ? cleanedPlatform
           : 'all';
@@ -2208,7 +2019,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           rawSlug.length > 0 &&
           rawSlug.length <= 160 &&
           !HAS_LONE_SURROGATE_RE.test(rawSlug) &&
-          !UNSAFE_KEYS.has(rawSlug) &&
+          !isUnsafeKey(rawSlug) &&
           !seenSlugs.has(rawSlug)
         ) {
           seenSlugs.add(rawSlug);
@@ -2245,7 +2056,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
               typeof canonicalSlug === 'string' &&
               canonicalSlug.length > 0 &&
               canonicalSlug !== requestedSlug &&
-              !UNSAFE_KEYS.has(canonicalSlug)
+              !isUnsafeKey(canonicalSlug)
             ) {
               setOwnProperty(
                 userRatingsBySlug,
@@ -2570,7 +2381,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           : '';
       const activeCategory =
         cleanedCategory.length > 0 &&
-        !UNSAFE_KEYS.has(cleanedCategory) &&
+        !isUnsafeKey(cleanedCategory) &&
         isValidRequestCategorySlug(cleanedCategory)
           ? cleanedCategory
           : null;
@@ -2637,7 +2448,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
 
     if (cleanPath.startsWith('/reviewers/')) {
       const reviewerSlug = cleanPath.slice('/reviewers/'.length).toLowerCase();
-      if (!isValidReviewerSlug(reviewerSlug) || UNSAFE_KEYS.has(reviewerSlug)) {
+      if (!isValidReviewerSlug(reviewerSlug) || isUnsafeKey(reviewerSlug)) {
         return notFoundResponse('Reviewer profile not found', {
           path: cleanPath,
           locale,
@@ -2656,7 +2467,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       const resolvedSlug =
         typeof rawProfileSlug === 'string' &&
         isValidReviewerSlug(rawProfileSlug.trim().toLowerCase()) &&
-        !UNSAFE_KEYS.has(rawProfileSlug.trim().toLowerCase())
+        !isUnsafeKey(rawProfileSlug.trim().toLowerCase())
           ? rawProfileSlug.trim().toLowerCase()
           : reviewerSlug;
       const canonicalReviewerPath = `/reviewers/${encodeURIComponent(
@@ -2731,9 +2542,10 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           observedAt,
         });
       }
-      const denseListings = collectDenseArrayItems<
+      const allListings = collectDenseArrayItems<
         NonNullable<typeof profile.listings>[number]
-      >(profile.listings, 15);
+      >(readOwnProperty(profile, 'listings'));
+      const denseListings = allListings.slice(0, 15);
       const seenListingSlugs = new Set<string>();
       const listingSlugs: string[] = [];
       for (let i = 0; i < denseListings.length; i += 1) {
@@ -2762,8 +2574,8 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         safeMerchantId
       )}`;
       const merchantFreshnessRecords: unknown[] = [profile];
-      for (let i = 0; i < denseListings.length; i += 1) {
-        const listing = denseListings[i];
+      for (let i = 0; i < allListings.length; i += 1) {
+        const listing = allListings[i];
         if (isPlainRecord(listing)) {
           appendItem(merchantFreshnessRecords, listing);
           const mp = readOwnProperty(listing, 'master_product');
@@ -2783,7 +2595,11 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
-          dataFreshness: safeExtractRecordsFreshness(merchantFreshnessRecords),
+          dataFreshness: safeExtractRecordsFreshness(
+            merchantFreshnessRecords,
+            undefined,
+            { chunked: true }
+          ),
           ...(itemSlugsResult.degraded ? { cacheControl: 'no-store' } : {}),
         }
       );
@@ -3108,7 +2924,12 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       }
       const plausibleFreshOffers = isNonRetail
         ? []
-        : safeFilterPlausibleCurrentOffers(offers);
+        : safeFilterPlausibleCurrentOffers<MerchantOffer>(offers, {
+            isOfferCurrent,
+            isOfferNonNew,
+            plausibleOffers,
+            maxOffers: MAX_MARKDOWN_FRESHNESS_OFFERS,
+          });
       const freshOffersByMasterId =
         plausibleFreshOffers.length > 0 &&
         typeof product.id === 'string' &&

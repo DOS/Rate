@@ -29,9 +29,11 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
-  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
+  safeExtractRecordsFreshness,
+  safeFilterPlausibleCurrentOffers,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -82,8 +84,12 @@ function safeFiniteNumber(value: unknown): number | null {
   return normalizeZero(value);
 }
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (isUnsafeKey(key) || obj === null || typeof obj !== 'object') {
     return undefined;
   }
   try {
@@ -105,7 +111,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -192,7 +198,7 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
       const key = keys[i];
       if (key === undefined) continue;
       const cleanKey = sanitizeLoneSurrogates(key);
-      if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+      if (!cleanKey || isUnsafeKey(cleanKey)) continue;
       const prop = safeGetOwn(value, key);
       if (prop === undefined) continue;
       setOwnProperty(out, cleanKey, sanitizeJsonValue(prop, depth + 1));
@@ -212,7 +218,7 @@ function sanitizeFilteredReviewCounts(
     const key = keys[i];
     if (key === undefined) continue;
     const cleanKey = sanitizeLoneSurrogates(key);
-    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    if (!cleanKey || isUnsafeKey(cleanKey)) continue;
     const val = safeFiniteNumber(safeGetOwn(rawCounts, key));
     if (val !== null && val >= 0) {
       setOwnProperty(out, cleanKey, val);
@@ -297,7 +303,7 @@ function copyBoundedSearchParams(
         return { kind: 'invalid_url' };
       }
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
@@ -592,7 +598,7 @@ function safeCriteriaKeys(slug: string): string[] {
     const out: string[] = [];
     for (let i = 0; i < dense.length; i += 1) {
       const key = dense[i];
-      if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+      if (typeof key === 'string' && !isUnsafeKey(key)) {
         appendItem(out, sanitizeLoneSurrogates(key));
       }
     }
@@ -620,87 +626,6 @@ export async function OPTIONS() {
   });
 }
 
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
-function safeFilterPlausibleCurrentOffers(offers: unknown): MerchantOffer[] {
-  const dense = denseArrayItems<MerchantOffer>(
-    offers,
-    MAX_LEADERBOARD_RADAR_OFFERS
-  );
-  if (dense.length === 0) return [];
-  const currentNew: MerchantOffer[] = [];
-  for (let i = 0; i < dense.length; i += 1) {
-    const offer = dense[i];
-    if (!isPlainRecord(offer)) continue;
-    try {
-      // Touch offer fields inside the guard because isOfferCurrent/isOfferNonNew
-      // swallow getter throws instead of rejecting malformed offers.
-      void offer.availability;
-      void offer.observed_at;
-      void offer.platform;
-      void (offer as { title?: unknown }).title;
-      void offer.price_current;
-      if (isOfferCurrent(offer) && !isOfferNonNew(offer)) {
-        appendItem(currentNew, offer);
-      }
-    } catch {
-      // Skip malformed offers whose getters throw during freshness or condition checks.
-    }
-  }
-  if (currentNew.length === 0) return [];
-  try {
-    const plausible = plausibleOffers(currentNew);
-    return denseArrayItems<MerchantOffer>(
-      plausible,
-      MAX_LEADERBOARD_RADAR_OFFERS
-    );
-  } catch {
-    return [];
-  }
-}
-
 function buildFreshnessOffersByMasterId(
   masterIds: readonly string[],
   offersByMasterId: unknown
@@ -726,26 +651,20 @@ function buildFreshnessOffersByMasterId(
     } catch {
       continue;
     }
-    const plausibleCurrent = safeFilterPlausibleCurrentOffers(rawOffers);
+    const plausibleCurrent = safeFilterPlausibleCurrentOffers<MerchantOffer>(
+      rawOffers,
+      {
+        isOfferCurrent,
+        isOfferNonNew,
+        plausibleOffers,
+        maxOffers: MAX_LEADERBOARD_RADAR_OFFERS,
+      }
+    );
     if (plausibleCurrent.length > 0) {
       filtered.set(masterId, plausibleCurrent);
     }
   }
   return filtered;
-}
-
-function safeExtractRecordsFreshness(
-  records: unknown,
-  offersByMasterId?: unknown
-): string {
-  try {
-    const freshness = extractRecordsFreshness(records, offersByMasterId);
-    return typeof freshness === 'string' && freshness.length > 0
-      ? freshness
-      : DATA_FRESHNESS_UNKNOWN;
-  } catch {
-    return DATA_FRESHNESS_UNKNOWN;
-  }
 }
 
 async function handleLeaderboardGet(req: NextRequest) {

@@ -6,7 +6,8 @@ import {
   classifyHttpOutcome,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
-  resolveNewestFreshnessIso,
+  safeExtractComboCartFreshness,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -588,142 +589,6 @@ export async function GET(request: NextRequest) {
   }
 
   return response;
-}
-
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
-function safeExtractComboCartFreshness(
-  result: Record<string, unknown>
-): string {
-  try {
-    const offerObservedByKey = safeGetOwn(
-      result,
-      'offerObservedAtByAllocationKey'
-    );
-    const data = safeGetOwn(result, 'data');
-    if (isPlainRecord(offerObservedByKey) && isPlainRecord(data)) {
-      const plans: unknown[] = [];
-      for (const planKey of [
-        'singleStoreBest',
-        'multiStoreOptimal',
-        'multiStoreBest',
-      ] as const) {
-        const plan = safeGetOwn(data, planKey);
-        if (isPlainRecord(plan)) {
-          appendItem(plans, plan);
-        }
-      }
-      const alternatives = denseArrayItems<unknown>(
-        safeGetOwn(data, 'alternatives'),
-        32
-      );
-      for (let i = 0; i < alternatives.length; i += 1) {
-        const alt = alternatives[i];
-        if (isPlainRecord(alt)) {
-          appendItem(plans, alt);
-        }
-      }
-
-      const selectedCandidates: unknown[] = [];
-      for (let p = 0; p < plans.length; p += 1) {
-        const plan = plans[p];
-        if (!isPlainRecord(plan)) continue;
-        const allocations = denseArrayItems<unknown>(
-          safeGetOwn(plan, 'allocations'),
-          64
-        );
-        for (let a = 0; a < allocations.length; a += 1) {
-          const alloc = allocations[a];
-          if (!isPlainRecord(alloc)) continue;
-          const rawItemSlug = safeGetOwn(alloc, 'itemSlug');
-          const rawOfferId = safeGetOwn(alloc, 'offerId');
-          if (
-            typeof rawItemSlug !== 'string' ||
-            typeof rawOfferId !== 'string'
-          ) {
-            continue;
-          }
-          const itemSlug = rawItemSlug.trim().toLowerCase();
-          const offerId = rawOfferId.trim();
-          if (
-            !itemSlug ||
-            !offerId ||
-            isUnsafeKey(itemSlug) ||
-            isUnsafeKey(offerId)
-          ) {
-            continue;
-          }
-          const ts = safeGetOwn(offerObservedByKey, `${itemSlug}::${offerId}`);
-          if (typeof ts === 'string') {
-            appendItem(selectedCandidates, ts);
-          }
-        }
-      }
-
-      const newestSelected = resolveNewestFreshnessIso(selectedCandidates);
-      if (newestSelected !== DATA_FRESHNESS_UNKNOWN) {
-        return newestSelected;
-      }
-    }
-
-    const masterMap = safeGetOwn(result, 'masterUpdatedAtById');
-    if (!isPlainRecord(masterMap)) return DATA_FRESHNESS_UNKNOWN;
-    const masterValues: unknown[] = [];
-    const keys = safeOwnRecordKeys(masterMap);
-    for (let i = 0; i < keys.length && i < 256; i += 1) {
-      const key = keys[i];
-      if (key === undefined) continue;
-      const val = safeGetOwn(masterMap, key);
-      if (typeof val === 'string') {
-        appendItem(masterValues, val);
-      }
-    }
-    return resolveNewestFreshnessIso(masterValues);
-  } catch {
-    return DATA_FRESHNESS_UNKNOWN;
-  }
 }
 
 /**

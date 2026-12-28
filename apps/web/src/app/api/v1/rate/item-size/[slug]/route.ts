@@ -2,6 +2,16 @@ import { NextResponse } from 'next/server';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
 import { loadItemSizePanel } from '@/server/rate/item-page';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+  safeExtractRecordsFreshness,
+  startMonotonicTimer,
+} from '@/server/rate/agent-telemetry';
+import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
   withPublicOfferReviewRisk,
@@ -596,6 +606,94 @@ type RouteContext = { params: Promise<{ slug: string }> };
  * while `RATE_ITEM_MODEL` is on; 404 otherwise.
  */
 export async function GET(request: Request, context: RouteContext) {
+  const readElapsedMs = startMonotonicTimer();
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  let response: NextResponse;
+  try {
+    response = await handleItemSizeGet(request, context);
+  } catch (error) {
+    if (safeIsRateDataUnavailableError(error)) {
+      const outageBody = Object.create(null) as Record<string, unknown>;
+      setOwnProperty(outageBody, 'ok', false);
+      setOwnProperty(
+        outageBody,
+        'error',
+        'Item size detail is temporarily unavailable'
+      );
+      setOwnProperty(outageBody, 'code', 'SERVICE_UNAVAILABLE');
+      response = NextResponse.json(outageBody, {
+        status: 503,
+        headers: ERROR_HEADERS,
+      });
+    } else {
+      response = jsonApiError(
+        500,
+        'Failed to load the size',
+        safeIsError(error) ? error : undefined,
+        ERROR_HEADERS
+      );
+    }
+  }
+
+  try {
+    if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+      response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+    }
+  } catch {
+    // Never let freshness header enforcement break a built response.
+  }
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/item-size/[slug]',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs: readElapsedMs(),
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
+}
+
+function safeExtractItemSizeFreshness(
+  product: Record<string, unknown>,
+  offers: readonly unknown[]
+): string {
+  try {
+    const candidates: string[] = [];
+    const productFreshness = safeExtractRecordsFreshness(product);
+    if (productFreshness !== DATA_FRESHNESS_UNKNOWN) {
+      appendItem(candidates, productFreshness);
+    }
+    const offersFreshness = safeExtractRecordsFreshness(offers, undefined, {
+      chunked: true,
+    });
+    if (offersFreshness !== DATA_FRESHNESS_UNKNOWN) {
+      appendItem(candidates, offersFreshness);
+    }
+    return candidates.length > 0
+      ? resolveNewestFreshnessIso(candidates)
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+async function handleItemSizeGet(
+  request: Request,
+  context: RouteContext
+): Promise<NextResponse> {
   try {
     const searchParamsResult = safeGetSearchParams(request);
     if (searchParamsResult.kind === 'invalid_url') {
@@ -739,6 +837,10 @@ export async function GET(request: Request, context: RouteContext) {
       status: 200,
       headers: {
         ...PUBLIC_API_CORS_HEADERS,
+        [DATA_FRESHNESS_HEADER]: safeExtractItemSizeFreshness(
+          safeProduct,
+          publicOffers
+        ),
         'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600',
         'X-Content-Type-Options': 'nosniff',
       },
