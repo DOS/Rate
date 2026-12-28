@@ -789,3 +789,311 @@ test('probe source and wave210 test contain zero Unicode em/en-dashes', () => {
   assert.equal(CANONICAL_API_ORIGIN, 'https://api.rate.vn');
   assert.equal(CANONICAL_MCP_ORIGIN, 'https://mcp.rate.vn');
 });
+
+test('Wave 210 Codex regression: forbidden origin keys and 15-digit IMEI scan in data.match', () => {
+  const fixture = buildDryRunFixtures().originLookup;
+
+  for (const key of ['imei', 'imei1', 'imei2', 'serial', 'serialNumber', 'IMEI_1']) {
+    const payload = JSON.parse(fixture.body);
+    payload.data.match[key] = DEFAULT_ORIGIN_LOOKUP_IMEI;
+    const res = evaluateOriginLookup(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(res.pass, false, `forbidden key ${key} must fail`);
+    const piiCheck = checkById(res, 'pii_redaction');
+    assert.equal(piiCheck?.pass, false, `forbidden key ${key} must fail pii_redaction`);
+    assert.equal(
+      JSON.stringify(res).includes(DEFAULT_ORIGIN_LOOKUP_IMEI),
+      false,
+      `forbidden key ${key} must not leak raw IMEI into report`
+    );
+  }
+
+  // 15-digit IMEI inside non-display-text / nested match fields (bare, grouped, percent-encoded).
+  for (const [label, mutator] of [
+    ['certifications.notes bare', (p) => { p.data.match.certifications = [{ notes: DEFAULT_ORIGIN_LOOKUP_IMEI }]; }],
+    ['matchedIdentifier.authorizedDistributor grouped', (p) => { p.data.match.matchedIdentifier.authorizedDistributor = '356938-03-564380-9'; }],
+    ['custom field encoded', (p) => { p.data.match.sourceUrl = 'https://rate.vn/ref?x=35%36938035643809'; }],
+    ['invalid txHash holding IMEI', (p) => { p.data.match.attestation = { txHash: DEFAULT_ORIGIN_LOOKUP_IMEI }; }],
+    ['invalid identifierValue holding IMEI', (p) => { p.data.match.matchedIdentifier.identifierValue = DEFAULT_ORIGIN_LOOKUP_IMEI; }],
+  ]) {
+    const payload = JSON.parse(fixture.body);
+    mutator(payload);
+    const res = evaluateOriginLookup(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(checkById(res, 'pii_redaction')?.pass, false, `${label} must fail pii_redaction`);
+    assert.equal(
+      JSON.stringify(res).includes(DEFAULT_ORIGIN_LOOKUP_IMEI),
+      false,
+      `${label} must not leak IMEI into report`
+    );
+  }
+});
+
+test('Wave 210 Codex regression: no_imei_echo catches JSON-escaped values and keys without leaking IMEI', () => {
+  const fixture = buildDryRunFixtures().originLookupImeiNegative;
+  const escapedImei = `\\u0033${DEFAULT_ORIGIN_LOOKUP_IMEI.slice(1)}`;
+
+  const escapedValueBody = `{"ok":false,"code":"IMEI_NOT_ALLOWED","reason":"imei_rejected","error":"Rejected ${escapedImei}"}`;
+  const valRes = evaluateOriginLookupImeiNegative(escapedValueBody, {
+    httpStatus: 400,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(valRes.pass, false);
+  assert.equal(checkById(valRes, 'no_imei_echo')?.pass, false);
+  assert.equal(checkById(valRes, 'no_imei_echo')?.sample, '[REDACTED:imei]');
+  assert.equal(valRes.details.echoedImei, true);
+  assert.equal(JSON.stringify(valRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  const escapedKeyBody = `{"ok":false,"code":"IMEI_NOT_ALLOWED","reason":"imei_rejected","error":"Rejected.","meta":{"${escapedImei}":true}}`;
+  const keyRes = evaluateOriginLookupImeiNegative(escapedKeyBody, {
+    httpStatus: 400,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(keyRes.pass, false);
+  assert.equal(checkById(keyRes, 'no_imei_echo')?.pass, false);
+  assert.equal(checkById(keyRes, 'no_imei_echo')?.sample, '[REDACTED:imei]');
+  assert.equal(JSON.stringify(keyRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  // Deeply nested object beyond depth 12 fails closed.
+  let nested = { ok: false, code: 'IMEI_NOT_ALLOWED', reason: 'imei_rejected', error: 'Rejected.' };
+  let cursor = nested;
+  for (let i = 0; i < 14; i += 1) {
+    cursor.child = {};
+    cursor = cursor.child;
+  }
+  const deepRes = evaluateOriginLookupImeiNegative(JSON.stringify(nested), {
+    httpStatus: 400,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(checkById(deepRes, 'no_imei_echo')?.pass, false);
+  assert.equal(checkById(deepRes, 'no_imei_echo')?.sample, 'scan_truncated');
+});
+
+test('Wave 210 Codex regression: zero-padded equivalent GTINs exempt in WAVE210_GTIN_EXEMPT_KEYS', () => {
+  const upc84 = '842776100009';
+  const ean13Form = `0${upc84}`;
+  const gtin14Form = `00${upc84}`;
+
+  // When expectedGtin is GTIN-14, the 12-digit 84-prefixed UPC-A equivalent must still be exempted
+  // instead of triggering a VN phone false positive.
+  const gtin14Fixture = buildDryRunFixtures({ originGtin: gtin14Form }).originLookup;
+  const equivPayload = JSON.parse(gtin14Fixture.body);
+  equivPayload.data.match.matchedIdentifier.identifierValue = upc84;
+  equivPayload.data.match.matchedIdentifier.normalizedValue = ean13Form;
+  const okRes = evaluateOriginLookup(JSON.stringify(equivPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: gtin14Fixture.headers,
+    expectedGtin: gtin14Form,
+  });
+  assert.equal(okRes.pass, true, JSON.stringify(okRes.checks));
+  assert.equal(checkById(okRes, 'pii_redaction')?.pass, true);
+
+  // Invalid check digit on an 84-prefixed 12-digit value must NOT be exempted.
+  const badPayload = JSON.parse(gtin14Fixture.body);
+  badPayload.data.match.matchedIdentifier.identifierValue = '842776100008';
+  const badRes = evaluateOriginLookup(JSON.stringify(badPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: gtin14Fixture.headers,
+    expectedGtin: gtin14Form,
+  });
+  assert.equal(checkById(badRes, 'pii_redaction')?.pass, false);
+});
+
+test('Wave 210 Codex regression: GS1 mod-10 check digit validated without echoing rejected input', async () => {
+  const badChecksum = '8934563138164';
+  assert.throws(
+    () => buildDryRunFixtures({ originGtin: badChecksum }),
+    (err) =>
+      /Invalid originGtin/.test(err.message) &&
+      !err.message.includes(badChecksum)
+  );
+  await assert.rejects(
+    () => runAgentContractProbe({ dryRun: true, originGtin: badChecksum }),
+    (err) =>
+      /Invalid originGtin/.test(err.message) &&
+      !err.message.includes(badChecksum)
+  );
+  await assert.rejects(
+    () => runAgentContractProbe({ dryRun: true, originGtin: 'not-a-gtin-secret' }),
+    (err) =>
+      /Invalid originGtin/.test(err.message) &&
+      !err.message.includes('not-a-gtin-secret')
+  );
+});
+
+test('Wave 210 Codex regression: match.href rejects protocol-relative and cross-origin URLs', () => {
+  const fixture = buildDryRunFixtures().originLookup;
+  for (const badHref of [
+    '//evil.example/product',
+    '/\\evil.example/product',
+    'https://evil.example/product',
+    'http://rate.vn/product',
+    'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb',
+  ]) {
+    const payload = JSON.parse(fixture.body);
+    payload.data.match.href = badHref;
+    const res = evaluateOriginLookup(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(res.pass, false, `badHref ${badHref} must fail`);
+    assert.equal(checkById(res, 'schema_valid')?.pass, false, `badHref ${badHref} must fail schema_valid`);
+    assert.equal(
+      checkById(res, 'canonical_rate_urls')?.pass,
+      false,
+      `badHref ${badHref} must fail canonical_rate_urls`
+    );
+  }
+});
+
+test('Wave 210 Codex regression: origin-evidence rejects arrays and invalid rate.product.origin.v1 bundles', () => {
+  const fixture = buildDryRunFixtures().originEvidence;
+  const parsedFixture = JSON.parse(fixture.body);
+  assert.equal(parsedFixture.schema, 'rate.product.origin.v1');
+
+  const arrayBody = '[]';
+  const arrayRes = evaluateOriginEvidence(arrayBody, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: {
+      ...fixture.headers,
+      'x-content-sha256': sha256Hex32(arrayBody),
+    },
+  });
+  assert.equal(arrayRes.pass, false);
+  assert.equal(checkById(arrayRes, 'valid_json_body')?.pass, false);
+
+  for (const [label, mutate] of [
+    ['wrong schema', (b) => { b.schema = 'dos-chain-product-origin-v1'; }],
+    ['missing gtin14', (b) => { delete b.gtin14; }],
+    ['invalid verifierTier', (b) => { b.verifierTier = 4; }],
+    ['zero activeCertCount', (b) => { b.activeCertCount = 0; }],
+    ['missing cert provenance', (b) => { delete b.certifications[0].provenance; }],
+  ]) {
+    const badObj = JSON.parse(fixture.body);
+    mutate(badObj);
+    const badBody = JSON.stringify(badObj);
+    const badRes = evaluateOriginEvidence(badBody, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: {
+        ...fixture.headers,
+        'x-content-sha256': sha256Hex32(badBody),
+      },
+    });
+    assert.equal(badRes.pass, false, `${label} must fail`);
+    assert.equal(checkById(badRes, 'valid_json_body')?.pass, false, `${label} must fail valid_json_body`);
+  }
+});
+
+test('Wave 210 Codex regression: origin-lookup requires matchedIdentifier, certifications, userRating5, expertRating5 (nullable allowed)', () => {
+  const fixture = buildDryRunFixtures().originLookup;
+
+  // Nullable ratings are valid.
+  const nullablePayload = JSON.parse(fixture.body);
+  nullablePayload.data.match.userRating5 = null;
+  nullablePayload.data.match.expertRating5 = null;
+  const nullableRes = evaluateOriginLookup(JSON.stringify(nullablePayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(nullableRes.pass, true, JSON.stringify(nullableRes.checks));
+
+  for (const [label, mutate] of [
+    ['missing matchedIdentifier', (m) => { delete m.matchedIdentifier; }],
+    ['non-object matchedIdentifier', (m) => { m.matchedIdentifier = 'bad'; }],
+    ['missing certifications', (m) => { delete m.certifications; }],
+    ['non-array certifications', (m) => { m.certifications = {}; }],
+    ['missing userRating5', (m) => { delete m.userRating5; }],
+    ['missing expertRating5', (m) => { delete m.expertRating5; }],
+    ['string userRating5', (m) => { m.userRating5 = '4.5'; }],
+  ]) {
+    const bad = JSON.parse(fixture.body);
+    mutate(bad.data.match);
+    const res = evaluateOriginLookup(JSON.stringify(bad), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(res.pass, false, `${label} must fail`);
+    assert.equal(checkById(res, 'schema_valid')?.pass, false, `${label} must fail schema_valid`);
+  }
+});
+
+test('Wave 210 Codex regression: llms.txt rejects http, credentials, and non-default ports on rate.vn links', () => {
+  const fixture = buildDryRunFixtures().llmsTxt;
+
+  for (const badUrl of [
+    'http://rate.vn/deals',
+    'https://user:secretpass@rate.vn/deals',
+    'https://rate.vn:8443/deals',
+  ]) {
+    const res = evaluateLlmsTxt(`${fixture.body}\n- Bad link: ${badUrl}\n`, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(res.pass, false, `${badUrl} must fail`);
+    assert.equal(
+      checkById(res, 'canonical_rate_urls')?.pass,
+      false,
+      `${badUrl} must fail canonical_rate_urls`
+    );
+    assert.equal(
+      JSON.stringify(res).includes('secretpass'),
+      false,
+      'credentials must not leak into report sample'
+    );
+  }
+
+  // Only non-canonical rate.vn URL should also fail hasRateUrl.
+  const onlyHttp = fixture.body.replaceAll('https://rate.vn', 'http://rate.vn');
+  const onlyHttpRes = evaluateLlmsTxt(onlyHttp, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(checkById(onlyHttpRes, 'canonical_rate_urls')?.pass, false);
+});
+
+test('Wave 209 Codex regression: control-char-injected x-rate-data-freshness fails Wave 210 evaluators', () => {
+  const controlFreshness = '2026-12-28T04:00:\t00.000Z';
+  const dry = buildDryRunFixtures();
+
+  const cases = [
+    ['originLookup', evaluateOriginLookup, dry.originLookup, 200],
+    ['originLookupImeiNegative', evaluateOriginLookupImeiNegative, dry.originLookupImeiNegative, 400],
+    ['originEvidence', evaluateOriginEvidence, dry.originEvidence, 200],
+    ['originEvidenceBadUidNegative', evaluateOriginEvidenceBadUidNegative, dry.originEvidenceBadUidNegative, 400],
+  ];
+
+  for (const [label, evaluator, fx, status] of cases) {
+    const res = evaluator(fx.body, {
+      httpStatus: status,
+      latencyMs: 10,
+      headers: {
+        ...fx.headers,
+        'x-rate-data-freshness': controlFreshness,
+      },
+    });
+    assert.equal(res.pass, false, `${label} must fail on tab-injected freshness header`);
+    assert.equal(
+      checkById(res, 'freshness_header_valid')?.pass,
+      false,
+      `${label} must fail freshness_header_valid on tab-injected freshness header`
+    );
+  }
+});
