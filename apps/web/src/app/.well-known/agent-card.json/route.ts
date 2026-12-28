@@ -2,9 +2,11 @@ import { NextResponse } from 'next/server';
 import {
   CANONICAL_RATE_ORIGIN,
   MCP_DISCOVERY_CORS_HEADERS,
+  MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_SERVER_INFO,
   MCP_SUPPORTED_CATEGORY_COUNT,
 } from '@/server/rate/mcp';
+import { DEAL_RADAR_CATEGORY_SLUGS } from '@/server/rate/mcp-completions';
 
 export const dynamic = 'force-static';
 
@@ -77,6 +79,10 @@ function buildRateAgentCard() {
             ],
             descriptorUrl: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
             readOnly: true,
+            completions: true,
+            completionMethod: 'completion/complete',
+            resourceTemplateCount: MCP_RESOURCE_TEMPLATE_DEFINITIONS.length,
+            digestDealCategories: DEAL_RADAR_CATEGORY_SLUGS.length,
           },
         },
         {
