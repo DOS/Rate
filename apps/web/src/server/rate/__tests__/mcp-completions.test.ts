@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { HAS_LONE_SURROGATE_RE } from '@/lib/client-guards';
 import type { MasterProduct } from '@/lib/rate-api';
 import type { PublicBusinessProfile } from '@/lib/business-directory';
 import {
@@ -1287,6 +1288,69 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
         total: 0,
         hasMore: false,
       });
+    }
+  });
+
+  it('truncates unknown ref.uri tokens with astral emoji at UTF-16 boundary 63..64 without lone surrogates or typographic dashes', async () => {
+    const assertWellFormedToken = (message: string, expectedToken: string) => {
+      const prefix = 'Unknown MCP resource template ref: ';
+      assert.ok(message.startsWith(prefix), `unexpected prefix: ${message}`);
+      const token = message.slice(prefix.length);
+      assert.ok(token.length <= 64, `token exceeded 64 units: ${token.length}`);
+      assert.equal(token, expectedToken);
+      assert.equal(HAS_LONE_SURROGATE_RE.test(message), false);
+      assert.equal(EM_EN_DASH_RE.test(message), false);
+      const maybeToWellFormed = (
+        message as unknown as { toWellFormed?: () => string }
+      ).toWellFormed;
+      if (typeof maybeToWellFormed === 'function') {
+        assert.equal(maybeToWellFormed.call(message), message);
+      }
+    };
+
+    // Astral emoji straddles UTF-16 indices 63..64 (9 + 54 = 63 before U+1F600).
+    const straddlingUri = `rate://x/${'a'.repeat(54)}\u{1F600}-tail`;
+    const straddlingExpected = `rate://x/${'a'.repeat(54)}`;
+    const straddlingParams = {
+      ref: { type: 'ref/resource', uri: straddlingUri },
+      argument: { name: 'slug', value: '' },
+    };
+    const straddlingOutcome = await resolveMcpCompletion(straddlingParams);
+    assert.equal(straddlingOutcome.kind, 'invalid_params');
+    if (straddlingOutcome.kind === 'invalid_params') {
+      assertWellFormedToken(straddlingOutcome.message, straddlingExpected);
+    }
+
+    const straddlingRpc = await callComplete(straddlingParams);
+    assert.equal(straddlingRpc.status, 200);
+    assert.equal(straddlingRpc.json.error?.code, -32602);
+    assertWellFormedToken(
+      straddlingRpc.json.error?.message ?? '',
+      straddlingExpected
+    );
+
+    // Typographic en/em-dashes replaced with ASCII '-' and astral emoji straddling 63..64 dropped cleanly.
+    const dashedUri = `rate://x/\u2013\u2014/${'b'.repeat(51)}\u{1F680}-end`;
+    const dashedExpected = `rate://x/--/${'b'.repeat(51)}`;
+    const dashedOutcome = await resolveMcpCompletion({
+      ref: { type: 'ref/resource', uri: dashedUri },
+      argument: { name: 'slug', value: '' },
+    });
+    assert.equal(dashedOutcome.kind, 'invalid_params');
+    if (dashedOutcome.kind === 'invalid_params') {
+      assertWellFormedToken(dashedOutcome.message, dashedExpected);
+    }
+
+    // Astral emoji ending exactly at UTF-16 index 64 (9 + 53 = 62 before U+1F600) is preserved intact.
+    const exactFitUri = `rate://x/${'c'.repeat(53)}\u{1F600}-end`;
+    const exactFitExpected = `rate://x/${'c'.repeat(53)}\u{1F600}`;
+    const exactFitOutcome = await resolveMcpCompletion({
+      ref: { type: 'ref/resource', uri: exactFitUri },
+      argument: { name: 'slug', value: '' },
+    });
+    assert.equal(exactFitOutcome.kind, 'invalid_params');
+    if (exactFitOutcome.kind === 'invalid_params') {
+      assertWellFormedToken(exactFitOutcome.message, exactFitExpected);
     }
   });
 });
