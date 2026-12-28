@@ -23,6 +23,7 @@ import {
   applyPromptArgCompletion,
   applyResourceTemplateCompletion,
   buildDefaultPromptArgs,
+  buildExecutablePromptArgs,
   buildPromptCompletionContextArgs,
   computeResourceUriTransition,
   copyMcpTextSafe,
@@ -44,6 +45,7 @@ import {
   parseMcpArgumentsInput,
   resolveRecipeStepSelection,
   resolveSelectedResourceTemplate,
+  serializePromptCompletionContextKey,
   validateMcpResourceUriInput,
   type AiDigestInspectorFormat,
   type McpAgentRecipeId,
@@ -337,6 +339,31 @@ export default function McpPlaygroundClient({
     [promptCompletionContextArgs]
   );
 
+  const promptCompletionContextKey = useMemo(
+    () => serializePromptCompletionContextKey(promptCompletionContextArgs),
+    [promptCompletionContextArgs]
+  );
+
+  const prevPromptCompletionContextKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (prevPromptCompletionContextKeyRef.current === null) {
+      prevPromptCompletionContextKeyRef.current = promptCompletionContextKey;
+      return;
+    }
+    if (
+      prevPromptCompletionContextKeyRef.current === promptCompletionContextKey
+    ) {
+      return;
+    }
+    prevPromptCompletionContextKeyRef.current = promptCompletionContextKey;
+    promptCompleteAbortRef.current?.abort();
+    promptCompleteAbortRef.current = null;
+    promptCompleteSeqRef.current += 1;
+    setPromptCompleteLoading(false);
+    setPromptCompleteResult(null);
+  }, [promptCompletionContextKey]);
+
   const promptCompleteCurlSnippet = useMemo(() => {
     if (!selectedPrompt || !activePromptCompleteArgName) return '';
     return formatMcpCompleteCurlSnippet({
@@ -426,14 +453,26 @@ export default function McpPlaygroundClient({
     [selectedPreset.name, parsedArgsPreview]
   );
 
+  const executablePromptArgsPreview = useMemo(
+    () =>
+      parsedPromptArgsPreview.ok
+        ? buildExecutablePromptArgs(
+            parsedPromptArgsPreview.args,
+            selectedPrompt,
+            locale
+          )
+        : {},
+    [parsedPromptArgsPreview, selectedPrompt, locale]
+  );
+
   const promptCurlSnippet = useMemo(
     () =>
       formatMcpPromptGetCurlSnippet(
         selectedPrompt?.name ?? selectedPromptName ?? 'compare-products',
-        parsedPromptArgsPreview.ok ? parsedPromptArgsPreview.args : {},
+        executablePromptArgsPreview,
         MCP_PLAYGROUND_CANONICAL_URL
       ),
-    [selectedPrompt, selectedPromptName, parsedPromptArgsPreview]
+    [selectedPrompt, selectedPromptName, executablePromptArgsPreview]
   );
 
   const validatedResourceUri = useMemo(
@@ -720,6 +759,12 @@ export default function McpPlaygroundClient({
       return;
     }
 
+    const executableArgs = buildExecutablePromptArgs(
+      parsed.args,
+      selectedPrompt,
+      locale
+    );
+
     setPromptArgsError(null);
     promptRunAbortRef.current?.abort();
     const controller = new AbortController();
@@ -730,7 +775,7 @@ export default function McpPlaygroundClient({
     try {
       const outcome = await executeMcpPromptGetCall({
         promptName: targetName,
-        args: parsed.args,
+        args: executableArgs,
         locale,
         requestId: seq,
         signal: controller.signal,

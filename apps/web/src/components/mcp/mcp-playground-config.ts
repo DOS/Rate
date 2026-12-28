@@ -2585,11 +2585,26 @@ const BIDI_OR_FORMAT_CHARS_RE = /[\p{Cf}\uFEFF]/gu;
 
 function sanitizeCompletionQueryValue(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return sanitizeLoneSurrogates(raw)
+  const cleaned = sanitizeLoneSurrogates(raw)
     .replace(CONTROL_CHARS_RE, '')
     .replace(BIDI_OR_FORMAT_CHARS_RE, '')
-    .trim()
-    .slice(0, MCP_COMPLETION_MAX_QUERY_LENGTH);
+    .trim();
+  return Array.from(cleaned).slice(0, MCP_COMPLETION_MAX_QUERY_LENGTH).join('');
+}
+
+/**
+ * Produces a stable, key-order-independent serialized key for prompt
+ * completion context arguments so UI invalidation only fires when the
+ * effective context actually changes.
+ */
+export function serializePromptCompletionContextKey(
+  contextArgs: Readonly<Record<string, string>>
+): string {
+  return JSON.stringify(
+    Object.keys(contextArgs)
+      .sort()
+      .map((key) => [key, contextArgs[key] ?? ''])
+  );
 }
 
 /**
@@ -3352,6 +3367,66 @@ export function applyPromptArgCompletion(
     sanitizeMcpDisplayText(value, MCP_COMPLETION_MAX_VALUE_LENGTH)
   );
   return { ok: true, text: JSON.stringify(base, null, 2) };
+}
+
+/**
+ * Filters parsed prompt arguments down to the keys declared by the selected
+ * prompt schema (so completion-only context arguments such as `category` on
+ * `advise-buy-or-wait` are never forwarded to `prompts/get`) and applies the
+ * playground fallback `locale` when the prompt accepts `locale` and the caller
+ * omitted or left it blank.
+ */
+export function buildExecutablePromptArgs(
+  rawArgs: Record<string, unknown>,
+  prompt: Pick<McpListedPrompt, 'arguments'> | null | undefined,
+  fallbackLocale: McpPlaygroundLocale = 'vi'
+): Record<string, unknown> {
+  const safeFallbackLocale: McpPlaygroundLocale =
+    fallbackLocale === 'en' ? 'en' : 'vi';
+  const stripped = stripUnsafeJsonKeys(rawArgs);
+  const base: Record<string, unknown> = isPlainRecord(stripped)
+    ? stripped
+    : (Object.create(null) as Record<string, unknown>);
+
+  if (!prompt || !Array.isArray(prompt.arguments)) {
+    return base;
+  }
+
+  const allowedKeys = new Set<string>();
+  for (const spec of prompt.arguments) {
+    if (
+      spec &&
+      typeof spec.name === 'string' &&
+      !MCP_PLAYGROUND_FORBIDDEN_KEYS.has(spec.name.toLowerCase())
+    ) {
+      allowedKeys.add(spec.name);
+    }
+  }
+
+  const out: Record<string, unknown> = Object.create(null) as Record<
+    string,
+    unknown
+  >;
+  for (const key of Object.keys(base)) {
+    if (!allowedKeys.has(key)) continue;
+    setOwnProperty(out, key, base[key]);
+  }
+
+  if (allowedKeys.has('locale')) {
+    const hasLocale = Object.hasOwn(out, 'locale');
+    const rawLocale = hasLocale ? out.locale : undefined;
+    const isAbsentLocale =
+      !hasLocale ||
+      rawLocale === undefined ||
+      rawLocale === null ||
+      (typeof rawLocale === 'string' &&
+        sanitizeCompletionQueryValue(rawLocale).length === 0);
+    if (isAbsentLocale) {
+      setOwnProperty(out, 'locale', safeFallbackLocale);
+    }
+  }
+
+  return out;
 }
 
 export function resolveSelectedResourceTemplate(
