@@ -27,6 +27,11 @@ import {
   sliceCodePoints,
   stripLoneSurrogates,
 } from '../surrogate-safe.js';
+import {
+  buildExtensionAiDealHuntHref,
+  getBuyOrWaitHandoffCopy,
+  isSmartTargetReached,
+} from './buy-or-wait-handoff.js';
 
 export type BuyOrWaitLocale = 'vi' | 'en';
 export type BuyOrWaitVerdict =
@@ -697,6 +702,9 @@ export async function fetchBuyOrWaitAdvice(
 export interface RenderBuyOrWaitCardOptions {
   apiBaseUrl: string | null | undefined;
   detailUrl?: string | null;
+  productName?: string | null;
+  categorySlug?: string | null;
+  liveBestPriceVnd?: number | null;
   locale?: string | null;
   isPinned?: boolean;
   pinnedTargetVnd?: number | null;
@@ -754,11 +762,42 @@ export function renderBuyOrWaitCardHtml(
   if (!isPlainRecord(advice)) return '';
   const uiLocale = resolveBuyOrWaitUiLocale(options.locale ?? advice.locale);
   const copy = getBuyOrWaitCopy(uiLocale);
+  const handoffCopy = getBuyOrWaitHandoffCopy(uiLocale);
   const verdictClass = VERDICT_CLASS_BY_KEY[advice.verdict];
   const bandClass = BAND_CLASS_BY_KEY[advice.confidenceBand];
   const confidencePctText = `${formatSafeNumber(advice.confidence, { min: 0, max: 100 }, uiLocale)}%`;
   const bandLabel = copy.confidenceBands[advice.confidenceBand];
   const openHref = buildOpenOnRateHref(advice, options);
+  const isProminentHandoff =
+    advice.verdict === 'wait_for_drop' || advice.verdict === 'avoid_inflated';
+  const safeProductName = cleanText(options.productName, 120);
+  const handoffHref = buildExtensionAiDealHuntHref({
+    apiBaseUrl: options.apiBaseUrl,
+    productName: safeProductName || advice.slug,
+    categorySlug: options.categorySlug,
+    suggestedTargetPriceVnd: advice.suggestedTargetPriceVnd,
+    lowestInStockPriceVnd: advice.signals?.lowestInStockPriceVnd,
+    currency: advice.currency,
+    locale: uiLocale,
+  });
+  const handoffLabel = isProminentHandoff
+    ? handoffCopy.aiDealHuntProminentLabel
+    : handoffCopy.aiDealHuntLabel;
+  const handoffAria = safeProductName
+    ? `${handoffCopy.aiDealHuntAriaPrefix}: ${safeProductName}`
+    : handoffLabel;
+  const effectiveLivePriceVnd =
+    safeFiniteNumber(options.liveBestPriceVnd) ??
+    advice.signals?.lowestInStockPriceVnd ??
+    null;
+  const targetHit = isSmartTargetReached({
+    livePriceVnd: effectiveLivePriceVnd,
+    pinnedTargetVnd: options.pinnedTargetVnd,
+    currency: advice.currency,
+  });
+  const targetHitPillHtml = targetHit
+    ? `<span class="bow-target-hit-pill" data-buy-or-wait-target-hit="true" role="status">${escapeHtml(handoffCopy.targetReachedPill)}</span>`
+    : '';
 
   const signalChips: string[] = [];
   if (advice.insufficientData) {
@@ -853,6 +892,7 @@ export function renderBuyOrWaitCardHtml(
         </div>
         <span class="bow-verdict ${escapeHtml(verdictClass)}">${escapeHtml(copy.verdicts[advice.verdict])}</span>
       </div>
+      <div data-buy-or-wait-target-hit-slot="true">${targetHitPillHtml}</div>
       <div class="bow-confidence" role="group" aria-label="${escapeHtml(copy.confidenceAria(confidencePctText, bandLabel))}">
         <span class="bow-confidence-label">${escapeHtml(copy.confidenceLabel)}</span>
         <span class="bow-band ${escapeHtml(bandClass)}">${escapeHtml(bandLabel)} (${escapeHtml(confidencePctText)})</span>
@@ -864,6 +904,15 @@ export function renderBuyOrWaitCardHtml(
       ${reasonHtml}
       ${targetSectionHtml}
       <div class="bow-footer">
+        <a
+          href="${handoffHref}"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="bow-handoff-link${isProminentHandoff ? ' prominent' : ''}"
+          data-buy-or-wait-handoff-link="true"
+          data-buy-or-wait-handoff-prominent="${isProminentHandoff ? 'true' : 'false'}"
+          aria-label="${escapeHtml(handoffAria)}"
+        >${escapeHtml(handoffLabel)}</a>
         <a
           href="${openHref}"
           target="_blank"

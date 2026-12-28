@@ -513,10 +513,49 @@
       color: #fcd34d;
       line-height: 1.4;
     }
+    .bow-target-hit-pill {
+      display: inline-block;
+      margin-bottom: 8px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(45, 186, 105, 0.2);
+      border: 1px solid rgba(45, 186, 105, 0.55);
+      color: #34d399;
+    }
     .bow-footer {
       margin-top: 8px;
       display: flex;
-      justify-content: flex-end;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .bow-handoff-link {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #e5e7eb;
+      background: var(--bg-card-alt);
+      border: 1px solid var(--border);
+      text-decoration: none;
+    }
+    .bow-handoff-link:hover {
+      border-color: #60a5fa;
+      color: #ffffff;
+    }
+    .bow-handoff-link.prominent {
+      background: rgba(216, 48, 48, 0.18);
+      border-color: rgba(216, 48, 48, 0.55);
+      color: #fca5a5;
+    }
+    .bow-handoff-link.prominent:hover {
+      background: rgba(216, 48, 48, 0.28);
+      color: #ffffff;
     }
     .bow-open-link {
       font-size: 12px;
