@@ -17,6 +17,7 @@ import {
   extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   HAS_CONTROL_CHAR_RE,
@@ -721,12 +722,7 @@ async function handleMerchantsGet(
 }
 
 export async function GET(request: NextRequest | Request) {
-  let startedAt = 0;
-  try {
-    startedAt = Date.now();
-  } catch {
-    startedAt = 0;
-  }
+  const readElapsedMs = startMonotonicTimer();
 
   let userAgent: string | null = null;
   try {
@@ -777,18 +773,11 @@ export async function GET(request: NextRequest | Request) {
 
   try {
     const status = typeof response.status === 'number' ? response.status : 500;
-    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
-    const durationMs =
-      typeof rawDuration === 'number' &&
-      Number.isFinite(rawDuration) &&
-      rawDuration > 0
-        ? normalizeZero(rawDuration)
-        : 0;
     recordPublicApiCallMetric({
       endpoint: '/api/v1/rate/merchants',
       userAgent,
       outcome: classifyHttpOutcome(status),
-      durationMs,
+      durationMs: readElapsedMs(),
     });
   } catch {
     // Telemetry failures must never reject API responses.

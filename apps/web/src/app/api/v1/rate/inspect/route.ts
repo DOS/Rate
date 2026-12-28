@@ -36,6 +36,7 @@ import {
   extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 import {
@@ -630,12 +631,7 @@ async function handleInspectGet(
 }
 
 export async function GET(request: NextRequest | Request) {
-  let startedAt = 0;
-  try {
-    startedAt = Date.now();
-  } catch {
-    startedAt = 0;
-  }
+  const readElapsedMs = startMonotonicTimer();
 
   let userAgent: string | null = null;
   try {
@@ -663,12 +659,11 @@ export async function GET(request: NextRequest | Request) {
   }
 
   try {
-    const durationMs = startedAt > 0 ? Math.max(0, Date.now() - startedAt) : 0;
     recordPublicApiCallMetric({
       endpoint: '/api/v1/rate/inspect',
       userAgent,
       outcome: classifyHttpOutcome(response.status),
-      durationMs,
+      durationMs: readElapsedMs(),
     });
   } catch {
     // Telemetry failures must never reject API responses.
