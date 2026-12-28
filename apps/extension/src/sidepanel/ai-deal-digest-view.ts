@@ -110,7 +110,9 @@ const VALID_SLUG_RE = /^[a-z0-9][a-z0-9._-]*[a-z0-9]$/i;
 const EM_EN_DASH_RE = /[\u2013\u2014]+/g;
 const BIDI_OR_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
-const RATING_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
+const RATING_OUT_OF_10_RE =
+  /(?:(?<![\p{L}\p{N}_])(?:rating|score|rated|diem|\u0111i\u1ec3m)\s*[:=-]?\s*)?(?<![\w/.,-])(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0)?(?![\w/])/giu;
+const EMPTY_RATING_PARENS_RE = /\(\s*\)|\[\s*\]/g;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const CANONICAL_CATEGORY_SET: ReadonlySet<string> = new Set(
@@ -258,13 +260,23 @@ function safeStarRating5(value: unknown): number | null {
   return rounded > 0 && rounded <= 5 ? rounded : null;
 }
 
+function stripOutOfTenRatings(text: string): string {
+  let stripped = false;
+  const withoutRatings = text.replace(RATING_OUT_OF_10_RE, () => {
+    stripped = true;
+    return ' ';
+  });
+  return stripped ? withoutRatings.replace(EMPTY_RATING_PARENS_RE, ' ') : text;
+}
+
 function cleanText(raw: unknown, maxCodePoints: number): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = stripLoneSurrogates(raw)
-    .replace(BIDI_OR_FORMAT_RE, '')
-    .replace(CONTROL_CHAR_RE, ' ')
-    .replace(EM_EN_DASH_RE, '-')
-    .replace(RATING_OUT_OF_10_RE, '')
+  const cleaned = stripOutOfTenRatings(
+    stripLoneSurrogates(raw)
+      .replace(BIDI_OR_FORMAT_RE, '')
+      .replace(CONTROL_CHAR_RE, ' ')
+      .replace(EM_EN_DASH_RE, '-')
+  )
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleaned) return '';
@@ -365,6 +377,43 @@ function parseStrictCanonicalRateUrl(raw: unknown): string | null {
   return canonical;
 }
 
+function extractCanonicalProductCategory(
+  canonicalUrl: string
+): CanonicalCategorySlug | null {
+  const safeUrl = parseStrictCanonicalRateUrl(canonicalUrl);
+  if (!safeUrl) return null;
+  let pathname: string;
+  try {
+    pathname = new URL(safeUrl).pathname;
+  } catch {
+    return null;
+  }
+  const segments = pathname.split('/').filter(Boolean);
+  if (segments.length < 2) return null;
+  return sanitizeRetailCategorySlug(segments[0]);
+}
+
+function envelopeUrlMatchesCategory(
+  canonicalUrl: string,
+  expectedCategory: CanonicalCategorySlug
+): boolean {
+  const safeUrl = parseStrictCanonicalRateUrl(canonicalUrl);
+  if (!safeUrl) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(safeUrl);
+  } catch {
+    return false;
+  }
+  const pathname = parsed.pathname.toLowerCase();
+  if (pathname !== '/deals' && pathname !== '/deals/') {
+    return false;
+  }
+  const cats = parsed.searchParams.getAll('cat');
+  if (cats.length !== 1) return false;
+  return sanitizeRetailCategorySlug(cats[0]) === expectedCategory;
+}
+
 function normalizeIsoTimestamp(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const cleaned = cleanText(raw, 64);
@@ -440,7 +489,8 @@ export function shouldFetchAiDealDigest(
 
 function parseDealItem(
   raw: unknown,
-  section: 'genuine' | 'trap'
+  section: 'genuine' | 'trap',
+  expectedCategory: CanonicalCategorySlug | null
 ): AiDealDigestItem | null {
   if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) return null;
 
@@ -451,6 +501,9 @@ function parseDealItem(
     safeGetOwn(raw, 'categorySlug')
   );
   if (!categorySlug) return null;
+  if (expectedCategory !== null && categorySlug !== expectedCategory) {
+    return null;
+  }
 
   const rawCurrency = safeGetOwn(raw, 'currency');
   if (
@@ -474,6 +527,11 @@ function parseDealItem(
     safeGetOwn(raw, 'canonicalUrl')
   );
   if (!canonicalUrl) return null;
+  const canonicalCategory = extractCanonicalProductCategory(canonicalUrl);
+  if (canonicalCategory !== categorySlug) return null;
+  if (expectedCategory !== null && canonicalCategory !== expectedCategory) {
+    return null;
+  }
 
   const productName =
     cleanText(safeGetOwn(raw, 'productName'), MAX_TEXT_LENGTH) || productSlug;
@@ -556,7 +614,8 @@ function parseDealItem(
 
 function parseDealList(
   rawList: unknown,
-  section: 'genuine' | 'trap'
+  section: 'genuine' | 'trap',
+  expectedCategory: CanonicalCategorySlug | null
 ): AiDealDigestItem[] {
   if (!safeIsArray(rawList)) return [];
   let length = 0;
@@ -587,7 +646,7 @@ function parseDealList(
     if (!Number.isSafeInteger(index) || index < 0 || index >= length) continue;
     try {
       if (!Object.hasOwn(rawList, key)) continue;
-      const item = parseDealItem(rawList[index], section);
+      const item = parseDealItem(rawList[index], section, expectedCategory);
       if (item) out.push(item);
     } catch {
       // Skip poisoned array slot getters.
@@ -599,13 +658,21 @@ function parseDealList(
 /**
  * Strictly parses GET /api/v1/rate/ai-digest JSON responses without reading
  * prototype properties. Rejects prototype-injected keys, non-canonical URLs,
- * non-5-star rating scales, error envelopes, and non-retail categories.
+ * non-5-star rating scales, error envelopes, category mismatches, and
+ * non-retail categories.
  */
 export function parseAiDealDigestPayload(
-  raw: unknown
+  raw: unknown,
+  expectedCategory?: unknown
 ): AiDealDigestPayload | null {
   if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) return null;
   if (safeGetOwn(raw, 'ok') !== true) return null;
+
+  let requiredCategory: CanonicalCategorySlug | null = null;
+  if (expectedCategory !== undefined) {
+    requiredCategory = sanitizeRetailCategorySlug(expectedCategory);
+    if (!requiredCategory) return null;
+  }
 
   const data = safeGetOwn(raw, 'data');
   if (!isPlainRecord(data) || hasUnsafeOwnKey(data)) return null;
@@ -620,10 +687,14 @@ export function parseAiDealDigestPayload(
   const rawCategory = safeGetOwn(data, 'category');
   let category: CanonicalCategorySlug | 'all';
   if (rawCategory === 'all') {
+    if (requiredCategory !== null) return null;
     category = 'all';
   } else {
     const validCat = sanitizeRetailCategorySlug(rawCategory);
     if (!validCat) return null;
+    if (requiredCategory !== null && validCat !== requiredCategory) {
+      return null;
+    }
     category = validCat;
   }
 
@@ -632,15 +703,26 @@ export function parseAiDealDigestPayload(
   );
   if (!canonicalUrl) return null;
 
+  const effectiveCategory =
+    requiredCategory ?? (category !== 'all' ? category : null);
+  if (
+    effectiveCategory !== null &&
+    !envelopeUrlMatchesCategory(canonicalUrl, effectiveCategory)
+  ) {
+    return null;
+  }
+
   const locale = resolveAiDealDigestLocale(safeGetOwn(data, 'locale'));
   const generatedAt = normalizeIsoTimestamp(safeGetOwn(data, 'generatedAt'));
   const genuineDeals = parseDealList(
     safeGetOwn(data, 'genuineDeals'),
-    'genuine'
+    'genuine',
+    effectiveCategory
   );
   const fakeSaleTraps = parseDealList(
     safeGetOwn(data, 'fakeSaleTraps'),
-    'trap'
+    'trap',
+    effectiveCategory
   );
 
   return {
@@ -863,7 +945,7 @@ export async function fetchAiDealDigest(
     if (externalSignal?.aborted || requestSignal?.aborted) {
       return null;
     }
-    return parseAiDealDigestPayload(rawJson);
+    return parseAiDealDigestPayload(rawJson, cleanCategory);
   } catch {
     if (res && !bodyConsumed) {
       releaseResponseBody(res);
@@ -911,20 +993,45 @@ function renderDigestDealRowHtml(
   item: AiDealDigestItem,
   kind: 'genuine' | 'trap',
   copy: AiDealDigestCopy,
-  uiLocale: AiDealDigestLocale
+  uiLocale: AiDealDigestLocale,
+  expectedCategory: CanonicalCategorySlug | null
 ): string {
+  if (!isPlainRecord(item) || hasUnsafeOwnKey(item)) return '';
+  const itemCategory = sanitizeRetailCategorySlug(item.categorySlug);
+  if (!itemCategory) return '';
+  if (expectedCategory !== null && itemCategory !== expectedCategory) {
+    return '';
+  }
+
   const safeHref = parseStrictCanonicalRateUrl(item.canonicalUrl);
   if (!safeHref) return '';
+  const canonicalCategory = extractCanonicalProductCategory(safeHref);
+  if (canonicalCategory !== itemCategory) return '';
+  if (expectedCategory !== null && canonicalCategory !== expectedCategory) {
+    return '';
+  }
+
+  const safeSlug = sanitizeDigestSlug(item.productSlug);
+  const productName = cleanText(item.productName, MAX_TEXT_LENGTH) || safeSlug;
+  if (!productName) return '';
 
   const formattedPrice = formatSafeExtensionVnd(
     item.priceCurrent,
     '',
     uiLocale
   );
-  const platformText = item.platform.toUpperCase();
+  const platformText = cleanText(
+    item.platform,
+    MAX_PLATFORM_LENGTH
+  ).toUpperCase();
+  const safeMerchantName =
+    cleanText(item.merchantName, MAX_MERCHANT_NAME_LENGTH) ||
+    cleanText(item.platform, MAX_PLATFORM_LENGTH).toLowerCase();
   const merchantDisplay = platformText
-    ? `${platformText} - ${item.merchantName}`
-    : item.merchantName;
+    ? safeMerchantName
+      ? `${platformText} - ${safeMerchantName}`
+      : platformText
+    : safeMerchantName;
   const officialHtml = item.isOfficialMall
     ? `<span class="aid-official">${escapeHtml(copy.officialBadge)}</span>`
     : '';
@@ -965,7 +1072,7 @@ function renderDigestDealRowHtml(
             target="_blank"
             rel="noopener noreferrer"
             class="aid-product-link"
-          >${contentTextHtml(item.productName)}</a>
+          >${contentTextHtml(productName)}</a>
           <span class="aid-pill ${statusBadgeClass}">${escapeHtml(statusBadgeText)}</span>
         </div>
         <div class="aid-row-meta">
@@ -997,34 +1104,96 @@ export function renderAiDealDigestStripHtml(
   options: RenderAiDealDigestOptions
 ): string {
   if (!isPlainRecord(digest) || hasUnsafeOwnKey(digest)) return '';
-  const uiLocale = resolveAiDealDigestLocale(options?.locale ?? digest.locale);
+  if (!isPlainRecord(options) || hasUnsafeOwnKey(options)) return '';
+
+  const rawRequestedCategory = safeGetOwn(options, 'categorySlug');
+  let requestedCategory: CanonicalCategorySlug | null = null;
+  if (
+    rawRequestedCategory !== undefined &&
+    rawRequestedCategory !== null &&
+    !(
+      typeof rawRequestedCategory === 'string' &&
+      rawRequestedCategory.trim() === ''
+    )
+  ) {
+    requestedCategory = sanitizeRetailCategorySlug(rawRequestedCategory);
+    if (!requestedCategory) return '';
+  }
+
+  const rawDigestCategory = safeGetOwn(digest, 'category');
+  let digestCategory: CanonicalCategorySlug | 'all' | null = null;
+  if (rawDigestCategory === 'all') {
+    digestCategory = 'all';
+  } else {
+    digestCategory = sanitizeRetailCategorySlug(rawDigestCategory);
+  }
+  if (!digestCategory) return '';
+
+  if (requestedCategory !== null) {
+    if (digestCategory !== requestedCategory) return '';
+  }
+  const effectiveCategory =
+    requestedCategory ?? (digestCategory !== 'all' ? digestCategory : null);
+  if (effectiveCategory !== null) {
+    const rawDigestUrl = safeGetOwn(digest, 'canonicalUrl');
+    if (
+      typeof rawDigestUrl !== 'string' ||
+      !envelopeUrlMatchesCategory(rawDigestUrl, effectiveCategory)
+    ) {
+      return '';
+    }
+  }
+
+  const uiLocale = resolveAiDealDigestLocale(
+    safeGetOwn(options, 'locale') ?? safeGetOwn(digest, 'locale')
+  );
   const copy = getAiDealDigestCopy(uiLocale);
 
-  const genuine = (
-    safeIsArray(digest.genuineDeals) ? digest.genuineDeals : []
-  ).slice(0, AI_DEAL_DIGEST_MAX_GENUINE_RENDER);
-  const traps = (
-    safeIsArray(digest.fakeSaleTraps) ? digest.fakeSaleTraps : []
-  ).slice(0, AI_DEAL_DIGEST_MAX_TRAPS_RENDER);
+  const rawGenuine = safeGetOwn(digest, 'genuineDeals');
+  const rawTraps = safeGetOwn(digest, 'fakeSaleTraps');
+  const genuineRows: string[] = [];
+  if (safeIsArray(rawGenuine)) {
+    for (
+      let i = 0;
+      i < rawGenuine.length &&
+      genuineRows.length < AI_DEAL_DIGEST_MAX_GENUINE_RENDER;
+      i += 1
+    ) {
+      const row = renderDigestDealRowHtml(
+        rawGenuine[i] as AiDealDigestItem,
+        'genuine',
+        copy,
+        uiLocale,
+        effectiveCategory
+      );
+      if (row) genuineRows.push(row);
+    }
+  }
+  const trapRows: string[] = [];
+  if (safeIsArray(rawTraps)) {
+    for (
+      let i = 0;
+      i < rawTraps.length && trapRows.length < AI_DEAL_DIGEST_MAX_TRAPS_RENDER;
+      i += 1
+    ) {
+      const row = renderDigestDealRowHtml(
+        rawTraps[i] as AiDealDigestItem,
+        'trap',
+        copy,
+        uiLocale,
+        effectiveCategory
+      );
+      if (row) trapRows.push(row);
+    }
+  }
 
-  const genuineRowsHtml = genuine
-    .map((item) => renderDigestDealRowHtml(item, 'genuine', copy, uiLocale))
-    .filter(Boolean)
-    .join('');
-  const trapRowsHtml = traps
-    .map((item) => renderDigestDealRowHtml(item, 'trap', copy, uiLocale))
-    .filter(Boolean)
-    .join('');
+  const genuineRowsHtml = genuineRows.join('');
+  const trapRowsHtml = trapRows.join('');
 
   if (!genuineRowsHtml && !trapRowsHtml) {
     return '';
   }
 
-  const effectiveCategory =
-    sanitizeRetailCategorySlug(options?.categorySlug) ??
-    (digest.category !== 'all'
-      ? sanitizeRetailCategorySlug(digest.category)
-      : null);
   const dealsHref = buildCanonicalDealsCategoryHref(effectiveCategory ?? '');
 
   return `

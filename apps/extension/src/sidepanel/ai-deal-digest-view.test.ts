@@ -292,7 +292,7 @@ function testStrictParser(): void {
   assert.ok(filtered);
   assert.equal(filtered.genuineDeals.length, 1);
   assert.equal(filtered.genuineDeals[0]?.id, 'valid-one');
-  assert.equal(filtered.genuineDeals[0]?.productName, 'Valid - Phone 9');
+  assert.equal(filtered.genuineDeals[0]?.productName, 'Valid - Phone');
   assert.equal(filtered.genuineDeals[0]?.savingsVsMedianPct, 0);
   assert.equal(filtered.genuineDeals[0]?.expertRatingStars5, null);
   assert.equal(filtered.genuineDeals[0]?.ratingStars5, null);
@@ -451,6 +451,92 @@ async function testFetchAndCancellation(): Promise<void> {
   tracker.cancel();
   assert.equal(h2.isCurrent(), false);
   assert.equal(h2.signal?.aborted, true);
+
+  // Reject mismatched response envelopes in fetchAiDealDigest
+  for (const mismatched of [
+    makeValidDigestResponse({
+      category: 'air-purifiers',
+      canonicalUrl: 'https://rate.vn/deals?cat=air-purifiers',
+    }),
+    makeValidDigestResponse({
+      category: 'all',
+      canonicalUrl: 'https://rate.vn/deals',
+    }),
+    makeValidDigestResponse({
+      category: 'smartphones',
+      canonicalUrl: 'https://rate.vn/deals?cat=air-purifiers',
+    }),
+  ]) {
+    const res = await fetchAiDealDigest({
+      apiBaseUrl: 'https://rate.vn',
+      category: 'smartphones',
+      locale: 'en',
+      fetchFn: (async () =>
+        new Response(JSON.stringify(mismatched), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch,
+    });
+    assert.equal(res, null);
+  }
+
+  // Exclude mixed-category rows and mismatched product URL paths during fetch
+  const mixedFetch = await fetchAiDealDigest({
+    apiBaseUrl: 'https://rate.vn',
+    category: 'smartphones',
+    locale: 'en',
+    fetchFn: (async () =>
+      new Response(
+        JSON.stringify(
+          makeValidDigestResponse({
+            genuineDeals: [
+              makeDealItem({
+                id: 'wrong-cat',
+                categorySlug: 'air-purifiers',
+                productSlug: 'philips-ac0650-10',
+                productName: 'Philips AC0650/10',
+                canonicalUrl: 'https://rate.vn/air-purifiers/philips-ac0650-10',
+              }),
+              makeDealItem({
+                id: 'wrong-url-path',
+                categorySlug: 'smartphones',
+                productSlug: 'philips-ac0650-10',
+                productName: 'Philips AC0650/10',
+                canonicalUrl: 'https://rate.vn/air-purifiers/philips-ac0650-10',
+              }),
+              makeDealItem({
+                id: 'right-phone',
+                categorySlug: 'smartphones',
+                productSlug: 'iphone-16-256gb',
+                canonicalUrl: 'https://rate.vn/smartphones/iphone-16-256gb',
+              }),
+            ],
+            fakeSaleTraps: [
+              makeTrapItem({
+                id: 'wrong-trap-path',
+                categorySlug: 'smartphones',
+                canonicalUrl: 'https://rate.vn/laptops/wrong-laptop',
+              }),
+              makeTrapItem({
+                id: 'right-trap',
+                categorySlug: 'smartphones',
+                canonicalUrl: 'https://rate.vn/smartphones/galaxy-s25-256gb',
+              }),
+            ],
+          })
+        ),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch,
+  });
+  assert.ok(mixedFetch);
+  assert.deepEqual(
+    mixedFetch.genuineDeals.map((d) => d.id),
+    ['right-phone']
+  );
+  assert.deepEqual(
+    mixedFetch.fakeSaleTraps.map((d) => d.id),
+    ['right-trap']
+  );
 }
 
 function testRenderHtml(): void {
@@ -536,6 +622,310 @@ function testRenderHtml(): void {
   }
 }
 
+function testModelSuffixPreservationAndCategoryEnforcement(): void {
+  // Parser preserves legitimate model identifiers and non-rating fractions
+  // while stripping actual /10 rating expressions.
+  const preservedCases: ReadonlyArray<[string, string]> = [
+    ['Philips AC0650/10', 'Philips AC0650/10'],
+    ['Philips AC0650/10 12W', 'Philips AC0650/10 12W'],
+    ['Philips AC0650/10 (rating: 6.2/10)', 'Philips AC0650/10'],
+    ['Philips AC0650/10 9/10', 'Philips AC0650/10'],
+    ['Model A-5/10', 'Model A-5/10'],
+    ['Promo 20/10', 'Promo 20/10'],
+    ['Updated 31/10/2026', 'Updated 31/10/2026'],
+    ['Router 10/100 Mbps', 'Router 10/100 Mbps'],
+    ['iPhone 16 8.5/10', 'iPhone 16'],
+    ['Pixel 9 9/10', 'Pixel 9'],
+    ['Galaxy S25 score 7/10', 'Galaxy S25'],
+    ['Xiaomi 15 rating: 6.2/10', 'Xiaomi 15'],
+    ['OnePlus 13 (score: 8,5/10)', 'OnePlus 13'],
+    ['Sony WH-1000XM5 10/10', 'Sony WH-1000XM5'],
+    ['Redmi Note 14 6.2 / 10', 'Redmi Note 14'],
+    ['Rated Phone 8.5/10.0', 'Rated Phone'],
+  ];
+
+  for (const [input, expected] of preservedCases) {
+    const parsed = parseAiDealDigestPayload(
+      makeValidDigestResponse({
+        category: 'air-purifiers',
+        canonicalUrl: 'https://rate.vn/deals?cat=air-purifiers',
+        genuineDeals: [
+          makeDealItem({
+            id: 'case-item',
+            categorySlug: 'air-purifiers',
+            productSlug: 'philips-ac0650-10',
+            productName: input,
+            canonicalUrl: 'https://rate.vn/air-purifiers/philips-ac0650-10',
+          }),
+        ],
+        fakeSaleTraps: [],
+      }),
+      'air-purifiers'
+    );
+    assert.ok(parsed, `failed to parse case: ${input}`);
+    assert.equal(
+      parsed.genuineDeals[0]?.productName,
+      expected,
+      `parser mismatch for "${input}"`
+    );
+  }
+
+  // Renderer preserves Philips AC0650/10 and strips rating expressions even
+  // when handed a directly constructed payload (bypassing parse).
+  const directPayload: AiDealDigestPayload = {
+    schemaVersion: '1.0',
+    generatedAt: '2026-12-28T02:00:00.000Z',
+    locale: 'en',
+    category: 'air-purifiers',
+    ratingScale: '5-star',
+    canonicalUrl: 'https://rate.vn/deals?cat=air-purifiers',
+    genuineDeals: [
+      {
+        id: 'ap-1',
+        verdict: 'lowest_current_price',
+        productSlug: 'philips-ac0650-10',
+        productName: 'Philips AC0650/10',
+        categorySlug: 'air-purifiers',
+        canonicalUrl: 'https://rate.vn/air-purifiers/philips-ac0650-10',
+        platform: 'shopee',
+        merchantName: 'Philips Mall score 7/10',
+        isOfficialMall: true,
+        currency: 'VND',
+        priceCurrent: 2_490_000,
+        priceOriginal: 3_290_000,
+        marketMedianPrice: 2_890_000,
+        savingsVsMedianPct: 13.8,
+        claimedDiscountPct: 24.3,
+        fakeMarkupPct: 0,
+        ratingSource: 'expert',
+        ratingStars5: 4.3,
+        expertRatingStars5: 4.3,
+      },
+      {
+        id: 'ap-2',
+        verdict: 'best_market_deal',
+        productSlug: 'philips-ac0650-10-b',
+        productName: 'Philips AC0650/10 (rating: 6.2/10)',
+        categorySlug: 'air-purifiers',
+        canonicalUrl: 'https://rate.vn/air-purifiers/philips-ac0650-10-b',
+        platform: 'tiki',
+        merchantName: 'Tiki Trading 8.5/10',
+        isOfficialMall: true,
+        currency: 'VND',
+        priceCurrent: 2_590_000,
+        priceOriginal: 3_290_000,
+        marketMedianPrice: 2_890_000,
+        savingsVsMedianPct: 10.4,
+        claimedDiscountPct: 21.3,
+        fakeMarkupPct: 0,
+        ratingSource: 'buyer',
+        ratingStars5: 4.1,
+        expertRatingStars5: null,
+      },
+    ],
+    fakeSaleTraps: [],
+  };
+  const apHtml = renderAiDealDigestStripHtml(directPayload, {
+    categorySlug: 'air-purifiers',
+    locale: 'en',
+  });
+  assert.ok(apHtml.includes('>Philips AC0650/10</a>'));
+  assert.equal(apHtml.includes('6.2/10'), false);
+  assert.equal(apHtml.includes('rating:'), false);
+  assert.equal(apHtml.includes('score 7/10'), false);
+  assert.equal(apHtml.includes('8.5/10'), false);
+  assert.ok(apHtml.includes('Philips Mall'));
+  assert.ok(apHtml.includes('Tiki Trading'));
+  assert.ok(apHtml.includes('\u2605 4.3'));
+  assert.ok(apHtml.includes('\u2605 4.1'));
+
+  // Parser rejects mismatched envelope categories and URLs.
+  assert.equal(
+    parseAiDealDigestPayload(
+      makeValidDigestResponse({
+        category: 'air-purifiers',
+        canonicalUrl: 'https://rate.vn/deals?cat=air-purifiers',
+      }),
+      'smartphones'
+    ),
+    null
+  );
+  assert.equal(
+    parseAiDealDigestPayload(
+      makeValidDigestResponse({
+        category: 'all',
+        canonicalUrl: 'https://rate.vn/deals',
+      }),
+      'smartphones'
+    ),
+    null
+  );
+  assert.equal(
+    parseAiDealDigestPayload(
+      makeValidDigestResponse({
+        category: 'smartphones',
+        canonicalUrl: 'https://rate.vn/deals?cat=air-purifiers',
+      })
+    ),
+    null
+  );
+  assert.equal(
+    parseAiDealDigestPayload(
+      makeValidDigestResponse({
+        category: 'smartphones',
+        canonicalUrl: 'https://rate.vn/deals?cat=smartphones&cat=air-purifiers',
+      })
+    ),
+    null
+  );
+  assert.equal(
+    parseAiDealDigestPayload(makeValidDigestResponse(), 'banks'),
+    null
+  );
+
+  // Renderer rejects mismatched envelope categories.
+  assert.equal(
+    renderAiDealDigestStripHtml(directPayload, {
+      categorySlug: 'smartphones',
+      locale: 'en',
+    }),
+    ''
+  );
+  assert.equal(
+    renderAiDealDigestStripHtml(
+      {
+        ...directPayload,
+        category: 'all',
+        canonicalUrl: 'https://rate.vn/deals',
+      },
+      { categorySlug: 'smartphones', locale: 'en' }
+    ),
+    ''
+  );
+  assert.equal(
+    renderAiDealDigestStripHtml(
+      {
+        ...directPayload,
+        canonicalUrl: 'https://rate.vn/deals?cat=smartphones',
+      },
+      { categorySlug: 'air-purifiers', locale: 'en' }
+    ),
+    ''
+  );
+  assert.equal(
+    renderAiDealDigestStripHtml(directPayload, {
+      categorySlug: 'banks',
+      locale: 'en',
+    }),
+    ''
+  );
+
+  // Renderer excludes mixed-category rows before applying the 2/1 render cap.
+  const phone1 = {
+    id: 'p-1',
+    verdict: 'lowest_current_price' as const,
+    productSlug: 'iphone-16-256gb',
+    productName: 'iPhone 16 256GB',
+    categorySlug: 'smartphones' as const,
+    canonicalUrl: 'https://rate.vn/smartphones/iphone-16-256gb',
+    platform: 'cellphones',
+    merchantName: 'CellphoneS',
+    isOfficialMall: true,
+    currency: 'VND' as const,
+    priceCurrent: 19_500_000,
+    priceOriginal: 22_990_000,
+    marketMedianPrice: 22_000_000,
+    savingsVsMedianPct: 11.4,
+    claimedDiscountPct: 15.2,
+    fakeMarkupPct: 0,
+    ratingSource: 'expert' as const,
+    ratingStars5: 4.2,
+    expertRatingStars5: 4.2,
+  };
+  const phone2 = {
+    ...phone1,
+    id: 'p-2',
+    productSlug: 'galaxy-s25-256gb',
+    productName: 'Galaxy S25 256GB',
+    canonicalUrl: 'https://rate.vn/smartphones/galaxy-s25-256gb',
+  };
+  const mixedRenderDigest: AiDealDigestPayload = {
+    schemaVersion: '1.0',
+    generatedAt: '2026-12-28T02:00:00.000Z',
+    locale: 'en',
+    category: 'smartphones',
+    ratingScale: '5-star',
+    canonicalUrl: 'https://rate.vn/deals?cat=smartphones',
+    genuineDeals: [
+      {
+        ...phone1,
+        id: 'wrong-row-cat',
+        productName: 'Philips AC0650/10',
+        productSlug: 'philips-ac0650-10',
+        categorySlug: 'air-purifiers',
+        canonicalUrl: 'https://rate.vn/air-purifiers/philips-ac0650-10',
+      },
+      {
+        ...phone1,
+        id: 'wrong-row-url',
+        productName: 'Disguised Air Purifier',
+        productSlug: 'disguised-ap',
+        categorySlug: 'smartphones',
+        canonicalUrl: 'https://rate.vn/air-purifiers/disguised-ap',
+      },
+      {
+        ...phone1,
+        id: 'deals-url-row',
+        productName: 'Not A Product Path',
+        productSlug: 'not-product',
+        categorySlug: 'smartphones',
+        canonicalUrl: 'https://rate.vn/deals?cat=smartphones',
+      },
+      phone1,
+      phone2,
+    ],
+    fakeSaleTraps: [
+      {
+        ...phone1,
+        id: 'wrong-trap-row',
+        verdict: 'inflated_fake_sale',
+        productName: 'Wrong Trap Purifier',
+        categorySlug: 'air-purifiers',
+        canonicalUrl: 'https://rate.vn/air-purifiers/wrong-trap',
+        fakeMarkupPct: 30,
+      },
+      {
+        ...phone1,
+        id: 'right-trap-row',
+        verdict: 'inflated_fake_sale',
+        productName: 'Trap Phone',
+        productSlug: 'trap-phone',
+        canonicalUrl: 'https://rate.vn/smartphones/trap-phone',
+        fakeMarkupPct: 35,
+      },
+    ],
+  };
+  const mixedHtml = renderAiDealDigestStripHtml(mixedRenderDigest, {
+    categorySlug: 'smartphones',
+    locale: 'en',
+  });
+  assert.equal(mixedHtml.includes('Philips AC0650/10'), false);
+  assert.equal(mixedHtml.includes('Disguised Air Purifier'), false);
+  assert.equal(mixedHtml.includes('Not A Product Path'), false);
+  assert.equal(mixedHtml.includes('Wrong Trap Purifier'), false);
+  assert.ok(mixedHtml.includes('iPhone 16 256GB'));
+  assert.ok(mixedHtml.includes('Galaxy S25 256GB'));
+  assert.ok(mixedHtml.includes('Trap Phone'));
+  assert.equal(
+    (mixedHtml.match(/data-ai-deal-digest-item="genuine"/g) ?? []).length,
+    2
+  );
+  assert.equal(
+    (mixedHtml.match(/data-ai-deal-digest-item="trap"/g) ?? []).length,
+    1
+  );
+}
+
 function testSourceHygieneAndWiring(): void {
   const viewSrc = fs.readFileSync(
     path.resolve(__dirname, 'ai-deal-digest-view.ts'),
@@ -587,8 +977,9 @@ async function main(): Promise<void> {
   testStrictParser();
   await testFetchAndCancellation();
   testRenderHtml();
+  testModelSuffixPreservationAndCategoryEnforcement();
   testSourceHygieneAndWiring();
-  process.stdout.write('All ai-deal-digest-view tests passed (5 groups).\n');
+  process.stdout.write('All ai-deal-digest-view tests passed (6 groups).\n');
 }
 
 void main();
