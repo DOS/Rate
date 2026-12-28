@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -380,8 +381,28 @@ test('evaluateMcpBusinessSlugCompletion enforces space-to-hyphen, VI folding, PI
       argumentValue: '',
       latencyMs: 5,
     });
+    const bizCheck = res.checks.find((c) => c.id === 'business_slugs_valid');
     assert.equal(res.pass, false, `Expected business slug "${bad}" to be rejected`);
-    assert.equal(res.checks.find((c) => c.id === 'business_slugs_valid').pass, false, bad);
+    assert.equal(bizCheck.pass, false, bad);
+    assert.equal(res.details.values.includes(bad), false, `details.values leaked "${bad}"`);
+    assert.equal(
+      String(bizCheck.message ?? '').includes(bad),
+      false,
+      `business_slugs_valid message leaked "${bad}"`
+    );
+    assert.equal(
+      String(bizCheck.sample ?? '').includes(bad),
+      false,
+      `business_slugs_valid sample leaked "${bad}"`
+    );
+    if (bad !== 'null') {
+      const serialized = JSON.stringify(res);
+      assert.equal(
+        serialized.includes(bad),
+        false,
+        `Rejected business identifier "${bad}" must not leak into serialized probe result`
+      );
+    }
   }
 
   // > 100 values fails jsonrpc_valid envelope bound
@@ -993,6 +1014,289 @@ test('CLI live-mock --wave200-vi runs business discovery when flags are omitted 
     );
   } finally {
     await mock.close();
+  }
+});
+
+test('Wave 200 Codex high regressions: PII redaction, dotted prefix, compare echo, dry-run overrides, inconclusiveProbes', async () => {
+  // 1. [P1] Redact rejected business identifiers across messages, samples, hygiene, details.values, CLI stderr, and --out
+  const sensitiveTokens = [
+    'alice@secret.example',
+    '0909876543',
+    '+84909876543',
+    '550e8400-e29b-41d4-a716-446655440000',
+    '123456789012345',
+    '123456789',
+    'malformed@secret.example',
+    'other-company',
+  ];
+  const mixedRes = evaluateMcpBusinessSlugCompletion(
+    makeCompletionEnvelope('biz-redact', [
+      'fpt-retail',
+      'alice@secret.example',
+      '0909876543',
+      '+84909876543',
+      '550e8400-e29b-41d4-a716-446655440000',
+      '123456789012345',
+      '123456789',
+      'malformed@secret.example\u0007',
+      'other-company',
+    ]),
+    {
+      expectedId: 'biz-redact',
+      argumentValue: 'fpt retail',
+      latencyMs: 5,
+    }
+  );
+  assert.equal(mixedRes.pass, false);
+  assert.equal(mixedRes.details.redactedValueCount, 8);
+  assert.equal(mixedRes.details.values[0], 'fpt-retail');
+  assert.equal(mixedRes.details.values[1], '[REDACTED:email]');
+  assert.equal(mixedRes.details.values[2], '[REDACTED:phone]');
+  assert.equal(mixedRes.details.values[3], '[REDACTED:phone]');
+  assert.equal(mixedRes.details.values[4], '[REDACTED:uuid]');
+  assert.equal(mixedRes.details.values[5], '[REDACTED:imei_or_serial]');
+  assert.equal(mixedRes.details.values[6], '[REDACTED:numeric_id]');
+  assert.equal(mixedRes.details.values[7], '[REDACTED:invalid]');
+  assert.equal(mixedRes.details.values[8], '[REDACTED:prefix_mismatch]');
+  const mixedJson = JSON.stringify(mixedRes);
+  for (const secret of sensitiveTokens) {
+    assert.equal(
+      mixedJson.includes(secret),
+      false,
+      `Sensitive value "${secret}" leaked in probe JSON`
+    );
+  }
+  const bizCheck = mixedRes.checks.find((c) => c.id === 'business_slugs_valid');
+  assert.match(bizCheck.message, /type=email, index=1/);
+  assert.match(bizCheck.message, /reason=malformed, index=7/);
+  assert.match(bizCheck.message, /index=8/);
+  assert.equal(bizCheck.sample, 'pii[email]@1');
+  const utf16Check = mixedRes.checks.find((c) => c.id === 'utf16_length_hygiene');
+  assert.equal(utf16Check.pass, false);
+  assert.match(utf16Check.message, /index=7/);
+  assert.equal(utf16Check.sample, 'malformed@7');
+
+  // Hygiene sample must also redact when a rejected value sits next to a 10-point/dash violation
+  const hygieneLeakRes = evaluateMcpBusinessSlugCompletion(
+    makeCompletionEnvelope('biz-hygiene-redact', ['0909876543 8/10 \u2014 private']),
+    { expectedId: 'biz-hygiene-redact', argumentValue: '', latencyMs: 5 }
+  );
+  assert.equal(hygieneLeakRes.pass, false);
+  assert.equal(hygieneLeakRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(hygieneLeakRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
+  assert.equal(hygieneLeakRes.checks.find((c) => c.id === 'hygiene_5star_only').sample, '[REDACTED]');
+  assert.equal(hygieneLeakRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').sample, '[REDACTED]');
+  assert.equal(JSON.stringify(hygieneLeakRes).includes('0909876543'), false);
+
+  // Invalid envelope carrying a PII-like token next to /10 must also redact hygiene sample
+  const invalidEnvHygieneRes = evaluateMcpBusinessSlugCompletion(
+    makeCompletionEnvelope('biz-env-redact', ['0909876543/10'], { total: 2 }),
+    { expectedId: 'biz-env-redact', argumentValue: '', latencyMs: 5 }
+  );
+  assert.equal(invalidEnvHygieneRes.pass, false);
+  assert.equal(invalidEnvHygieneRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+  assert.equal(invalidEnvHygieneRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(
+    invalidEnvHygieneRes.checks.find((c) => c.id === 'hygiene_5star_only').sample,
+    '[REDACTED]'
+  );
+  assert.equal(JSON.stringify(invalidEnvHygieneRes).includes('0909876543'), false);
+
+  // 2. [P2] Dotted business prefixes normalize to hyphens (matching server bizQuery)
+  const dottedOk = evaluateMcpBusinessSlugCompletion(
+    makeCompletionEnvelope('biz-dot', ['fpt-retail']),
+    {
+      expectedId: 'biz-dot',
+      argumentValue: 'fpt.retail',
+      requireNonEmpty: true,
+      latencyMs: 5,
+    }
+  );
+  assert.equal(dottedOk.pass, true);
+  assert.equal(dottedOk.details.normalizedPrefix, 'fpt-retail');
+
+  const mixedSepOk = evaluateMcpBusinessSlugCompletion(
+    makeCompletionEnvelope('biz-mixed-sep', ['fpt-retail-vn']),
+    {
+      expectedId: 'biz-mixed-sep',
+      argumentValue: 'fpt._ retail',
+      requireNonEmpty: true,
+      latencyMs: 5,
+    }
+  );
+  assert.equal(mixedSepOk.pass, true);
+  assert.equal(mixedSepOk.details.normalizedPrefix, 'fpt-retail');
+
+  // 3. [P2] Reject compare completions echoing only expectedPrefix or empty/excluded appended segments
+  for (const badCompare of [
+    'my-slug, ',
+    'my-slug,   ',
+    'my-slug, , ',
+    'my-slug, @256gb',
+    'my-slug, my-slug',
+    'my-slug, my-slug@256gb',
+    'my-slug, other-slug, my-slug',
+  ]) {
+    const cmpRes = evaluateMcpCompletionLengthHygiene(
+      makeCompletionEnvelope('cmp-echo', [badCompare]),
+      {
+        expectedId: 'cmp-echo',
+        maxValueUtf16Length: MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH,
+        expectedPrefix: 'my-slug, ',
+        excludeValues: ['my-slug'],
+        requireNonEmpty: true,
+        latencyMs: 5,
+      }
+    );
+    assert.equal(cmpRes.pass, false, `Expected compare value "${badCompare}" to be rejected`);
+    assert.equal(cmpRes.checks.find((c) => c.id === 'utf16_length_hygiene').pass, false);
+  }
+  const goodCompare = evaluateMcpCompletionLengthHygiene(
+    makeCompletionEnvelope('cmp-ok', ['my-slug, other-slug']),
+    {
+      expectedId: 'cmp-ok',
+      maxValueUtf16Length: MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH,
+      expectedPrefix: 'my-slug, ',
+      excludeValues: ['my-slug'],
+      requireNonEmpty: true,
+      latencyMs: 5,
+    }
+  );
+  assert.equal(goodCompare.pass, true);
+
+  // 4. [P2] Dry-run business fixtures honor --business-space-query and --business-vi-query overrides
+  const overrideDryRun = await runAgentContractProbe({
+    dryRun: true,
+    includeWave200ViProbes: true,
+    businessSpaceQuery: 'dien may',
+    businessViQuery: 'điện máy',
+  });
+  assert.equal(overrideDryRun.summary.allPassed, true);
+  assert.deepEqual(
+    overrideDryRun.probes.find((p) => p.id === 'mcp_completion_resource_business_slug_space').details
+      .values,
+    ['dien-may']
+  );
+  assert.deepEqual(
+    overrideDryRun.probes.find((p) => p.id === 'mcp_completion_resource_business_slug_vi').details
+      .values,
+    ['dien-may-mau']
+  );
+
+  const cliOverrideStdout = execFileSync(
+    process.execPath,
+    [PROBE_SOURCE_PATH, '--dry-run', '--wave200-vi', '--business-space-query', 'dien may'],
+    { encoding: 'utf8' }
+  );
+  assert.match(cliOverrideStdout, /mode=dry-run/);
+  assert.match(cliOverrideStdout, /status=PASS/);
+
+  const cliDottedStdout = execFileSync(
+    process.execPath,
+    [PROBE_SOURCE_PATH, '--dry-run', '--wave200-vi', '--business-space-query', 'fpt.retail'],
+    { encoding: 'utf8' }
+  );
+  assert.match(cliDottedStdout, /status=PASS/);
+
+  // 1b + 5. Live mock verifying zero PII leak in stderr/--out AND categoryMembershipStatus === 'inconclusive' in inconclusiveProbes
+  const fixtures = buildDryRunFixtures();
+  const prodBody = JSON.parse(fixtures.mcpCompletionResourceProductSlug.body);
+  prodBody.result.completion.values = ['unindexed-smartphones-slug'];
+  prodBody.result.completion.total = 1;
+  fixtures.mcpCompletionResourceProductSlug = {
+    ...fixtures.mcpCompletionResourceProductSlug,
+    body: JSON.stringify(prodBody),
+  };
+  fixtures.mcpCompletionResourceBusinessSlugSpace = {
+    ...fixtures.mcpCompletionResourceBusinessSlugSpace,
+    body: JSON.stringify(makeCompletionEnvelope('sp-pii', ['leak-check@secret.example'])),
+  };
+  fixtures.mcpCompletionResourceBusinessSlugVi = {
+    ...fixtures.mcpCompletionResourceBusinessSlugVi,
+    body: JSON.stringify(makeCompletionEnvelope('vi-pii', ['0908887776'])),
+  };
+
+  const mock = await startMockServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/api/mcp') {
+      respondWave200McpFixture(await readBody(req), fixtures, res, []);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryJson
+        : fixtures.aiDigestJson;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryMarkdown
+        : fixtures.aiDigestMarkdown;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/buy-or-wait')) {
+      res.writeHead(200, fixtures.buyOrWait.headers);
+      res.end(fixtures.buyOrWait.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') {
+      res.writeHead(200, fixtures.wellKnownAgentCard.headers);
+      res.end(fixtures.wellKnownAgentCard.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/mcp/server-card.json') {
+      res.writeHead(200, fixtures.wellKnownMcpServerCard.headers);
+      res.end(fixtures.wellKnownMcpServerCard.body);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-probe-6140-'));
+  const outPath = path.join(tmpDir, 'report.json');
+  try {
+    let cliStderr = '';
+    let cliStdout = '';
+    try {
+      await execFileAsync(process.execPath, [
+        PROBE_SOURCE_PATH,
+        '--base-url',
+        mock.origin,
+        '--allow-localhost',
+        '--delay-ms',
+        '0',
+        '--wave200-vi',
+        '--out',
+        outPath,
+      ]);
+      assert.fail('Expected CLI probe to exit non-zero on PII business slugs');
+    } catch (err) {
+      cliStdout = err.stdout ?? '';
+      cliStderr = err.stderr ?? '';
+    }
+    assert.match(cliStdout, /status=FAIL/);
+    assert.match(cliStdout, /inconclusive=1/);
+    assert.equal(cliStderr.includes('leak-check@secret.example'), false);
+    assert.equal(cliStderr.includes('0908887776'), false);
+    assert.match(cliStderr, /type=email, index=0/);
+    assert.match(cliStderr, /type=phone, index=0/);
+
+    const reportText = fs.readFileSync(outPath, 'utf8');
+    assert.equal(reportText.includes('leak-check@secret.example'), false);
+    assert.equal(reportText.includes('0908887776'), false);
+    const reportJson = JSON.parse(reportText);
+    const prodProbe = reportJson.probes.find(
+      (p) => p.id === 'mcp_completion_resource_product_slug'
+    );
+    assert.equal(prodProbe.details.categoryMembershipStatus, 'inconclusive');
+    assert.equal(reportJson.summary.inconclusiveProbes, 1);
+  } finally {
+    await mock.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
