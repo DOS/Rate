@@ -40,7 +40,8 @@ In addition to single-arm aggregation (`aggregateBenchmarkResults`), `scorer.mjs
 - `render-report.mjs` - Deterministic dark-theme Vietnamese HTML report generator supporting both legacy single-arm pilot JSON files (100% backward compatible with `Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html`) and side-by-side Phase 2 head-to-head comparison reports.
 - `scorer.test.mjs` & `head-to-head.test.mjs` - `node:test` unit suites covering all metric boundary conditions, Vietnamese VND parsers, paired head-to-head aggregation, mocked multi-provider tool-calling loops, HTML report rendering, and repository hygiene rules.
 - `cases.ai-wave192.json` - 36 deterministic zero-cost offline cases covering Vietnamese (`vi_diacritics`, `vi_no_diacritics`) and English (`en`) shopping-intent extraction, sibling-variant conflict guards, all 4 `BuyOrWaitVerdict` action classes (`buy_now`, `good_price`, `wait_for_drop`, `avoid_inflated`) plus `insufficient_data`, and fake-discount/bait-price traps (`DOS/Rate#5965`).
-- `ai-feature-scorer.mjs` & `ai-feature-scorer.test.mjs` - Pure, zero-dependency Wave 192 scorer and unit suite computing multiclass confusion matrices, per-class/macro/micro Precision, Recall, and F1, fake-discount binary metrics, slot-level intent accuracy, sibling-conflict rejection metrics, and strict anti-`/10`, 5-star-only, and anti-em/en-dash hygiene checks.
+- `ai-feature-scorer.mjs` & `ai-feature-scorer.test.mjs` - Pure, zero-dependency Wave 192+ scorer and unit suite computing multiclass confusion matrices, per-class/macro/micro Precision, Recall, and F1, fake-discount binary metrics, slot-level intent accuracy, sibling-conflict rejection metrics, Wave 196 tool/resource scorers (`scoreGenuineDealsResponse`, `scoreComboCartResponse`, `scoreOriginVerifyResponse`, `scoreDigestMarkdownResource`), and strict anti-`/10`, 5-star-only, PII-free, and anti-em/en-dash hygiene checks.
+- `rate-mcp-probe-wave196.test.mjs` - Hermetic unit suite verifying `--dry-run`, `--include-ai-tools`, default 3-tool schema compatibility, mocked Streamable HTTP JSON-RPC execution across all 5 AI/automation tools + `rate://digest/deals/smartphones`, and hygiene/citation/category-leakage rejection.
 
 ## 4. Usage
 
@@ -208,4 +209,33 @@ node scripts/benchmark/ai-shopping-accuracy/run-agent-contract-probe.mjs --dry-r
 # Render self-contained Dark Theme Vietnamese HTML report from JSON output
 node scripts/benchmark/ai-shopping-accuracy/run-agent-contract-probe.mjs --dry-run --out /tmp/probe.json
 node scripts/benchmark/ai-shopping-accuracy/render-agent-contract-report.mjs --in /tmp/probe.json --out /tmp/probe-report.html
+```
+
+## 9. Wave 196 Expanded Live MCP Accuracy Probe (`DOS/Rate#6061`)
+
+`run-rate-mcp-probe.mjs` supports two additive flags while keeping the default 3-tool 25-SKU benchmark output schema unchanged (new results attach under `aiToolsProbe` only when `--include-ai-tools` is set):
+
+- `--include-ai-tools`: invokes `match_shopping_intent`, `advise_buy_or_wait`, `get_genuine_deals`, `optimize_combo_cart`, `verify_product_origin`, and `resources/read` on `rate://digest/deals/{category}` (default `smartphones`, overridable via `--ai-category`).
+- `--dry-run`: runs completely offline with zero network calls and zero paid LLM keys (`scoresPopulated: false`), printing structured JSON to stdout unless `--out` is explicitly passed.
+
+Deterministic pure scorers exported by `ai-feature-scorer.mjs` reuse `checkHygieneCompliance()` to enforce zero `/10` leakage, 5-star compliance, ASCII hyphens `-` only, canonical `https://rate.vn` citations, valid ISO-8601 freshness metadata, category isolation, and PII-free payloads:
+
+- `scoreGenuineDealsResponse()`
+- `scoreComboCartResponse()`
+- `scoreOriginVerifyResponse()`
+- `scoreDigestMarkdownResource()`
+
+### Execution Commands
+
+```bash
+# Run Wave 196 hermetic unit tests + scorer suites (zero network calls)
+node --test scripts/benchmark/ai-shopping-accuracy/ai-feature-scorer.test.mjs \
+  scripts/benchmark/ai-shopping-accuracy/rate-mcp-probe-wave196.test.mjs \
+  scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs
+
+# Run offline dry-run probe across all 5 AI tools + rate://digest/deals/smartphones
+node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs --dry-run --include-ai-tools
+
+# Run default 25-SKU schema dry-run (no aiToolsProbe attached)
+node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs --dry-run
 ```
