@@ -3048,6 +3048,109 @@ function readWatchlistSlugSet(): Set<string> {
   return out;
 }
 
+function readWatchlistTargetMap(): Map<string, number> {
+  const out = new Map<string, number>();
+  try {
+    const list = getWatchlist();
+    if (!safeIsArray(list)) return out;
+    for (const entry of list) {
+      const slug = sanitizeWatchlistSlug(readSafeOwnProp(entry, 'slug'));
+      const rawTarget = readSafeOwnProp(entry, 'targetPrice');
+      if (
+        slug &&
+        typeof rawTarget === 'number' &&
+        Number.isFinite(rawTarget) &&
+        rawTarget > 0
+      ) {
+        out.set(slug, Math.round(rawTarget));
+      }
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+  return out;
+}
+
+export function isBuyOrWaitTargetWatched(
+  bowData: AssistantBuyOrWaitData | null | undefined,
+  watchedTargetsBySlug: ReadonlyMap<string, number>
+): boolean {
+  if (
+    !bowData ||
+    bowData.currency !== 'VND' ||
+    bowData.suggestedTargetPriceVnd === null ||
+    bowData.suggestedTargetPriceVnd < MIN_WATCHLIST_TARGET_PRICE
+  ) {
+    return false;
+  }
+  const targetPrice = Math.min(
+    MAX_VALID_VND_PRICE,
+    Math.round(bowData.suggestedTargetPriceVnd)
+  );
+  return watchedTargetsBySlug.get(bowData.slug) === targetPrice;
+}
+
+export function applyBuyOrWaitWatchTarget(
+  cardData: {
+    readonly name: string;
+    readonly categorySlug: string;
+    readonly lowestPriceVnd: number | null;
+    readonly buyerRating5: number | null;
+    readonly reviewCount: number | null;
+    readonly expertScore10: number | null;
+    readonly isAutomatedBenchmark: boolean;
+  },
+  bowData: AssistantBuyOrWaitData
+): { readonly ok: boolean; readonly targetPrice: number | null } {
+  if (
+    bowData.currency !== 'VND' ||
+    bowData.suggestedTargetPriceVnd === null ||
+    bowData.suggestedTargetPriceVnd < MIN_WATCHLIST_TARGET_PRICE
+  ) {
+    return { ok: false, targetPrice: null };
+  }
+  const targetPrice = Math.min(
+    MAX_VALID_VND_PRICE,
+    Math.round(bowData.suggestedTargetPriceVnd)
+  );
+  const existing = getWatchlist().find((entry) => entry.slug === bowData.slug);
+  upsertWatchlistItem(
+    existing
+      ? {
+          ...existing,
+          targetPrice,
+        }
+      : {
+          slug: bowData.slug,
+          name: cardData.name,
+          brand: '',
+          categoryPath: `/${cardData.categorySlug}`,
+          thumbnail: null,
+          priceWhenAdded:
+            bowData.lowestInStockPriceVnd ?? cardData.lowestPriceVnd ?? 0,
+          targetPrice,
+          currency: 'VND',
+          addedAt: new Date().toISOString(),
+          ...(cardData.buyerRating5 !== null
+            ? { buyerRating: cardData.buyerRating5 }
+            : {}),
+          ...(cardData.reviewCount !== null
+            ? { reviewCount: cardData.reviewCount }
+            : {}),
+          ...(cardData.expertScore10 !== null
+            ? { expertScore10: cardData.expertScore10 }
+            : {}),
+          ...(cardData.isAutomatedBenchmark
+            ? { expertScoreOrigin: 'automated_benchmark' as const }
+            : {}),
+        }
+  );
+  const confirmed = getWatchlist().some(
+    (entry) => entry.slug === bowData.slug && entry.targetPrice === targetPrice
+  );
+  return { ok: confirmed, targetPrice };
+}
+
 export interface AssistantStreamRefs {
   readonly abortRef: { current: AbortController | null };
   readonly sessionIdRef: { current: string | null };
@@ -4046,6 +4149,9 @@ export default function AssistantSidebar({
   const [bowWatchErrorKeys, setBowWatchErrorKeys] = useState<Set<string>>(
     () => new Set()
   );
+  const [watchedTargetsBySlug, setWatchedTargetsBySlug] = useState<
+    Map<string, number>
+  >(() => readWatchlistTargetMap());
   const [callerTier, setCallerTier] =
     useState<AssistantIntentCallerTier>(initialCallerTier);
   const [intentPreviewOpen, setIntentPreviewOpen] = useState<boolean>(
@@ -4223,6 +4329,7 @@ export default function AssistantSidebar({
   useEffect(() => {
     const syncWatchlist = () => {
       setWatchedSlugs(readWatchlistSlugSet());
+      setWatchedTargetsBySlug(readWatchlistTargetMap());
     };
     syncWatchlist();
     try {
@@ -4731,7 +4838,9 @@ export default function AssistantSidebar({
       if (bowAbortMapRef.current.has(cacheKey)) return;
       const controller = new AbortController();
       bowAbortMapRef.current.set(cacheKey, controller);
+      let timedOut = false;
       const timeoutId = setTimeout(() => {
+        timedOut = true;
         controller.abort();
       }, ASSISTANT_BUY_OR_WAIT_TIMEOUT_MS);
       setBowLoadingKeys((prev) => {
@@ -4760,9 +4869,18 @@ export default function AssistantSidebar({
         );
         if (
           !mountedRef.current ||
-          bowAbortMapRef.current.get(cacheKey) !== controller ||
-          controller.signal.aborted
+          bowAbortMapRef.current.get(cacheKey) !== controller
         ) {
+          return;
+        }
+        if (controller.signal.aborted) {
+          if (timedOut) {
+            setBowErrorKeys((prev) => {
+              const next = new Set(prev);
+              next.add(cacheKey);
+              return next;
+            });
+          }
           return;
         }
         if (!readRes.ok) {
@@ -4795,7 +4913,8 @@ export default function AssistantSidebar({
       } catch {
         if (
           mountedRef.current &&
-          bowAbortMapRef.current.get(cacheKey) === controller
+          bowAbortMapRef.current.get(cacheKey) === controller &&
+          (timedOut || !controller.signal.aborted)
         ) {
           setBowErrorKeys((prev) => {
             const next = new Set(prev);
@@ -4865,10 +4984,6 @@ export default function AssistantSidebar({
       ) {
         return;
       }
-      const targetPrice = Math.min(
-        MAX_VALID_VND_PRICE,
-        Math.round(bowData.suggestedTargetPriceVnd)
-      );
       setBowWatchErrorKeys((prev) => {
         if (!prev.has(cacheKey)) return prev;
         const next = new Set(prev);
@@ -4876,36 +4991,10 @@ export default function AssistantSidebar({
         return next;
       });
       try {
-        upsertWatchlistItem({
-          slug: bowData.slug,
-          name: cardData.name,
-          brand: '',
-          categoryPath: `/${cardData.categorySlug}`,
-          thumbnail: null,
-          priceWhenAdded:
-            bowData.lowestInStockPriceVnd ?? cardData.lowestPriceVnd ?? 0,
-          targetPrice,
-          currency: 'VND',
-          addedAt: new Date().toISOString(),
-          ...(cardData.buyerRating5 !== null
-            ? { buyerRating: cardData.buyerRating5 }
-            : {}),
-          ...(cardData.reviewCount !== null
-            ? { reviewCount: cardData.reviewCount }
-            : {}),
-          ...(cardData.expertScore10 !== null
-            ? { expertScore10: cardData.expertScore10 }
-            : {}),
-          ...(cardData.isAutomatedBenchmark
-            ? { expertScoreOrigin: 'automated_benchmark' as const }
-            : {}),
-        });
-        const confirmed = getWatchlist().some(
-          (entry) =>
-            entry.slug === bowData.slug && entry.targetPrice === targetPrice
-        );
+        const res = applyBuyOrWaitWatchTarget(cardData, bowData);
         setWatchedSlugs(readWatchlistSlugSet());
-        if (!confirmed) {
+        setWatchedTargetsBySlug(readWatchlistTargetMap());
+        if (!res.ok) {
           setBowWatchErrorKeys((prev) => {
             const next = new Set(prev);
             next.add(cacheKey);
@@ -5389,11 +5478,10 @@ export default function AssistantSidebar({
                                     buyOrWaitLoading={bowLoading}
                                     buyOrWaitError={bowError}
                                     buyOrWaitData={bowData}
-                                    buyOrWaitWatched={
-                                      bowData
-                                        ? watchedSlugs.has(bowData.slug)
-                                        : false
-                                    }
+                                    buyOrWaitWatched={isBuyOrWaitTargetWatched(
+                                      bowData,
+                                      watchedTargetsBySlug
+                                    )}
                                     buyOrWaitWatchError={bowWatchError}
                                     onCheckBuyOrWait={
                                       bowRetailSlug

@@ -29,7 +29,15 @@ import {
   getAssistantContextLabel,
   getAssistantQuickPrompts,
 } from '../assistant-context';
-import AssistantSidebar from '../AssistantSidebar';
+import AssistantSidebar, {
+  applyBuyOrWaitWatchTarget,
+  isBuyOrWaitTargetWatched,
+} from '../AssistantSidebar';
+import {
+  getWatchlist,
+  removeWatchlistItem,
+  upsertWatchlistItem,
+} from '../../watchlist/watchlist-store';
 import LazyAssistantHost, {
   MAX_ASSISTANT_PREFILL_PROMPT_LEN,
   consumeAssistantPendingPrompt,
@@ -635,6 +643,104 @@ describe('AssistantActionCard inline Buy-or-Wait rendering and hygiene', () => {
         assert.equal(EM_OR_EN_DASH_RE.test(v), false, `${locale}.${k}: ${v}`);
         assert.equal(TEN_POINT_RE.test(v), false, `${locale}.${k}: ${v}`);
         assert.equal(v.includes('Rate.vn'), false, `${locale}.${k}: ${v}`);
+      }
+    }
+  });
+
+  it('preserves existing watchlist metadata and matches saved targetPrice exactly', () => {
+    const bowData: AssistantBuyOrWaitData = {
+      slug: 'galaxy-s25-ultra',
+      locale: 'en',
+      currency: 'VND',
+      verdict: 'wait_for_drop',
+      insufficientData: false,
+      confidence: 75,
+      confidenceBand: 'medium',
+      suggestedTargetPriceVnd: 24_990_000,
+      lowestInStockPriceVnd: 27_490_000,
+      percentile90d: 76,
+      reasons: [],
+      observedAtIso: null,
+    };
+
+    assert.equal(
+      isBuyOrWaitTargetWatched(
+        bowData,
+        new Map([['galaxy-s25-ultra', 22_000_000]])
+      ),
+      false
+    );
+    assert.equal(
+      isBuyOrWaitTargetWatched(
+        bowData,
+        new Map([['galaxy-s25-ultra', 24_990_000]])
+      ),
+      true
+    );
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const storage = new Map<string, string>();
+    const mockWindow = {
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storage.set(k, v);
+        },
+        removeItem: (k: string) => {
+          storage.delete(k);
+        },
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+    };
+    (globalThis as { window?: unknown }).window = mockWindow;
+    try {
+      const originalAddedAt = '2026-11-01T00:00:00.000Z';
+      upsertWatchlistItem({
+        slug: 'galaxy-s25-ultra',
+        name: 'Samsung Galaxy S25 Ultra',
+        brand: 'Samsung',
+        categoryPath: '/smartphones',
+        thumbnail: 'https://rate.vn/images/s25.webp',
+        priceWhenAdded: 29_990_000,
+        targetPrice: 26_000_000,
+        currency: 'VND',
+        addedAt: originalAddedAt,
+      });
+
+      const res = applyBuyOrWaitWatchTarget(
+        {
+          name: 'Fallback Name',
+          categorySlug: 'smartphones',
+          lowestPriceVnd: 27_490_000,
+          buyerRating5: 4.8,
+          reviewCount: 210,
+          expertScore10: 9.0,
+          isAutomatedBenchmark: false,
+        },
+        bowData
+      );
+      assert.equal(res.ok, true);
+      assert.equal(res.targetPrice, 24_990_000);
+
+      const saved = getWatchlist().find(
+        (entry) => entry.slug === 'galaxy-s25-ultra'
+      );
+      assert.ok(saved);
+      assert.equal(saved.targetPrice, 24_990_000);
+      assert.equal(saved.brand, 'Samsung');
+      assert.equal(saved.thumbnail, 'https://rate.vn/images/s25.webp');
+      assert.equal(saved.priceWhenAdded, 29_990_000);
+      assert.equal(saved.addedAt, originalAddedAt);
+      assert.equal(saved.name, 'Samsung Galaxy S25 Ultra');
+
+      removeWatchlistItem('galaxy-s25-ultra');
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
       }
     }
   });
