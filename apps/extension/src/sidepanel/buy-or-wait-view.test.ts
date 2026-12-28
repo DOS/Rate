@@ -452,6 +452,20 @@ function testRenderBuyOrWaitCardHtml(): void {
           html.includes('href="https://rate.vn/watchlist?intent=') &&
             html.includes('#shopping-intent"')
         );
+        const expectedHandoffLabel =
+          locale === 'vi'
+            ? expectProminent
+              ? 'AI s\u0103n deal r\u1ebb h\u01a1n'
+              : 'AI s\u0103n deal t\u01b0\u01a1ng t\u1ef1'
+            : expectProminent
+              ? 'Hunt a Better Deal with AI'
+              : 'AI Deal Hunt';
+        assert.ok(
+          html.includes(
+            `aria-label="${expectedHandoffLabel}: Apple iPhone 16 Pro 256GB"`
+          ),
+          `handoff aria-label must satisfy WCAG 2.5.3 for ${locale}/${verdict}`
+        );
         assert.equal(html.includes('bow-target-hit-pill'), false);
         assert.equal(/\/10\b|thang 10/i.test(html), false);
         assert.equal(/[\u2013\u2014]/.test(html), false);
@@ -487,7 +501,7 @@ function testRenderBuyOrWaitCardHtml(): void {
     });
     assert.ok(targetHitHtml.includes('class="bow-target-hit-pill"'));
     assert.ok(targetHitHtml.includes('data-buy-or-wait-target-hit="true"'));
-    assert.ok(targetHitHtml.includes('Smart Target Reached'));
+    assert.ok(targetHitHtml.includes('Target Reached'));
 
     setUiLocale('vi');
     const targetHitViHtml = renderBuyOrWaitCardHtml(validAdvice, {

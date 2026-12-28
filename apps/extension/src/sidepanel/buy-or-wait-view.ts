@@ -784,7 +784,7 @@ export function renderBuyOrWaitCardHtml(
     ? handoffCopy.aiDealHuntProminentLabel
     : handoffCopy.aiDealHuntLabel;
   const handoffAria = safeProductName
-    ? `${handoffCopy.aiDealHuntAriaPrefix}: ${safeProductName}`
+    ? `${handoffLabel}: ${safeProductName}`
     : handoffLabel;
   const effectiveLivePriceVnd =
     safeFiniteNumber(options.liveBestPriceVnd) ??

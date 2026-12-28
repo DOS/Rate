@@ -85,7 +85,7 @@ const HANDOFF_COPY: Readonly<
     aiDealHuntLabel: 'AI Deal Hunt',
     aiDealHuntProminentLabel: 'Hunt a Better Deal with AI',
     aiDealHuntAriaPrefix: 'AI Hunt Similar Deals',
-    targetReachedPill: 'Smart Target Reached',
+    targetReachedPill: 'Target Reached',
     defaultProductLabel: 'this product',
     formatSingleQuery: (name, maxPriceHint) =>
       `Hunt genuine deals similar to ${name}${maxPriceHint} from verified stores`,

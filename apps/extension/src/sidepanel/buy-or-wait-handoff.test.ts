@@ -51,7 +51,7 @@ function testCopyAndLocaleResolution(): void {
     setUiLocale('en');
     assert.equal(resolveBuyOrWaitHandoffLocale(undefined), 'en');
     const enCopy = getBuyOrWaitHandoffCopy();
-    assert.equal(enCopy.targetReachedPill, 'Smart Target Reached');
+    assert.equal(enCopy.targetReachedPill, 'Target Reached');
     assert.equal(enCopy.aiDealHuntLabel, 'AI Deal Hunt');
     assert.equal(enCopy.aiDealHuntProminentLabel, 'Hunt a Better Deal with AI');
     assert.equal(enCopy.formatCompactVnd(27_900_000), '27.9M VND');
