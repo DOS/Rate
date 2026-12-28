@@ -734,7 +734,7 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
           assert.equal(res429.headers.get('retry-after'), '60');
           assert.equal(
             res429.headers.get('access-control-expose-headers'),
-            'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+            'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
           );
           const body = (await res429.json()) as {
             ok: boolean;

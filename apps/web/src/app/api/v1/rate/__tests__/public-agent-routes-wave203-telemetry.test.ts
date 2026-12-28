@@ -648,10 +648,10 @@ describe('Wave 203 public agent routes telemetry (DOS/Rate#6172)', () => {
           res429.headers.get(DATA_FRESHNESS_HEADER),
           DATA_FRESHNESS_UNKNOWN
         );
-        // Preserve exact existing 429 expose header contract.
+        // Expose rate-limit headers and X-Rate-Data-Freshness on 429 responses.
         assert.equal(
           res429.headers.get('access-control-expose-headers'),
-          'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+          'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
         );
         assertBoundedTwoMetrics(captured, {
           endpoint: COMBO_CART_ENDPOINT,
