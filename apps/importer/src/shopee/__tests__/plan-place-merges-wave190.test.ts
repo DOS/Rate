@@ -492,6 +492,22 @@ describe('plan-place-merges Wave 190 hardening (DOS/Rate#5938)', () => {
         redactSecrets(`Authorization: Bearer\r\nX-Api-Key: ${hdrVal}`),
         'Authorization: Bearer X-Api-Key: [REDACTED]'
       );
+      assert.equal(
+        redactSecrets(`X-Api-Key:\r\nAuthorization:Bearer ${hdrVal}`),
+        'X-Api-Key: Authorization:[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`X-Api-Key:Authorization:Bearer ${hdrVal}`),
+        'X-Api-Key:Authorization:[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`X-Api-Key:\r\nAuthorization:Token ${hdrVal}`),
+        'X-Api-Key: Authorization:[REDACTED]'
+      );
+      assert.equal(
+        redactSecrets(`X-Api-Key:\r\n"api_key":"${hdrVal}"`),
+        'X-Api-Key: "api_key":[REDACTED]'
+      );
       assert.equal(redactSecrets(`Basic\r\nBearer ${hdrVal}`), 'Basic Bearer [REDACTED]');
       assert.equal(redactSecrets(`Bearer\r\nBasic ${hdrVal}`), 'Bearer Basic [REDACTED]');
       assert.equal(
@@ -524,8 +540,43 @@ describe('plan-place-merges Wave 190 hardening (DOS/Rate#5938)', () => {
         redactSecrets(JSON.stringify({ message: `Authorization:\nBearer ${hdrVal}` })),
         '{"message":"Authorization:\\nBearer [REDACTED]"}'
       );
+      assert.equal(
+        redactSecrets(JSON.stringify({ message: `X-Api-Key:\r\nAuthorization:Bearer ${hdrVal}` })),
+        '{"message":"X-Api-Key:\\r\\nAuthorization:[REDACTED]"}'
+      );
 
-      // Form-encoded consecutive credential fields and query string params
+      // Literal backslashes in unquoted credentials must stay redacted (never expose \notAToken)
+      assert.equal(redactSecrets('api_key=\\notAToken'), 'api_key=[REDACTED]');
+      assert.equal(redactSecrets('api_key=abc\\notAToken'), 'api_key=[REDACTED]');
+      assert.equal(redactSecrets('password=\\readSecret'), 'password=[REDACTED]');
+      assert.equal(redactSecrets('password=\\topSecret'), 'password=[REDACTED]');
+      assert.equal(redactSecrets('Bearer \\notAToken'), 'Bearer [REDACTED]');
+      assert.equal(
+        redactSecrets('api_key=\\notAToken&auth=Bearer fixture-abc'),
+        'api_key=[REDACTED]&auth=Bearer [REDACTED]'
+      );
+
+      // Form-encoded consecutive credential fields, unrecognized fields before auth schemes, and query params
+      assert.equal(
+        redactSecrets('api_key=opaque&auth=Bearer fixture-abc'),
+        'api_key=[REDACTED]&auth=Bearer [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('api_key=opaque&auth=Basic fixture-abc'),
+        'api_key=[REDACTED]&auth=Basic [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('api_key=opaque&auth=Token fixture-abc'),
+        'api_key=[REDACTED]&auth=Token [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('Bearer tok1&auth=Bearer fixture-abc'),
+        'Bearer [REDACTED]&auth=Bearer [REDACTED]'
+      );
+      assert.equal(
+        redactSecrets('Token expired while connecting'),
+        'Token expired while connecting'
+      );
       assert.equal(
         redactSecrets('password=foo&api_key="my-token"'),
         'password=[REDACTED]&api_key=[REDACTED]'
@@ -544,13 +595,14 @@ describe('plan-place-merges Wave 190 hardening (DOS/Rate#5938)', () => {
         'https://example.supabase.co/rest/v1?apikey=[REDACTED]&x=1'
       );
 
-      // Linear time on 150k-char unclosed quoted/escaped payloads
+      // Linear time on 150k-char unclosed quoted/escaped payloads and long \n runs
       const quotedPayloads = [
         `password="${'a'.repeat(150_000)}`,
         `password="${'\\a'.repeat(75_000)}`,
         `authorization='Bearer ${'\\"'.repeat(75_000)}`,
         `Bearer "${'\\a'.repeat(75_000)}`,
         `{\\"password\\":\\"${'\\\\a'.repeat(50_000)}`,
+        `api_key=${'\\n'.repeat(75_000)}`,
       ];
       for (const payload of quotedPayloads) {
         const start = performance.now();
