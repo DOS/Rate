@@ -781,23 +781,6 @@ export function triggerBlobDownload(
   }
 }
 
-function buildDownloadFileBase(
-  exportMod: MerchantAuditExportModule,
-  auditProps: MerchantShareAuditButtonProps
-): string {
-  const safePlatform = exportMod.sanitizeMerchantAuditText(
-    exportMod.readSafeOwnProp(auditProps, 'platform'),
-    'shopee',
-    32
-  );
-  const safeShopId = exportMod.sanitizeMerchantAuditText(
-    exportMod.readSafeOwnProp(auditProps, 'platformShopId'),
-    'shop',
-    80
-  );
-  return `rate-merchant-${exportMod.sanitizeMerchantDownloadSlug(safePlatform, 'platform')}-${exportMod.sanitizeMerchantDownloadSlug(safeShopId, 'shop')}`;
-}
-
 function MerchantShareAuditButtonCore({
   auditProps,
   labels,
@@ -814,7 +797,6 @@ function MerchantShareAuditButtonCore({
   const copiedUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copiedMdSeqRef = useRef(0);
   const copiedUrlSeqRef = useRef(0);
-  const objectUrlRevokerRef = useRef<DeferredObjectUrlRevoker | null>(null);
 
   const clearCopiedMdTimer = () => {
     if (copiedMdTimerRef.current !== null) {
@@ -830,13 +812,6 @@ function MerchantShareAuditButtonCore({
     }
   };
 
-  const getObjectUrlRevoker = () => {
-    if (!objectUrlRevokerRef.current) {
-      objectUrlRevokerRef.current = createDeferredObjectUrlRevoker();
-    }
-    return objectUrlRevokerRef.current;
-  };
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -845,7 +820,6 @@ function MerchantShareAuditButtonCore({
       copiedUrlSeqRef.current += 1;
       clearCopiedMdTimer();
       clearCopiedUrlTimer();
-      objectUrlRevokerRef.current?.flushAll();
     };
   }, []);
 
@@ -988,41 +962,6 @@ function MerchantShareAuditButtonCore({
     );
   };
 
-  const handleDownloadMerchantCsv = async () => {
-    if (typeof window === 'undefined') return;
-    try {
-      const exportMod = await defaultExportLoader.load();
-      if (!mountedRef.current) return;
-      const downloadFileBase = buildDownloadFileBase(exportMod, auditProps);
-      const blob = exportMod.buildMerchantAuditCsvBlob(auditProps);
-      triggerBlobDownload(blob, `${downloadFileBase}.csv`, {
-        revoker: getObjectUrlRevoker(),
-      });
-    } catch {
-      // Ignore chunk load or browser download / Blob API errors
-    }
-  };
-
-  const handleDownloadMerchantJson = async () => {
-    if (typeof window === 'undefined') return;
-    try {
-      const exportMod = await defaultExportLoader.load();
-      if (!mountedRef.current) return;
-      const downloadFileBase = buildDownloadFileBase(exportMod, auditProps);
-      const payload = exportMod.buildMerchantAuditJson(auditProps);
-      const serialized = serializeMerchantAuditJson(payload);
-      if (typeof serialized !== 'string') return;
-      const blob = new Blob([serialized], {
-        type: 'application/json;charset=utf-8;',
-      });
-      triggerBlobDownload(blob, `${downloadFileBase}.json`, {
-        revoker: getObjectUrlRevoker(),
-      });
-    } catch {
-      // Ignore chunk load or browser download / Blob API errors
-    }
-  };
-
   return (
     <div className={styles.shareBar}>
       <button
@@ -1036,30 +975,6 @@ function MerchantShareAuditButtonCore({
         title={labels[0]}
       >
         {copiedMd ? labels[2] : labels[1]}
-      </button>
-      <button
-        type="button"
-        data-slot="button"
-        data-v="o"
-        onPointerEnter={preloadAuditExport}
-        onTouchStart={preloadAuditExport}
-        onFocus={preloadAuditExport}
-        onClick={() => void handleDownloadMerchantCsv()}
-        data-testid="merchant-export-csv-btn"
-      >
-        CSV
-      </button>
-      <button
-        type="button"
-        data-slot="button"
-        data-v="o"
-        onPointerEnter={preloadAuditExport}
-        onTouchStart={preloadAuditExport}
-        onFocus={preloadAuditExport}
-        onClick={() => void handleDownloadMerchantJson()}
-        data-testid="merchant-export-json-btn"
-      >
-        JSON
       </button>
       <button
         type="button"

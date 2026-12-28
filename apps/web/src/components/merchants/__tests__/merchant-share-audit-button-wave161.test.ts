@@ -1051,7 +1051,10 @@ describe('MerchantShareAuditButton Wave 161 copy races, globals, JSON, and expor
     assert.match(src, /cachedTranslators\s*=\s*new Map</);
     assert.match(src, /inflightTranslators\s*=\s*new Map</);
     assert.match(src, /inflightTranslators\.get\(locale\)\s*===\s*pending/);
-    assert.match(src, /typeof serialized !== 'string'/);
+    assert.doesNotMatch(src, /handleDownloadMerchantCsv/);
+    assert.doesNotMatch(src, /handleDownloadMerchantJson/);
+    assert.doesNotMatch(src, /merchant-export-csv-btn/);
+    assert.doesNotMatch(src, /merchant-export-json-btn/);
     assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(src), false);
     assert.equal(/[\u2013\u2014]|&[mn]dash;/i.test(selfSrc), false);
   });

@@ -147,9 +147,9 @@ async function runPart02() {
   assert.ok(
     !inspectSrcUpdated.includes('handleDownloadInspectCsv') &&
       !inspectSrcUpdated.includes('handleDownloadInspectJson') &&
-      merchantShareSrcUpdated.includes('handleDownloadMerchantCsv') &&
-      merchantShareSrcUpdated.includes('handleDownloadMerchantJson'),
-    'DeepInspectWorkspace omits consumer CSV/JSON export (#5982) while MerchantShareAuditButton retains export'
+      !merchantShareSrcUpdated.includes('handleDownloadMerchantCsv') &&
+      !merchantShareSrcUpdated.includes('handleDownloadMerchantJson'),
+    'DeepInspectWorkspace and MerchantShareAuditButton omit consumer CSV/JSON export (#5982, #6046)'
   );
 
   console.log(

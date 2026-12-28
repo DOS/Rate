@@ -213,8 +213,8 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
 
     assert.match(html, /Copy Markdown/);
     assert.match(html, /Copy link/);
-    assert.match(html, /data-testid="merchant-export-csv-btn"/);
-    assert.match(html, /data-testid="merchant-export-json-btn"/);
+    assert.doesNotMatch(html, /data-testid="merchant-export-csv-btn"/);
+    assert.doesNotMatch(html, /data-testid="merchant-export-json-btn"/);
 
     const resolved = resolvePreRenderedMerchantAuditMarkdown(
       template,
