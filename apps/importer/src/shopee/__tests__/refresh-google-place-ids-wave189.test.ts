@@ -528,6 +528,15 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
       );
       assert.equal(chainedOut, 'Bearer [REDACTED]');
       assert.equal(chainedOut.includes(overlapFixture), false);
+      // Overlapping KV extension must not swallow a chained standalone auth scheme token
+      const chainedAuthOut = redactSecrets(`api_key=foo&password=Basic Bearer ${overlapFixture}`);
+      assert.equal(chainedAuthOut, 'api_key=[REDACTED]');
+      assert.equal(chainedAuthOut.includes(overlapFixture), false);
+      // Cached unquoted resume must keep a terminating quote as a boundary (never treat it as an opener)
+      assert.equal(
+        redactSecrets('"Bearer abc&api_key=value" HTTP 403 permission denied'),
+        '"Bearer [REDACTED]" HTTP 403 permission denied'
+      );
       // Periodic 16-candidate KMP scan over 256 KiB stays strictly linear (< 200 ms)
       const periodicCandidates = Array.from({ length: 16 }, (_, i) => `${'ab'.repeat(20)}${i}`);
       const kmpStart = performance.now();
