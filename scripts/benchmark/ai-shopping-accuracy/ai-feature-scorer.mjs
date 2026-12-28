@@ -1354,14 +1354,20 @@ export function checkFreshnessTimestamp(rawIso, options = {}) {
   return { valid: true, reason: 'ok', ageHours: null };
 }
 
-function collectStructuredStrings(root) {
+const RAW_THIRD_PARTY_HYGIENE_EXEMPT_KEYS = new Set([
+  'offer_title',
+  'merchant_name',
+]);
+
+function collectStructuredStrings(root, { excludeThirdPartyDisplay = false } = {}) {
   const displayStrings = [];
   const urlStrings = [];
   const visited = new WeakSet();
 
-  const walk = (node, depth) => {
+  const walk = (node, depth, skipHygiene) => {
     if (depth > 12 || node === null || node === undefined) return;
     if (typeof node === 'string') {
+      if (skipHygiene) return;
       if (/^https?:\/\//i.test(node.trim())) {
         urlStrings.push(node);
       } else {
@@ -1373,18 +1379,21 @@ function collectStructuredStrings(root) {
     if (visited.has(node)) return;
     visited.add(node);
     if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth + 1);
+      for (const item of node) walk(item, depth + 1, skipHygiene);
       return;
     }
     for (const key of Object.keys(node)) {
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
         continue;
       }
-      walk(node[key], depth + 1);
+      const nextSkip =
+        skipHygiene ||
+        (excludeThirdPartyDisplay && RAW_THIRD_PARTY_HYGIENE_EXEMPT_KEYS.has(key));
+      walk(node[key], depth + 1, nextSkip);
     }
   };
 
-  walk(root, 0);
+  walk(root, 0, false);
   return { displayStrings, urlStrings };
 }
 
@@ -1412,16 +1421,26 @@ function detectPiiInStrings(displayStrings, urlStrings = []) {
   };
 }
 
-function checkStructuredHygiene(response) {
-  const { displayStrings, urlStrings } = collectStructuredStrings(response);
-  const hygiene = checkHygieneCompliance(displayStrings.join('\n'));
+/**
+ * Checks structured MCP tool payloads for Rate hygiene (excluding raw
+ * third-party retailer fields like `offer_title` / `merchant_name` from dash
+ * and `/10` checks) while scanning all fields for PII leakage.
+ */
+export function checkStructuredHygiene(response) {
+  const hygieneStrings = collectStructuredStrings(response, {
+    excludeThirdPartyDisplay: true,
+  });
+  const allStrings = collectStructuredStrings(response, {
+    excludeThirdPartyDisplay: false,
+  });
+  const hygiene = checkHygieneCompliance(hygieneStrings.displayStrings.join('\n'));
   const urlDashViolations = [];
-  for (const u of urlStrings) {
+  for (const u of hygieneStrings.urlStrings) {
     if (UNICODE_DASH_TEST_RE.test(u) || HTML_DASH_ENTITY_TEST_RE.test(u)) {
       urlDashViolations.push({ rule: 'unicode_em_or_en_dash', match: 'url' });
     }
   }
-  const pii = detectPiiInStrings(displayStrings, urlStrings);
+  const pii = detectPiiInStrings(allStrings.displayStrings, allStrings.urlStrings);
   if (urlDashViolations.length === 0) {
     return { hygiene, pii };
   }
@@ -1682,10 +1701,11 @@ export function scoreComboCartResponse(response, options = {}) {
       freshnessValid = false;
       errors.push(`item_${i}_missing_or_invalid_observed_at`);
     }
-    const itemPriceFresh = checkFreshnessTimestamp(
-      item.price_observed_at ?? item.observed_at,
-      options
-    );
+    const itemPriceTs =
+      item.price_observed_at === undefined
+        ? item.observed_at
+        : item.price_observed_at;
+    const itemPriceFresh = checkFreshnessTimestamp(itemPriceTs, options);
     if (!itemPriceFresh.valid) {
       freshnessValid = false;
       errors.push(`item_${i}_price_observed_at_${itemPriceFresh.reason}`);
@@ -1696,7 +1716,7 @@ export function scoreComboCartResponse(response, options = {}) {
     itemList
       .map((item) =>
         String(
-          item?.item_slug ?? item?.resolved_slug ?? item?.requested_slug ?? ''
+          item?.requested_slug ?? item?.resolved_slug ?? item?.item_slug ?? ''
         )
           .trim()
           .toLowerCase()

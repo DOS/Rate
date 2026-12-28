@@ -27,6 +27,7 @@ import {
   BUY_OR_WAIT_VERDICTS,
   checkFreshnessTimestamp,
   checkHygieneCompliance,
+  checkStructuredHygiene,
   scoreComboCartResponse,
   scoreDigestMarkdownResource,
   scoreGenuineDealsResponse,
@@ -48,15 +49,13 @@ const DEFAULT_AI_TOOLS_COMBO_ITEMS = Object.freeze([
 ]);
 const DEFAULT_AI_TOOLS_INTENT_QUERY =
   'dien thoai Samsung duoi 25tr RAM 8GB deal that';
+const DEFAULT_AI_TOOLS_INTENT_CONSTRAINTS = Object.freeze({
+  brand: 'samsung',
+  maxPriceVnd: 25_000_000,
+  minRamGb: 8,
+});
 const BUY_OR_WAIT_VERDICT_SET = new Set(BUY_OR_WAIT_VERDICTS);
 const VALID_CONFIDENCE_BANDS = new Set(['high', 'medium', 'low']);
-const ISO_TS_TZ_RE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-const PROBE_EMAIL_PII_RE =
-  /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
-const PROBE_VN_PHONE_PII_RE =
-  /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/;
-const PROBE_IMEI_PII_RE = /\bimeisv?\b[\s:=-]*\d{15,16}\b/i;
 
 const MARKETPLACE_AUTH_DOMAINS = ['shopee.vn', 'lazada.vn', 'tiktok.com'];
 
@@ -808,40 +807,6 @@ function isCanonicalRateCitation(rawUrl) {
   }
 }
 
-function isProbeIsoTimestamp(rawIso) {
-  return (
-    typeof rawIso === 'string' &&
-    ISO_TS_TZ_RE.test(rawIso.trim()) &&
-    Number.isFinite(Date.parse(rawIso.trim()))
-  );
-}
-
-function hasProbePii(text) {
-  if (typeof text !== 'string' || !text) return false;
-  return (
-    PROBE_EMAIL_PII_RE.test(text) ||
-    PROBE_VN_PHONE_PII_RE.test(text) ||
-    PROBE_IMEI_PII_RE.test(text)
-  );
-}
-
-function collectProbeText(node, out = [], depth = 0) {
-  if (depth > 10 || node === null || node === undefined) return out;
-  if (typeof node === 'string') {
-    if (!/^https?:\/\//i.test(node.trim())) out.push(node);
-    return out;
-  }
-  if (typeof node !== 'object') return out;
-  if (Array.isArray(node)) {
-    for (const item of node) collectProbeText(item, out, depth + 1);
-    return out;
-  }
-  for (const key of Object.keys(node)) {
-    collectProbeText(node[key], out, depth + 1);
-  }
-  return out;
-}
-
 function scoreShoppingIntentToolResponse(data, options = {}) {
   const errors = [];
   if (!data || typeof data !== 'object') {
@@ -868,6 +833,29 @@ function scoreShoppingIntentToolResponse(data, options = {}) {
   if (!obsCheck.valid) errors.push(`observed_at_${obsCheck.reason}`);
   if (!data.criteria || typeof data.criteria !== 'object') {
     errors.push('missing_criteria_object');
+  }
+  const constraints = options.expectedConstraints ?? null;
+  if (constraints && data.criteria && typeof data.criteria === 'object') {
+    if (constraints.brand) {
+      const brands = Array.isArray(data.criteria.brands)
+        ? data.criteria.brands.map((b) => String(b).toLowerCase())
+        : [];
+      if (!brands.includes(constraints.brand.toLowerCase())) {
+        errors.push(`criteria_missing_brand:${constraints.brand}`);
+      }
+    }
+    if (
+      typeof constraints.maxPriceVnd === 'number' &&
+      data.criteria.max_price_vnd !== constraints.maxPriceVnd
+    ) {
+      errors.push('criteria_max_price_mismatch');
+    }
+    if (
+      typeof constraints.minRamGb === 'number' &&
+      data.criteria.min_ram_gb !== constraints.minRamGb
+    ) {
+      errors.push('criteria_min_ram_mismatch');
+    }
   }
   const matches = Array.isArray(data.matches) ? data.matches : null;
   if (!matches) errors.push('matches_must_be_array');
@@ -898,19 +886,42 @@ function scoreShoppingIntentToolResponse(data, options = {}) {
     ) {
       errors.push(`match_${i}_rating_out_of_5_star_scale`);
     }
+    if (constraints) {
+      if (
+        constraints.brand &&
+        String(item?.brand ?? '').toLowerCase() !==
+          constraints.brand.toLowerCase()
+      ) {
+        errors.push(`match_${i}_brand_mismatch`);
+      }
+      if (
+        typeof constraints.maxPriceVnd === 'number' &&
+        typeof item?.lowest_verified_price_vnd === 'number' &&
+        item.lowest_verified_price_vnd > constraints.maxPriceVnd
+      ) {
+        errors.push(`match_${i}_price_exceeds_budget`);
+      }
+      if (
+        typeof constraints.minRamGb === 'number' &&
+        typeof item?.ram_gb === 'number' &&
+        item.ram_gb < constraints.minRamGb
+      ) {
+        errors.push(`match_${i}_ram_below_minimum`);
+      }
+    }
   }
   if (typeof data.summary_markdown !== 'string' || !data.summary_markdown.trim()) {
     errors.push('missing_summary_markdown');
   }
-  const textBlob = collectProbeText(data).join('\n');
-  const hygiene = checkHygieneCompliance(textBlob);
+  const { hygiene, pii } = checkStructuredHygiene(data);
   if (!hygiene.pass) {
     errors.push(
       `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
     );
   }
-  const piiFree = !hasProbePii(textBlob);
-  if (!piiFree) errors.push('pii_detected');
+  if (!pii.piiFree) {
+    errors.push(`pii_detected:${pii.findings.join(',')}`);
+  }
   const pass = errors.length === 0;
   return {
     pass,
@@ -919,7 +930,7 @@ function scoreShoppingIntentToolResponse(data, options = {}) {
     matchCount: matches?.length ?? 0,
     citationsValid,
     freshnessValid,
-    piiFree,
+    piiFree: pii.piiFree,
     hygiene,
     errors,
   };
@@ -962,15 +973,15 @@ function scoreBuyOrWaitToolResponse(data, options = {}) {
   if (typeof data.summary_markdown !== 'string' || !data.summary_markdown.trim()) {
     errors.push('missing_summary_markdown');
   }
-  const textBlob = collectProbeText(data).join('\n');
-  const hygiene = checkHygieneCompliance(textBlob);
+  const { hygiene, pii } = checkStructuredHygiene(data);
   if (!hygiene.pass) {
     errors.push(
       `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
     );
   }
-  const piiFree = !hasProbePii(textBlob);
-  if (!piiFree) errors.push('pii_detected');
+  if (!pii.piiFree) {
+    errors.push(`pii_detected:${pii.findings.join(',')}`);
+  }
   const pass = errors.length === 0;
   return {
     pass,
@@ -980,7 +991,7 @@ function scoreBuyOrWaitToolResponse(data, options = {}) {
     insufficientData: data.insufficientData === true,
     citationsValid,
     freshnessValid,
-    piiFree,
+    piiFree: pii.piiFree,
     hygiene,
     errors,
   };
@@ -1079,6 +1090,7 @@ export function buildOfflineAiToolsDryRunFixtures({
           canonical_citation_url: `https://rate.vn/${safeCategory}/samsung-galaxy-s25-256gb`,
           currency: 'VND',
           lowest_verified_price_vnd: 20_990_000,
+          ram_gb: 12,
           rating_stars_5: 4.5,
           rating_source: 'buyer',
           rating_stars_text: '★ 4.5',
@@ -1418,6 +1430,10 @@ export async function runAiToolsProbe({
           scored: scoreShoppingIntentToolResponse(res.data, {
             maxFreshnessHours,
             evaluatedAt: resolveEvalNow(),
+            expectedConstraints:
+              intentQuery === DEFAULT_AI_TOOLS_INTENT_QUERY
+                ? DEFAULT_AI_TOOLS_INTENT_CONSTRAINTS
+                : null,
           }),
         };
       },

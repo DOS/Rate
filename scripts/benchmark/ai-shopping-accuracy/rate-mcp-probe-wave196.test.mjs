@@ -512,6 +512,39 @@ test('runAiToolsProbe enforces freshness SLA on match_shopping_intent and advise
   assert.equal(nullMatchObsRes.tools.match_shopping_intent.scored.freshnessValid, false);
   assert.equal(nullMatchObsRes.tools.match_shopping_intent.status, 'fail');
 
+  // Off-target 40M VND Apple match for Samsung/<=25M/>=8GB query MUST fail accuracy check.
+  const wrongMatchFetch = createMockFetch({
+    match_shopping_intent: {
+      ...baseFixtures.match_shopping_intent,
+      matches: [
+        {
+          ...baseFixtures.match_shopping_intent.matches[0],
+          brand: 'Apple',
+          lowest_verified_price_vnd: 40_000_000,
+          ram_gb: 6,
+        },
+      ],
+    },
+  });
+  const wrongMatchRes = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    fetchImpl: wrongMatchFetch,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: '2026-12-28T06:00:00.000Z',
+  });
+  assert.equal(wrongMatchRes.tools.match_shopping_intent.status, 'fail');
+  assert.ok(
+    wrongMatchRes.tools.match_shopping_intent.scored.errors.includes('match_0_brand_mismatch')
+  );
+  assert.ok(
+    wrongMatchRes.tools.match_shopping_intent.scored.errors.includes('match_0_price_exceeds_budget')
+  );
+  assert.ok(
+    wrongMatchRes.tools.match_shopping_intent.scored.errors.includes('match_0_ram_below_minimum')
+  );
+
   const allCatRes = await runAiToolsProbe({
     dryRun: true,
     category: 'all',

@@ -791,6 +791,88 @@ test('scoreComboCartResponse enforces plans, citations, freshness, audit_scope, 
     }).freshnessValid,
     false
   );
+  // Regression: requested_slug differs from parent item_slug; allocations join on requested_slug.
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      items: [
+        {
+          requested_slug: 'apple-iphone-16-pro-max-256gb',
+          resolved_slug: 'apple-iphone-16-pro-max-256gb',
+          item_slug: 'apple-iphone-16-pro-max',
+          canonical_citation_url: 'https://rate.vn/smartphones/apple-iphone-16-pro-max',
+          observed_at: '2026-12-28T05:50:00.000Z',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
+        {
+          requested_slug: 'apple-airpods-pro-2-usb-c',
+          resolved_slug: 'apple-airpods-pro-2-usb-c',
+          item_slug: 'apple-airpods-pro-2',
+          canonical_citation_url: 'https://rate.vn/earbuds/apple-airpods-pro-2',
+          observed_at: '2026-12-28T05:50:00.000Z',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
+      ],
+      single_store_best: {
+        distinct_store_count: 1,
+        total_vnd: 34_510_000,
+        allocations: [
+          {
+            item_slug: 'apple-iphone-16-pro-max-256gb',
+            canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+            price_observed_at: '2026-12-28T05:50:00.000Z',
+          },
+          {
+            item_slug: 'apple-airpods-pro-2-usb-c',
+            canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+            price_observed_at: '2026-12-28T05:50:00.000Z',
+          },
+        ],
+      },
+      multi_store_optimal: null,
+    }).pass,
+    true
+  );
+  // Explicit null price_observed_at on item MUST fail freshness (not fall back to observed_at).
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      items: valid.items.map((item) => ({
+        ...item,
+        observed_at: '2026-12-28T05:50:00.000Z',
+        price_observed_at: null,
+      })),
+    }).freshnessValid,
+    false
+  );
+  // Raw third-party offer_title / merchant_name with en-dash must not fail hygiene, while PII still fails.
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      single_store_best: {
+        ...valid.single_store_best,
+        allocations: valid.single_store_best.allocations.map((a) => ({
+          ...a,
+          offer_title: `iPhone 16 ${'\u2013'} VN/A`,
+          merchant_name: `Store ${'\u2014'} Official`,
+        })),
+      },
+    }).pass,
+    true
+  );
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      single_store_best: {
+        ...valid.single_store_best,
+        allocations: valid.single_store_best.allocations.map((a) => ({
+          ...a,
+          offer_title: 'Contact owner@example.com',
+        })),
+      },
+    }).piiFree,
+    false
+  );
   assert.equal(
     scoreComboCartResponse({
       ...valid,
