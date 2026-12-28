@@ -530,6 +530,9 @@ test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawEr
   const parenLocalPhone = '(0912) 345 678';
   const urlProsePhone = '0903 222 333';
   const isoDateRange = '2026-08-12 - 2026-08-13';
+  const isoDayDateRange = '2026-08-03 - 2026-08-13';
+  const orderCompactPhone = '2026-0912345678';
+  const refSpacedPhone = '1234-0912 345 678';
   const longPad = 'z'.repeat(130);
 
   const report = await runAiToolsProbe({
@@ -584,7 +587,12 @@ test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawEr
             body.id,
             {
               isError: true,
-              content: [{ type: 'text', text: `https://rate.vn/help call ${urlProsePhone}` }],
+              content: [
+                {
+                  type: 'text',
+                  text: `https://rate.vn/help call ${urlProsePhone} Order ${orderCompactPhone} ref ${refSpacedPhone}`,
+                },
+              ],
             },
             500
           );
@@ -594,7 +602,12 @@ test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawEr
             body.id,
             {
               isError: true,
-              content: [{ type: 'text', text: `Maintenance window ${isoDateRange}` }],
+              content: [
+                {
+                  type: 'text',
+                  text: `Maintenance window ${isoDateRange} and ${isoDayDateRange}`,
+                },
+              ],
             },
             503
           );
@@ -638,6 +651,8 @@ test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawEr
   assert.equal(urlProseEntry.scored.piiFree, false);
   const urlProseJoined = urlProseEntry.scored.errors.join(' | ');
   assert.equal(urlProseJoined.includes(urlProsePhone), false);
+  assert.equal(urlProseJoined.includes('0912345678'), false);
+  assert.equal(urlProseJoined.includes('0912 345 678'), false);
   assert.ok(urlProseJoined.includes('[redacted-phone]'));
   assert.ok(urlProseJoined.includes('phone_detected'));
 
@@ -646,6 +661,7 @@ test('Wave 208 #6272: runAiToolsProbe redacts separator-aware VN phones in rawEr
   assert.equal(dateRangeEntry.scored.piiFree, true);
   const dateRangeJoined = dateRangeEntry.scored.errors.join(' | ');
   assert.ok(dateRangeJoined.includes(isoDateRange));
+  assert.ok(dateRangeJoined.includes(isoDayDateRange));
   assert.equal(dateRangeJoined.includes('[redacted-phone]'), false);
 });
 
