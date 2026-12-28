@@ -793,6 +793,192 @@ test('Extended probe catches PII leakage, /10 text, em-dash, stale timestamps, a
   assert.equal(report.summary.allPassed, false);
 });
 
+test('Record-edit timestamps accept 30-day-old records but reject future skew', async () => {
+  const base = getBaseExtended();
+  const thirtyDaysAgo = '2026-11-28T06:00:00.000Z';
+  const futureIso = '2026-12-29T06:00:00.000Z';
+
+  const oldReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    maxFreshnessHours: 24,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        get_merchant_trust_profile: {
+          ...base.get_merchant_trust_profile,
+          observed_at: thirtyDaysAgo,
+          merchant: {
+            ...base.get_merchant_trust_profile.merchant,
+            observed_at: thirtyDaysAgo,
+          },
+        },
+        get_item_relations: {
+          ...base.get_item_relations,
+          observed_at: thirtyDaysAgo,
+        },
+        search_verified_businesses: {
+          ...base.search_verified_businesses,
+          observed_at: thirtyDaysAgo,
+          businesses: [
+            {
+              ...base.search_verified_businesses.businesses[0],
+              observed_at: thirtyDaysAgo,
+            },
+          ],
+        },
+        get_business_profile: {
+          ...base.get_business_profile,
+          observed_at: thirtyDaysAgo,
+          business: {
+            ...base.get_business_profile.business,
+            observed_at: thirtyDaysAgo,
+          },
+        },
+      },
+    }),
+  });
+
+  for (const toolName of [
+    'get_merchant_trust_profile',
+    'get_item_relations',
+    'search_verified_businesses',
+    'get_business_profile',
+  ]) {
+    assert.equal(oldReport.tools[toolName].status, 'pass', `${toolName} should accept 30d record timestamp`);
+    assert.equal(oldReport.tools[toolName].scored.freshnessValid, true);
+  }
+
+  const futureReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    maxFreshnessHours: 24,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        get_merchant_trust_profile: {
+          ...base.get_merchant_trust_profile,
+          observed_at: futureIso,
+          merchant: {
+            ...base.get_merchant_trust_profile.merchant,
+            observed_at: futureIso,
+          },
+        },
+        get_item_relations: {
+          ...base.get_item_relations,
+          observed_at: futureIso,
+        },
+        search_verified_businesses: {
+          ...base.search_verified_businesses,
+          observed_at: futureIso,
+          businesses: [
+            {
+              ...base.search_verified_businesses.businesses[0],
+              observed_at: futureIso,
+            },
+          ],
+        },
+        get_business_profile: {
+          ...base.get_business_profile,
+          observed_at: futureIso,
+          business: {
+            ...base.get_business_profile.business,
+            observed_at: futureIso,
+          },
+        },
+      },
+    }),
+  });
+
+  for (const toolName of [
+    'get_merchant_trust_profile',
+    'get_item_relations',
+    'search_verified_businesses',
+    'get_business_profile',
+  ]) {
+    assert.equal(futureReport.tools[toolName].status, 'fail', `${toolName} should reject future skew`);
+    assert.equal(futureReport.tools[toolName].scored.freshnessValid, false);
+  }
+});
+
+test('Third-party titles/names allow dashes while preserving PII scan, and branch phone allows mobile format only', async () => {
+  const base = getBaseExtended();
+
+  const passReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        calculate_effective_price: {
+          ...base.calculate_effective_price,
+          best_plausible_offer: {
+            ...base.calculate_effective_price.best_plausible_offer,
+            title: 'iPhone 16 Pro Max \u2013 Chinh hang VN/A',
+            merchant: {
+              ...base.calculate_effective_price.best_plausible_offer.merchant,
+              name: 'CellphoneS \u2013 Official',
+            },
+          },
+        },
+        get_merchant_trust_profile: {
+          ...base.get_merchant_trust_profile,
+          merchant: {
+            ...base.get_merchant_trust_profile.merchant,
+            name: 'CellphoneS \u2013 Official',
+          },
+          listings: [
+            {
+              ...base.get_merchant_trust_profile.listings[0],
+              title: 'iPhone 16 Pro Max \u2013 256GB',
+            },
+          ],
+        },
+        get_chain_branches: {
+          ...base.get_chain_branches,
+          branches: [
+            {
+              ...base.get_chain_branches.branches[0],
+              phone: '0912345678',
+            },
+          ],
+        },
+      },
+    }),
+  });
+
+  assert.equal(passReport.tools.calculate_effective_price.status, 'pass');
+  assert.equal(passReport.tools.get_merchant_trust_profile.status, 'pass');
+  assert.equal(passReport.tools.get_chain_branches.status, 'pass');
+
+  const piiReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        calculate_effective_price: {
+          ...base.calculate_effective_price,
+          best_plausible_offer: {
+            ...base.calculate_effective_price.best_plausible_offer,
+            title: 'Contact owner@example.com for discount',
+          },
+        },
+        get_chain_branches: {
+          ...base.get_chain_branches,
+          branches: [
+            {
+              ...base.get_chain_branches.branches[0],
+              phone: 'manager@example.com',
+            },
+          ],
+        },
+      },
+    }),
+  });
+
+  assert.equal(piiReport.tools.calculate_effective_price.status, 'fail');
+  assert.equal(piiReport.tools.calculate_effective_price.scored.piiFree, false);
+  assert.equal(piiReport.tools.get_chain_branches.status, 'fail');
+  assert.equal(piiReport.tools.get_chain_branches.scored.piiFree, false);
+});
+
 test('Wave 206 touched files contain zero Unicode em-dashes, en-dashes, or HTML dash entities', () => {
   const selfPath = fileURLToPath(import.meta.url);
   for (const filePath of [PROBE_SCRIPT, selfPath]) {

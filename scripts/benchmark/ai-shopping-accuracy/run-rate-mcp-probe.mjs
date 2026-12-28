@@ -1723,19 +1723,89 @@ function buildExtendedResult(
   };
 }
 
-function checkExtendedEnvelope(data, expectedTool, options, errors) {
+function checkRecordTimestamp(rawIso, options = {}) {
+  const base = checkFreshnessTimestamp(rawIso);
+  if (!base.valid) return base;
+  const evalIso = options.evaluatedAt;
+  if (evalIso !== undefined && evalIso !== null) {
+    const evalCheck = checkFreshnessTimestamp(evalIso);
+    if (!evalCheck.valid) {
+      return { valid: false, reason: 'invalid_evaluated_at', ageHours: null };
+    }
+    const tsMs = Date.parse(String(rawIso).trim());
+    const evalMs = Date.parse(String(evalIso).trim());
+    const ageHours = Math.round(((evalMs - tsMs) / 3_600_000) * 100) / 100;
+    if (ageHours < -0.0834) {
+      return { valid: false, reason: 'future_timestamp_skew', ageHours };
+    }
+    return { valid: true, reason: 'ok', ageHours };
+  }
+  return base;
+}
+
+const PUBLIC_BRANCH_PHONE_RE = /^\+?[\d\s().-]{7,20}$/;
+
+function omitPaths(node, pathSegments, predicate = null) {
+  if (node === null || node === undefined || typeof node !== 'object') {
+    return node;
+  }
+  if (pathSegments.length === 0) return node;
+  const [head, ...rest] = pathSegments;
+  if (head === '*' && Array.isArray(node)) {
+    return node.map((item) => omitPaths(item, rest, predicate));
+  }
+  if (!isPlainObject(node) || !Object.prototype.hasOwnProperty.call(node, head)) {
+    return node;
+  }
+  if (rest.length === 0) {
+    if (predicate && !predicate(node[head])) return node;
+    const copy = { ...node };
+    delete copy[head];
+    return copy;
+  }
+  const nextVal = omitPaths(node[head], rest, predicate);
+  if (nextVal === node[head]) return node;
+  return { ...node, [head]: nextVal };
+}
+
+function checkExtendedEnvelope(
+  data,
+  expectedTool,
+  options,
+  errors,
+  { recordEditTimestamp = false } = {}
+) {
   if (data.ok !== true) errors.push('ok_must_be_true');
   if (data.tool !== expectedTool) errors.push('unexpected_tool_name');
   const citationsValid = isCanonicalRateCitation(data.canonical_citation_url);
   if (!citationsValid) errors.push('missing_or_foreign_canonical_citation_url');
-  const obsCheck = checkFreshnessTimestamp(data.observed_at, options);
+  const obsCheck = recordEditTimestamp
+    ? checkRecordTimestamp(data.observed_at, options)
+    : checkFreshnessTimestamp(data.observed_at, options);
   const freshnessValid = obsCheck.valid;
   if (!obsCheck.valid) errors.push(`observed_at_${obsCheck.reason}`);
   return { citationsValid, freshnessValid };
 }
 
-function applyExtendedHygieneAndPii(data, errors) {
-  const { hygiene, pii } = checkStructuredHygiene(data);
+function applyExtendedHygieneAndPii(
+  data,
+  errors,
+  { hygieneExemptPaths = [], piiExemptPaths = [] } = {}
+) {
+  let hygieneTarget = data;
+  for (const p of hygieneExemptPaths) {
+    hygieneTarget = omitPaths(hygieneTarget, p);
+  }
+  let piiTarget = data;
+  for (const entry of piiExemptPaths) {
+    if (Array.isArray(entry)) {
+      piiTarget = omitPaths(piiTarget, entry);
+    } else if (entry && Array.isArray(entry.path)) {
+      piiTarget = omitPaths(piiTarget, entry.path, entry.predicate ?? null);
+    }
+  }
+  const hygiene = checkStructuredHygiene(hygieneTarget).hygiene;
+  const pii = checkStructuredHygiene(piiTarget).pii;
   if (!hygiene.pass) {
     errors.push(
       `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
@@ -2003,7 +2073,14 @@ function scoreEffectivePriceResponse(data, options = {}) {
       errors.push(`invalid_${deltaKey}`);
     }
   }
-  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors);
+  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors, {
+    hygieneExemptPaths: [
+      ['best_plausible_offer', 'title'],
+      ['best_official_vna_offer', 'title'],
+      ['best_plausible_offer', 'merchant', 'name'],
+      ['best_official_vna_offer', 'merchant', 'name'],
+    ],
+  });
   return buildExtendedResult('calculate_effective_price', errors, {
     citationsValid,
     freshnessValid,
@@ -2024,7 +2101,8 @@ function scoreMerchantTrustProfileResponse(data, options = {}) {
     data,
     'get_merchant_trust_profile',
     options,
-    errors
+    errors,
+    { recordEditTimestamp: true }
   );
   if (typeof data.found !== 'boolean') errors.push('found_must_be_boolean');
   if (!isPlainObject(data.query)) errors.push('missing_query_object');
@@ -2068,7 +2146,7 @@ function scoreMerchantTrustProfileResponse(data, options = {}) {
         citationsValid = false;
         errors.push('merchant_missing_or_foreign_citation_url');
       }
-      const mObs = checkFreshnessTimestamp(m.observed_at, options);
+      const mObs = checkRecordTimestamp(m.observed_at, options);
       if (!mObs.valid) {
         freshnessValid = false;
         errors.push(`merchant_observed_at_${mObs.reason}`);
@@ -2100,7 +2178,12 @@ function scoreMerchantTrustProfileResponse(data, options = {}) {
       }
     }
   }
-  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors);
+  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors, {
+    hygieneExemptPaths: [
+      ['merchant', 'name'],
+      ['listings', '*', 'title'],
+    ],
+  });
   return buildExtendedResult('get_merchant_trust_profile', errors, {
     citationsValid,
     freshnessValid,
@@ -2572,7 +2655,15 @@ function scoreChainBranchesResponse(data, options = {}) {
       }
     }
   }
-  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors);
+  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors, {
+    piiExemptPaths: [
+      {
+        path: ['branches', '*', 'phone'],
+        predicate: (val) =>
+          typeof val === 'string' && PUBLIC_BRANCH_PHONE_RE.test(val.trim()),
+      },
+    ],
+  });
   return buildExtendedResult('get_chain_branches', errors, {
     citationsValid,
     freshnessValid,
@@ -2664,7 +2755,8 @@ function scoreItemRelationsResponse(data, options = {}) {
     data,
     'get_item_relations',
     options,
-    errors
+    errors,
+    { recordEditTimestamp: true }
   );
   if (typeof data.found !== 'boolean') errors.push('found_must_be_boolean');
   if (!isNonEmptyString(data.slug)) errors.push('missing_slug');
@@ -2830,7 +2922,8 @@ function scoreSearchVerifiedBusinessesResponse(data, options = {}) {
     data,
     'search_verified_businesses',
     options,
-    errors
+    errors,
+    { recordEditTimestamp: true }
   );
   const maxLimit = options.maxLimit ?? DEFAULT_EXTENDED_RESULT_LIMIT;
   if (!isPlainObject(data.filters)) {
@@ -2872,7 +2965,7 @@ function scoreSearchVerifiedBusinessesResponse(data, options = {}) {
         citationsValid = false;
         errors.push(`business_${i}_missing_or_foreign_citation_url`);
       }
-      const bObs = checkFreshnessTimestamp(biz.observed_at, options);
+      const bObs = checkRecordTimestamp(biz.observed_at, options);
       if (!bObs.valid) {
         freshnessValid = false;
         errors.push(`business_${i}_observed_at_${bObs.reason}`);
@@ -2900,7 +2993,8 @@ function scoreBusinessProfileResponse(data, options = {}) {
     data,
     'get_business_profile',
     options,
-    errors
+    errors,
+    { recordEditTimestamp: true }
   );
   if (typeof data.found !== 'boolean') errors.push('found_must_be_boolean');
   if (!isNonEmptyString(data.slug)) errors.push('missing_slug');
@@ -2930,7 +3024,7 @@ function scoreBusinessProfileResponse(data, options = {}) {
         citationsValid = false;
         errors.push('business_missing_or_foreign_citation_url');
       }
-      const bObs = checkFreshnessTimestamp(biz.observed_at, options);
+      const bObs = checkRecordTimestamp(biz.observed_at, options);
       if (!bObs.valid) {
         freshnessValid = false;
         errors.push(`business_observed_at_${bObs.reason}`);
