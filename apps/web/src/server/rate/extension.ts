@@ -271,6 +271,399 @@ function validatePostgrestEnvelopeStatus(
   return { ok: true, status: rawStatus };
 }
 
+const MAX_OUTAGE_PROTO_DEPTH = 32;
+const MAX_OUTAGE_CAUSE_DEPTH = 4;
+const MAX_OUTAGE_ERROR_CODE_LENGTH = 64;
+const MAX_OUTAGE_ERROR_NAME_LENGTH = 64;
+const MAX_OUTAGE_ERROR_MESSAGE_LENGTH = 1_024;
+const MAX_OUTAGE_STATUS_STRING_LENGTH = 16;
+
+const TRANSIENT_GATEWAY_HTTP_STATUSES = new Set<number>([502, 503, 504]);
+
+const TRANSIENT_OUTAGE_ERROR_CODES = new Set<string>([
+  'PGRST002',
+  '57P01',
+  '57P02',
+  '57P03',
+  '53300',
+  '57014',
+  '08001',
+  '08006',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'ECONNREFUSED',
+  'ABORT_ERR',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const TRANSIENT_OUTAGE_ERROR_NAMES = new Set<string>([
+  'AbortError',
+  'TimeoutError',
+]);
+
+const TRANSIENT_NETWORK_MESSAGE_RE =
+  /\b(?:AbortError|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|fetch failed)\b/i;
+
+const CROWD_INGEST_UNAVAILABLE_MESSAGE =
+  'Extension crowd ingest queue temporarily unavailable.';
+
+function hasNonObjectProtoProp(obj: object, key: string): boolean {
+  let cur: object | null = obj;
+  let depth = 0;
+  while (
+    cur !== null &&
+    cur !== Object.prototype &&
+    depth < MAX_OUTAGE_PROTO_DEPTH
+  ) {
+    if (Object.prototype.hasOwnProperty.call(cur, key)) {
+      return true;
+    }
+    cur = Object.getPrototypeOf(cur);
+    depth += 1;
+  }
+  return false;
+}
+
+function tryReadOutageErrorProp(
+  obj: unknown,
+  key: string
+):
+  | { readonly ok: true; readonly present: boolean; readonly value: unknown }
+  | { readonly ok: false } {
+  if (
+    !obj ||
+    typeof obj !== 'object' ||
+    safeIsArray(obj) ||
+    typeof key !== 'string' ||
+    isUnsafeObjectKey(key)
+  ) {
+    return { ok: false };
+  }
+  try {
+    if (Object.hasOwn(obj, key)) {
+      return {
+        ok: true,
+        present: true,
+        value: (obj as Record<string, unknown>)[key],
+      };
+    }
+    const target = obj as object;
+    if (!hasNonObjectProtoProp(target, key)) {
+      return { ok: true, present: false, value: undefined };
+    }
+    return {
+      ok: true,
+      present: true,
+      value: (target as Record<string, unknown>)[key],
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function tryCheckRateDataUnavailableInstance(
+  error: unknown
+): { readonly ok: true; readonly matched: boolean } | { readonly ok: false } {
+  try {
+    return { ok: true, matched: error instanceof RateDataUnavailableError };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isReadableOutageErrorObject(value: object): boolean {
+  if (isPlainRecord(value)) {
+    return true;
+  }
+  try {
+    if (value instanceof Error) {
+      return true;
+    }
+    if (typeof DOMException === 'function' && value instanceof DOMException) {
+      return true;
+    }
+    const tag = Object.prototype.toString.call(value);
+    return tag === '[object Error]' || tag === '[object DOMException]';
+  } catch {
+    return false;
+  }
+}
+
+function parseOutageHttpStatus(
+  raw: unknown
+):
+  | { readonly ok: true; readonly status: number | undefined }
+  | { readonly ok: false } {
+  if (raw === undefined) {
+    return { ok: true, status: undefined };
+  }
+  if (typeof raw === 'number') {
+    if (Object.is(raw, -0)) {
+      return { ok: false };
+    }
+    if (raw === 0) {
+      return { ok: true, status: 0 };
+    }
+    if (!Number.isInteger(raw) || raw < 100 || raw >= 600) {
+      return { ok: false };
+    }
+    return { ok: true, status: raw };
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length === 0 ||
+      raw.length > MAX_OUTAGE_STATUS_STRING_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(raw) ||
+      HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return { ok: false };
+    }
+    if (/^ *0 *$/.test(raw)) {
+      return { ok: true, status: 0 };
+    }
+    if (/^ *[1-5]\d{2} *$/.test(raw)) {
+      return { ok: true, status: Number(raw.trim()) };
+    }
+    return { ok: false };
+  }
+  return { ok: false };
+}
+
+function isUnconfiguredSupabaseMessage(boundedLower: string): boolean {
+  return (
+    boundedLower.includes('supabase') && boundedLower.includes('not configured')
+  );
+}
+
+function inspectCrowdIngestErrorObject(root: object):
+  | {
+      readonly ok: true;
+      readonly isTransientOutage: boolean;
+      readonly hasNonTransientCode: boolean;
+      readonly hasReadableSignal: boolean;
+      readonly status: number | undefined;
+    }
+  | { readonly ok: false } {
+  const visited = new Set<object>();
+  let cur: object | null = root;
+  let depth = 0;
+  let isTransientOutage = false;
+  let hasNonTransientCode = false;
+  let hasReadableSignal = false;
+  let rootStatus: number | undefined;
+
+  while (cur !== null && depth < MAX_OUTAGE_CAUSE_DEPTH) {
+    if (visited.has(cur)) {
+      break;
+    }
+    visited.add(cur);
+
+    const instanceCheck = tryCheckRateDataUnavailableInstance(cur);
+    if (!instanceCheck.ok) {
+      return { ok: false };
+    }
+    if (!isReadableOutageErrorObject(cur)) {
+      return { ok: false };
+    }
+    try {
+      if (Object.hasOwn(cur, '__proto__')) {
+        return { ok: false };
+      }
+    } catch {
+      return { ok: false };
+    }
+
+    const nameProp = tryReadOutageErrorProp(cur, 'name');
+    const codeProp = tryReadOutageErrorProp(cur, 'code');
+    const messageProp = tryReadOutageErrorProp(cur, 'message');
+    const detailsProp = tryReadOutageErrorProp(cur, 'details');
+    const statusProp = tryReadOutageErrorProp(cur, 'status');
+    const causeProp = tryReadOutageErrorProp(cur, 'cause');
+    if (
+      !nameProp.ok ||
+      !codeProp.ok ||
+      !messageProp.ok ||
+      !detailsProp.ok ||
+      !statusProp.ok ||
+      !causeProp.ok
+    ) {
+      return { ok: false };
+    }
+
+    if (depth === 0 && statusProp.present && statusProp.value !== undefined) {
+      const parsedStatus = parseOutageHttpStatus(statusProp.value);
+      if (!parsedStatus.ok) {
+        return { ok: false };
+      }
+      rootStatus = parsedStatus.status;
+    }
+
+    let normalizedCode = '';
+    let hasOversizedCode = false;
+    if (typeof codeProp.value === 'string') {
+      if (codeProp.value.length <= MAX_OUTAGE_ERROR_CODE_LENGTH) {
+        normalizedCode = codeProp.value.trim().toUpperCase();
+      } else {
+        hasOversizedCode = true;
+      }
+    }
+
+    const nodeHasNonTransientCode =
+      hasOversizedCode ||
+      (normalizedCode.length > 0 &&
+        !TRANSIENT_OUTAGE_ERROR_CODES.has(normalizedCode));
+
+    if (depth === 0) {
+      hasNonTransientCode = nodeHasNonTransientCode;
+    }
+
+    const normalizedName =
+      typeof nameProp.value === 'string' &&
+      nameProp.value.length <= MAX_OUTAGE_ERROR_NAME_LENGTH
+        ? nameProp.value.trim()
+        : '';
+    const boundedMessage =
+      typeof messageProp.value === 'string'
+        ? messageProp.value.slice(0, MAX_OUTAGE_ERROR_MESSAGE_LENGTH)
+        : '';
+    const boundedDetails =
+      typeof detailsProp.value === 'string'
+        ? detailsProp.value.slice(0, MAX_OUTAGE_ERROR_MESSAGE_LENGTH)
+        : '';
+
+    if (
+      depth === 0 &&
+      (normalizedName.length > 0 ||
+        boundedMessage.trim().length > 0 ||
+        boundedDetails.trim().length > 0)
+    ) {
+      hasReadableSignal = true;
+    }
+
+    if (
+      instanceCheck.matched ||
+      normalizedName === 'RateDataUnavailableError' ||
+      (normalizedName.length > 0 &&
+        TRANSIENT_OUTAGE_ERROR_NAMES.has(normalizedName)) ||
+      (normalizedCode.length > 0 &&
+        TRANSIENT_OUTAGE_ERROR_CODES.has(normalizedCode)) ||
+      (!nodeHasNonTransientCode &&
+        ((boundedMessage.length > 0 &&
+          (TRANSIENT_NETWORK_MESSAGE_RE.test(boundedMessage) ||
+            isUnconfiguredSupabaseMessage(boundedMessage.toLowerCase()))) ||
+          (boundedDetails.length > 0 &&
+            TRANSIENT_NETWORK_MESSAGE_RE.test(boundedDetails))))
+    ) {
+      isTransientOutage = true;
+    }
+
+    if (causeProp.present && causeProp.value !== undefined) {
+      if (causeProp.value === null) {
+        break;
+      }
+      if (typeof causeProp.value === 'function') {
+        return { ok: false };
+      }
+      if (typeof causeProp.value === 'object') {
+        if (safeIsArray(causeProp.value)) {
+          return { ok: false };
+        }
+        cur = causeProp.value;
+        depth += 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  return {
+    ok: true,
+    isTransientOutage,
+    hasNonTransientCode,
+    hasReadableSignal,
+    status: rootStatus,
+  };
+}
+
+function isTransientCrowdIngestOutage(
+  error: unknown,
+  envelopeStatus?: number
+): boolean {
+  const validEnvelopeStatus =
+    envelopeStatus === undefined
+      ? undefined
+      : typeof envelopeStatus === 'number' &&
+          !Object.is(envelopeStatus, -0) &&
+          Number.isInteger(envelopeStatus) &&
+          (envelopeStatus === 0 ||
+            (envelopeStatus >= 100 && envelopeStatus < 600))
+        ? envelopeStatus
+        : null;
+
+  if (validEnvelopeStatus === null) {
+    return false;
+  }
+
+  if (
+    validEnvelopeStatus !== undefined &&
+    validEnvelopeStatus !== 0 &&
+    validEnvelopeStatus < 500
+  ) {
+    return false;
+  }
+
+  if (error === null || error === undefined) {
+    return (
+      validEnvelopeStatus !== undefined &&
+      TRANSIENT_GATEWAY_HTTP_STATUSES.has(validEnvelopeStatus)
+    );
+  }
+
+  if (typeof error !== 'object' || safeIsArray(error)) {
+    return false;
+  }
+
+  const inspected = inspectCrowdIngestErrorObject(error);
+  if (!inspected.ok) {
+    return false;
+  }
+
+  const errStatus = inspected.status;
+  if (errStatus !== undefined && errStatus !== 0 && errStatus < 500) {
+    return false;
+  }
+
+  const effectiveStatus = errStatus ?? validEnvelopeStatus;
+  if (
+    effectiveStatus !== undefined &&
+    TRANSIENT_GATEWAY_HTTP_STATUSES.has(effectiveStatus) &&
+    !inspected.hasNonTransientCode
+  ) {
+    return true;
+  }
+
+  if (
+    validEnvelopeStatus !== undefined &&
+    TRANSIENT_GATEWAY_HTTP_STATUSES.has(validEnvelopeStatus) &&
+    !inspected.hasNonTransientCode
+  ) {
+    return true;
+  }
+
+  if (effectiveStatus === 0) {
+    return (
+      inspected.isTransientOutage ||
+      (!inspected.hasNonTransientCode && inspected.hasReadableSignal)
+    );
+  }
+
+  return inspected.isTransientOutage;
+}
+
 type PostgrestEnvelopeResult =
   | {
       readonly ok: true;
@@ -287,6 +680,7 @@ type PostgrestEnvelopeResult =
         | 'missing_data';
       readonly error: unknown;
       readonly status: number | undefined;
+      readonly invalidStatus?: boolean;
     };
 
 function readPostgrestEnvelope(raw: unknown): PostgrestEnvelopeResult {
@@ -320,12 +714,15 @@ function readPostgrestEnvelope(raw: unknown): PostgrestEnvelopeResult {
   const rawError = errorProp.present ? errorProp.value : null;
   const rawStatus = statusProp.present ? statusProp.value : undefined;
   const statusCheck = validatePostgrestEnvelopeStatus(rawStatus);
+  const invalidStatus =
+    rawStatus !== undefined && statusCheck.status === undefined;
   if (rawError !== null && rawError !== undefined) {
     return {
       ok: false,
       reason: 'error_payload',
       error: rawError,
       status: statusCheck.status,
+      invalidStatus,
     };
   }
   if (!statusCheck.ok) {
@@ -4429,6 +4826,11 @@ export async function ingestExtensionCrowdSignal(
       code: errDetails.code,
       message: errDetails.message,
     });
+    if (isTransientCrowdIngestOutage(err)) {
+      throw new RateDataUnavailableError('extension_crowd_ingest', {
+        message: CROWD_INGEST_UNAVAILABLE_MESSAGE,
+      });
+    }
     return queueErrorResult();
   }
 
@@ -4441,6 +4843,17 @@ export async function ingestExtensionCrowdSignal(
       code: errDetails.code,
       message: errDetails.message,
     });
+    if (
+      (rpcEnvelope.reason === 'invalid_status' &&
+        isTransientCrowdIngestOutage(null, rpcEnvelope.status)) ||
+      (rpcEnvelope.reason === 'error_payload' &&
+        !rpcEnvelope.invalidStatus &&
+        isTransientCrowdIngestOutage(rpcEnvelope.error, rpcEnvelope.status))
+    ) {
+      throw new RateDataUnavailableError('extension_crowd_ingest', {
+        message: CROWD_INGEST_UNAVAILABLE_MESSAGE,
+      });
+    }
     return queueErrorResult();
   }
 
