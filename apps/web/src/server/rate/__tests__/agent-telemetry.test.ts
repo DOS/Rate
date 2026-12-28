@@ -2072,3 +2072,151 @@ describe('Flat offer freshness scanning (DOS/Rate#6261)', () => {
     );
   });
 });
+
+describe('Index sort avoidance (DOS/Rate#6307)', () => {
+  function countArraySorts<T>(fn: () => T): { result: T; sortCalls: number } {
+    const originalSort = Array.prototype.sort;
+    let sortCalls = 0;
+    Array.prototype.sort = function sortSpy(
+      this: unknown[],
+      compareFn?: (a: unknown, b: unknown) => number
+    ) {
+      sortCalls += 1;
+      return originalSort.call(this, compareFn);
+    } as typeof Array.prototype.sort;
+    try {
+      return { result: fn(), sortCalls };
+    } finally {
+      Array.prototype.sort = originalSort;
+    }
+  }
+
+  function withOutOfOrderOwnKeys<T extends object>(
+    target: T,
+    orderedIndexKeys: string[]
+  ): T {
+    return new Proxy(target, {
+      ownKeys() {
+        return [...orderedIndexKeys, 'length'];
+      },
+      getOwnPropertyDescriptor(t, prop) {
+        return Reflect.getOwnPropertyDescriptor(t, prop);
+      },
+    });
+  }
+
+  test('skips Array.prototype.sort on ordered and large dense arrays', () => {
+    const size = 5_000;
+    const baseMs = Date.parse('2026-10-01T00:00:00.000Z');
+    const newestIso = new Date(baseMs + (size - 1) * 1_000).toISOString();
+    const records = Array.from({ length: size }, (_, i) => ({
+      created_at: new Date(baseMs + i * 1_000).toISOString(),
+    }));
+
+    const freshnessRun = countArraySorts(() =>
+      safeExtractCreatedRecordsFreshness(records)
+    );
+    assert.equal(freshnessRun.result, newestIso);
+    assert.equal(freshnessRun.sortCalls, 0);
+
+    const offers = Array.from({ length: size }, (_, i) => ({
+      id: i,
+      availability: 'in_stock',
+      observed_at: newestIso,
+      platform: 'shopee',
+      title: `Item ${i}`,
+      price_current: 100_000 + i,
+    }));
+    const offersRun = countArraySorts(() =>
+      safeFilterPlausibleCurrentOffers<(typeof offers)[number]>(offers, {
+        isOfferCurrent: () => true,
+        isOfferNonNew: () => false,
+        plausibleOffers: (list) => list,
+      })
+    );
+    assert.equal(offersRun.result.length, size);
+    assert.equal(offersRun.result[0]?.id, 0);
+    assert.equal(offersRun.result[size - 1]?.id, size - 1);
+    assert.equal(offersRun.sortCalls, 0);
+  });
+
+  test('sorts and preserves ascending order when ownKeys are out of order for default callers', () => {
+    const offers = [
+      { id: 0, availability: 'in_stock', title: 'first' },
+      { id: 1, availability: 'in_stock', title: 'second' },
+      { id: 2, availability: 'in_stock', title: 'third' },
+    ];
+    const shuffledProxy = withOutOfOrderOwnKeys(offers, ['2', '0', '1']);
+    const seenOrder: number[] = [];
+
+    const run = countArraySorts(() =>
+      safeFilterPlausibleCurrentOffers<(typeof offers)[number]>(shuffledProxy, {
+        isOfferCurrent: (offer) => {
+          seenOrder.push(offer.id);
+          return true;
+        },
+        isOfferNonNew: () => false,
+        plausibleOffers: (list) => list,
+      })
+    );
+
+    assert.deepEqual(seenOrder, [0, 1, 2]);
+    assert.deepEqual(
+      run.result.map((item) => item.id),
+      [0, 1, 2]
+    );
+    assert.equal(run.sortCalls, 1);
+  });
+
+  test('skips sort in safeExtractCreatedRecordsFreshness even for out-of-order and large sparse arrays', () => {
+    const olderIso = '2026-10-01T00:00:00.000Z';
+    const middleIso = '2026-11-01T00:00:00.000Z';
+    const newestIso = '2026-12-28T22:00:00.000Z';
+
+    const outOfOrderRecords = [
+      { created_at: middleIso },
+      { created_at: newestIso },
+      { created_at: olderIso },
+    ];
+    const shuffledProxy = withOutOfOrderOwnKeys(outOfOrderRecords, [
+      '2',
+      '0',
+      '1',
+    ]);
+
+    const smallRun = countArraySorts(() =>
+      safeExtractCreatedRecordsFreshness(shuffledProxy)
+    );
+    assert.equal(smallRun.result, newestIso);
+    assert.equal(smallRun.sortCalls, 0);
+
+    const sparse = new Array<Record<string, string>>(1_000_000);
+    sparse[5] = { created_at: olderIso };
+    sparse[999_995] = { seller_reply_at: newestIso };
+    sparse[500_000] = { edited_at: middleIso };
+    const sparseShuffledProxy = new Proxy(sparse, {
+      ownKeys() {
+        return ['999995', '5', '500000', 'length'];
+      },
+      getOwnPropertyDescriptor(t, prop) {
+        return Reflect.getOwnPropertyDescriptor(t, prop);
+      },
+      get(target, prop, receiver) {
+        if (
+          typeof prop === 'string' &&
+          /^\d+$/.test(prop) &&
+          !Object.hasOwn(target, prop)
+        ) {
+          throw new Error(`Sparse hole accessed at index ${prop}`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const sparseRun = countArraySorts(() =>
+      safeExtractCreatedRecordsFreshness(sparseShuffledProxy)
+    );
+    assert.equal(sparseRun.result, newestIso);
+    assert.equal(sparseRun.sortCalls, 0);
+  });
+});

@@ -1921,6 +1921,7 @@ const WAVE205_OPAQUE_ID_KEYS = new Set([
   'offer_id',
   'merchantId',
   'merchant_id',
+  'itemId',
   'item_id',
   'cluster_id',
   'product_id',
@@ -6914,10 +6915,7 @@ const WAVE210_HEX32_EXEMPT_KEYS = new Set([
   'txHash',
   'supersededByUid',
 ]);
-const WAVE210_UUID_EXEMPT_KEYS = new Set([
-  ...WAVE205_OPAQUE_ID_KEYS,
-  'itemId',
-]);
+const WAVE210_UUID_EXEMPT_KEYS = new Set(WAVE205_OPAQUE_ID_KEYS);
 const WAVE210_ORIGIN_URL_KEYS = new Set([
   ...WAVE205_URL_KEYS,
   'thumbnailUrl',
@@ -6949,6 +6947,8 @@ const WAVE210_CONTAINS_IMEI_15_RE = /(?<!\d)\d{15}(?!\d)/;
 const WAVE210_GROUPED_IMEI_15_RE = /(?<!\d)\d(?:[ .-]?\d){14}(?!\d)/;
 const WAVE210_RECOGNIZED_IMEI_GROUPED_RE =
   /(?<!\d)(?:\d{6}[ .-]\d{2}[ .-]\d{6}[ .-]\d|\d{2}[ .-]\d{6}[ .-]\d{6}[ .-]\d|\d{8}[ .-]\d{6}[ .-]\d)(?!\d)/;
+const WAVE210_IMEI_URL_CONTEXT_RE =
+  /(?:^|[?&/;#])[a-z0-9_-]*(?:imei|imeisv|meid|serial)[a-z0-9_-]*[=/: +-]+$/i;
 
 function isValidLuhn15(digits) {
   if (typeof digits !== 'string' || !WAVE210_IMEI_DIGITS_RE.test(digits)) return false;
@@ -7029,7 +7029,9 @@ function containsOriginFifteenDigitImei(raw, decodeDepth = 0, { isUrlKey = false
       let gm;
       while ((gm = groupedRe.exec(withoutTimestamps)) !== null) {
         const digits = gm[0].replace(/[ .-]/g, '');
-        if (isValidLuhn15(digits)) {
+        if (!isValidLuhn15(digits)) continue;
+        const prefix = withoutTimestamps.slice(Math.max(0, gm.index - 48), gm.index);
+        if (WAVE210_IMEI_URL_CONTEXT_RE.test(prefix)) {
           return true;
         }
       }
@@ -7129,6 +7131,36 @@ function findOriginPayloadImeiIssues(rootValue, expectedGtin, maxIssues = 10) {
   return issues;
 }
 
+function matchSubmittedIdentifier(str, identifier, decodeDepth = 0) {
+  if (typeof str !== 'string' || typeof identifier !== 'string' || identifier.length === 0) {
+    return { matched: false, truncated: false };
+  }
+  if (str.includes(identifier)) {
+    return { matched: true, truncated: false };
+  }
+  const normalized = str
+    .normalize('NFKC')
+    .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+    .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+  if (normalized.includes(identifier)) {
+    return { matched: true, truncated: false };
+  }
+  const collapsedDigitSeps = normalized.replace(/(?<=\d)[ .-]+(?=\d)/g, '');
+  if (collapsedDigitSeps.includes(identifier)) {
+    return { matched: true, truncated: false };
+  }
+  if (str.includes('%') && decodeDepth < MAX_URL_DECODE_DEPTH) {
+    const decoded = decodePercentRunsSafely(str);
+    if (decoded !== str) {
+      if (decodeDepth + 1 >= MAX_URL_DECODE_DEPTH && hasDecodablePercentLayer(decoded)) {
+        return { matched: false, truncated: true };
+      }
+      return matchSubmittedIdentifier(decoded, identifier, decodeDepth + 1);
+    }
+  }
+  return { matched: false, truncated: false };
+}
+
 function scanPayloadForSubmittedIdentifier(rootValue, identifier) {
   if (typeof identifier !== 'string' || identifier.length === 0) {
     return { echoed: false, truncated: false };
@@ -7139,26 +7171,10 @@ function scanPayloadForSubmittedIdentifier(rootValue, identifier) {
   const maxNodes = 5_000;
   const maxDepth = 12;
 
-  const stringMatches = (str, decodeDepth = 0) => {
-    if (str.includes(identifier)) return true;
-    const normalized = str
-      .normalize('NFKC')
-      .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
-      .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
-    if (normalized.includes(identifier)) return true;
-    const collapsedDigitSeps = normalized.replace(/(?<=\d)[ .-]+(?=\d)/g, '');
-    if (collapsedDigitSeps.includes(identifier)) return true;
-    if (str.includes('%') && decodeDepth < MAX_URL_DECODE_DEPTH) {
-      const decoded = decodePercentRunsSafely(str);
-      if (decoded !== str) {
-        if (decodeDepth + 1 >= MAX_URL_DECODE_DEPTH && hasDecodablePercentLayer(decoded)) {
-          truncated = true;
-          return false;
-        }
-        return stringMatches(decoded, decodeDepth + 1);
-      }
-    }
-    return false;
+  const stringMatches = (str) => {
+    const result = matchSubmittedIdentifier(str, identifier);
+    if (result.truncated) truncated = true;
+    return result.matched;
   };
 
   const visit = (value, depth) => {
@@ -7575,11 +7591,8 @@ export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
   const redactIfMatchesSubmittedImei = (value) => {
     if (typeof value !== 'string') return null;
     if (typeof submittedImei === 'string' && submittedImei.length > 0) {
-      const normalized = value
-        .normalize('NFKC')
-        .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
-        .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
-      if (value.includes(submittedImei) || normalized.includes(submittedImei)) {
+      const match = matchSubmittedIdentifier(value, submittedImei);
+      if (match.matched || match.truncated) {
         return '[REDACTED:imei]';
       }
     }
@@ -7947,6 +7960,64 @@ export function evaluateOriginEvidenceBadUidNegative(rawBody, options = {}) {
   };
 }
 
+function sanitizeDiscoveryText(value, maxLength = 48) {
+  if (typeof value !== 'string') return null;
+  return redactProbeText(value, maxLength) || null;
+}
+
+function decodeDiscoveryPathForRedaction(value) {
+  let current = value;
+  for (let depth = 0; depth < MAX_URL_DECODE_DEPTH; depth += 1) {
+    if (!current.includes('%')) return current;
+    const next = decodePercentRunsSafely(current);
+    if (next === current) return current;
+    current = next;
+  }
+  return hasDecodablePercentLayer(current) ? null : current;
+}
+
+function stripDiscoveryCredentialsAndQuery(value) {
+  return value
+    .replace(/((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#\s]+@/gi, '$1[REDACTED:credentials]@')
+    .replace(/[?#][\s\S]*$/, '');
+}
+
+function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  let sanitized = null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const hasCredentials =
+        Boolean(parsed.username || parsed.password) ||
+        /^https?:\/\/[^/?#]*@/i.test(trimmed);
+      const decodedPathname = decodeDiscoveryPathForRedaction(parsed.pathname);
+      if (decodedPathname === null) return '[REDACTED]';
+      const cleanedPathname = stripDiscoveryCredentialsAndQuery(decodedPathname);
+      sanitized = hasCredentials
+        ? `${parsed.protocol}//[REDACTED:credentials]@${parsed.host}${cleanedPathname}`
+        : `${parsed.protocol}//${parsed.host}${cleanedPathname}`;
+    }
+  } catch {
+    // Fall through to regex credential and query/fragment stripping below.
+  }
+  if (sanitized === null) {
+    const stripped = stripDiscoveryCredentialsAndQuery(trimmed);
+    const decoded = decodeDiscoveryPathForRedaction(stripped);
+    if (decoded === null) return '[REDACTED]';
+    sanitized = stripDiscoveryCredentialsAndQuery(decoded);
+  }
+  return redactProbeText(sanitized, maxLength) || null;
+}
+
+function sanitizeBadUrlSample(value, maxLength = 120) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string') return sanitizeDiscoveryUrl(value, maxLength);
+  return redactProbeText(typeof value, 48) || null;
+}
+
 /**
  * Evaluates GET /.well-known/ai-plugin.json against Wave 210 discovery contract invariants.
  */
@@ -8059,7 +8130,7 @@ export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
       isPlainObject(parsed) && badUrls.length === 0
         ? 'All ai-plugin.json canonical URLs resolve to https://rate.vn.'
         : 'Found non-canonical or locale-prefixed URL(s) in ai-plugin.json.',
-      badUrls[0] ?? null
+      sanitizeBadUrlSample(badUrls[0], 120)
     )
   );
 
@@ -8083,10 +8154,19 @@ export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
     safeHeaders,
     checks,
     details: {
-      schemaVersion: isPlainObject(parsed) ? (parsed.schema_version ?? null) : null,
-      authType: isPlainObject(parsed) && isPlainObject(parsed.auth) ? (parsed.auth.type ?? null) : null,
-      apiType: isPlainObject(parsed) && isPlainObject(parsed.api) ? (parsed.api.type ?? null) : null,
-      apiUrl: isPlainObject(parsed) && isPlainObject(parsed.api) ? (parsed.api.url ?? null) : null,
+      schemaVersion: isPlainObject(parsed) ? sanitizeDiscoveryText(parsed.schema_version, 48) : null,
+      authType:
+        isPlainObject(parsed) && isPlainObject(parsed.auth)
+          ? sanitizeDiscoveryText(parsed.auth.type, 48)
+          : null,
+      apiType:
+        isPlainObject(parsed) && isPlainObject(parsed.api)
+          ? sanitizeDiscoveryText(parsed.api.type, 48)
+          : null,
+      apiUrl:
+        isPlainObject(parsed) && isPlainObject(parsed.api)
+          ? sanitizeDiscoveryUrl(parsed.api.url, 120)
+          : null,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -8223,7 +8303,7 @@ export function evaluateWellKnownApiCatalog(rawBody, options = {}) {
       localeViolations.length === 0
         ? 'All https://rate.vn URLs in api-catalog omit locale prefixes.'
         : 'Found locale-prefixed https://rate.vn URL in api-catalog.',
-      localeViolations[0] ? redactProbeText(localeViolations[0], 120) : null
+      localeViolations[0] ? sanitizeDiscoveryUrl(localeViolations[0], 120) : null
     )
   );
 
@@ -8248,7 +8328,7 @@ export function evaluateWellKnownApiCatalog(rawBody, options = {}) {
     checks,
     details: {
       anchorCount: anchors.length,
-      anchors,
+      anchors: anchors.map((anchor) => sanitizeDiscoveryUrl(anchor, 120)).filter((a) => a !== null),
       missingAnchors,
     },
     pass: checks.every((c) => c.pass),
@@ -8438,7 +8518,7 @@ export function evaluateWellKnownMcpJson(rawBody, options = {}) {
       isPlainObject(parsed) && badUrls.length === 0
         ? 'All mcp.json canonical documentation URLs resolve to https://rate.vn.'
         : 'Found non-canonical or locale-prefixed URL(s) in mcp.json.',
-      badUrls[0] ?? null
+      sanitizeBadUrlSample(badUrls[0], 120)
     )
   );
 
@@ -8462,7 +8542,7 @@ export function evaluateWellKnownMcpJson(rawBody, options = {}) {
     safeHeaders,
     checks,
     details: {
-      mcpVersion: isPlainObject(parsed) ? (parsed.mcpVersion ?? null) : null,
+      mcpVersion: isPlainObject(parsed) ? sanitizeDiscoveryText(parsed.mcpVersion, 48) : null,
       toolCount: tools.length,
       resourceCount: resources.length,
       resourceTemplateCount: resourceTemplates.length,
@@ -8565,19 +8645,7 @@ export function evaluateLlmsTxt(rawBody, options = {}) {
     (u) => !isCanonicalRateUrl(u) || hasLocalePrefixOnCanonicalRateUrl(u)
   );
   const firstBadUrl = canonicalViolations[0] ?? null;
-  let badUrlSample = null;
-  if (firstBadUrl) {
-    try {
-      const parsedBad = new URL(firstBadUrl);
-      if (parsedBad.username || parsedBad.password) {
-        badUrlSample = `${parsedBad.protocol}//[REDACTED:credentials]@${parsedBad.host}${parsedBad.pathname}`;
-      } else {
-        badUrlSample = redactProbeText(firstBadUrl, 120);
-      }
-    } catch {
-      badUrlSample = redactProbeText(firstBadUrl, 120);
-    }
-  }
+  const badUrlSample = firstBadUrl ? sanitizeDiscoveryUrl(firstBadUrl, 120) : null;
   checks.push(
     makeCheck(
       'canonical_rate_urls',

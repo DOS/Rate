@@ -1645,3 +1645,365 @@ test('Wave 212 #6310: URL-prefixed prose cannot bypass PII or 10-point hygiene c
     assert.equal(res.hygiene.pass, true, `Unexpected hygiene failure on standalone URL: ${url}`);
   }
 });
+
+test('Wave 211 #6286: JSON error blocks preserve bare-digit URL exemption while catching PII in non-URL fields and non-JSON raw text', async () => {
+  const baseAi = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+  const jsonEmail = 'json.field@example.com';
+  const jsonPhone = '0912 345 678';
+  const rawPhone = '0987 654 321';
+  const primitivePhone = '84901234567';
+  const urlWithDigits = 'https://rate.vn/products/84901234567';
+
+  const report = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        // 1. Valid JSON object error block with standalone bare-digit URL -> piiFree: true
+        if (name === 'match_shopping_intent') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ok: false,
+                    error: 'Upstream unavailable',
+                    url: urlWithDigits,
+                  }),
+                },
+              ],
+            },
+            503
+          );
+        }
+        // 2. Valid JSON array error block alongside clean structuredContent -> URL exempted
+        if (name === 'get_genuine_deals') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              structuredContent: { ok: false, error: 'Rate limited' },
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify([{ url: urlWithDigits, note: 'retry later' }]),
+                },
+              ],
+            },
+            503
+          );
+        }
+        // 3. Valid JSON object error block with URL AND PII in non-URL fields -> piiFree: false
+        if (name === 'advise_buy_or_wait') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ok: false,
+                    error: 'Upstream failed',
+                    url: urlWithDigits,
+                    contact: `Call ${jsonPhone}`,
+                    owner: jsonEmail,
+                  }),
+                },
+              ],
+            },
+            500
+          );
+        }
+        // 4. Malformed non-JSON error block with raw PII -> falls back to raw string, piiFree: false
+        if (name === 'optimize_combo_cart') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `{invalid-json Contact: ${rawPhone}`,
+                },
+              ],
+            },
+            502
+          );
+        }
+        // 5. Valid JSON primitive (not object/array) -> falls back to raw string, piiFree: false
+        if (name === 'verify_product_origin') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              structuredContent: { ok: false, error: 'Lookup failed' },
+              content: [
+                {
+                  type: 'text',
+                  text: primitivePhone,
+                },
+              ],
+            },
+            500
+          );
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  // URL exemption preserved for JSON object & array error blocks.
+  for (const toolName of ['match_shopping_intent', 'get_genuine_deals']) {
+    const entry = report.tools[toolName];
+    assert.equal(entry.status, 'fail', `${toolName} should remain fail on HTTP error`);
+    assert.equal(
+      entry.scored.piiFree,
+      true,
+      `${toolName} must exempt standalone URL inside JSON error block: ${JSON.stringify(entry.scored.errors)}`
+    );
+    assert.equal(entry.scored.errors.join(' | ').includes('phone_detected'), false);
+  }
+
+  // PII inside JSON non-URL fields is still caught.
+  const jsonPiiEntry = report.tools.advise_buy_or_wait;
+  assert.equal(jsonPiiEntry.status, 'fail');
+  assert.equal(jsonPiiEntry.scored.piiFree, false);
+  const jsonPiiJoined = jsonPiiEntry.scored.errors.join(' | ');
+  assert.ok(jsonPiiJoined.includes('phone_detected'));
+  assert.ok(jsonPiiJoined.includes('email_detected'));
+  assert.equal(jsonPiiJoined.includes(jsonPhone), false);
+  assert.equal(jsonPiiJoined.includes(jsonEmail), false);
+
+  // Malformed non-JSON error block falls back to raw string and catches raw PII.
+  const rawEntry = report.tools.optimize_combo_cart;
+  assert.equal(rawEntry.status, 'fail');
+  assert.equal(rawEntry.scored.piiFree, false);
+  const rawJoined = rawEntry.scored.errors.join(' | ');
+  assert.ok(rawJoined.includes('phone_detected'));
+  assert.ok(rawJoined.includes('[redacted-phone]'));
+  assert.equal(rawJoined.includes(rawPhone), false);
+
+  // Valid JSON primitive falls back to raw string and catches bare phone.
+  const primitiveEntry = report.tools.verify_product_origin;
+  assert.equal(primitiveEntry.status, 'fail');
+  assert.equal(primitiveEntry.scored.piiFree, false);
+  const primitiveJoined = primitiveEntry.scored.errors.join(' | ');
+  assert.ok(primitiveJoined.includes('phone_detected'));
+  assert.equal(primitiveJoined.includes(primitivePhone), false);
+
+  // Flattened JSON leaf scan catches numeric phone, numeric IMEI, email keys,
+  // and values nested beyond depth 12.
+  const keyEmail = 'key.leak@example.com';
+  const numericImei = 356938035643809;
+  const numericPhone = 84901234567;
+  const deepPhone = '0909 111 222';
+  let deepPayload = { contact: deepPhone };
+  for (let i = 0; i < 15; i += 1) {
+    deepPayload = { nested: deepPayload };
+  }
+
+  const leafReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'match_shopping_intent') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                { type: 'text', text: JSON.stringify({ error: 'x', phone: numericPhone }) },
+              ],
+            },
+            500
+          );
+        }
+        if (name === 'get_genuine_deals') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                { type: 'text', text: JSON.stringify({ device: numericImei }) },
+              ],
+            },
+            500
+          );
+        }
+        if (name === 'advise_buy_or_wait') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                { type: 'text', text: JSON.stringify({ [keyEmail]: 'not found' }) },
+              ],
+            },
+            500
+          );
+        }
+        if (name === 'optimize_combo_cart') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                { type: 'text', text: JSON.stringify(deepPayload) },
+              ],
+            },
+            500
+          );
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  assert.equal(leafReport.tools.match_shopping_intent.scored.piiFree, false);
+  assert.ok(leafReport.tools.match_shopping_intent.scored.errors.join(' | ').includes('phone_detected'));
+  assert.equal(leafReport.tools.get_genuine_deals.scored.piiFree, false);
+  assert.ok(leafReport.tools.get_genuine_deals.scored.errors.join(' | ').includes('imei_digits_detected'));
+  assert.equal(leafReport.tools.advise_buy_or_wait.scored.piiFree, false);
+  assert.ok(leafReport.tools.advise_buy_or_wait.scored.errors.join(' | ').includes('email_detected'));
+  assert.equal(leafReport.tools.optimize_combo_cart.scored.piiFree, false);
+  assert.ok(leafReport.tools.optimize_combo_cart.scored.errors.join(' | ').includes('phone_detected'));
+  const leafSerialized = JSON.stringify(leafReport);
+  assert.equal(leafSerialized.includes(String(numericPhone)), false);
+  assert.equal(leafSerialized.includes(String(numericImei)), false);
+  assert.equal(leafSerialized.includes(keyEmail), false);
+  assert.equal(leafSerialized.includes(deepPhone), false);
+});
+
+test('Wave 211 #6286: runExtendedMcpToolsProbe redacts and bounds returned category', async () => {
+  const email = 'ext.cat@example.com';
+  const phone = '0912 345 678';
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJjYXRlZ29yeSJ9', 'sig_AaBbCc1234567890'].join('.');
+  const rawCategory = `smartphones ${email} ${phone} ${'x'.repeat(120)}`;
+
+  const report = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    category: rawCategory,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createExtendedMockFetch(),
+  });
+
+  assert.ok(report.category.length <= 100);
+  assert.ok(report.category.endsWith('...'));
+  assert.equal(report.category.includes(email), false);
+  assert.equal(report.category.includes(phone), false);
+  assert.ok(report.category.includes('[redacted-email]'));
+  assert.ok(report.category.includes('[redacted-phone]'));
+
+  // JWT-shaped category is redacted before lowercasing in both probes.
+  const extJwtReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    category: `smartphones ${jwt}`,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createExtendedMockFetch(),
+  });
+  assert.equal(extJwtReport.category, 'smartphones [redacted-jwt]');
+  assert.equal(JSON.stringify(extJwtReport).includes(jwt.toLowerCase()), false);
+
+  const baseAi = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+  const aiJwtReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: `smartphones ${jwt}`,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+  assert.equal(aiJwtReport.category, 'smartphones [redacted-jwt]');
+  assert.equal(aiJwtReport.digestUri, 'rate://digest/deals/smartphones [redacted-jwt]');
+  assert.equal(
+    aiJwtReport.resources.digest_deals_category.scored.expectedCategory,
+    'smartphones [redacted-jwt]'
+  );
+  assert.equal(JSON.stringify(aiJwtReport).includes(jwt.toLowerCase()), false);
+
+  // JWT-shaped category is also redacted and flagged when resources/read fails (503).
+  const aiJwtFailReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: `smartphones ${jwt}`,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { isError: true, contents: [] }, 503);
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+  const failRes = aiJwtFailReport.resources.digest_deals_category;
+  assert.equal(failRes.status, 'fail');
+  assert.equal(failRes.httpStatus, 503);
+  assert.equal(failRes.scored.piiFree, false);
+  const failResJoined = failRes.scored.errors.join(' | ');
+  assert.ok(failResJoined.includes('[redacted-jwt]'));
+  assert.ok(failResJoined.includes('jwt_token_detected'));
+  assert.equal(JSON.stringify(aiJwtFailReport).includes(jwt), false);
+  assert.equal(JSON.stringify(aiJwtFailReport).includes(jwt.toLowerCase()), false);
+});

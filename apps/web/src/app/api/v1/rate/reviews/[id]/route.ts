@@ -111,7 +111,26 @@ type SafeOwnPropRead =
   | { readonly ok: false };
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase());
+}
+
+function hasUnsafeOwnStringKey(value: object): boolean {
+  try {
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (typeof key === 'string' && isUnsafeKey(key)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 function hasNonObjectProtoProp(obj: object, key: string): boolean {
@@ -149,12 +168,7 @@ function safeIsAccessiblePlainRecord(
   if (!isPlainRecord(value)) {
     return false;
   }
-  try {
-    Reflect.ownKeys(value);
-    return true;
-  } catch {
-    return false;
-  }
+  return !hasUnsafeOwnStringKey(value);
 }
 
 function safeHasOwn(obj: Record<string, unknown>, key: string): boolean {
@@ -272,7 +286,7 @@ function sanitizeJsonValue(
         const key = keys[i];
         if (key === undefined) continue;
         const cleanKey = sanitizeLoneSurrogates(key);
-        if (isUnsafeKey(cleanKey)) continue;
+        if (!cleanKey || isUnsafeKey(cleanKey)) continue;
         let prop: unknown;
         try {
           prop = value[key];
@@ -752,11 +766,7 @@ function inspectReviewMutationErrorObject(root: object):
     if (!isReadableErrorObject(cur)) {
       return { ok: false };
     }
-    try {
-      if (Object.hasOwn(cur, '__proto__')) {
-        return { ok: false };
-      }
-    } catch {
+    if (hasUnsafeOwnStringKey(cur)) {
       return { ok: false };
     }
 
@@ -903,7 +913,7 @@ async function resolveRouteIdParam(
   } catch {
     return null;
   }
-  if (!isPlainRecord(resolved)) return null;
+  if (!safeIsAccessiblePlainRecord(resolved)) return null;
   return parseUuidParam(safeGetOwn(resolved, 'id'));
 }
 

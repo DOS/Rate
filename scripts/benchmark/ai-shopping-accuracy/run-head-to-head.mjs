@@ -219,7 +219,7 @@ function buildAllowedCitationDomainList(mcpUrl) {
   return [...set];
 }
 
-async function verifyCitationUrlLive(
+export async function verifyCitationUrlLive(
   url,
   allowedDomains,
   fetchImpl = globalThis.fetch,
@@ -335,7 +335,11 @@ async function verifyCitationUrlLive(
       httpStatus: 0,
       finalUrl: null,
       latencyMs: Math.round((performance.now() - started) * 100) / 100,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactAndBoundErrorText(
+        safeFormatErrorValue(
+          err instanceof Error ? err.message || err.name : err
+        )
+      ),
     };
   } finally {
     clearTimeout(timer);
@@ -1044,7 +1048,7 @@ function isTransientHttpStatus(status) {
   );
 }
 
-async function postJsonWithTimeout(
+export async function postJsonWithTimeout(
   url,
   {
     headers,
@@ -1093,7 +1097,9 @@ async function postJsonWithTimeout(
           await sleepMs(waitMs);
           continue;
         }
-        const errDetail = json?.error?.message || rawText.slice(0, 240);
+        const errDetail = redactAndBoundErrorText(
+          safeFormatErrorValue(json?.error?.message || rawText)
+        );
         throw new Error(
           `LLM HTTP ${res.status} from ${hostLabel}: ${errDetail}`
         );
@@ -1110,7 +1116,16 @@ async function postJsonWithTimeout(
         await sleepMs(retryBaseDelayMs * 2 ** attempt);
         continue;
       }
-      throw err;
+      if (isPermanentHttp) {
+        throw err;
+      }
+      throw new Error(
+        redactAndBoundErrorText(
+          safeFormatErrorValue(
+            err instanceof Error ? err.message || err.name : err
+          )
+        )
+      );
     } finally {
       clearTimeout(timer);
     }
@@ -1121,8 +1136,10 @@ async function postJsonWithTimeout(
 const REDACT_EMAIL_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/g;
 const REDACT_JWT_RE =
   /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/g;
-const REDACT_CCCD_RE = /\b(?:cccd|cmnd)\b[\s:="'\\-]*\d{9,12}\b/gi;
-const REDACT_IMEI_LABEL_RE = /\bimei(?:sv)?\b[\s:="'\\-]*\d{15,16}\b/gi;
+const REDACT_CCCD_RE =
+  /(?<![a-zA-Z0-9])(?:cccd|cmnd)(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{9,12}(?![a-zA-Z0-9])/gi;
+const REDACT_IMEI_LABEL_RE =
+  /(?<![a-zA-Z0-9])imei(?:sv)?(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{15,16}(?![a-zA-Z0-9])/gi;
 const REDACT_IMEI_BARE_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/g;
 const REDACT_VN_PHONE_RE =
   /(?<![\da-fA-F])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/g;
@@ -2161,7 +2178,11 @@ export async function runHeadToHeadBenchmark({
         onProgress({ index: idx + 1, total: dataset.cases.length, record });
       }
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
+      const errorMessage = redactAndBoundErrorText(
+        safeFormatErrorValue(
+          err instanceof Error ? err.message || err.name : err
+        )
+      );
       erroredCases.push({
         caseId: c.id,
         category: c.category,
@@ -2192,11 +2213,10 @@ export async function runHeadToHeadBenchmark({
             'utf8'
           );
         }
-        if (err instanceof Error) {
-          err.completedCases = caseRecords;
-          err.failedCaseId = c.id;
-        }
-        throw err;
+        const safeErr = new Error(errorMessage);
+        safeErr.completedCases = caseRecords;
+        safeErr.failedCaseId = c.id;
+        throw safeErr;
       }
     }
   }
@@ -2427,7 +2447,12 @@ const isDirectRun =
 
 if (isDirectRun) {
   main().catch((err) => {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = redactAndBoundErrorText(
+      safeFormatErrorValue(
+        err instanceof Error ? err.message || err.name : err
+      ),
+      1000
+    );
     console.error(`[head-to-head] Fatal error: ${message}`);
     process.exitCode = 1;
   });
