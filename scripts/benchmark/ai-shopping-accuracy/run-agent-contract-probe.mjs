@@ -129,6 +129,7 @@ const ITEM_SECTION_KEYS = Object.freeze([
   'priceSpreadLeaders',
 ]);
 const MARKDOWN_LINK_RE = /\[[^\]]*\]\(([^)\s]+)\)/g;
+const BARE_URL_RE = /(?:^|[\s<>"'(\[`])(https?:\/\/[^\s<>"')\]`]+)/gi;
 const LOCALHOST_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const MAX_SAFE_PATH_LENGTH = 512;
 
@@ -352,6 +353,32 @@ export function extractMarkdownLinks(markdownText) {
 export function findNonCanonicalUrls(urls) {
   if (!Array.isArray(urls)) return [];
   return urls.filter((url) => !isCanonicalRateUrl(url));
+}
+
+function stripTrailingUrlPunctuation(rawUrl) {
+  let end = rawUrl.length;
+  while (end > 0 && '.,;:!?'.includes(rawUrl[end - 1])) {
+    end -= 1;
+  }
+  return rawUrl.slice(0, end);
+}
+
+/**
+ * Returns true only when text contains a Markdown link or bare URL that parses
+ * as a canonical https://rate.vn URL (no credentials, foreign host, or bad port).
+ */
+export function hasCanonicalRateOriginUrl(text) {
+  if (typeof text !== 'string' || !text) return false;
+  for (const candidate of extractMarkdownLinks(text)) {
+    if (isCanonicalRateUrl(candidate)) return true;
+  }
+  BARE_URL_RE.lastIndex = 0;
+  let match;
+  while ((match = BARE_URL_RE.exec(text)) !== null) {
+    const candidate = stripTrailingUrlPunctuation(match[1]);
+    if (isCanonicalRateUrl(candidate)) return true;
+  }
+  return false;
 }
 
 function isPlainObject(value) {
@@ -1772,7 +1799,7 @@ export function evaluateMcpPromptsGet(rawResult, options = {}) {
     messageText.includes(expectedSlug) &&
     messageText.includes(`"${expectedLocale}"`) &&
     messageText.includes('advise_buy_or_wait') &&
-    messageText.includes(CANONICAL_RATE_ORIGIN);
+    hasCanonicalRateOriginUrl(messageText);
 
   checks.push(
     makeCheck(
@@ -2095,7 +2122,7 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
     const llmsBadLinks = mdLinks.filter((url) => !isAllowedLlmsTxtLink(url));
     const llmsOk =
       isJsonRpcOk &&
-      text.includes(CANONICAL_RATE_ORIGIN) &&
+      hasCanonicalRateOriginUrl(text) &&
       /5-star/i.test(text);
     checks.push(
       makeCheck(

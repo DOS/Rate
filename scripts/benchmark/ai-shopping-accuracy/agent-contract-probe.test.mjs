@@ -25,6 +25,7 @@ import {
   evaluateMcpToolsList,
   evaluateWellKnownAgentCard,
   evaluateWellKnownMcpServerCard,
+  hasCanonicalRateOriginUrl,
   isCanonicalRateUrl,
   parseAiDigestMarkdown,
   runAgentContractProbe,
@@ -714,6 +715,100 @@ test('prompts/list and prompts/get catch missing advise-buy-or-wait and missing 
   });
   assert.equal(getRes.pass, false);
   assert.equal(getRes.checks.find((c) => c.id === 'prompt_payload_valid').pass, false);
+});
+
+test('hasCanonicalRateOriginUrl rejects spoofed URLs and enforces canonical origin in prompts/get and resources/read', () => {
+  assert.equal(hasCanonicalRateOriginUrl('Visit https://rate.vn'), true);
+  assert.equal(hasCanonicalRateOriginUrl('See https://rate.vn.'), true);
+  assert.equal(hasCanonicalRateOriginUrl('Product: https://rate.vn/smartphones/foo'), true);
+  assert.equal(hasCanonicalRateOriginUrl('Deal: [Rate](https://rate.vn/deals)'), true);
+  assert.equal(hasCanonicalRateOriginUrl('Spoof https://evil.example/?u=https://rate.vn'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Spoof https://rate.vn.evil.example/foo'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Spoof https://rate.vn@evil.example/foo'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Prefixed foohttps://rate.vn'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Prefixed evil:https://rate.vn'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Insecure http://rate.vn/deals'), false);
+  assert.equal(hasCanonicalRateOriginUrl(''), false);
+
+  const fixtures = buildDryRunFixtures();
+  const basePrompt = JSON.parse(fixtures.mcpPromptsGet.body);
+  const promptPrefix = [
+    'Call `advise_buy_or_wait` with `slug: "iphone-16-256gb"` and `locale: "en"`.',
+    'Cite canonical Rate URLs on the 5-star scale:',
+  ].join('\n');
+
+  for (const goodRef of [
+    'https://rate.vn',
+    'https://rate.vn/smartphones/foo',
+    '[Rate](https://rate.vn/deals)',
+  ]) {
+    const promptOk = structuredClone(basePrompt);
+    promptOk.result.messages[0].content.text = `${promptPrefix}\n${goodRef}`;
+    const res = evaluateMcpPromptsGet(promptOk, {
+      expectedSlug: 'iphone-16-256gb',
+      expectedLocale: 'en',
+      latencyMs: 10,
+    });
+    assert.equal(
+      res.checks.find((c) => c.id === 'prompt_payload_valid').pass,
+      true,
+      `expected prompt_payload_valid=true for ${goodRef}`
+    );
+  }
+
+  for (const badRef of [
+    'https://evil.example/?u=https://rate.vn',
+    'https://rate.vn.evil.example/foo',
+  ]) {
+    const promptBad = structuredClone(basePrompt);
+    promptBad.result.messages[0].content.text = `${promptPrefix}\n${badRef}`;
+    const res = evaluateMcpPromptsGet(promptBad, {
+      expectedSlug: 'iphone-16-256gb',
+      expectedLocale: 'en',
+      latencyMs: 10,
+    });
+    assert.equal(
+      res.checks.find((c) => c.id === 'prompt_payload_valid').pass,
+      false,
+      `expected prompt_payload_valid=false for ${badRef}`
+    );
+  }
+
+  const baseLlms = JSON.parse(fixtures.mcpResourceReadLlmsTxt.body);
+  for (const goodRef of [
+    'https://rate.vn',
+    'https://rate.vn/smartphones/foo',
+    '[Rate](https://rate.vn/deals)',
+  ]) {
+    const llmsOk = structuredClone(baseLlms);
+    llmsOk.result.contents[0].text = `# Rate\n- Rating scale: 5-star\n- ${goodRef}\n`;
+    const res = evaluateMcpResourceRead(llmsOk, {
+      uri: 'rate://llms.txt',
+      latencyMs: 10,
+    });
+    assert.equal(
+      res.checks.find((c) => c.id === 'resource_content_valid').pass,
+      true,
+      `expected resource_content_valid=true for ${goodRef}`
+    );
+  }
+
+  for (const badRef of [
+    'https://evil.example/?u=https://rate.vn',
+    'https://rate.vn.evil.example/foo',
+  ]) {
+    const llmsBad = structuredClone(baseLlms);
+    llmsBad.result.contents[0].text = `# Rate\n- Rating scale: 5-star\n- ${badRef}\n`;
+    const res = evaluateMcpResourceRead(llmsBad, {
+      uri: 'rate://llms.txt',
+      latencyMs: 10,
+    });
+    assert.equal(
+      res.checks.find((c) => c.id === 'resource_content_valid').pass,
+      false,
+      `expected resource_content_valid=false for ${badRef}`
+    );
+  }
 });
 
 test('resources/read catches 10-point ratio and em-dash in rate://digest/deals and rate://llms.txt', () => {
