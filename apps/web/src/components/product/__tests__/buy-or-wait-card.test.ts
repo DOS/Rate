@@ -99,6 +99,7 @@ async function runTests() {
         buildBuyOrWaitApiUrl,
         buildBuyOrWaitWatchlistItem,
         formatBuyOrWaitTargetPrice,
+        mergeBuyOrWaitWatchlistItem,
         parseBuyOrWaitResponse,
         persistBuyOrWaitWatchlistItem,
         resolveVerdictBadgeVariant,
@@ -158,6 +159,17 @@ async function runTests() {
       buildBuyOrWaitApiUrl('../bad/slug', 'vi'),
       '/api/v1/rate/buy-or-wait?slug=&locale=vi'
     );
+    const slug120 = 'a'.repeat(120);
+    const slug121 = 'a'.repeat(121);
+    assert.equal(
+      buildBuyOrWaitApiUrl(slug120, 'vi'),
+      `/api/v1/rate/buy-or-wait?slug=${slug120}&locale=vi`
+    );
+    assert.equal(
+      buildBuyOrWaitApiUrl(slug121, 'vi'),
+      '/api/v1/rate/buy-or-wait?slug=&locale=vi',
+      'Client slug sanitization must match server MAX_SLUG_LEN = 120'
+    );
 
     // 4. Response parser validation & prototype-pollution resistance.
     assert.equal(parseBuyOrWaitResponse(null), null);
@@ -188,6 +200,8 @@ async function runTests() {
           lowestInStockPriceVnd: 29_990_000,
           inStockOfferCount: 3,
           trustedOfferCount: 2,
+          windowTruncated: true,
+          omnibusStatus: 'blackout_gap',
         },
       },
     });
@@ -197,6 +211,24 @@ async function runTests() {
     assert.equal(parsed.reasons.length, 4);
     assert.equal(parsed.signals.observedSpanDays, 60);
     assert.equal(parsed.signals.percentile90d, 91);
+    assert.equal(parsed.signals.windowTruncated, true);
+    assert.equal(parsed.signals.omnibusStatus, 'blackout_gap');
+
+    const unknownStatusParsed = parseBuyOrWaitResponse({
+      ok: true,
+      data: {
+        slug: 'galaxy-s25',
+        verdict: 'buy_now',
+        confidence: 70,
+        signals: {
+          omnibusStatus: 'unexpected_value',
+          windowTruncated: 'yes',
+        },
+      },
+    });
+    assert.ok(unknownStatusParsed);
+    assert.equal(unknownStatusParsed.signals.windowTruncated, false);
+    assert.equal(unknownStatusParsed.signals.omnibusStatus, undefined);
 
     const pctParsed = parseBuyOrWaitResponse({
       ok: true,
@@ -294,6 +326,88 @@ async function runTests() {
       });
       assert.deepEqual(okResult, { ok: true, targetPrice: 26_500_000 });
 
+      // Updating an already-watched entry merges targetPrice while preserving
+      // addedAt, priceWhenAdded, cached ratings, and provenance.
+      const enrichedExisting = {
+        ...watchlistItem,
+        slug: 'preserved-history-phone',
+        priceWhenAdded: 31_990_000,
+        targetPrice: 29_990_000,
+        addedAt: '2026-10-15T08:30:00.000Z',
+        buyerRating: 4.6,
+        reviewCount: 128,
+        expertScore10: 8.6,
+        expertScoreOrigin: 'external_expert' as const,
+      };
+      upsertWatchlistItem(enrichedExisting);
+      const mergedPreview = mergeBuyOrWaitWatchlistItem(
+        enrichedExisting,
+        27_490_000
+      );
+      assert.equal(mergedPreview.targetPrice, 27_490_000);
+      assert.equal(mergedPreview.addedAt, '2026-10-15T08:30:00.000Z');
+      assert.equal(mergedPreview.priceWhenAdded, 31_990_000);
+      assert.equal(mergedPreview.expertScoreOrigin, 'external_expert');
+
+      const mergeResult = persistBuyOrWaitWatchlistItem({
+        ...watchlistItem,
+        slug: 'preserved-history-phone',
+        priceWhenAdded: 28_000_000,
+        targetPrice: 27_490_000,
+        addedAt: '2026-12-28T00:00:00.000Z',
+      });
+      assert.deepEqual(mergeResult, { ok: true, targetPrice: 27_490_000 });
+      const mergedStored = getWatchlist().find(
+        (x) => x.slug === 'preserved-history-phone'
+      );
+      assert.ok(mergedStored);
+      assert.equal(mergedStored.targetPrice, 27_490_000);
+      assert.equal(mergedStored.priceWhenAdded, 31_990_000);
+      assert.equal(mergedStored.addedAt, '2026-10-15T08:30:00.000Z');
+      assert.equal(mergedStored.buyerRating, 4.6);
+      assert.equal(mergedStored.reviewCount, 128);
+      assert.equal(mergedStored.expertScore10, 8.6);
+      assert.equal(mergedStored.expertScoreOrigin, 'external_expert');
+
+      // Repeating persist with matching targetPrice skips redundant localStorage rewrites.
+      let writeCount = 0;
+      const origSetItemForCount = (
+        globalThis as {
+          window: { localStorage: { setItem: (k: string, v: string) => void } };
+        }
+      ).window.localStorage.setItem;
+      (
+        globalThis as {
+          window: { localStorage: { setItem: (k: string, v: string) => void } };
+        }
+      ).window.localStorage.setItem = (k: string, v: string) => {
+        writeCount += 1;
+        origSetItemForCount(k, v);
+      };
+      try {
+        const skipResult = persistBuyOrWaitWatchlistItem({
+          ...watchlistItem,
+          slug: 'preserved-history-phone',
+          priceWhenAdded: 25_000_000,
+          targetPrice: 27_490_000,
+          addedAt: '2026-12-28T12:00:00.000Z',
+        });
+        assert.deepEqual(skipResult, { ok: true, targetPrice: 27_490_000 });
+        assert.equal(
+          writeCount,
+          0,
+          'persistBuyOrWaitWatchlistItem must skip redundant rewrite when targetPrice already matches'
+        );
+      } finally {
+        (
+          globalThis as {
+            window: {
+              localStorage: { setItem: (k: string, v: string) => void };
+            };
+          }
+        ).window.localStorage.setItem = origSetItemForCount;
+      }
+
       // When localStorage.setItem throws (quota/blocked), persistence check MUST fail closed.
       const originalSetItem = (
         globalThis as { window: { localStorage: { setItem: unknown } } }
@@ -356,6 +470,12 @@ async function runTests() {
     assert.ok(
       pageSource.includes('{...quickActionVariantProps}'),
       'PDV page must forward quickActionVariantProps to LazyBuyOrWaitCard'
+    );
+    assert.ok(
+      /effectiveCurrency\s*!==\s*'PCT'[\s\S]{0,120}<LazyBuyOrWaitCard/.test(
+        pageSource
+      ),
+      'PDV page must not mount LazyBuyOrWaitCard on PCT savings-rate pages'
     );
 
     // 8. Lazy mount observer triggers cleanly, respects hash deep-link, and cleans up.
@@ -545,11 +665,179 @@ async function runTests() {
       })
     );
     assert.ok(
-      pctHtmlEn.includes('%'),
-      'PCT target price must display percent unit'
+      pctHtmlEn.includes('data-state="unsupported"'),
+      'PCT payload must render unsupported state'
     );
-    assert.ok(pctHtmlEn.includes('Wait for drop'));
+    assert.equal(
+      pctHtmlEn.includes('wait_for_drop'),
+      false,
+      'PCT payload must never expose wait_for_drop verdict attribute'
+    );
+    assert.equal(
+      pctHtmlEn.includes('Wait for drop'),
+      false,
+      'PCT payload must never render Wait for drop badge text'
+    );
+    assert.ok(pctHtmlEn.includes('Percentage yield'));
+    assert.ok(pctHtmlEn.includes('percentage-yield products'));
+    assert.equal(
+      pctHtmlEn.includes('data-testid="buy-or-wait-autowatch-btn"'),
+      false,
+      'Must hide auto-watch button on PCT pages'
+    );
     assert.ok(pctHtmlEn.includes('Medium'));
+
+    // Context-accurate notices: truncated window, zero in-stock listings, blackout gap.
+    const truncatedHtmlVi = renderToStaticMarkup(
+      React.createElement(BuyOrWaitCard, {
+        slug: 'popular-phone',
+        name: 'Popular Phone',
+        brand: 'BrandY',
+        categoryPath: '/smartphones',
+        categorySlug: 'smartphones',
+        thumbnail: null,
+        currentMinPrice: 18_000_000,
+        currency: 'VND',
+        locale: 'vi',
+        initialData: makePayload({
+          locale: 'vi',
+          verdict: 'wait_for_drop',
+          insufficientData: true,
+          confidence: 40,
+          confidenceBand: 'low',
+          suggestedTargetPriceVnd: 17_000_000,
+          signals: {
+            isOmnibusCertified: false,
+            observedSpanDays: 60,
+            validObservationCount: 500,
+            percentile90d: null,
+            lowestInStockPriceVnd: 18_000_000,
+            inStockOfferCount: 3,
+            trustedOfferCount: 2,
+            windowTruncated: true,
+            omnibusStatus: 'omnibus_30d_certified',
+          },
+        }),
+      })
+    );
+    assert.ok(truncatedHtmlVi.includes('giới hạn phân trang'));
+    assert.ok(truncatedHtmlVi.includes('Dữ liệu bị cắt'));
+    assert.equal(
+      truncatedHtmlVi.includes('Chưa đủ 30 ngày'),
+      false,
+      'Truncated window notice must not claim fewer than 30 days'
+    );
+    assert.equal(
+      truncatedHtmlVi.includes('data-testid="buy-or-wait-autowatch-btn"'),
+      false,
+      'Must guard auto-watch CTA when insufficientData is true even if suggestedTargetPriceVnd is set'
+    );
+
+    const outOfStockHtmlEn = renderToStaticMarkup(
+      React.createElement(BuyOrWaitCard, {
+        slug: 'sold-out-phone',
+        name: 'Sold Out Phone',
+        brand: 'BrandZ',
+        categoryPath: '/smartphones',
+        categorySlug: 'smartphones',
+        thumbnail: null,
+        currentMinPrice: 15_000_000,
+        currency: 'VND',
+        locale: 'en',
+        initialData: makePayload({
+          locale: 'en',
+          verdict: 'wait_for_drop',
+          insufficientData: true,
+          confidence: 20,
+          confidenceBand: 'low',
+          suggestedTargetPriceVnd: null,
+          signals: {
+            isOmnibusCertified: false,
+            observedSpanDays: 45,
+            validObservationCount: 30,
+            percentile90d: null,
+            lowestInStockPriceVnd: null,
+            inStockOfferCount: 0,
+            trustedOfferCount: 0,
+            windowTruncated: false,
+            omnibusStatus: 'omnibus_30d_certified',
+          },
+        }),
+      })
+    );
+    assert.ok(
+      outOfStockHtmlEn.includes('No verified in-stock listing'),
+      'Zero in-stock state must display out-of-stock notice'
+    );
+    assert.ok(outOfStockHtmlEn.includes('Out of stock'));
+    assert.equal(
+      outOfStockHtmlEn.includes('Fewer than 30 days'),
+      false,
+      'Out-of-stock notice must not claim fewer than 30 days'
+    );
+
+    const blackoutHtmlEn = renderToStaticMarkup(
+      React.createElement(BuyOrWaitCard, {
+        slug: 'gap-phone',
+        name: 'Gap Phone',
+        brand: 'BrandG',
+        categoryPath: '/smartphones',
+        categorySlug: 'smartphones',
+        thumbnail: null,
+        currentMinPrice: 11_000_000,
+        currency: 'VND',
+        locale: 'en',
+        initialData: makePayload({
+          locale: 'en',
+          verdict: 'good_price',
+          insufficientData: true,
+          confidence: 25,
+          confidenceBand: 'low',
+          suggestedTargetPriceVnd: null,
+          signals: {
+            isOmnibusCertified: false,
+            observedSpanDays: 35,
+            validObservationCount: 15,
+            percentile90d: null,
+            lowestInStockPriceVnd: 11_000_000,
+            inStockOfferCount: 2,
+            trustedOfferCount: 1,
+            windowTruncated: false,
+            omnibusStatus: 'blackout_gap',
+          },
+        }),
+      })
+    );
+    assert.ok(blackoutHtmlEn.includes('tracking gap inside the 30-day'));
+
+    // Prop currency="PCT" with payload currency="VND" must still format target as VND (never %).
+    const mismatchedCurrencyHtml = renderToStaticMarkup(
+      React.createElement(BuyOrWaitCard, {
+        slug: 'vnd-payload-item',
+        name: 'VND Payload Item',
+        brand: 'BrandV',
+        categoryPath: '/smartphones',
+        categorySlug: 'smartphones',
+        thumbnail: null,
+        currentMinPrice: 28_990_000,
+        currency: 'PCT',
+        locale: 'vi',
+        initialData: makePayload({
+          currency: 'VND',
+          suggestedTargetPriceVnd: 27_990_000,
+          insufficientData: false,
+        }),
+      })
+    );
+    assert.ok(
+      mismatchedCurrencyHtml.includes('27.990.000'),
+      'Target price must format using data.currency (VND) even if prop currency is PCT'
+    );
+    assert.equal(
+      mismatchedCurrencyHtml.includes('27990000%'),
+      false,
+      'Must never format a VND target as a percentage'
+    );
   } finally {
     restoreLink();
   }

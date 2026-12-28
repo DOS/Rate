@@ -37,7 +37,7 @@ import {
 
 const BUY_OR_WAIT_API_PATH = '/api/v1/rate/buy-or-wait';
 const FETCH_TIMEOUT_MS = 10_000;
-const MAX_SLUG_LEN = 200;
+const MAX_SLUG_LEN = 120;
 const MAX_REASONS = 4;
 const MAX_REASON_LEN = 320;
 const SLUG_RE = /^[a-zA-Z0-9._-]+$/;
@@ -52,6 +52,12 @@ export type BuyOrWaitVerdict =
 
 export type BuyOrWaitConfidenceBand = 'high' | 'medium' | 'low';
 
+export type BuyOrWaitOmnibusStatus =
+  | 'omnibus_30d_certified'
+  | 'partial_window'
+  | 'blackout_gap'
+  | 'insufficient_history';
+
 export interface BuyOrWaitCardSignals {
   readonly isOmnibusCertified: boolean;
   readonly observedSpanDays: number;
@@ -60,6 +66,8 @@ export interface BuyOrWaitCardSignals {
   readonly lowestInStockPriceVnd: number | null;
   readonly inStockOfferCount: number;
   readonly trustedOfferCount: number;
+  readonly windowTruncated?: boolean;
+  readonly omnibusStatus?: BuyOrWaitOmnibusStatus;
 }
 
 export interface BuyOrWaitPayload {
@@ -116,6 +124,14 @@ const VALID_BANDS: ReadonlySet<string> = new Set<BuyOrWaitConfidenceBand>([
   'low',
 ]);
 
+const VALID_OMNIBUS_STATUSES: ReadonlySet<string> =
+  new Set<BuyOrWaitOmnibusStatus>([
+    'omnibus_30d_certified',
+    'partial_window',
+    'blackout_gap',
+    'insufficient_history',
+  ]);
+
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
   if (UNSAFE_KEYS.has(key)) return undefined;
   try {
@@ -132,8 +148,13 @@ function finiteNumberOrNull(raw: unknown): number | null {
 
 function sanitizeCardSlug(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const cleaned = sanitizeInlineText(raw, MAX_SLUG_LEN);
-  if (!cleaned || cleaned.includes('..') || !SLUG_RE.test(cleaned)) {
+  const cleaned = sanitizeInlineText(raw, MAX_SLUG_LEN + 1);
+  if (
+    !cleaned ||
+    cleaned.length > MAX_SLUG_LEN ||
+    cleaned.includes('..') ||
+    !SLUG_RE.test(cleaned)
+  ) {
     return '';
   }
   return cleaned;
@@ -249,6 +270,17 @@ export function parseBuyOrWaitResponse(
   const rawTrustedCount = signalsRecord
     ? finiteNumberOrNull(ownProp(signalsRecord, 'trustedOfferCount'))
     : null;
+  const rawOmnibusStatus = signalsRecord
+    ? ownProp(signalsRecord, 'omnibusStatus')
+    : undefined;
+  const omnibusStatus: BuyOrWaitOmnibusStatus | undefined =
+    typeof rawOmnibusStatus === 'string' &&
+    VALID_OMNIBUS_STATUSES.has(rawOmnibusStatus)
+      ? (rawOmnibusStatus as BuyOrWaitOmnibusStatus)
+      : undefined;
+  const windowTruncated = signalsRecord
+    ? ownProp(signalsRecord, 'windowTruncated') === true
+    : false;
 
   return {
     slug: sanitizeCardSlug(ownProp(data, 'slug')),
@@ -284,6 +316,8 @@ export function parseBuyOrWaitResponse(
         rawTrustedCount !== null && rawTrustedCount > 0
           ? Math.floor(rawTrustedCount)
           : 0,
+      windowTruncated,
+      ...(omnibusStatus !== undefined ? { omnibusStatus } : {}),
     },
   };
 }
@@ -341,11 +375,40 @@ export function buildBuyOrWaitWatchlistItem(params: {
   };
 }
 
+export function mergeBuyOrWaitWatchlistItem(
+  existing: WatchlistItem,
+  targetPrice: number
+): WatchlistItem {
+  const safeTargetPrice =
+    Number.isFinite(targetPrice) && targetPrice > 0
+      ? normalizeZero(targetPrice)
+      : existing.targetPrice;
+  return {
+    ...existing,
+    targetPrice: safeTargetPrice,
+  };
+}
+
 export function persistBuyOrWaitWatchlistItem(
   item: WatchlistItem
 ):
   { readonly ok: true; readonly targetPrice: number } | { readonly ok: false } {
   try {
+    const existing = getWatchlist().find((entry) => entry.slug === item.slug);
+    if (existing) {
+      if (existing.targetPrice === item.targetPrice) {
+        return { ok: true, targetPrice: existing.targetPrice };
+      }
+      const merged = mergeBuyOrWaitWatchlistItem(existing, item.targetPrice);
+      upsertWatchlistItem(merged);
+      const persisted = getWatchlist().find(
+        (entry) => entry.slug === item.slug
+      );
+      if (persisted && persisted.targetPrice === merged.targetPrice) {
+        return { ok: true, targetPrice: persisted.targetPrice };
+      }
+      return { ok: false };
+    }
     upsertWatchlistItem(item);
     const persisted = getWatchlist().find((entry) => entry.slug === item.slug);
     if (persisted && persisted.targetPrice === item.targetPrice) {
@@ -403,7 +466,6 @@ export function BuyOrWaitCard({
   const activeCategoryPath = activeItem.categoryPath || categoryPath;
   const activeCategorySlug =
     categorySlug ?? activeCategoryPath.replace(/^\/+/, '');
-  const activeCurrencyProp = activeItem.currency ?? currency;
   const [retryCount, setRetryCount] = useState(0);
   const [fetchState, setFetchState] = useState<FetchState>(() =>
     initialData
@@ -611,12 +673,34 @@ export function BuyOrWaitCard({
   }
 
   const data = fetchState.data;
-  const activeCurrency: 'VND' | 'PCT' =
-    data.currency === 'PCT' || activeCurrencyProp === 'PCT' ? 'PCT' : 'VND';
-  const verdictLabel = copy.verdicts[data.verdict];
+  const activeCurrency: 'VND' | 'PCT' = data.currency;
+  const isPct = activeCurrency === 'PCT';
+  const isWindowTruncated = data.signals.windowTruncated === true;
+  const isOutOfStock =
+    data.signals.inStockOfferCount === 0 &&
+    data.signals.lowestInStockPriceVnd === null;
+  const isBlackoutGap = data.signals.omnibusStatus === 'blackout_gap';
+  const showNotice = isPct || data.insufficientData;
+  const noticeText = isPct
+    ? copy.pctUnsupportedNotice
+    : isWindowTruncated
+      ? copy.windowTruncatedNotice
+      : isOutOfStock
+        ? copy.noInStockNotice
+        : isBlackoutGap
+          ? copy.blackoutGapNotice
+          : copy.insufficientDataNotice;
+  const statusBadgeText = isWindowTruncated
+    ? copy.windowTruncatedBadge
+    : isOutOfStock
+      ? copy.noInStockBadge
+      : copy.insufficientDataBadge;
+  const verdictLabel = isPct
+    ? copy.pctUnsupportedBadge
+    : copy.verdicts[data.verdict];
   const verdictVariant = resolveVerdictBadgeVariant(
     data.verdict,
-    data.insufficientData
+    isPct || data.insufficientData
   );
   const bandLabel = copy.confidenceBands[data.confidenceBand];
   const formattedConfidencePct = formatPercent(data.confidence, resolvedLocale);
@@ -626,7 +710,7 @@ export function BuyOrWaitCard({
   });
   const confidenceBarClass = resolveConfidenceBarClass(
     data.confidenceBand,
-    data.insufficientData
+    isPct || data.insufficientData
   );
 
   const suggestedTarget = data.suggestedTargetPriceVnd;
@@ -634,6 +718,7 @@ export function BuyOrWaitCard({
     suggestedTarget !== null &&
     Number.isFinite(suggestedTarget) &&
     suggestedTarget > 0;
+  const canAutoWatch = !isPct && !data.insufficientData && hasSuggestedTarget;
   const formattedTargetPrice = hasSuggestedTarget
     ? formatBuyOrWaitTargetPrice(
         suggestedTarget,
@@ -644,16 +729,15 @@ export function BuyOrWaitCard({
       )
     : null;
 
-  const isSavedAtSuggested =
-    hasSuggestedTarget && existingTarget === suggestedTarget;
+  const isSavedAtSuggested = canAutoWatch && existingTarget === suggestedTarget;
   const isUpdatingExisting =
-    hasSuggestedTarget &&
+    canAutoWatch &&
     !isSavedAtSuggested &&
     existingTarget !== null &&
     existingTarget > 0;
 
   const handleAutoWatch = () => {
-    if (!hasSuggestedTarget || !activeSlug) return;
+    if (!canAutoWatch || !activeSlug) return;
     setSaveError(false);
     const basePrice =
       data.signals.lowestInStockPriceVnd !== null &&
@@ -670,6 +754,8 @@ export function BuyOrWaitCard({
       targetPrice: suggestedTarget,
       currency: activeCurrency,
     });
+    // Merges targetPrice into any existing entry (preserving addedAt,
+    // priceWhenAdded, cached ratings/provenance) and skips redundant rewrites.
     const result = persistBuyOrWaitWatchlistItem(item);
     if (result.ok) {
       setSavedTarget(result.targetPrice);
@@ -715,8 +801,14 @@ export function BuyOrWaitCard({
       aria-labelledby={headingId}
       className="mb-[32px] min-w-0 overflow-hidden p-[20px] shadow-xs sm:p-[24px]"
       data-testid="buy-or-wait-card"
-      data-state={data.insufficientData ? 'insufficient-data' : 'ready'}
-      data-verdict={data.verdict}
+      data-state={
+        isPct
+          ? 'unsupported'
+          : data.insufficientData
+            ? 'insufficient-data'
+            : 'ready'
+      }
+      data-verdict={isPct ? 'unsupported' : data.verdict}
     >
       <div className="flex flex-col gap-[16px]">
         {/* Header: title + verdict badge */}
@@ -744,13 +836,13 @@ export function BuyOrWaitCard({
             >
               {verdictLabel}
             </Badge>
-            {data.insufficientData ? (
+            {isPct ? null : data.insufficientData ? (
               <Badge
                 variant="secondary"
                 className="px-[10px] py-[4px] text-[12px] font-medium"
                 data-testid="buy-or-wait-insufficient-badge"
               >
-                {copy.insufficientDataBadge}
+                {statusBadgeText}
               </Badge>
             ) : data.signals.isOmnibusCertified ? (
               <Badge
@@ -763,14 +855,14 @@ export function BuyOrWaitCard({
           </div>
         </div>
 
-        {/* Insufficient-data notice */}
-        {data.insufficientData && (
+        {/* Context-accurate notice for PCT / truncated / out-of-stock / early data */}
+        {showNotice && (
           <div
             role="note"
             className="rounded-[10px] border-[1px] border-solid border-border-strong bg-elevated px-[14px] py-[10px] text-[13px] leading-[1.5] text-fg-secondary"
             data-testid="buy-or-wait-insufficient-notice"
           >
-            {copy.insufficientDataNotice}
+            {noticeText}
           </div>
         )}
 
@@ -875,7 +967,7 @@ export function BuyOrWaitCard({
           </div>
 
           <div className="flex w-full flex-col gap-[8px] sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
-            {hasSuggestedTarget && (
+            {canAutoWatch && (
               <Button
                 type="button"
                 variant={isSavedAtSuggested ? 'success' : 'primary'}
