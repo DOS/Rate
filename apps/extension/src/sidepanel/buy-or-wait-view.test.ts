@@ -417,6 +417,9 @@ function testRenderBuyOrWaitCardHtml(): void {
         const html = renderBuyOrWaitCardHtml(advice, {
           apiBaseUrl: 'https://rate.vn',
           detailUrl: '/smartphones/iphone-16-pro-256gb',
+          productName: 'Apple iPhone 16 Pro 256GB',
+          categorySlug: 'smartphones',
+          liveBestPriceVnd: 28_990_000,
           locale,
           isPinned: false,
         });
@@ -432,6 +435,38 @@ function testRenderBuyOrWaitCardHtml(): void {
             'href="https://rate.vn/smartphones/iphone-16-pro-256gb"'
           )
         );
+        assert.ok(html.includes('data-buy-or-wait-handoff-link="true"'));
+        assert.ok(html.includes('bow-handoff-link'));
+        const expectProminent =
+          verdict === 'wait_for_drop' || verdict === 'avoid_inflated';
+        assert.ok(
+          html.includes(
+            `data-buy-or-wait-handoff-prominent="${expectProminent ? 'true' : 'false'}"`
+          )
+        );
+        assert.equal(
+          html.includes('bow-handoff-link prominent'),
+          expectProminent
+        );
+        assert.ok(
+          html.includes('href="https://rate.vn/watchlist?intent=') &&
+            html.includes('#shopping-intent"')
+        );
+        const expectedHandoffLabel =
+          locale === 'vi'
+            ? expectProminent
+              ? 'AI s\u0103n deal r\u1ebb h\u01a1n'
+              : 'AI s\u0103n deal t\u01b0\u01a1ng t\u1ef1'
+            : expectProminent
+              ? 'Hunt a Better Deal with AI'
+              : 'AI Deal Hunt';
+        assert.ok(
+          html.includes(
+            `aria-label="${expectedHandoffLabel}: Apple iPhone 16 Pro 256GB"`
+          ),
+          `handoff aria-label must satisfy WCAG 2.5.3 for ${locale}/${verdict}`
+        );
+        assert.equal(html.includes('bow-target-hit-pill'), false);
         assert.equal(/\/10\b|thang 10/i.test(html), false);
         assert.equal(/[\u2013\u2014]/.test(html), false);
       }
@@ -452,6 +487,37 @@ function testRenderBuyOrWaitCardHtml(): void {
     assert.ok(pinnedHtml.includes('bow-pin-btn active'));
     assert.ok(pinnedHtml.includes('aria-pressed="true"'));
     assert.ok(pinnedHtml.includes('Pinned'));
+    assert.equal(pinnedHtml.includes('bow-target-hit-pill'), false);
+
+    // Target reached pill renders strictly when live price <= pinned target
+    const targetHitHtml = renderBuyOrWaitCardHtml(validAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      productName: 'Apple iPhone 16 Pro 256GB',
+      categorySlug: 'smartphones',
+      liveBestPriceVnd: 27_500_000,
+      locale: 'en',
+      isPinned: true,
+      pinnedTargetVnd: 27_990_000,
+    });
+    assert.ok(targetHitHtml.includes('class="bow-target-hit-pill"'));
+    assert.ok(targetHitHtml.includes('data-buy-or-wait-target-hit="true"'));
+    assert.ok(targetHitHtml.includes('Target Reached'));
+
+    setUiLocale('vi');
+    const targetHitViHtml = renderBuyOrWaitCardHtml(validAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      productName: 'Apple iPhone 16 Pro 256GB',
+      categorySlug: 'smartphones',
+      liveBestPriceVnd: 27_990_000,
+      locale: 'vi',
+      isPinned: true,
+      pinnedTargetVnd: 27_990_000,
+    });
+    assert.ok(targetHitViHtml.includes('class="bow-target-hit-pill"'));
+    assert.ok(
+      targetHitViHtml.includes('\u0110\u00e3 ch\u1ea1m m\u1ee5c ti\u00eau')
+    );
+    setUiLocale('en');
 
     // Insufficient data card hides auto-pin target and shows honest notice
     const earlyAdvice = parseBuyOrWaitPayload(
@@ -672,8 +738,11 @@ function testSourceAndHtmlContracts(): void {
     'sidepanel.ts must remain export-free'
   );
   assert.ok(sidepanelHtml.includes('id="buy-or-wait-slot"'));
+  assert.ok(sidepanelHtml.includes('.bow-handoff-link'));
+  assert.ok(sidepanelHtml.includes('.bow-target-hit-pill'));
   assert.equal(/\bonclick=/i.test(sidepanelHtml), false);
   assert.ok(sidepanelSrc.includes("from './buy-or-wait-view.js'"));
+  assert.ok(sidepanelSrc.includes("from './buy-or-wait-handoff.js'"));
   assert.ok(sidepanelSrc.includes('togglePinnedAlert('));
   assert.ok(sidepanelSrc.includes('clearBuyOrWaitSlot()'));
 }
@@ -904,6 +973,12 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     assert.ok(
       bowSlot.innerHTML.includes('data-buy-or-wait-card="true"'),
       'Buy-or-Wait card should render into #buy-or-wait-slot'
+    );
+    assert.ok(
+      bowSlot.innerHTML.includes('data-buy-or-wait-handoff-link="true"')
+    );
+    assert.ok(
+      bowSlot.innerHTML.includes('href="https://rate.vn/watchlist?intent=')
     );
     assert.ok(bowSlot.innerHTML.includes('data-buy-or-wait-pin-btn="true"'));
 

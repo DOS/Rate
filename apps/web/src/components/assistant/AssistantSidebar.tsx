@@ -35,6 +35,7 @@ import {
   upsertWatchlistItem,
 } from '@/components/watchlist/watchlist-store';
 import { resolveWatchlistQuickToggleA11y } from '@/components/watchlist/WatchlistQuickToggle';
+import { buildAiDealHuntBridgeHref } from '@/lib/ai-deal-hunt-bridge';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -3018,19 +3019,185 @@ export function saveAssistantCustomWatchlistTarget(
   }
 }
 
-function readCompareTraySlugSet(): Set<string> {
-  const out = new Set<string>();
+function readCompareTrayItems(): readonly CompareTrayItem[] {
   try {
     const tray = getCompareTray();
-    if (!safeIsArray(tray)) return out;
-    for (const entry of tray) {
-      const slug = sanitizeTraySlug(readSafeOwnProp(entry, 'slug'));
-      if (slug) out.add(slug);
-    }
+    if (!safeIsArray(tray)) return [];
+    return tray.filter((entry): entry is CompareTrayItem =>
+      isPlainRecord(entry)
+    );
   } catch {
-    // Ignore storage read errors.
+    return [];
+  }
+}
+
+function readCompareTraySlugSetFromItems(
+  tray: readonly CompareTrayItem[]
+): Set<string> {
+  const out = new Set<string>();
+  for (const entry of tray) {
+    const slug = sanitizeTraySlug(readSafeOwnProp(entry, 'slug'));
+    if (slug) out.add(slug);
   }
   return out;
+}
+
+function readCompareTraySlugSet(): Set<string> {
+  return readCompareTraySlugSetFromItems(readCompareTrayItems());
+}
+
+export interface AssistantCompareWithTrayAction {
+  readonly href: string;
+  readonly label: string;
+  readonly count: number;
+  readonly slugs: readonly string[];
+}
+
+function resolveCompareTrayItemCategory(item: unknown): string | null {
+  const rawCat = readSafeOwnProp(item, 'categorySlug');
+  if (typeof rawCat === 'string' && isCanonicalTrayCategorySlug(rawCat)) {
+    return rawCat.toLowerCase();
+  }
+  const rawPath = readSafeOwnProp(item, 'categoryPath');
+  if (typeof rawPath === 'string') {
+    const stripped = rawPath
+      .trim()
+      .replace(/^\/+|\/+$/g, '')
+      .toLowerCase();
+    if (stripped && isCanonicalTrayCategorySlug(stripped)) {
+      return stripped;
+    }
+  }
+  return null;
+}
+
+const SAFE_TRAY_BASE_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,159}$/i;
+const SAFE_TRAY_PIN_KEY_RE = /^[a-z0-9][a-z0-9-]{0,40}$/i;
+const UNSAFE_TRAY_SLUGS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function sanitizeStrictCompareTraySlug(raw: unknown): string | null {
+  const cleaned = sanitizeTraySlug(raw);
+  if (
+    !cleaned ||
+    cleaned.length > 160 ||
+    HAS_CONTROL_CHAR_RE.test(cleaned) ||
+    HAS_LONE_SURROGATE_RE.test(cleaned) ||
+    cleaned.includes('..') ||
+    cleaned.includes('/') ||
+    cleaned.includes('\\') ||
+    cleaned.includes(':') ||
+    /\s/.test(cleaned)
+  ) {
+    return null;
+  }
+  const atParts = cleaned.split('@');
+  if (atParts.length > 2) return null;
+  const base = atParts[0]!;
+  if (
+    !base ||
+    base.endsWith('.') ||
+    !SAFE_TRAY_BASE_SLUG_RE.test(base) ||
+    UNSAFE_TRAY_SLUGS.has(base.toLowerCase())
+  ) {
+    return null;
+  }
+  if (atParts.length === 2) {
+    const pin = atParts[1]!;
+    if (!pin || !SAFE_TRAY_PIN_KEY_RE.test(pin)) return null;
+  }
+  return cleaned;
+}
+
+/**
+ * Builds a safe `/compare/<a-vs-b>` (1 other item) or `/compare?cat=...&slugs=...`
+ * (2-3 other items or variant-pinned/`-vs-` slugs) action link when the user's
+ * Compare Tray holds 1-3 distinct valid same-category slugs excluding the card's
+ * own slug.
+ */
+export function buildCompareWithTrayAction(params: {
+  readonly cardSlug: unknown;
+  readonly categorySlug: unknown;
+  readonly trayItems: unknown;
+  readonly locale: unknown;
+}): AssistantCompareWithTrayAction | null {
+  const rawCardSlug = sanitizeStrictCompareTraySlug(params.cardSlug);
+  if (!rawCardSlug) return null;
+  const rawCategory =
+    typeof params.categorySlug === 'string'
+      ? params.categorySlug.trim().toLowerCase()
+      : '';
+  if (!rawCategory || !isCanonicalTrayCategorySlug(rawCategory)) return null;
+  if (!safeIsArray(params.trayItems)) return null;
+
+  const cardBaseSlug = (
+    rawCardSlug.split('@', 1)[0] ?? rawCardSlug
+  ).toLowerCase();
+  const seenBase = new Set<string>([cardBaseSlug]);
+  const seenExact = new Set<string>([rawCardSlug.toLowerCase()]);
+  const otherSlugs: string[] = [];
+
+  for (let i = 0; i < params.trayItems.length; i += 1) {
+    if (!Object.hasOwn(params.trayItems, i)) continue;
+    const entry = params.trayItems[i];
+    if (!isPlainRecord(entry)) continue;
+    if (resolveCompareTrayItemCategory(entry) !== rawCategory) continue;
+    const slug = sanitizeStrictCompareTraySlug(readSafeOwnProp(entry, 'slug'));
+    if (!slug) continue;
+    const lowerExact = slug.toLowerCase();
+    const baseSlug = lowerExact.split('@', 1)[0] ?? lowerExact;
+    if (seenExact.has(lowerExact) || seenBase.has(baseSlug)) continue;
+    seenExact.add(lowerExact);
+    seenBase.add(baseSlug);
+    otherSlugs.push(slug);
+    if (otherSlugs.length > 3) {
+      return null;
+    }
+  }
+
+  if (otherSlugs.length < 1 || otherSlugs.length > 3) {
+    return null;
+  }
+
+  let href: string;
+  if (otherSlugs.length === 1) {
+    const otherSlug = otherSlugs[0]!;
+    const hasVariantPin = rawCardSlug.includes('@') || otherSlug.includes('@');
+    const [firstSlug, secondSlug] = canonicalVersusOrder(
+      rawCardSlug,
+      otherSlug
+    );
+    const canUseVersusRoute =
+      !hasVariantPin &&
+      !firstSlug.toLowerCase().includes('-vs-') &&
+      !secondSlug.toLowerCase().includes('-vs-') &&
+      isParseableVersusPair(firstSlug, secondSlug);
+    href = canUseVersusRoute
+      ? versusHref(rawCardSlug, otherSlug)
+      : `/compare?cat=${encodeURIComponent(rawCategory)}&slugs=${encodeURIComponent(rawCardSlug)},${encodeURIComponent(otherSlug)}`;
+  } else {
+    const allSlugs = [rawCardSlug, ...otherSlugs];
+    href = `/compare?cat=${encodeURIComponent(rawCategory)}&slugs=${allSlugs
+      .map((s) => encodeURIComponent(s))
+      .join(',')}`;
+  }
+
+  const isEn =
+    typeof params.locale === 'string' &&
+    params.locale.trim().toLowerCase().startsWith('en');
+  const label = isEn
+    ? `Compare with Tray (${otherSlugs.length})`
+    : `So sánh với khay (${otherSlugs.length})`;
+
+  return {
+    href,
+    label,
+    count: otherSlugs.length,
+    slugs: [rawCardSlug, ...otherSlugs],
+  };
 }
 
 function readWatchlistSlugSet(): Set<string> {
@@ -4180,6 +4347,9 @@ export default function AssistantSidebar({
   );
   const [streaming, setStreaming] = useState(false);
   const [notice, setNotice] = useState<AssistantNoticeKind | null>(null);
+  const [compareTrayItems, setCompareTrayItems] = useState<
+    readonly CompareTrayItem[]
+  >(() => readCompareTrayItems());
   const [selectedCompareSlugs, setSelectedCompareSlugs] = useState<Set<string>>(
     () => readCompareTraySlugSet()
   );
@@ -4392,7 +4562,9 @@ export default function AssistantSidebar({
   // Keep inline 1-tap Compare and Watch Price chip states synchronized with live stores.
   useEffect(() => {
     const syncCompare = () => {
-      setSelectedCompareSlugs(readCompareTraySlugSet());
+      const nextItems = readCompareTrayItems();
+      setCompareTrayItems(nextItems);
+      setSelectedCompareSlugs(readCompareTraySlugSetFromItems(nextItems));
     };
     syncCompare();
     try {
@@ -4761,7 +4933,9 @@ export default function AssistantSidebar({
     (item: AssistantCitedCatalogItem) => {
       const compareSlug = getAssistantCitationCompareSlug(item) || item.slug;
       const res = toggleAssistantCitedCompareItem(item);
-      setSelectedCompareSlugs(readCompareTraySlugSet());
+      const nextItems = readCompareTrayItems();
+      setCompareTrayItems(nextItems);
+      setSelectedCompareSlugs(readCompareTraySlugSetFromItems(nextItems));
       if (res.limitReached) {
         setLimitAlertSlug(compareSlug);
         if (limitTimerRef.current !== null) {
@@ -5583,6 +5757,32 @@ export default function AssistantSidebar({
                                 const bowWatchError = bowCacheKey
                                   ? bowWatchErrorKeys.has(bowCacheKey)
                                   : false;
+                                const bowDealHuntHref =
+                                  bowData &&
+                                  !bowData.insufficientData &&
+                                  (bowData.verdict === 'wait_for_drop' ||
+                                    bowData.verdict === 'avoid_inflated')
+                                    ? buildAiDealHuntBridgeHref({
+                                        productName: cardData.name,
+                                        categorySlug: cardData.categorySlug,
+                                        currency: bowData.currency,
+                                        maxPriceVnd:
+                                          bowData.suggestedTargetPriceVnd ??
+                                          undefined,
+                                        lowestVerifiedPrice:
+                                          bowData.lowestInStockPriceVnd ??
+                                          cardData.lowestPriceVnd ??
+                                          undefined,
+                                        locale: normalizedLocale,
+                                      })
+                                    : null;
+                                const compareWithTray =
+                                  buildCompareWithTrayAction({
+                                    cardSlug: compareSlug,
+                                    categorySlug: cardData.categorySlug,
+                                    trayItems: compareTrayItems,
+                                    locale: normalizedLocale,
+                                  });
 
                                 return (
                                   <AssistantActionCard
@@ -5622,6 +5822,13 @@ export default function AssistantSidebar({
                                       watchedTargetsBySlug
                                     )}
                                     buyOrWaitWatchError={bowWatchError}
+                                    dealHuntHref={bowDealHuntHref}
+                                    compareWithTrayHref={
+                                      compareWithTray?.href ?? null
+                                    }
+                                    compareWithTrayLabel={
+                                      compareWithTray?.label ?? null
+                                    }
                                     onCheckBuyOrWait={
                                       bowRetailSlug && bowCacheKey
                                         ? () =>

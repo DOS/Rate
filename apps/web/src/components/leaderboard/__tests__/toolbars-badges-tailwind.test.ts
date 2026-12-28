@@ -564,14 +564,20 @@ async function main() {
           })
         )
       );
-      for (const expected of [
-        'data-slot="button"',
-        'data-testid="merchant-export-csv-btn"',
-        'data-testid="merchant-export-json-btn"',
-      ]) {
+      for (const expected of ['data-slot="button"']) {
         assert.ok(
           merchantShareHtml.includes(expected),
           `${locale}: MerchantShareAuditButton SSR HTML must include ${expected}`
+        );
+      }
+      for (const removed of [
+        'data-testid="merchant-export-csv-btn"',
+        'data-testid="merchant-export-json-btn"',
+      ]) {
+        assert.equal(
+          merchantShareHtml.includes(removed),
+          false,
+          `${locale}: MerchantShareAuditButton SSR HTML must omit ${removed} (#6046)`
         );
       }
       assert.doesNotMatch(merchantShareHtml, /\bstyle="/);

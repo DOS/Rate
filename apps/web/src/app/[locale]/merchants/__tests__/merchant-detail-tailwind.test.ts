@@ -648,8 +648,6 @@ async function main() {
         'data-testid="merchant-review-summary"',
         'data-testid="merchant-profile-deal-radar"',
         'data-testid="merchant-profile-recorded-price"',
-        'data-testid="merchant-export-csv-btn"',
-        'data-testid="merchant-export-json-btn"',
         'rate-scoreboard-dark rate-surface-dark',
         'class="tbl"',
         'rate-stars',
@@ -659,6 +657,16 @@ async function main() {
         assert.ok(
           richHtml.includes(hook),
           `${locale}: migrated merchant SSR HTML must include ${hook}`
+        );
+      }
+      for (const removedHook of [
+        'data-testid="merchant-export-csv-btn"',
+        'data-testid="merchant-export-json-btn"',
+      ]) {
+        assert.equal(
+          richHtml.includes(removedHook),
+          false,
+          `${locale}: migrated merchant SSR HTML must omit consumer export ${removedHook} (#6046)`
         );
       }
 

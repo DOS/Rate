@@ -334,8 +334,8 @@ describe('Lazy merchant audit export on /merchants/[id] (DOS/Rate#4856)', () => 
       React.createElement(MerchantShareAuditButton, props)
     );
     assert.match(html, /Copy Markdown/);
-    assert.match(html, /data-testid="merchant-export-csv-btn"/);
-    assert.match(html, /data-testid="merchant-export-json-btn"/);
+    assert.doesNotMatch(html, /data-testid="merchant-export-csv-btn"/);
+    assert.doesNotMatch(html, /data-testid="merchant-export-json-btn"/);
     assert.match(html, /Copy link/);
   });
 });

@@ -2468,10 +2468,10 @@ async function merchantAuditExportsItemLinksAndRscStrippingSuite() {
       )
     );
     assert.ok(
-      buttonMarkup.includes('data-testid="merchant-export-csv-btn"') &&
-        buttonMarkup.includes('data-testid="merchant-export-json-btn"') &&
+      !buttonMarkup.includes('data-testid="merchant-export-csv-btn"') &&
+        !buttonMarkup.includes('data-testid="merchant-export-json-btn"') &&
         !buttonMarkup.includes('NaN'),
-      `${loc}: MerchantShareAuditButton must render export controls cleanly when reviewSeedingRiskScore is null`
+      `${loc}: MerchantShareAuditButton must render share controls cleanly without CSV/JSON export buttons when reviewSeedingRiskScore is null (#6046)`
     );
     assert.ok(capturedT, `${loc}: translator captured`);
     const tAudit = capturedT as MerchantAuditTranslateFn;

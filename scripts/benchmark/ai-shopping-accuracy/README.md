@@ -174,3 +174,38 @@ node scripts/benchmark/ai-shopping-accuracy/ai-feature-scorer.mjs \
   --predictions path/to/predictions.json \
   --out path/to/scored-results.json
 ```
+
+## 8. Expanded Live AI Agent Contract Probe (`DOS/Rate#5996`, `DOS/Rate#6045`)
+
+Read-only, SSRF-safe contract probe (`run-agent-contract-probe.mjs`) and self-contained Dark Theme Vietnamese HTML reporter (`render-agent-contract-report.mjs`) covering 14 MCP, REST, and discovery surfaces:
+
+| #  | Probe ID                         | Endpoint / Method                                                           | Key Contract Assertions                                                                                           |
+| -- | -------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 1  | `mcp_tools_list`                 | `POST /api/mcp` (`tools/list`)                                              | 21 read-only tools incl. `match_shopping_intent` & `advise_buy_or_wait`, schemas, hygiene, latency budget         |
+| 2  | `mcp_prompts_list`               | `POST /api/mcp` (`prompts/list`)                                            | 5 prompts incl. `advise-buy-or-wait` with required `slug` argument, hygiene, latency budget                       |
+| 3  | `mcp_prompts_get`                | `POST /api/mcp` (`prompts/get` `advise-buy-or-wait`)                        | Renders default `slug` & `locale`, references `advise_buy_or_wait` and `https://rate.vn`, hygiene                 |
+| 4  | `mcp_resources_list`             | `POST /api/mcp` (`resources/list`)                                          | 4 static resources incl. `rate://digest/deals` and `rate://llms.txt`, hygiene                                     |
+| 5  | `mcp_resource_read_digest_deals` | `POST /api/mcp` (`resources/read` `rate://digest/deals`)                    | `text/markdown`, heading, 5-star policy, 4 sections, canonical `https://rate.vn` links, hygiene                   |
+| 6  | `mcp_resource_read_llms_txt`     | `POST /api/mcp` (`resources/read` `rate://llms.txt`)                        | `text/markdown`, 5-star policy, canonical `https://rate.vn` links, hygiene                                        |
+| 7  | `mcp_resource_templates_list`    | `POST /api/mcp` (`resources/templates/list`)                                | `templates.length >= 7` with all 7 baseline URI templates (merge-order independent with `rate://digest/deals/{c}`) |
+| 8  | `ai_digest_json`                 | `GET /api/v1/rate/ai-digest?format=json`                                    | Bounded v1.0 5-star schema, freshness & `nosniff` headers, canonical `https://rate.vn` URLs, hygiene              |
+| 9  | `ai_digest_markdown`             | `GET /api/v1/rate/ai-digest?format=markdown`                                | `text/markdown`, exact JSON/Markdown count, section-link, canonical header, and freshness parity                  |
+| 10 | `ai_digest_category_json`        | `GET /api/v1/rate/ai-digest?format=json&category=smartphones&limit=5`       | Same as #8 plus strict zero cross-category leakage across items, URLs, and `categoryCounts`                       |
+| 11 | `ai_digest_category_markdown`    | `GET /api/v1/rate/ai-digest?format=markdown&category=smartphones&limit=5`   | Exact parity with #10 plus strict zero cross-category leakage in Markdown header, links, and category bullets     |
+| 12 | `buy_or_wait`                    | `GET /api/v1/rate/buy-or-wait`                                              | Valid verdict/confidence/signals schema, `nosniff`, canonical URL, hygiene                                        |
+| 13 | `well_known_agent_card`          | `GET /.well-known/agent-card.json`                                          | A2A schema, `params.readOnly=true` extensions, `match-shopping-intent` & `advise-buy-or-wait` skills, hygiene     |
+| 14 | `well_known_mcp_server_card`     | `GET /.well-known/mcp/server-card.json`                                     | Read-only flags, 21 tools / 4 resources / 5 prompts, canonical links, live parity with #1/#2/#4, hygiene          |
+
+### Execution Commands
+
+```bash
+# Run unit tests (offline, zero network calls)
+node --test scripts/benchmark/ai-shopping-accuracy/agent-contract-probe.test.mjs
+
+# Run offline dry-run probe across all 14 surfaces
+node scripts/benchmark/ai-shopping-accuracy/run-agent-contract-probe.mjs --dry-run
+
+# Render self-contained Dark Theme Vietnamese HTML report from JSON output
+node scripts/benchmark/ai-shopping-accuracy/run-agent-contract-probe.mjs --dry-run --out /tmp/probe.json
+node scripts/benchmark/ai-shopping-accuracy/render-agent-contract-report.mjs --in /tmp/probe.json --out /tmp/probe-report.html
+```
