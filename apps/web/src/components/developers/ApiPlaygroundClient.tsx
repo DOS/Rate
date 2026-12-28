@@ -3012,6 +3012,43 @@ export default function ApiPlaygroundClient({
             2
           ),
         },
+        {
+          id: 'intent-check',
+          method: 'POST',
+          title: t('pgPreset26Title'),
+          path: '/api/v1/rate/watchlist/intent-check',
+          description: t('pgPreset26Desc'),
+          defaultBody: JSON.stringify(
+            {
+              intents: [
+                {
+                  id: 'flagship-phone',
+                  criteria: {
+                    categorySlug: 'smartphones',
+                    maxPriceVnd: 25000000,
+                    minRamGb: 8,
+                    trustedMerchantsOnly: true,
+                    genuineDealsOnly: true,
+                  },
+                },
+                {
+                  id: 'work-laptop',
+                  criteria: {
+                    categorySlug: 'laptops',
+                    maxPriceVnd: 30000000,
+                    minRamGb: 16,
+                    trustedMerchantsOnly: true,
+                    minStars5: 4,
+                  },
+                },
+              ],
+              locale: 'vi',
+              limit: 3,
+            },
+            null,
+            2
+          ),
+        },
       ]),
     [t]
   );
