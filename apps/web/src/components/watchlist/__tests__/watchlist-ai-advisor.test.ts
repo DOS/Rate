@@ -17,14 +17,18 @@ import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import LazyWatchlistAiAdvisor from '../LazyWatchlistAiAdvisor';
 import WatchlistAiAdvisor, {
+  ADVISOR_COMBO_MAX_ITEMS,
   ADVISOR_MAX_CONCURRENCY,
   buildAdvisorCacheKey,
   buildAdvisorComboHref,
+  buildAdvisorComboSelection,
   clampAdvisorConcurrency,
   formatDeltaVsPriorFloor,
   isAdvisorTargetSyncEligible,
   parseBuyOrWaitApiPayload,
   partitionAdvisorItems,
+  resolveInsufficientDataHint,
+  resolveVerifiedAdvisorCurrentLowVnd,
   runBoundedBuyOrWaitBatch,
   summarizeAdvisorVerdicts,
   syncAdvisorTargets,
@@ -35,7 +39,9 @@ import {
   resolveWatchlistAiAdvisorLocale,
 } from '../watchlist-ai-advisor-copy';
 import type { WatchlistItem } from '../watchlist-store';
-import WatchlistWorkspace from '../WatchlistWorkspace';
+import WatchlistWorkspace, {
+  runWatchlistAdvisorTargetUpdatesCloudSync,
+} from '../WatchlistWorkspace';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const copyPath = join(here, '..', 'watchlist-ai-advisor-copy.ts');
@@ -266,6 +272,12 @@ describe('WatchlistAiAdvisor pure helpers and hygiene (DOS/Rate#5966)', () => {
     assert.equal(vi.bulkSyncBtn(3), 'Đồng bộ 3 giá mục tiêu AI');
     assert.equal(en.bulkSyncBtn(1), 'Sync 1 smart target');
     assert.equal(en.bulkSyncBtn(2), 'Sync 2 smart targets');
+
+    // Honesty copy tightened to 30/90-day floor (Req 10).
+    assert.equal(vi.verdictHints.buy_now, 'Gần đáy 30/90 ngày');
+    assert.equal(en.verdictHints.buy_now, 'Near 30/90-day floor');
+    assert.doesNotMatch(vi.verdictHints.buy_now, /lịch sử đã xác minh/i);
+    assert.doesNotMatch(en.verdictHints.buy_now, /verified historical floor/i);
   });
 
   it('clamps concurrency, builds slug:locale cache keys, and partitions non-retail / PCT items', () => {
@@ -663,9 +675,11 @@ describe('WatchlistAiAdvisor batch concurrency, caching, errors, abort, and sync
       'already-same': makeBuyOrWaitResult('already-same', {
         suggestedTargetPriceVnd: 17_500_000,
       }),
-      'too-high': makeBuyOrWaitResult('too-high', {
-        suggestedTargetPriceVnd: 17_500_000,
-      }),
+      'too-high': makeBuyOrWaitResult(
+        'too-high',
+        { suggestedTargetPriceVnd: 17_500_000 },
+        { lowestInStockPriceVnd: 17_000_000 }
+      ),
     };
 
     const outcome = syncAdvisorTargets(entries, resultsBySlug, (item) => {
@@ -675,8 +689,465 @@ describe('WatchlistAiAdvisor batch concurrency, caching, errors, abort, and sync
 
     assert.equal(outcome.syncedCount, 1);
     assert.deepEqual(outcome.syncedSlugs, ['sync-me']);
+    assert.deepEqual(outcome.failedSlugs, []);
     assert.equal(upserted.length, 1);
     assert.equal(upserted[0]?.targetPrice, 17_200_000);
+  });
+});
+
+describe('WatchlistAiAdvisor Wave 192 blocker regressions (DOS/Rate#6005)', () => {
+  it('[P1] bypasses inFlightRef on forceRefresh and recovers from stale aborted promises without exiting worker()', async () => {
+    const items = [
+      makeAdvisorItem('first-slug'),
+      makeAdvisorItem('second-slug'),
+    ];
+    const cache = new Map<string, BuyOrWaitResult>();
+    type InFlightMap = NonNullable<
+      Parameters<typeof runBoundedBuyOrWaitBatch>[0]['inFlight']
+    >;
+    type BatchOutcome = Awaited<
+      ReturnType<
+        InFlightMap extends Map<string, Promise<infer U>> ? () => U : never
+      >
+    >;
+    const inFlight: InFlightMap = new Map();
+
+    // 1. Seed a doomed aborted promise into inFlight (simulating cancel race)
+    let resolveStale!: (v: BatchOutcome) => void;
+    const stalePromise = new Promise<BatchOutcome>((resolve) => {
+      resolveStale = resolve;
+    });
+    inFlight.set(buildAdvisorCacheKey('first-slug', 'en'), stalePromise);
+
+    const calls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const slug =
+        new URL(String(input), 'https://rate.vn').searchParams.get('slug') ??
+        '';
+      calls.push(slug);
+      return new Response(
+        JSON.stringify({ ok: true, data: makeBuyOrWaitResult(slug) }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    // forceRefresh MUST bypass stale inFlight promise and fetch fresh for both items
+    const refreshed = await runBoundedBuyOrWaitBatch({
+      items,
+      locale: 'en',
+      cache,
+      inFlight,
+      forceRefresh: true,
+      fetchImpl: mockFetch,
+      maxConcurrency: 1,
+    });
+    resolveStale({ kind: 'aborted' });
+    await Promise.resolve();
+
+    assert.equal(refreshed.aborted, false);
+    assert.ok(refreshed.results['first-slug']);
+    assert.ok(refreshed.results['second-slug']);
+    assert.deepEqual(calls, ['first-slug', 'second-slug']);
+
+    // 2. Non-forceRefresh caller awaiting a shared promise that resolves { kind: 'aborted' }
+    //    MUST retry when its own signal is NOT aborted and finish remaining items.
+    const cache2 = new Map<string, BuyOrWaitResult>();
+    const inFlight2: InFlightMap = new Map();
+    inFlight2.set(
+      buildAdvisorCacheKey('first-slug', 'en'),
+      Promise.resolve({ kind: 'aborted' })
+    );
+    const calls2: string[] = [];
+    const mockFetch2: typeof fetch = async (input) => {
+      const slug =
+        new URL(String(input), 'https://rate.vn').searchParams.get('slug') ??
+        '';
+      calls2.push(slug);
+      return new Response(
+        JSON.stringify({ ok: true, data: makeBuyOrWaitResult(slug) }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+    const retried = await runBoundedBuyOrWaitBatch({
+      items,
+      locale: 'en',
+      cache: cache2,
+      inFlight: inFlight2,
+      fetchImpl: mockFetch2,
+      maxConcurrency: 1,
+    });
+    assert.equal(retried.aborted, false);
+    assert.ok(retried.results['first-slug']);
+    assert.ok(retried.results['second-slug']);
+    assert.deepEqual(calls2, ['first-slug', 'second-slug']);
+  });
+
+  it('[P1] validates smart targets and Current low strictly against advice.signals.lowestInStockPriceVnd', () => {
+    // entry.currentMinPrice looks high (stale priceWhenAdded = 25M),
+    // but verified lowestInStockPriceVnd is null or lower (17M).
+    const staleEntry = makeAdvisorItem(
+      'stale-price',
+      { currentMinPrice: 25_000_000 },
+      { targetPrice: 22_000_000 }
+    );
+    const noInStockAdvice = makeBuyOrWaitResult(
+      'stale-price',
+      { suggestedTargetPriceVnd: 18_000_000 },
+      { lowestInStockPriceVnd: null }
+    );
+    assert.equal(resolveVerifiedAdvisorCurrentLowVnd(noInStockAdvice), null);
+    assert.equal(
+      isAdvisorTargetSyncEligible(staleEntry, noInStockAdvice),
+      false
+    );
+
+    const lowerInStockAdvice = makeBuyOrWaitResult(
+      'stale-price',
+      { suggestedTargetPriceVnd: 17_500_000 },
+      { lowestInStockPriceVnd: 17_000_000 }
+    );
+    assert.equal(
+      resolveVerifiedAdvisorCurrentLowVnd(lowerInStockAdvice),
+      17_000_000
+    );
+    assert.equal(
+      isAdvisorTargetSyncEligible(staleEntry, lowerInStockAdvice),
+      false
+    );
+
+    const validAdvice = makeBuyOrWaitResult(
+      'stale-price',
+      { suggestedTargetPriceVnd: 16_000_000 },
+      { lowestInStockPriceVnd: 17_000_000 }
+    );
+    assert.equal(isAdvisorTargetSyncEligible(staleEntry, validAdvice), true);
+
+    // SSR renders verified lowestInStockPriceVnd (17.000.000), NOT stale 25.000.000.
+    const htmlVerified = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items: [staleEntry],
+        locale: 'en',
+        initialResults: { 'stale-price': lowerInStockAdvice },
+      }),
+      'en'
+    );
+    assert.match(htmlVerified, /17[.,]000[.,]000/);
+    assert.doesNotMatch(htmlVerified, /25[.,]000[.,]000/);
+  });
+
+  it('[P1] excludes insufficientData results from verdict buckets, combo links, and renders evidence-specific copy', () => {
+    const insuffNoPct = makeBuyOrWaitResult(
+      'insuff-a',
+      {
+        verdict: 'good_price',
+        insufficientData: true,
+        suggestedTargetPriceVnd: 10_000_000,
+      },
+      {
+        omnibusStatus: 'omnibus_30d_certified',
+        observedSpanDays: 45,
+        validObservationCount: 25,
+        percentile90d: null,
+        lowestInStockPriceVnd: 12_000_000,
+      }
+    );
+    const insuffShort = makeBuyOrWaitResult(
+      'insuff-b',
+      {
+        verdict: 'buy_now',
+        insufficientData: true,
+        suggestedTargetPriceVnd: 9_000_000,
+      },
+      {
+        omnibusStatus: 'insufficient_history',
+        observedSpanDays: 8,
+        validObservationCount: 4,
+        percentile90d: null,
+        lowestInStockPriceVnd: 11_000_000,
+      }
+    );
+    const validBuy = makeBuyOrWaitResult('valid-buy', { verdict: 'buy_now' });
+
+    assert.deepEqual(
+      summarizeAdvisorVerdicts([insuffNoPct, insuffShort, validBuy]),
+      {
+        buy_now: 1,
+        good_price: 0,
+        wait_for_drop: 0,
+        avoid_inflated: 0,
+        total: 1,
+      }
+    );
+    assert.equal(buildAdvisorComboHref([insuffNoPct, validBuy]), null);
+    assert.equal(
+      buildAdvisorComboSelection([insuffNoPct, insuffShort, validBuy]).href,
+      null
+    );
+
+    const enCopy = resolveWatchlistAiAdvisorCopy('en');
+    assert.match(
+      resolveInsufficientDataHint(insuffNoPct, enCopy),
+      /90-day percentile/
+    );
+    assert.match(
+      resolveInsufficientDataHint(insuffShort, enCopy),
+      /8d \/ 4 samples/
+    );
+
+    // SSR when ALL items are insufficientData still displays cards & hides actionable verdict badge/hint
+    const html = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items: [makeAdvisorItem('insuff-a'), makeAdvisorItem('insuff-b')],
+        locale: 'en',
+        initialResults: {
+          'insuff-a': insuffNoPct,
+          'insuff-b': insuffShort,
+        },
+      }),
+      'en'
+    );
+    assert.match(html, /data-testid="ai-advisor-insufficient-insuff-a"/);
+    assert.match(html, /data-testid="ai-advisor-insufficient-insuff-b"/);
+    assert.doesNotMatch(html, /Good price/);
+    assert.doesNotMatch(html, /Near 30\/90-day floor/);
+    assert.match(html, /90-day percentile/);
+    assert.match(html, /8d \/ 4 samples/);
+  });
+
+  it('[P1] keeps signed-in cloud alerts aligned via runWatchlistAdvisorTargetUpdatesCloudSync', async () => {
+    const originalFetch = globalThis.fetch;
+    const productBySlug = new Map<string, MasterProduct>([
+      ['a', makeCatalogProduct('1', 'a', 'smartphones', 15_000_000)],
+      ['b', makeCatalogProduct('2', 'b', 'smartphones', 12_000_000)],
+    ]);
+    const items = [
+      makeWatchlistItem('a', { targetPrice: 14_000_000 }),
+      makeWatchlistItem('b', { targetPrice: 11_000_000 }),
+      makeWatchlistItem('unchanged', { targetPrice: 9_000_000 }),
+    ];
+
+    try {
+      // Unauthenticated: 0 network calls, honest local_only outcome
+      let fetchCalls = 0;
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+
+      const unauth = await runWatchlistAdvisorTargetUpdatesCloudSync({
+        updatedItems: items,
+        changedSlugs: ['a', 'b'],
+        productBySlug,
+        locale: 'en',
+        isMountedRef: { current: true },
+        getHeaders: async () => null,
+        openSizePicker: () => {},
+      });
+      assert.deepEqual(unauth, { kind: 'local_only', count: 2 });
+      assert.equal(fetchCalls, 0);
+
+      // Authenticated: syncs only changedSlugs and reports synced
+      const requestedSlugs: string[] = [];
+      globalThis.fetch = (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        requestedSlugs.push(body.slug);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch;
+
+      const synced = await runWatchlistAdvisorTargetUpdatesCloudSync({
+        updatedItems: items,
+        changedSlugs: ['a', 'b'],
+        productBySlug,
+        locale: 'en',
+        isMountedRef: { current: true },
+        getHeaders: async () => ({
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        }),
+        openSizePicker: () => {},
+      });
+      assert.deepEqual(synced, { kind: 'synced', count: 2 });
+      assert.deepEqual(requestedSlugs.sort(), ['a', 'b']);
+
+      // Partial failure reports failed with exact syncedCount
+      globalThis.fetch = (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        return body.slug === 'a'
+          ? new Response(JSON.stringify({ ok: true }), { status: 200 })
+          : new Response('err', { status: 500 });
+      }) as typeof fetch;
+
+      const partial = await runWatchlistAdvisorTargetUpdatesCloudSync({
+        updatedItems: items,
+        changedSlugs: ['a', 'b'],
+        productBySlug,
+        locale: 'en',
+        isMountedRef: { current: true },
+        getHeaders: async () => ({
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        }),
+        openSizePicker: () => {},
+      });
+      assert.deepEqual(partial, { kind: 'failed', count: 2, syncedCount: 1 });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const workspaceSrc = readFileSync(workspacePath, 'utf8');
+    assert.match(workspaceSrc, /onItemsSynced=\{handleAdvisorItemsSynced\}/);
+  });
+
+  it('[P2] wraps upsertWatchlistItem in try/catch and verifies persisted targetPrice', () => {
+    const entries = [
+      makeAdvisorItem('throw-item', {}, { targetPrice: 18_000_000 }),
+      makeAdvisorItem('stale-item', {}, { targetPrice: 18_000_000 }),
+      makeAdvisorItem('ok-item', {}, { targetPrice: 18_000_000 }),
+    ];
+    const resultsBySlug: Record<string, BuyOrWaitResult> = {
+      'throw-item': makeBuyOrWaitResult('throw-item', {
+        suggestedTargetPriceVnd: 17_000_000,
+      }),
+      'stale-item': makeBuyOrWaitResult('stale-item', {
+        suggestedTargetPriceVnd: 17_000_000,
+      }),
+      'ok-item': makeBuyOrWaitResult('ok-item', {
+        suggestedTargetPriceVnd: 17_000_000,
+      }),
+    };
+
+    const stored: WatchlistItem[] = [];
+    const out = syncAdvisorTargets(
+      entries,
+      resultsBySlug,
+      (item) => {
+        if (item.slug === 'throw-item') {
+          throw new Error('QuotaExceededError');
+        }
+        if (item.slug === 'stale-item') {
+          // Simulates silent storage write rejection returning old targetPrice
+          return [{ ...item, targetPrice: 18_000_000 }];
+        }
+        stored.push(item);
+        return stored;
+      },
+      () => stored
+    );
+
+    assert.equal(out.syncedCount, 1);
+    assert.deepEqual(out.syncedSlugs, ['ok-item']);
+    assert.deepEqual(out.failedSlugs, ['throw-item', 'stale-item']);
+  });
+
+  it('[P2] hardens parseBuyOrWaitApiPayload for malformed reasons, insufficientData, and signal fields', () => {
+    const malformed = {
+      ok: true,
+      data: {
+        ...makeBuyOrWaitResult('phone-m'),
+        insufficientData: 'truthy-string',
+        dataStatus: 'ok',
+        reasons: [
+          '  Valid reason\nwith control\tchar  ',
+          123,
+          null,
+          '',
+          'x'.repeat(500),
+          'r3',
+          'r4',
+          'r5',
+          'r6',
+          'r7',
+          'r8',
+          'r9',
+          'r10',
+          'r11-dropped',
+          'r12-dropped',
+        ],
+        signals: {
+          omnibusStatus: 42,
+          omnibusVerdict: null,
+          isOmnibusCertified: 'yes',
+          observedSpanDays: 'bad',
+          validObservationCount: Number.POSITIVE_INFINITY,
+          percentile90d: Number.NaN,
+          cycle90dSignal: {},
+          lowestInStockPriceVnd: '18500000',
+          priorFloorPriceVnd: Number.NEGATIVE_INFINITY,
+          deltaVsPriorFloorPct: 'not-a-number',
+          trustedOfferCount: -5,
+          reviewTrustStatus: 'bogus',
+          reviewAuthenticPct: 150,
+          windowTruncated: 1,
+        },
+      },
+    };
+    const parsed = parseBuyOrWaitApiPayload(malformed, 'phone-m');
+    assert.equal(parsed.kind, 'ok');
+    if (parsed.kind !== 'ok') return;
+
+    assert.equal(parsed.data.insufficientData, true);
+    assert.equal(parsed.data.dataStatus, 'insufficient_data');
+    assert.equal(parsed.data.reasons.length, 10);
+    assert.equal(parsed.data.reasons[0], 'Valid reason with control char');
+    assert.equal(parsed.data.reasons[1]?.length, 320);
+    assert.equal(parsed.data.signals.observedSpanDays, 0);
+    assert.equal(parsed.data.signals.validObservationCount, 0);
+    assert.equal(parsed.data.signals.percentile90d, null);
+    assert.equal(parsed.data.signals.lowestInStockPriceVnd, null);
+    assert.equal(parsed.data.signals.priorFloorPriceVnd, null);
+    assert.equal(parsed.data.signals.deltaVsPriorFloorPct, null);
+    assert.equal(parsed.data.signals.trustedOfferCount, 0);
+    assert.equal(parsed.data.signals.reviewTrustStatus, 'unverified');
+    assert.equal(parsed.data.signals.reviewAuthenticPct, null);
+    assert.equal(parsed.data.signals.windowTruncated, true);
+  });
+
+  it('[P2] caps combo CTA count and href from the same bounded selection (max 5) and renders subset note', () => {
+    const sevenBuyNow = Array.from({ length: 7 }, (_, i) =>
+      makeBuyOrWaitResult(`deal-${i + 1}`, { verdict: 'buy_now' })
+    );
+    const selection = buildAdvisorComboSelection(sevenBuyNow);
+    assert.equal(selection.selectedCount, ADVISOR_COMBO_MAX_ITEMS);
+    assert.equal(selection.totalEligibleCount, 7);
+    assert.equal(selection.isSubset, true);
+    assert.equal(
+      selection.href,
+      '/watchlist?items=deal-1,deal-2,deal-3,deal-4,deal-5'
+    );
+
+    const items = sevenBuyNow.map((r) => makeAdvisorItem(r.slug));
+    const initialResults: Record<string, BuyOrWaitResult> = {};
+    for (const r of sevenBuyNow) initialResults[r.slug] = r;
+
+    const html = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items,
+        locale: 'en',
+        initialResults,
+      }),
+      'en'
+    );
+    assert.match(html, /Optimize combo \(5 items\)/);
+    assert.match(html, /data-testid="ai-advisor-combo-subset-note"/);
+    assert.match(html, /first 5 of 7 eligible items/);
+  });
+
+  it('[P2] makes auto-start StrictMode-restartable and resets activeBucket on full rescans', () => {
+    const src = readFileSync(advisorPath, 'utf8');
+    // Non-append rescan resets activeBucket to 'all'
+    assert.match(
+      src,
+      /if \(!options\?\.append\)\s*\{\s*setActiveBucket\('all'\);/
+    );
+    // Auto-start resets autoStartedRef on cleanup before completion
+    assert.match(
+      src,
+      /autoStartCompletedRef\.current = false|autoStartCompletedRef = useRef\(false\)/
+    );
+    assert.match(
+      src,
+      /if \(!autoStartCompletedRef\.current\)\s*\{\s*autoStartedRef\.current = false;\s*stopActiveScan\(\);/
+    );
   });
 });
 
@@ -762,7 +1233,11 @@ describe('WatchlistAiAdvisor SSR rendering and WatchlistWorkspace mount', () => 
               confidenceBand: 'medium',
               suggestedTargetPriceVnd: 11_200_000,
             },
-            { deltaVsPriorFloorPct: -2.0, priorFloorPriceVnd: 12_250_000 }
+            {
+              deltaVsPriorFloorPct: -2.0,
+              priorFloorPriceVnd: 12_250_000,
+              lowestInStockPriceVnd: 12_000_000,
+            }
           ),
           'item-wait': makeBuyOrWaitResult(
             'item-wait',
@@ -772,7 +1247,11 @@ describe('WatchlistAiAdvisor SSR rendering and WatchlistWorkspace mount', () => 
               confidenceBand: 'medium',
               suggestedTargetPriceVnd: 21_500_000,
             },
-            { deltaVsPriorFloorPct: 5.5, priorFloorPriceVnd: 23_700_000 }
+            {
+              deltaVsPriorFloorPct: 5.5,
+              priorFloorPriceVnd: 23_700_000,
+              lowestInStockPriceVnd: 25_000_000,
+            }
           ),
           'item-avoid': makeBuyOrWaitResult(
             'item-avoid',
@@ -782,7 +1261,11 @@ describe('WatchlistAiAdvisor SSR rendering and WatchlistWorkspace mount', () => 
               confidenceBand: 'high',
               suggestedTargetPriceVnd: 7_500_000,
             },
-            { deltaVsPriorFloorPct: 14.0, priorFloorPriceVnd: 7_900_000 }
+            {
+              deltaVsPriorFloorPct: 14.0,
+              priorFloorPriceVnd: 7_900_000,
+              lowestInStockPriceVnd: 9_000_000,
+            }
           ),
         },
         initialErrors: {

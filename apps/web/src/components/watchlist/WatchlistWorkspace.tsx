@@ -112,7 +112,10 @@ import type {
   ComboCartQueryState,
 } from './WatchlistComboOptimizer';
 import LazyWatchlistAiAdvisor from './LazyWatchlistAiAdvisor';
-import type { WatchlistAiAdvisorItem } from './WatchlistAiAdvisor';
+import type {
+  WatchlistAiAdvisorCloudSyncState,
+  WatchlistAiAdvisorItem,
+} from './WatchlistAiAdvisor';
 import {
   WATCHLIST_INTENT_HANDOFF_QUERY_KEYS,
   parseWatchlistIntentHandoffParams,
@@ -3346,6 +3349,9 @@ export async function runWatchlistChooseSizeCloudSync({
   }
 }
 
+export type WatchlistTargetCloudSyncOutcome =
+  'synced' | 'unauthenticated' | 'size_required' | 'failed';
+
 export async function runWatchlistTargetUpdateCloudSync({
   slug,
   targetPrice,
@@ -3362,10 +3368,10 @@ export async function runWatchlistTargetUpdateCloudSync({
   getHeaders: () => Promise<Record<string, string> | null>;
   openSizePicker: (slug: string) => void;
   timeoutMs?: number;
-}): Promise<void> {
+}): Promise<WatchlistTargetCloudSyncOutcome> {
   try {
     const headers = await getHeaders();
-    if (!headers) return;
+    if (!headers) return 'unauthenticated';
     const timeoutGuard = createLinkedWatchlistTimeoutGuard({
       timeoutMs,
       fallbackTimeoutMs: WATCHLIST_POST_TIMEOUT_MS,
@@ -3394,7 +3400,7 @@ export async function runWatchlistTargetUpdateCloudSync({
         timeoutGuard.racePromise,
       ]);
       if (racedFetch === WATCHLIST_ABORTED_OR_TIMED_OUT) {
-        return;
+        return 'failed';
       }
       const res = racedFetch;
       if (
@@ -3402,7 +3408,7 @@ export async function runWatchlistTargetUpdateCloudSync({
         isWatchlistSignalAborted(timeoutGuard.signal)
       ) {
         cancelUnreadResponseBody(res);
-        return;
+        return 'failed';
       }
       const status = readSafeWatchlistStatus(res);
       if (status === 422) {
@@ -3418,16 +3424,123 @@ export async function runWatchlistTargetUpdateCloudSync({
           isSizeRequiredAnswer(status, payload)
         ) {
           openSizePicker(slug);
+          return 'size_required';
         }
-      } else {
-        cancelUnreadResponseBody(res);
+        return 'failed';
       }
+      cancelUnreadResponseBody(res);
+      if (status === 401) {
+        return 'unauthenticated';
+      }
+      if (status !== null && status >= 200 && status < 300) {
+        return 'synced';
+      }
+      return 'failed';
     } finally {
       timeoutGuard.cleanup();
     }
   } catch {
     // Local watchlist already updated
+    return 'failed';
   }
+}
+
+export async function runWatchlistAdvisorTargetUpdatesCloudSync({
+  updatedItems,
+  changedSlugs,
+  productBySlug,
+  locale,
+  isMountedRef,
+  getHeaders,
+  openSizePicker,
+  maxConcurrency = 3,
+  timeoutMs,
+}: {
+  updatedItems: readonly WatchlistItem[];
+  changedSlugs: readonly string[];
+  productBySlug: ReadonlyMap<string, MasterProduct>;
+  locale: string;
+  isMountedRef: { current: boolean };
+  getHeaders: () => Promise<Record<string, string> | null>;
+  openSizePicker: (slug: string) => void;
+  maxConcurrency?: number;
+  timeoutMs?: number;
+}): Promise<WatchlistAiAdvisorCloudSyncState> {
+  const changedSet = new Set(
+    changedSlugs
+      .map((s) => (typeof s === 'string' ? s.trim().toLowerCase() : ''))
+      .filter(Boolean)
+  );
+  const changedItems = updatedItems.filter(
+    (item) =>
+      item &&
+      typeof item.slug === 'string' &&
+      changedSet.has(item.slug.trim().toLowerCase())
+  );
+  if (changedItems.length === 0) {
+    return { kind: 'local_only', count: 0 };
+  }
+  let headers: Record<string, string> | null = null;
+  try {
+    headers = await getHeaders();
+  } catch {
+    headers = null;
+  }
+  if (!headers) {
+    return { kind: 'local_only', count: changedItems.length };
+  }
+  const reuseHeaders = async () => headers;
+  const limit = Math.max(1, Math.min(3, Math.floor(maxConcurrency)));
+  let nextIdx = 0;
+  let syncedCount = 0;
+  let unauthCount = 0;
+
+  const worker = async () => {
+    while (nextIdx < changedItems.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      const item = changedItems[idx]!;
+      const itemCurrency = resolveWatchlistItemCurrency(
+        item,
+        productBySlug.get(item.slug)
+      );
+      const cleanTarget = resolveBoundedWatchlistTargetInput(
+        item.targetPrice,
+        item.priceWhenAdded,
+        itemCurrency
+      );
+      const outcome = await runWatchlistTargetUpdateCloudSync({
+        slug: item.slug,
+        targetPrice: cleanTarget,
+        locale: locale || 'vi',
+        isMountedRef,
+        getHeaders: reuseHeaders,
+        openSizePicker,
+        timeoutMs,
+      });
+      if (outcome === 'synced') {
+        syncedCount += 1;
+      } else if (outcome === 'unauthenticated') {
+        unauthCount += 1;
+      }
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(limit, changedItems.length) }, () => worker())
+  );
+
+  if (unauthCount === changedItems.length) {
+    return { kind: 'local_only', count: changedItems.length };
+  }
+  if (syncedCount === changedItems.length) {
+    return { kind: 'synced', count: syncedCount };
+  }
+  return {
+    kind: 'failed',
+    count: changedItems.length,
+    syncedCount,
+  };
 }
 
 export async function runWatchlistCloudAlertsSync({
@@ -4158,6 +4271,24 @@ export default function WatchlistWorkspace({
       onFail: fail,
     });
   };
+  const openSizePickerRef = useRef(openSizePicker);
+  openSizePickerRef.current = openSizePicker;
+  const productBySlugRef = useRef(productBySlug);
+  productBySlugRef.current = productBySlug;
+
+  const handleAdvisorItemsSynced = useCallback(
+    (updatedItems: WatchlistItem[], changedSlugs: string[]) =>
+      runWatchlistAdvisorTargetUpdatesCloudSync({
+        updatedItems,
+        changedSlugs,
+        productBySlug: productBySlugRef.current,
+        locale,
+        isMountedRef,
+        getHeaders: authorizedJsonHeaders,
+        openSizePicker: (slug) => openSizePickerRef.current(slug),
+      }),
+    [locale]
+  );
 
   const chooseSize = async (
     item: WatchlistItem,
@@ -4885,6 +5016,7 @@ export default function WatchlistWorkspace({
               };
             })}
             locale={locale || 'vi'}
+            onItemsSynced={handleAdvisorItemsSynced}
           />
 
           <div

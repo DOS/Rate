@@ -34,6 +34,13 @@ export interface WatchlistAiAdvisorCopy {
   >;
   readonly confidenceChipLabel: (pct: number, bandLabel: string) => string;
   readonly insufficientDataBadge: string;
+  readonly insufficientDataHintNoInStock: string;
+  readonly insufficientDataHintShortWindow: (
+    spanDays: number,
+    obsCount: number
+  ) => string;
+  readonly insufficientDataHintNoPercentile: string;
+  readonly insufficientDataHintGeneric: string;
   readonly currentPriceLabel: string;
   readonly suggestedTargetLabel: string;
   readonly savedTargetLabel: string;
@@ -44,7 +51,20 @@ export interface WatchlistAiAdvisorCopy {
   readonly bulkSyncBtn: (count: number) => string;
   readonly bulkSyncDisabledBtn: string;
   readonly bulkSyncDone: (count: number) => string;
+  readonly bulkSyncSavingCloud: (count: number) => string;
+  readonly bulkSyncLocalOnly: (count: number) => string;
+  readonly bulkSyncCloudDone: (count: number) => string;
+  readonly bulkSyncCloudPartial: (
+    syncedCount: number,
+    totalCount: number
+  ) => string;
+  readonly bulkSyncStoragePartial: (
+    syncedCount: number,
+    failedCount: number
+  ) => string;
+  readonly bulkSyncStorageFailed: (failedCount: number) => string;
   readonly comboOptimizerCta: (count: number) => string;
+  readonly comboSubsetNote: (selected: number, total: number) => string;
   readonly viewItemLink: string;
   readonly errorItemBadge: string;
   readonly errorNetwork: string;
@@ -97,7 +117,7 @@ const VI_COPY: WatchlistAiAdvisorCopy = {
     avoid_inflated: 'Tránh giá ảo',
   },
   verdictHints: {
-    buy_now: 'Gần đáy lịch sử đã xác minh',
+    buy_now: 'Gần đáy 30/90 ngày',
     good_price: 'Thấp hơn hoặc sát đáy 30 ngày',
     wait_for_drop: 'Chưa chạm vùng giá tối ưu',
     avoid_inflated: 'Dấu hiệu đẩy giá tham khảo',
@@ -109,6 +129,14 @@ const VI_COPY: WatchlistAiAdvisorCopy = {
   },
   confidenceChipLabel: (pct, bandLabel) => `Tin cậy ${pct}% - ${bandLabel}`,
   insufficientDataBadge: 'Chưa đủ dữ liệu',
+  insufficientDataHintNoInStock:
+    'Chưa có giá còn hàng bằng VND để xác minh thời điểm mua.',
+  insufficientDataHintShortWindow: (spanDays, obsCount) =>
+    `Chưa đủ lịch sử giá (${spanDays} ngày / ${obsCount} mẫu; cần tối thiểu 30 ngày).`,
+  insufficientDataHintNoPercentile:
+    'Chưa đủ dữ liệu để tính phân vị giá 90 ngày.',
+  insufficientDataHintGeneric:
+    'Chưa đủ bằng chứng giá để đưa ra khuyến nghị mua sắm.',
   currentPriceLabel: 'Giá hiện tại',
   suggestedTargetLabel: 'Mục tiêu AI',
   savedTargetLabel: 'Mục tiêu đang đặt',
@@ -120,7 +148,21 @@ const VI_COPY: WatchlistAiAdvisorCopy = {
   bulkSyncDisabledBtn: 'Không có mục tiêu mới để đồng bộ',
   bulkSyncDone: (count) =>
     `Đã cập nhật giá mục tiêu AI cho ${count} sản phẩm trong danh sách theo dõi.`,
+  bulkSyncSavingCloud: (count) =>
+    `Đã lưu cục bộ ${count} giá mục tiêu AI. Đang đồng bộ cảnh báo email...`,
+  bulkSyncLocalOnly: (count) =>
+    `Đã lưu cục bộ ${count} giá mục tiêu AI. Đăng nhập để đồng bộ cảnh báo email.`,
+  bulkSyncCloudDone: (count) =>
+    `Đã lưu cục bộ và đồng bộ cảnh báo email cho ${count} sản phẩm.`,
+  bulkSyncCloudPartial: (syncedCount, totalCount) =>
+    `Đã lưu cục bộ ${totalCount} sản phẩm, nhưng đồng bộ cảnh báo email thành công ${syncedCount}/${totalCount}.`,
+  bulkSyncStoragePartial: (syncedCount, failedCount) =>
+    `Đã lưu ${syncedCount} mục tiêu AI, nhưng ${failedCount} mục không thể ghi vào bộ nhớ trình duyệt.`,
+  bulkSyncStorageFailed: (failedCount) =>
+    `Không thể ghi ${failedCount} mục tiêu AI vào bộ nhớ trình duyệt. Vui lòng kiểm tra dung lượng lưu trữ.`,
   comboOptimizerCta: (count) => `Tối ưu combo (${count} sản phẩm)`,
+  comboSubsetNote: (selected, total) =>
+    `Tối ưu combo lấy ${selected}/${total} sản phẩm đủ điều kiện đầu tiên.`,
   viewItemLink: 'Xem sản phẩm',
   errorItemBadge: 'Lỗi kiểm tra',
   errorNetwork: 'Không thể kết nối máy chủ. Vui lòng thử lại.',
@@ -174,7 +216,7 @@ const EN_COPY: WatchlistAiAdvisorCopy = {
     avoid_inflated: 'Avoid inflated',
   },
   verdictHints: {
-    buy_now: 'Near verified historical floor',
+    buy_now: 'Near 30/90-day floor',
     good_price: 'Below or close to 30d floor',
     wait_for_drop: 'Above optimal entry zone',
     avoid_inflated: 'Inflated reference price risk',
@@ -186,6 +228,14 @@ const EN_COPY: WatchlistAiAdvisorCopy = {
   },
   confidenceChipLabel: (pct, bandLabel) => `${pct}% confidence - ${bandLabel}`,
   insufficientDataBadge: 'Insufficient data',
+  insufficientDataHintNoInStock:
+    'No verified in-stock VND price is currently available.',
+  insufficientDataHintShortWindow: (spanDays, obsCount) =>
+    `Price history is still building (${spanDays}d / ${obsCount} sample${obsCount === 1 ? '' : 's'}; 30d minimum).`,
+  insufficientDataHintNoPercentile:
+    'Not enough price history yet to compute a 90-day percentile.',
+  insufficientDataHintGeneric:
+    'Not enough verified price evidence to issue an actionable verdict.',
   currentPriceLabel: 'Current low',
   suggestedTargetLabel: 'AI target',
   savedTargetLabel: 'Current target',
@@ -197,7 +247,21 @@ const EN_COPY: WatchlistAiAdvisorCopy = {
   bulkSyncDisabledBtn: 'No new smart targets to sync',
   bulkSyncDone: (count) =>
     `Updated smart target price for ${count} watched item${count === 1 ? '' : 's'}.`,
+  bulkSyncSavingCloud: (count) =>
+    `Saved ${count} smart target${count === 1 ? '' : 's'} locally. Syncing cloud alerts...`,
+  bulkSyncLocalOnly: (count) =>
+    `Saved ${count} smart target${count === 1 ? '' : 's'} locally. Sign in to sync cloud alerts.`,
+  bulkSyncCloudDone: (count) =>
+    `Saved locally and synced cloud alerts for ${count} watched item${count === 1 ? '' : 's'}.`,
+  bulkSyncCloudPartial: (syncedCount, totalCount) =>
+    `Saved ${totalCount} item${totalCount === 1 ? '' : 's'} locally, but cloud alert sync succeeded for ${syncedCount}/${totalCount}.`,
+  bulkSyncStoragePartial: (syncedCount, failedCount) =>
+    `Saved ${syncedCount} smart target${syncedCount === 1 ? '' : 's'}, but ${failedCount} could not be persisted to browser storage.`,
+  bulkSyncStorageFailed: (failedCount) =>
+    `Could not persist ${failedCount} smart target${failedCount === 1 ? '' : 's'} to browser storage. Check storage availability.`,
   comboOptimizerCta: (count) => `Optimize combo (${count} items)`,
+  comboSubsetNote: (selected, total) =>
+    `Combo optimizer includes the first ${selected} of ${total} eligible items.`,
   viewItemLink: 'View product',
   errorItemBadge: 'Check failed',
   errorNetwork: 'Could not reach the server. Please try again.',

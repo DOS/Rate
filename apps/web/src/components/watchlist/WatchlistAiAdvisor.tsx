@@ -14,7 +14,10 @@ import type {
   BuyOrWaitVerdict,
 } from '@/lib/buy-or-wait';
 import { isPlainRecord, normalizeZero } from '@/lib/client-guards';
-import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
+import {
+  buildWatchlistComboHref,
+  isValidComboSlugToken,
+} from '@/lib/combo-cart-links';
 import {
   cancelUnreadResponseBody,
   readBoundedJsonResponse,
@@ -34,14 +37,23 @@ import { Card } from '@/components/ui/card';
 import {
   resolveWatchlistAiAdvisorCopy,
   resolveWatchlistAiAdvisorLocale,
+  type WatchlistAiAdvisorCopy,
   type WatchlistAiAdvisorLocale,
 } from './watchlist-ai-advisor-copy';
-import { upsertWatchlistItem, type WatchlistItem } from './watchlist-store';
+import {
+  getWatchlist,
+  upsertWatchlistItem,
+  type WatchlistItem,
+} from './watchlist-store';
 
 export const ADVISOR_MAX_CONCURRENCY = 3;
 export const ADVISOR_MIN_TARGET_VND = 1_000;
 export const ADVISOR_MAX_RESPONSE_BYTES = 64 * 1024;
 export const ADVISOR_REQUEST_TIMEOUT_MS = 10_000;
+export const ADVISOR_COMBO_MAX_ITEMS = 5;
+const MAX_ADVISOR_REASONS = 10;
+const MAX_ADVISOR_REASON_LEN = 320;
+const ADVISOR_CONTROL_CHAR_RE = /\p{Cc}+/gu;
 
 export const ADVISOR_VERDICT_ORDER: readonly BuyOrWaitVerdict[] = [
   'buy_now',
@@ -79,11 +91,23 @@ export interface WatchlistAiAdvisorItem {
   readonly skipReason?: 'non_retail' | 'pct_currency';
 }
 
+export type WatchlistAiAdvisorCloudSyncState =
+  | { readonly kind: 'synced'; readonly count: number }
+  | { readonly kind: 'local_only'; readonly count: number }
+  | {
+      readonly kind: 'failed';
+      readonly count: number;
+      readonly syncedCount: number;
+    };
+
 export interface WatchlistAiAdvisorProps {
   readonly items: readonly WatchlistAiAdvisorItem[];
   readonly locale?: string;
   readonly autoStart?: boolean;
-  readonly onItemsSynced?: (updatedItems: WatchlistItem[]) => void;
+  readonly onItemsSynced?: (
+    updatedItems: WatchlistItem[],
+    changedSlugs: string[]
+  ) => void | Promise<WatchlistAiAdvisorCloudSyncState | void>;
   /** SSR or unit-test fixture overrides. */
   readonly initialResults?: Readonly<Record<string, BuyOrWaitResult>>;
   readonly initialErrors?: Readonly<Record<string, string>>;
@@ -115,7 +139,16 @@ export interface AdvisorBatchResult {
 export interface AdvisorTargetSyncResult {
   readonly syncedCount: number;
   readonly syncedSlugs: string[];
+  readonly failedSlugs: string[];
   readonly latestItems: WatchlistItem[];
+}
+
+export interface AdvisorComboSelection {
+  readonly href: string | null;
+  readonly selectedSlugs: string[];
+  readonly selectedCount: number;
+  readonly totalEligibleCount: number;
+  readonly isSubset: boolean;
 }
 
 export function clampAdvisorConcurrency(raw?: number): number {
@@ -170,6 +203,130 @@ export type ParsedAdvisorPayload =
   | { readonly kind: 'skip_pct' }
   | { readonly kind: 'invalid' };
 
+const VALID_REVIEW_TRUST_STATUSES = new Set<string>([
+  'verified',
+  'caution',
+  'unverified',
+]);
+
+const VALID_OMNIBUS_WINDOW_STATUSES = new Set<string>([
+  'omnibus_30d_certified',
+  'partial_window',
+  'blackout_gap',
+  'insufficient_history',
+]);
+
+const VALID_OMNIBUS_VERDICTS = new Set<string>([
+  'fake_strikethrough_above_floor',
+  'exaggerated_strikethrough',
+  'verified_omnibus_reduction',
+  'below_30d_floor',
+  'at_or_above_30d_floor',
+  'unverified_window',
+]);
+
+const VALID_CYCLE_90D_SIGNALS = new Set<string>([
+  'buy_now_floor',
+  'fair_market',
+  'above_recent_floor',
+  'insufficient_data',
+]);
+
+function toFiniteNumberOrNull(
+  value: unknown,
+  bounds?: { readonly min?: number; readonly max?: number }
+): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return null;
+  }
+  const normalized = normalizeZero(value);
+  if (bounds?.min !== undefined && normalized < bounds.min) return null;
+  if (bounds?.max !== undefined && normalized > bounds.max) return null;
+  return normalized;
+}
+
+function toFiniteNumberOrDefault(
+  value: unknown,
+  fallback: number,
+  bounds?: { readonly min?: number; readonly max?: number }
+): number {
+  const parsed = toFiniteNumberOrNull(value, bounds);
+  return parsed === null ? fallback : parsed;
+}
+
+function parseAdvisorReasons(rawReasons: unknown): string[] {
+  if (!Array.isArray(rawReasons)) return [];
+  const out: string[] = [];
+  for (
+    let i = 0;
+    i < rawReasons.length && out.length < MAX_ADVISOR_REASONS;
+    i += 1
+  ) {
+    const raw = rawReasons[i];
+    if (typeof raw !== 'string') continue;
+    const cleaned = raw
+      .replace(ADVISOR_CONTROL_CHAR_RE, ' ')
+      .trim()
+      .slice(0, MAX_ADVISOR_REASON_LEN);
+    if (!cleaned) continue;
+    out.push(cleaned);
+  }
+  return out;
+}
+
+export function resolveVerifiedAdvisorCurrentLowVnd(
+  advice: BuyOrWaitResult | null | undefined
+): number | null {
+  if (!advice || advice.currency !== 'VND') return null;
+  const raw = advice.signals?.lowestInStockPriceVnd;
+  if (
+    typeof raw !== 'number' ||
+    !Number.isFinite(raw) ||
+    raw <= 0 ||
+    raw > MAX_VALID_VND_PRICE
+  ) {
+    return null;
+  }
+  return Math.round(raw);
+}
+
+export function resolveInsufficientDataHint(
+  advice: BuyOrWaitResult,
+  copy: WatchlistAiAdvisorCopy
+): string {
+  if (resolveVerifiedAdvisorCurrentLowVnd(advice) === null) {
+    return copy.insufficientDataHintNoInStock;
+  }
+  const spanDays = Math.max(
+    0,
+    Math.floor(
+      toFiniteNumberOrDefault(advice.signals?.observedSpanDays, 0, {
+        min: 0,
+        max: 36_500,
+      })
+    )
+  );
+  const obsCount = Math.max(
+    0,
+    Math.floor(
+      toFiniteNumberOrDefault(advice.signals?.validObservationCount, 0, {
+        min: 0,
+        max: 1_000_000,
+      })
+    )
+  );
+  if (
+    advice.signals?.omnibusStatus !== 'omnibus_30d_certified' &&
+    spanDays < 30
+  ) {
+    return copy.insufficientDataHintShortWindow(spanDays, obsCount);
+  }
+  if (advice.signals?.percentile90d === null) {
+    return copy.insufficientDataHintNoPercentile;
+  }
+  return copy.insufficientDataHintGeneric;
+}
+
 export function parseBuyOrWaitApiPayload(
   raw: unknown,
   expectedSlug: string
@@ -219,9 +376,126 @@ export function parseBuyOrWaitApiPayload(
   ) {
     return { kind: 'invalid' };
   }
+  const signals = data.signals;
+  const insufficientData =
+    Boolean(data.insufficientData) || data.dataStatus === 'insufficient_data';
+  const normalizedSignals: BuyOrWaitResult['signals'] = {
+    omnibusStatus:
+      typeof signals.omnibusStatus === 'string' &&
+      VALID_OMNIBUS_WINDOW_STATUSES.has(signals.omnibusStatus)
+        ? (signals.omnibusStatus as BuyOrWaitResult['signals']['omnibusStatus'])
+        : 'insufficient_history',
+    omnibusVerdict:
+      typeof signals.omnibusVerdict === 'string' &&
+      VALID_OMNIBUS_VERDICTS.has(signals.omnibusVerdict)
+        ? (signals.omnibusVerdict as BuyOrWaitResult['signals']['omnibusVerdict'])
+        : 'unverified_window',
+    isOmnibusCertified: Boolean(signals.isOmnibusCertified),
+    observedSpanDays: toFiniteNumberOrDefault(signals.observedSpanDays, 0, {
+      min: 0,
+      max: 36_500,
+    }),
+    validObservationCount: toFiniteNumberOrDefault(
+      signals.validObservationCount,
+      0,
+      { min: 0, max: 1_000_000 }
+    ),
+    percentile90d: toFiniteNumberOrNull(signals.percentile90d, {
+      min: 0,
+      max: 100,
+    }),
+    cycle90dSignal:
+      typeof signals.cycle90dSignal === 'string' &&
+      VALID_CYCLE_90D_SIGNALS.has(signals.cycle90dSignal)
+        ? (signals.cycle90dSignal as BuyOrWaitResult['signals']['cycle90dSignal'])
+        : 'insufficient_data',
+    lowestInStockPriceVnd: toFiniteNumberOrNull(signals.lowestInStockPriceVnd, {
+      min: 0,
+      max: MAX_VALID_VND_PRICE,
+    }),
+    claimedOriginalPriceVnd: toFiniteNumberOrNull(
+      signals.claimedOriginalPriceVnd,
+      { min: 0, max: MAX_VALID_VND_PRICE }
+    ),
+    priorFloorPriceVnd: toFiniteNumberOrNull(signals.priorFloorPriceVnd, {
+      min: 0,
+      max: MAX_VALID_VND_PRICE,
+    }),
+    low90dVnd: toFiniteNumberOrNull(signals.low90dVnd, {
+      min: 0,
+      max: MAX_VALID_VND_PRICE,
+    }),
+    high90dVnd: toFiniteNumberOrNull(signals.high90dVnd, {
+      min: 0,
+      max: MAX_VALID_VND_PRICE,
+    }),
+    median90dVnd: toFiniteNumberOrNull(signals.median90dVnd, {
+      min: 0,
+      max: MAX_VALID_VND_PRICE,
+    }),
+    deltaVsPriorFloorPct: toFiniteNumberOrNull(signals.deltaVsPriorFloorPct, {
+      min: -1_000,
+      max: 10_000,
+    }),
+    claimedVsPriorFloorMarkupPct: toFiniteNumberOrNull(
+      signals.claimedVsPriorFloorMarkupPct,
+      { min: -1_000, max: 10_000 }
+    ),
+    trustedOfferCount: toFiniteNumberOrDefault(signals.trustedOfferCount, 0, {
+      min: 0,
+      max: 100_000,
+    }),
+    inStockOfferCount: toFiniteNumberOrDefault(signals.inStockOfferCount, 0, {
+      min: 0,
+      max: 100_000,
+    }),
+    outOfStockOfferCount: toFiniteNumberOrDefault(
+      signals.outOfStockOfferCount,
+      0,
+      { min: 0, max: 100_000 }
+    ),
+    reviewTrustStatus:
+      typeof signals.reviewTrustStatus === 'string' &&
+      VALID_REVIEW_TRUST_STATUSES.has(signals.reviewTrustStatus)
+        ? (signals.reviewTrustStatus as BuyOrWaitResult['signals']['reviewTrustStatus'])
+        : 'unverified',
+    reviewAuthenticPct: toFiniteNumberOrNull(signals.reviewAuthenticPct, {
+      min: 0,
+      max: 100,
+    }),
+    reviewTotalAnalyzed: toFiniteNumberOrDefault(
+      signals.reviewTotalAnalyzed,
+      0,
+      { min: 0, max: 10_000_000 }
+    ),
+    stockCount: toFiniteNumberOrDefault(signals.stockCount, 0, {
+      min: 0,
+      max: 100_000,
+    }),
+    windowTruncated: Boolean(signals.windowTruncated),
+  };
+
+  const normalized: BuyOrWaitResult = {
+    slug,
+    locale: data.locale === 'vi' ? 'vi' : 'en',
+    currency: 'VND',
+    verdict: data.verdict as BuyOrWaitVerdict,
+    dataStatus: insufficientData ? 'insufficient_data' : 'ok',
+    insufficientData,
+    confidence: normalizeZero(data.confidence),
+    confidenceBand: data.confidenceBand as BuyOrWaitConfidenceBand,
+    suggestedTargetPriceVnd:
+      typeof rawSuggested === 'number' ? Math.round(rawSuggested) : null,
+    reasons: parseAdvisorReasons(data.reasons),
+    signals: normalizedSignals,
+    observedAt: typeof data.observedAt === 'string' ? data.observedAt : '',
+    canonicalUrl:
+      typeof data.canonicalUrl === 'string' ? data.canonicalUrl : '',
+  };
+
   return {
     kind: 'ok',
-    data: data as unknown as BuyOrWaitResult,
+    data: normalized,
   };
 }
 
@@ -244,13 +518,8 @@ export function isAdvisorTargetSyncEligible(
     return false;
   }
   const roundedSuggested = Math.round(suggested);
-  const currentMin =
-    typeof entry.currentMinPrice === 'number' &&
-    Number.isFinite(entry.currentMinPrice) &&
-    entry.currentMinPrice > 0
-      ? entry.currentMinPrice
-      : 0;
-  if (currentMin <= 0 || roundedSuggested >= currentMin) {
+  const verifiedLow = resolveVerifiedAdvisorCurrentLowVnd(advice);
+  if (verifiedLow === null || roundedSuggested >= verifiedLow) {
     return false;
   }
   if (options?.requireChange) {
@@ -275,7 +544,7 @@ export function summarizeAdvisorVerdicts(
 
   for (let i = 0; i < results.length; i += 1) {
     const r = results[i];
-    if (!r) continue;
+    if (!r || r.insufficientData) continue;
     switch (r.verdict) {
       case 'buy_now':
         buyNow += 1;
@@ -308,7 +577,7 @@ export function collectAdvisorComboSlugs(
   const seen = new Set<string>();
   for (let i = 0; i < results.length; i += 1) {
     const r = results[i];
-    if (!r || r.currency !== 'VND') continue;
+    if (!r || r.currency !== 'VND' || r.insufficientData) continue;
     if (r.verdict !== 'buy_now' && r.verdict !== 'good_price') continue;
     const key = r.slug.trim().toLowerCase();
     if (!key || seen.has(key)) continue;
@@ -318,11 +587,35 @@ export function collectAdvisorComboSlugs(
   return slugs;
 }
 
+export function buildAdvisorComboSelection(
+  results: readonly BuyOrWaitResult[],
+  maxItems = ADVISOR_COMBO_MAX_ITEMS
+): AdvisorComboSelection {
+  const safeMax =
+    typeof maxItems === 'number' && Number.isFinite(maxItems)
+      ? Math.max(1, Math.min(ADVISOR_COMBO_MAX_ITEMS, Math.floor(maxItems)))
+      : ADVISOR_COMBO_MAX_ITEMS;
+  const allEligible = collectAdvisorComboSlugs(results).filter((slug) =>
+    isValidComboSlugToken(slug)
+  );
+  const selectedSlugs = allEligible.slice(0, safeMax);
+  const href = buildWatchlistComboHref(selectedSlugs, {
+    minItems: 2,
+    maxItems: safeMax,
+  });
+  return {
+    href,
+    selectedSlugs,
+    selectedCount: selectedSlugs.length,
+    totalEligibleCount: allEligible.length,
+    isSubset: href !== null && allEligible.length > selectedSlugs.length,
+  };
+}
+
 export function buildAdvisorComboHref(
   results: readonly BuyOrWaitResult[]
 ): string | null {
-  const slugs = collectAdvisorComboSlugs(results);
-  return buildWatchlistComboHref(slugs, { minItems: 2 });
+  return buildAdvisorComboSelection(results).href;
 }
 
 export function formatDeltaVsPriorFloor(
@@ -342,16 +635,21 @@ export function formatDeltaVsPriorFloor(
 export function syncAdvisorTargets(
   entries: readonly WatchlistAiAdvisorItem[],
   resultsBySlug: Readonly<Record<string, BuyOrWaitResult>>,
-  upsertFn: (item: WatchlistItem) => WatchlistItem[] = upsertWatchlistItem
+  upsertFn: (item: WatchlistItem) => WatchlistItem[] = upsertWatchlistItem,
+  readFn?: () => WatchlistItem[]
 ): AdvisorTargetSyncResult {
   let syncedCount = 0;
   const syncedSlugs: string[] = [];
+  const failedSlugs: string[] = [];
   let latestItems: WatchlistItem[] = [];
+  const verifyRead =
+    readFn ?? (upsertFn === upsertWatchlistItem ? getWatchlist : undefined);
 
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
     if (!entry) continue;
     const slug = entry.item.slug;
+    const normalizedSlug = slug.trim().toLowerCase();
     const advice = Object.hasOwn(resultsBySlug, slug)
       ? resultsBySlug[slug]
       : undefined;
@@ -359,15 +657,56 @@ export function syncAdvisorTargets(
       continue;
     }
     const nextTarget = Math.round(advice!.suggestedTargetPriceVnd!);
-    latestItems = upsertFn({
-      ...entry.item,
-      targetPrice: nextTarget,
-    });
-    syncedCount += 1;
-    syncedSlugs.push(slug);
+    try {
+      const nextList = upsertFn({
+        ...entry.item,
+        targetPrice: nextTarget,
+      });
+      if (!Array.isArray(nextList)) {
+        failedSlugs.push(slug);
+        continue;
+      }
+      latestItems = nextList;
+      const returnedEntry = nextList.find(
+        (x) =>
+          x &&
+          typeof x.slug === 'string' &&
+          x.slug.trim().toLowerCase() === normalizedSlug
+      );
+      if (
+        !returnedEntry ||
+        !Number.isFinite(returnedEntry.targetPrice) ||
+        Math.round(returnedEntry.targetPrice) !== nextTarget
+      ) {
+        failedSlugs.push(slug);
+        continue;
+      }
+      if (verifyRead) {
+        const persistedList = verifyRead();
+        const persistedEntry = persistedList.find(
+          (x) =>
+            x &&
+            typeof x.slug === 'string' &&
+            x.slug.trim().toLowerCase() === normalizedSlug
+        );
+        if (
+          !persistedEntry ||
+          !Number.isFinite(persistedEntry.targetPrice) ||
+          Math.round(persistedEntry.targetPrice) !== nextTarget
+        ) {
+          failedSlugs.push(slug);
+          continue;
+        }
+        latestItems = persistedList;
+      }
+      syncedCount += 1;
+      syncedSlugs.push(slug);
+    } catch {
+      failedSlugs.push(slug);
+    }
   }
 
-  return { syncedCount, syncedSlugs, latestItems };
+  return { syncedCount, syncedSlugs, failedSlugs, latestItems };
 }
 
 type FetchOutcome =
@@ -381,6 +720,7 @@ export interface RunBoundedBuyOrWaitBatchParams {
   readonly locale: WatchlistAiAdvisorLocale;
   readonly cache: Map<string, BuyOrWaitResult>;
   readonly inFlight?: Map<string, Promise<FetchOutcome>>;
+  readonly forceRefresh?: boolean;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly maxConcurrency?: number;
@@ -445,6 +785,7 @@ export async function runBoundedBuyOrWaitBatch(
     locale,
     cache,
     inFlight = new Map<string, Promise<FetchOutcome>>(),
+    forceRefresh = false,
     signal,
     fetchImpl = fetch,
     maxConcurrency,
@@ -473,11 +814,17 @@ export async function runBoundedBuyOrWaitBatch(
 
   const fetchOne = async (slug: string): Promise<FetchOutcome> => {
     const cacheKey = buildAdvisorCacheKey(slug, locale);
-    const existingPromise = inFlight.get(cacheKey);
-    if (existingPromise) {
-      return existingPromise;
+    if (!forceRefresh) {
+      const existingPromise = inFlight.get(cacheKey);
+      if (existingPromise) {
+        const existingOutcome = await existingPromise;
+        if (existingOutcome.kind !== 'aborted' || signal?.aborted) {
+          return existingOutcome;
+        }
+      }
     }
 
+    let currentWork: Promise<FetchOutcome> | null = null;
     const work = (async (): Promise<FetchOutcome> => {
       const { controller, cleanup } = createLinkedAbortController(
         signal,
@@ -538,9 +885,12 @@ export async function runBoundedBuyOrWaitBatch(
         return { kind: 'error', message: copy.errorNetwork };
       } finally {
         cleanup();
-        inFlight.delete(cacheKey);
+        if (currentWork !== null && inFlight.get(cacheKey) === currentWork) {
+          inFlight.delete(cacheKey);
+        }
       }
     })();
+    currentWork = work;
 
     inFlight.set(cacheKey, work);
     return work;
@@ -556,7 +906,7 @@ export async function runBoundedBuyOrWaitBatch(
       const slug = entry.item.slug;
       const cacheKey = buildAdvisorCacheKey(slug, locale);
 
-      const cached = cache.get(cacheKey);
+      const cached = forceRefresh ? undefined : cache.get(cacheKey);
       let outcome: FetchOutcome;
       let fromCache = false;
 
@@ -567,8 +917,12 @@ export async function runBoundedBuyOrWaitBatch(
         outcome = await fetchOne(slug);
       }
 
-      if (signal?.aborted || outcome.kind === 'aborted') {
+      if (signal?.aborted) {
         return;
+      }
+
+      if (outcome.kind === 'aborted') {
+        outcome = { kind: 'error', message: copy.errorNetwork };
       }
 
       if (outcome.kind === 'ok') {
@@ -662,12 +1016,41 @@ export default function WatchlistAiAdvisor({
   const [syncedSlugs, setSyncedSlugs] = useState<Record<string, boolean>>(() =>
     Object.create(null)
   );
-  const [lastSyncCount, setLastSyncCount] = useState<number | null>(null);
+  const [bulkSyncStatus, setBulkSyncStatus] = useState<
+    | {
+        readonly kind: 'local_only';
+        readonly count: number;
+        readonly failedStorageCount: number;
+      }
+    | {
+        readonly kind: 'saving_cloud';
+        readonly count: number;
+        readonly failedStorageCount: number;
+      }
+    | {
+        readonly kind: 'cloud_synced';
+        readonly count: number;
+        readonly failedStorageCount: number;
+      }
+    | {
+        readonly kind: 'cloud_failed';
+        readonly count: number;
+        readonly syncedCloudCount: number;
+        readonly failedStorageCount: number;
+      }
+    | { readonly kind: 'storage_failed'; readonly failedStorageCount: number }
+    | null
+  >(null);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
 
   const cacheRef = useRef<Map<string, BuyOrWaitResult>>(new Map());
   const inFlightRef = useRef<Map<string, Promise<FetchOutcome>>>(new Map());
   const abortControllerRef = useRef<AbortController | null>(null);
   const autoStartedRef = useRef(false);
+  const autoStartCompletedRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const eligibleRef = useRef(eligible);
+  eligibleRef.current = eligible;
 
   const stopActiveScan = useCallback(() => {
     const active = abortControllerRef.current;
@@ -678,7 +1061,9 @@ export default function WatchlistAiAdvisor({
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       stopActiveScan();
     };
   }, [stopActiveScan]);
@@ -687,21 +1072,21 @@ export default function WatchlistAiAdvisor({
     async (
       targetItems: readonly WatchlistAiAdvisorItem[],
       options?: { readonly forceRefresh?: boolean; readonly append?: boolean }
-    ) => {
+    ): Promise<boolean> => {
       stopActiveScan();
       if (targetItems.length === 0) {
         setStatus('done');
         setProgress({ done: 0, total: 0 });
-        return;
+        return true;
       }
 
       if (options?.forceRefresh) {
         for (let i = 0; i < targetItems.length; i += 1) {
           const entry = targetItems[i];
           if (!entry) continue;
-          cacheRef.current.delete(
-            buildAdvisorCacheKey(entry.item.slug, advisorLocale)
-          );
+          const cacheKey = buildAdvisorCacheKey(entry.item.slug, advisorLocale);
+          cacheRef.current.delete(cacheKey);
+          inFlightRef.current.delete(cacheKey);
         }
       }
 
@@ -710,9 +1095,10 @@ export default function WatchlistAiAdvisor({
 
       setStatus('running');
       setProgress({ done: 0, total: targetItems.length });
-      setLastSyncCount(null);
+      setBulkSyncStatus(null);
 
       if (!options?.append) {
+        setActiveBucket('all');
         setResults(Object.create(null));
         setErrors(Object.create(null));
         setCachedSlugs(Object.create(null));
@@ -734,6 +1120,7 @@ export default function WatchlistAiAdvisor({
         locale: advisorLocale,
         cache: cacheRef.current,
         inFlight: inFlightRef.current,
+        forceRefresh: options?.forceRefresh,
         signal: controller.signal,
         fetchImpl,
         maxConcurrency,
@@ -769,18 +1156,34 @@ export default function WatchlistAiAdvisor({
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
-      if (!batch.aborted) {
+      const completed = !batch.aborted && !controller.signal.aborted;
+      if (completed) {
         setStatus('done');
       }
+      return completed;
     },
     [advisorLocale, fetchImpl, maxConcurrency, stopActiveScan]
   );
 
   useEffect(() => {
-    if (!autoStart || autoStartedRef.current) return;
+    if (!autoStart || autoStartCompletedRef.current || autoStartedRef.current) {
+      return;
+    }
     autoStartedRef.current = true;
-    void runAnalysis(eligible);
-  }, [autoStart, eligible, runAnalysis]);
+    let cancelled = false;
+    void runAnalysis(eligibleRef.current).then((completed) => {
+      if (!cancelled && completed) {
+        autoStartCompletedRef.current = true;
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (!autoStartCompletedRef.current) {
+        autoStartedRef.current = false;
+        stopActiveScan();
+      }
+    };
+  }, [autoStart, runAnalysis, stopActiveScan]);
 
   const orderedResults = useMemo(() => {
     const list: BuyOrWaitResult[] = [];
@@ -798,13 +1201,16 @@ export default function WatchlistAiAdvisor({
     [orderedResults]
   );
 
-  const comboHref = useMemo(
-    () => buildAdvisorComboHref(orderedResults),
-    [orderedResults]
-  );
+  const insufficientDataCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < orderedResults.length; i += 1) {
+      if (orderedResults[i]?.insufficientData) count += 1;
+    }
+    return count;
+  }, [orderedResults]);
 
-  const comboEligibleCount = useMemo(
-    () => collectAdvisorComboSlugs(orderedResults).length,
+  const comboSelection = useMemo(
+    () => buildAdvisorComboSelection(orderedResults),
     [orderedResults]
   );
 
@@ -833,26 +1239,88 @@ export default function WatchlistAiAdvisor({
       if (activeBucket === 'all') {
         return Boolean(advice) || hasError || status === 'running';
       }
-      return advice?.verdict === activeBucket;
+      return (
+        Boolean(advice) &&
+        !advice?.insufficientData &&
+        advice?.verdict === activeBucket
+      );
     });
   }, [activeBucket, eligible, errors, results, status]);
 
-  const handleBulkSyncTargets = useCallback(() => {
+  const handleBulkSyncTargets = useCallback(async () => {
+    if (isCloudSyncing) return;
     const syncOutcome = syncAdvisorTargets(eligible, results);
-    if (syncOutcome.syncedCount > 0) {
-      setSyncedSlugs((prev) => {
-        const next = copyRecordWithoutProto(prev);
-        for (let i = 0; i < syncOutcome.syncedSlugs.length; i += 1) {
-          next[syncOutcome.syncedSlugs[i]!] = true;
-        }
-        return next;
-      });
-      setLastSyncCount(syncOutcome.syncedCount);
-      onItemsSynced?.(syncOutcome.latestItems);
+    const failedStorageCount = syncOutcome.failedSlugs.length;
+    if (syncOutcome.syncedCount === 0) {
+      if (failedStorageCount > 0) {
+        setBulkSyncStatus({ kind: 'storage_failed', failedStorageCount });
+      }
+      return;
     }
-  }, [eligible, onItemsSynced, results]);
+    setSyncedSlugs((prev) => {
+      const next = copyRecordWithoutProto(prev);
+      for (let i = 0; i < syncOutcome.syncedSlugs.length; i += 1) {
+        next[syncOutcome.syncedSlugs[i]!] = true;
+      }
+      return next;
+    });
+    if (!onItemsSynced) {
+      setBulkSyncStatus({
+        kind: 'local_only',
+        count: syncOutcome.syncedCount,
+        failedStorageCount,
+      });
+      return;
+    }
+    setIsCloudSyncing(true);
+    setBulkSyncStatus({
+      kind: 'saving_cloud',
+      count: syncOutcome.syncedCount,
+      failedStorageCount,
+    });
+    try {
+      const cloudResult = await onItemsSynced(
+        syncOutcome.latestItems,
+        syncOutcome.syncedSlugs
+      );
+      if (!isMountedRef.current) return;
+      if (!cloudResult || cloudResult.kind === 'local_only') {
+        setBulkSyncStatus({
+          kind: 'local_only',
+          count: syncOutcome.syncedCount,
+          failedStorageCount,
+        });
+      } else if (cloudResult.kind === 'synced') {
+        setBulkSyncStatus({
+          kind: 'cloud_synced',
+          count: cloudResult.count,
+          failedStorageCount,
+        });
+      } else {
+        setBulkSyncStatus({
+          kind: 'cloud_failed',
+          count: cloudResult.count,
+          syncedCloudCount: cloudResult.syncedCount,
+          failedStorageCount,
+        });
+      }
+    } catch {
+      if (!isMountedRef.current) return;
+      setBulkSyncStatus({
+        kind: 'cloud_failed',
+        count: syncOutcome.syncedCount,
+        syncedCloudCount: 0,
+        failedStorageCount,
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setIsCloudSyncing(false);
+      }
+    }
+  }, [eligible, isCloudSyncing, onItemsSynced, results]);
 
   const handleCancelScan = useCallback(() => {
+    autoStartCompletedRef.current = true;
     stopActiveScan();
     setStatus('done');
   }, [stopActiveScan]);
@@ -921,8 +1389,8 @@ export default function WatchlistAiAdvisor({
               variant="outline-primary"
               size="sm"
               wrap
-              disabled={syncCandidateCount === 0}
-              onClick={handleBulkSyncTargets}
+              disabled={syncCandidateCount === 0 || isCloudSyncing}
+              onClick={() => void handleBulkSyncTargets()}
               data-testid="ai-advisor-bulk-sync-btn"
               className="min-h-[44px] motion-reduce:transition-none"
             >
@@ -932,7 +1400,7 @@ export default function WatchlistAiAdvisor({
             </Button>
           )}
 
-          {comboHref && (
+          {comboSelection.href && (
             <Button
               variant="primary"
               size="sm"
@@ -940,13 +1408,29 @@ export default function WatchlistAiAdvisor({
               asChild
               className="min-h-[44px] motion-reduce:transition-none"
             >
-              <IntentLink href={comboHref} data-testid="ai-advisor-combo-link">
-                {copy.comboOptimizerCta(comboEligibleCount)}
+              <IntentLink
+                href={comboSelection.href}
+                data-testid="ai-advisor-combo-link"
+              >
+                {copy.comboOptimizerCta(comboSelection.selectedCount)}
               </IntentLink>
             </Button>
           )}
         </div>
       </div>
+
+      {/* Combo subset cap notice */}
+      {comboSelection.isSubset && (
+        <div
+          className="mt-[12px] text-[12px] text-fg-secondary"
+          data-testid="ai-advisor-combo-subset-note"
+        >
+          {copy.comboSubsetNote(
+            comboSelection.selectedCount,
+            comboSelection.totalEligibleCount
+          )}
+        </div>
+      )}
 
       {/* Skipped notice */}
       {(skippedNonRetail > 0 || totalSkippedPct > 0) && (
@@ -984,18 +1468,49 @@ export default function WatchlistAiAdvisor({
       )}
 
       {/* Bulk sync status message */}
-      {lastSyncCount !== null && lastSyncCount > 0 && (
+      {bulkSyncStatus !== null && (
         <div
           role="status"
           data-testid="ai-advisor-sync-status"
-          className="mt-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-good-fg/25 bg-status-good-bg px-[12px] py-[10px] text-[13px] font-medium text-status-good-fg"
+          className={cn(
+            'mt-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid px-[12px] py-[10px] text-[13px] font-medium',
+            bulkSyncStatus.kind === 'cloud_synced' &&
+              bulkSyncStatus.failedStorageCount === 0
+              ? 'border-status-good-fg/25 bg-status-good-bg text-status-good-fg'
+              : 'border-status-warn-fg/25 bg-status-warn-bg text-status-warn-fg'
+          )}
         >
           <CatalogUiIcon
-            name="checkCircle"
+            name={
+              bulkSyncStatus.kind === 'cloud_synced' &&
+              bulkSyncStatus.failedStorageCount === 0
+                ? 'checkCircle'
+                : 'exclamationTriangle'
+            }
             aria-hidden="true"
             className="shrink-0"
           />
-          <span>{copy.bulkSyncDone(lastSyncCount)}</span>
+          <span>
+            {bulkSyncStatus.kind === 'storage_failed'
+              ? copy.bulkSyncStorageFailed(bulkSyncStatus.failedStorageCount)
+              : bulkSyncStatus.kind === 'saving_cloud'
+                ? copy.bulkSyncSavingCloud(bulkSyncStatus.count)
+                : bulkSyncStatus.kind === 'cloud_synced'
+                  ? copy.bulkSyncCloudDone(bulkSyncStatus.count)
+                  : bulkSyncStatus.kind === 'cloud_failed'
+                    ? copy.bulkSyncCloudPartial(
+                        bulkSyncStatus.syncedCloudCount,
+                        bulkSyncStatus.count
+                      )
+                    : copy.bulkSyncLocalOnly(bulkSyncStatus.count)}
+            {bulkSyncStatus.kind !== 'storage_failed' &&
+            bulkSyncStatus.failedStorageCount > 0
+              ? ` ${copy.bulkSyncStoragePartial(
+                  bulkSyncStatus.count,
+                  bulkSyncStatus.failedStorageCount
+                )}`
+              : ''}
+          </span>
         </div>
       )}
 
@@ -1100,7 +1615,9 @@ export default function WatchlistAiAdvisor({
             data-testid="ai-advisor-filter-all"
             className="min-h-[44px] motion-reduce:transition-none"
           >
-            {copy.filterAllLabel(summary.total + errorCount)}
+            {copy.filterAllLabel(
+              summary.total + insufficientDataCount + errorCount
+            )}
           </Button>
           {ADVISOR_VERDICT_ORDER.map((verdict) => (
             <Button
@@ -1120,7 +1637,10 @@ export default function WatchlistAiAdvisor({
       )}
 
       {/* Per-item recommendations grid */}
-      {(summary.total > 0 || errorCount > 0 || status === 'running') && (
+      {(summary.total > 0 ||
+        insufficientDataCount > 0 ||
+        errorCount > 0 ||
+        status === 'running') && (
         <div className="mt-[16px]" data-testid="ai-advisor-results">
           {visibleEntries.length === 0 ? (
             <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-center text-[13px] text-fg-secondary">
@@ -1207,6 +1727,8 @@ export default function WatchlistAiAdvisor({
                   advisorLocale
                 );
                 const priorFloor = advice.signals.priorFloorPriceVnd;
+                const verifiedCurrentLow =
+                  resolveVerifiedAdvisorCurrentLowVnd(advice);
                 const canSync = isAdvisorTargetSyncEligible(entry, advice, {
                   requireChange: true,
                 });
@@ -1219,6 +1741,9 @@ export default function WatchlistAiAdvisor({
                   Math.round(advice.confidence),
                   copy.confidenceBandLabels[advice.confidenceBand]
                 );
+                const itemHint = advice.insufficientData
+                  ? resolveInsufficientDataHint(advice, copy)
+                  : copy.verdictHints[advice.verdict];
 
                 return (
                   <Card
@@ -1230,12 +1755,21 @@ export default function WatchlistAiAdvisor({
                     <div className="flex flex-wrap items-start justify-between gap-[8px]">
                       <div className="min-w-0 flex-1">
                         <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
-                          <Badge
-                            variant={VERDICT_BADGE_VARIANT[advice.verdict]}
-                            className="whitespace-normal text-left"
-                          >
-                            {copy.verdictLabels[advice.verdict]}
-                          </Badge>
+                          {advice.insufficientData ? (
+                            <Badge
+                              variant="secondary"
+                              data-testid={`ai-advisor-insufficient-${slug}`}
+                            >
+                              {copy.insufficientDataBadge}
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant={VERDICT_BADGE_VARIANT[advice.verdict]}
+                              className="whitespace-normal text-left"
+                            >
+                              {copy.verdictLabels[advice.verdict]}
+                            </Badge>
+                          )}
                           <Badge
                             variant={
                               CONFIDENCE_BADGE_VARIANT[advice.confidenceBand]
@@ -1245,11 +1779,6 @@ export default function WatchlistAiAdvisor({
                           >
                             {confidenceText}
                           </Badge>
-                          {advice.insufficientData && (
-                            <Badge variant="secondary">
-                              {copy.insufficientDataBadge}
-                            </Badge>
-                          )}
                           {fromCache && (
                             <Badge variant="outline">{copy.cachedBadge}</Badge>
                           )}
@@ -1272,7 +1801,7 @@ export default function WatchlistAiAdvisor({
                           {entry.displayName}
                         </IntentLink>
                         <div className="mt-[2px] text-[12px] text-fg-secondary">
-                          {copy.verdictHints[advice.verdict]}
+                          {itemHint}
                         </div>
                       </div>
                     </div>
@@ -1284,11 +1813,8 @@ export default function WatchlistAiAdvisor({
                           {copy.currentPriceLabel}
                         </div>
                         <div className="text-[14px] font-bold text-fg-primary tabular-nums">
-                          {entry.currentMinPrice > 0
-                            ? formatPriceVnd(
-                                entry.currentMinPrice,
-                                formatLocale
-                              )
+                          {verifiedCurrentLow !== null
+                            ? formatPriceVnd(verifiedCurrentLow, formatLocale)
                             : '-'}
                         </div>
                       </div>
