@@ -25,8 +25,16 @@ import {
   isPlainRecord,
   normalizeZero,
   safeIsArray,
+  sanitizeInlineText,
   setOwnProperty,
 } from '@/lib/client-guards';
+import {
+  isRateAssistantEnabled,
+  openAssistantWithPrompt,
+} from '@/components/assistant/LazyAssistantHost';
+import AiDealHuntButton from '@/components/ai/AiDealHuntButton';
+import { isAiDealHuntCategorySupported } from '@/lib/ai-deal-hunt-bridge';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -454,6 +462,200 @@ export function resolveLeaderboardActiveScoreLabel(
         : undefined) ??
         copy.critLabels.combined ??
         '');
+}
+
+const LEADERBOARD_DASH_RE = /[\u2013\u2014]+/g;
+const LEADERBOARD_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
+
+function sanitizeLeaderboardPromptFragment(
+  value: unknown,
+  maxLen: number
+): string {
+  if (typeof value !== 'string') return '';
+  return sanitizeInlineText(
+    value
+      .replace(LEADERBOARD_DASH_RE, '-')
+      .replace(LEADERBOARD_OUT_OF_10_RE, ''),
+    maxLen,
+    true
+  );
+}
+
+export function getLeaderboardAssistantCopy(locale?: string | null): {
+  readonly hubLabel: string;
+  readonly hubAriaLabel: string;
+  readonly detailLabel: string;
+  readonly detailAriaPrefix: string;
+} {
+  const isEn =
+    typeof locale === 'string' && locale.trim().toLowerCase().startsWith('en');
+  if (isEn) {
+    return {
+      hubLabel: 'Ask DOS Claw',
+      hubAriaLabel: 'Ask DOS Claw to pick a leaderboard on Rate',
+      detailLabel: 'Ask DOS Claw',
+      detailAriaPrefix: 'Ask DOS Claw to analyze leaderboard',
+    };
+  }
+  return {
+    hubLabel: 'Hỏi DOS Claw',
+    hubAriaLabel: 'Hỏi DOS Claw chọn bảng xếp hạng phù hợp trên Rate',
+    detailLabel: 'Hỏi DOS Claw',
+    detailAriaPrefix: 'Hỏi DOS Claw phân tích bảng xếp hạng',
+  };
+}
+
+export function resolveLeaderboardAiDealHuntState(options: {
+  readonly categorySlug: string | null | undefined;
+  readonly entries: ReadonlyArray<
+    Pick<RankedProductEntry, 'product' | 'categorySlug'>
+  >;
+}): {
+  readonly supported: boolean;
+  readonly currency: 'VND' | 'PCT';
+  readonly lowestVerifiedPrice: number | null;
+} {
+  const categorySlug = options.categorySlug ?? null;
+  const flags = resolveLeaderboardEntityFlags(categorySlug);
+  const categoryCurrency = resolveListingPriceCurrency({ categorySlug });
+  if (
+    flags.isNonRetail ||
+    categoryCurrency === 'PCT' ||
+    !isAiDealHuntCategorySupported(categorySlug)
+  ) {
+    return {
+      supported: false,
+      currency: categoryCurrency,
+      lowestVerifiedPrice: null,
+    };
+  }
+
+  let lowestVerifiedPrice: number | null = null;
+  for (const entry of options.entries) {
+    const entryCat = entry.categorySlug || categorySlug;
+    const entryCurrency = resolveListingPriceCurrency({
+      categorySlug: entryCat,
+      metadata: entry.product.metadata,
+    });
+    if (entryCurrency === 'PCT') {
+      return {
+        supported: false,
+        currency: 'PCT',
+        lowestVerifiedPrice: null,
+      };
+    }
+    const price = sanitizeLeaderboardPriceVnd(
+      entry.product.min_price,
+      entryCurrency
+    );
+    if (
+      price > 0 &&
+      (lowestVerifiedPrice === null || price < lowestVerifiedPrice)
+    ) {
+      lowestVerifiedPrice = price;
+    }
+  }
+
+  return {
+    supported: true,
+    currency: 'VND',
+    lowestVerifiedPrice,
+  };
+}
+
+export function buildLeaderboardAssistantPrompt(input: {
+  readonly locale?: string | null;
+  readonly viewMode: 'hub' | 'category';
+  readonly hubQuery?: string | null;
+  readonly categoryLabel?: string | null;
+  readonly activeScoreLabel?: string | null;
+  readonly selectedBrand?: string | null;
+  readonly priceSegmentLabel?: string | null;
+  readonly topProductNames?: readonly string[];
+}): string {
+  const isEn =
+    typeof input.locale === 'string' &&
+    input.locale.trim().toLowerCase().startsWith('en');
+
+  if (input.viewMode === 'hub') {
+    const cleanQuery = sanitizeLeaderboardPromptFragment(input.hubQuery, 80);
+    if (isEn) {
+      return cleanQuery
+        ? `Help me pick the best Rate leaderboard for "${cleanQuery}", prioritizing authentic 5-star buyer reviews and trusted stores.`
+        : 'Help me pick the best Rate leaderboard to start with, prioritizing authentic 5-star buyer reviews and trusted stores.';
+    }
+    return cleanQuery
+      ? `Hãy giúp tôi chọn bảng xếp hạng phù hợp nhất trên Rate cho "${cleanQuery}", ưu tiên đánh giá người mua xác thực thang 5 sao và gian hàng uy tín.`
+      : 'Hãy giúp tôi chọn bảng xếp hạng phù hợp nhất trên Rate, ưu tiên đánh giá người mua xác thực thang 5 sao và gian hàng uy tín.';
+  }
+
+  const category =
+    sanitizeLeaderboardPromptFragment(input.categoryLabel, 80) ||
+    (isEn ? 'this category' : 'danh mục này');
+  const sortLabel = sanitizeLeaderboardPromptFragment(
+    input.activeScoreLabel,
+    60
+  );
+  const brand =
+    input.selectedBrand && input.selectedBrand !== 'all'
+      ? sanitizeLeaderboardPromptFragment(input.selectedBrand, 40)
+      : '';
+  const segment = sanitizeLeaderboardPromptFragment(
+    input.priceSegmentLabel,
+    40
+  );
+  const topNames = (input.topProductNames ?? [])
+    .map((name) => sanitizeLeaderboardPromptFragment(name, 60))
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const filters: string[] = [];
+  if (sortLabel) {
+    filters.push(isEn ? `sorted by ${sortLabel}` : `xếp theo ${sortLabel}`);
+  }
+  if (brand) {
+    filters.push(isEn ? `brand ${brand}` : `thương hiệu ${brand}`);
+  }
+  if (segment) {
+    filters.push(isEn ? `price ${segment}` : `tầm giá ${segment}`);
+  }
+
+  const filterClause = filters.length > 0 ? ` (${filters.join(', ')})` : '';
+  const topClause =
+    topNames.length > 0
+      ? isEn
+        ? ` Current leaders: ${topNames.join(', ')}.`
+        : ` Các lựa chọn dẫn đầu hiện tại: ${topNames.join(', ')}.`
+      : '';
+
+  if (isEn) {
+    return `Analyze the Rate ${category} leaderboard${filterClause}.${topClause} Recommend the best picks using 5-star authentic buyer reviews and trusted stores.`;
+  }
+  return `Hãy phân tích bảng xếp hạng ${category} trên Rate${filterClause}.${topClause} Gợi ý lựa chọn đáng mua nhất dựa trên đánh giá người mua xác thực thang 5 sao và gian hàng uy tín.`;
+}
+
+export function buildLeaderboardDealHuntQuery(input: {
+  readonly locale?: string | null;
+  readonly categoryLabel: string;
+  readonly selectedBrand?: string | null;
+}): string {
+  const isEn =
+    typeof input.locale === 'string' &&
+    input.locale.trim().toLowerCase().startsWith('en');
+  const category = sanitizeLeaderboardPromptFragment(input.categoryLabel, 80);
+  const brand =
+    input.selectedBrand && input.selectedBrand !== 'all'
+      ? sanitizeLeaderboardPromptFragment(input.selectedBrand, 40)
+      : '';
+  const subject = [category, brand].filter(Boolean).join(' ');
+  if (isEn) {
+    return subject
+      ? `Hunt genuine ${subject} deals from verified stores`
+      : 'Hunt genuine deals from verified stores';
+  }
+  return subject
+    ? `Săn deal thật ${subject} từ gian hàng uy tín`
+    : 'Săn deal thật từ gian hàng uy tín';
 }
 
 export function formatLeaderboardActiveScore(
@@ -3023,6 +3225,59 @@ export default function LeaderboardExplorer({
     category: activeCategoryTab?.label ?? activeCategory,
   });
 
+  const assistantEnabled = isRateAssistantEnabled();
+  const assistantCopy = useMemo(
+    () => getLeaderboardAssistantCopy(locale),
+    [locale]
+  );
+  const aiDealHuntState = useMemo(
+    () =>
+      resolveLeaderboardAiDealHuntState({
+        categorySlug: activeCategory,
+        entries: rankedEntries,
+      }),
+    [activeCategory, rankedEntries]
+  );
+  const activePriceSegmentLabel = useMemo(() => {
+    if (priceSegment === 'under15m') return copy.priceUnder15;
+    if (priceSegment === '15to25m') return copy.price15to25;
+    if (priceSegment === 'over25m') return copy.priceOver25;
+    return '';
+  }, [priceSegment, copy.priceUnder15, copy.price15to25, copy.priceOver25]);
+  const handleAskHubAssistant = () => {
+    openAssistantWithPrompt(
+      buildLeaderboardAssistantPrompt({
+        locale,
+        viewMode: 'hub',
+        hubQuery,
+      })
+    );
+  };
+  const handleAskDetailAssistant = () => {
+    openAssistantWithPrompt(
+      buildLeaderboardAssistantPrompt({
+        locale,
+        viewMode: 'category',
+        categoryLabel: activeCategoryTab?.label ?? activeCategory,
+        activeScoreLabel,
+        selectedBrand,
+        priceSegmentLabel: activePriceSegmentLabel,
+        topProductNames: rankedEntries
+          .slice(0, 3)
+          .map((entry) => entry.product.name),
+      })
+    );
+  };
+  const detailDealHuntQuery = useMemo(
+    () =>
+      buildLeaderboardDealHuntQuery({
+        locale,
+        categoryLabel: activeCategoryTab?.label ?? activeCategory,
+        selectedBrand,
+      }),
+    [locale, activeCategoryTab, activeCategory, selectedBrand]
+  );
+
   const renderDualRatingBadges = (
     entry: Pick<
       RankedProductEntry,
@@ -3163,23 +3418,52 @@ export default function LeaderboardExplorer({
                 {t('hubSectionSubtitle')}
               </p>
             </div>
-            {hubHeaderCompare && (
-              <div className={styles.hubHeaderAction}>
-                <Button variant="primary" size="sm" wrap asChild>
-                  <IntentLink
-                    href={leaderboardCompareHref(
-                      hubHeaderCompare.entries,
-                      hubHeaderCompare.category,
-                      'cat'
-                    )}
-                    aria-label={hubHeaderCompare.ariaLabel}
-                    title={hubHeaderCompare.ariaLabel}
-                    data-testid="leaderboard-hub-compare-top-cta"
+            {(hubHeaderCompare || assistantEnabled) && (
+              <div
+                className={`${styles.hubHeaderAction} flex min-w-0 max-w-full flex-wrap items-center gap-[8px]`}
+              >
+                {assistantEnabled && (
+                  <button
+                    type="button"
+                    data-testid="leaderboard-hub-ask-assistant-btn"
+                    aria-label={assistantCopy.hubAriaLabel}
+                    onClick={handleAskHubAssistant}
+                    className="inline-flex min-h-[44px] min-w-0 max-w-full cursor-pointer items-center justify-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[12px] py-[8px] text-[13px] leading-[1.2] font-semibold whitespace-normal text-fg-primary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
                   >
-                    <LeaderboardIcon name="arrowLeftRight" aria-hidden="true" />
-                    <span>{hubHeaderCompare.label}</span>
-                  </IntentLink>
-                </Button>
+                    <SpriteIcon
+                      name="star"
+                      aria-hidden="true"
+                      className="shrink-0 text-crimson"
+                    />
+                    <span>{assistantCopy.hubLabel}</span>
+                  </button>
+                )}
+                {hubHeaderCompare && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px]"
+                    asChild
+                  >
+                    <IntentLink
+                      href={leaderboardCompareHref(
+                        hubHeaderCompare.entries,
+                        hubHeaderCompare.category,
+                        'cat'
+                      )}
+                      aria-label={hubHeaderCompare.ariaLabel}
+                      title={hubHeaderCompare.ariaLabel}
+                      data-testid="leaderboard-hub-compare-top-cta"
+                    >
+                      <LeaderboardIcon
+                        name="arrowLeftRight"
+                        aria-hidden="true"
+                      />
+                      <span>{hubHeaderCompare.label}</span>
+                    </IntentLink>
+                  </Button>
+                )}
               </div>
             )}
           </div>
@@ -3432,31 +3716,66 @@ export default function LeaderboardExplorer({
                 onPrefetchCategory={loadCategory}
               />
 
-              {top3Compare.length >= 2 && (
-                <div className="flex flex-wrap items-center gap-[8px]">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    asChild
-                  >
-                    <IntentLink
-                      href={leaderboardCompareHref(
-                        top3Compare,
-                        activeCategory,
-                        'cat'
-                      )}
-                      aria-label={detailCompareAria}
-                      data-testid="leaderboard-compare-top-cta"
+              {(top3Compare.length >= 2 ||
+                assistantEnabled ||
+                aiDealHuntState.supported) && (
+                <div className="flex min-w-0 flex-wrap items-center gap-[8px]">
+                  {assistantEnabled && (
+                    <button
+                      type="button"
+                      data-testid="leaderboard-ask-assistant-btn"
+                      aria-label={`${assistantCopy.detailAriaPrefix}: ${activeCategoryTab?.label ?? activeCategory}`}
+                      onClick={handleAskDetailAssistant}
+                      className="inline-flex min-h-[44px] min-w-0 max-w-full cursor-pointer items-center justify-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[12px] py-[8px] text-[13px] leading-[1.2] font-semibold whitespace-normal text-fg-primary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
                     >
-                      <LeaderboardIcon
-                        name="arrowLeftRight"
+                      <SpriteIcon
+                        name="star"
                         aria-hidden="true"
+                        className="shrink-0 text-crimson"
                       />
-                      <span>{detailCompareLabel}</span>
-                    </IntentLink>
-                  </Button>
+                      <span>{assistantCopy.detailLabel}</span>
+                    </button>
+                  )}
+                  {aiDealHuntState.supported && (
+                    <AiDealHuntButton
+                      query={detailDealHuntQuery}
+                      productName={activeCategoryTab?.label ?? activeCategory}
+                      brand={
+                        selectedBrand !== 'all' ? selectedBrand : undefined
+                      }
+                      categorySlug={activeCategory}
+                      lowestVerifiedPrice={aiDealHuntState.lowestVerifiedPrice}
+                      currency={aiDealHuntState.currency}
+                      locale={locale}
+                      compact
+                      testId="leaderboard-ai-deal-hunt-btn"
+                    />
+                  )}
+                  {top3Compare.length >= 2 && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      wrap
+                      className="min-h-[44px]"
+                      asChild
+                    >
+                      <IntentLink
+                        href={leaderboardCompareHref(
+                          top3Compare,
+                          activeCategory,
+                          'cat'
+                        )}
+                        aria-label={detailCompareAria}
+                        data-testid="leaderboard-compare-top-cta"
+                      >
+                        <LeaderboardIcon
+                          name="arrowLeftRight"
+                          aria-hidden="true"
+                        />
+                        <span>{detailCompareLabel}</span>
+                      </IntentLink>
+                    </Button>
+                  )}
                 </div>
               )}
             </div>

@@ -3,10 +3,15 @@
 import '@/app/style/category-grid.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  isRateAssistantEnabled,
+  openAssistantWithPrompt,
+} from '@/components/assistant/LazyAssistantHost';
+import {
   CategoryGroupIcon,
   CategoryIcon,
   CategorySpriteIcon,
 } from '@/components/categories/CategoryIcon';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Button } from '@/components/ui/button';
 import {
@@ -99,6 +104,73 @@ const TEMPLATE_TOKEN_RE = /\{([^{}]+)\}/g;
 const VALID_MACRO_GROUP_IDS: ReadonlySet<string> = new Set(
   LEADERBOARD_MACRO_GROUP_ORDER
 );
+
+const CATEGORIES_DASH_RE = /[\u2013\u2014]+/g;
+const CATEGORIES_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
+
+function sanitizeCategoriesPromptFragment(
+  raw: unknown,
+  maxLen: number
+): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  const bounded = sliceUtf16Safe(raw, maxLen * 2);
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(BIDI_AND_FORMAT_RE, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_RE, '')
+    .replace(CATEGORIES_DASH_RE, '-')
+    .replace(CATEGORIES_OUT_OF_10_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sliceUtf16Safe(cleaned, maxLen).trim();
+}
+
+export function getCategoriesAssistantCopy(locale: unknown): {
+  readonly label: string;
+  readonly ariaLabel: string;
+} {
+  const isEn =
+    typeof locale === 'string' && locale.trim().toLowerCase().startsWith('en');
+  if (isEn) {
+    return {
+      label: 'Ask DOS Claw to pick a category & budget plan',
+      ariaLabel: 'Ask DOS Claw to pick a category and budget plan on Rate',
+    };
+  }
+  return {
+    label: 'Nhờ DOS Claw chọn danh mục & ngân sách',
+    ariaLabel: 'Nhờ DOS Claw chọn danh mục và lập kế hoạch ngân sách trên Rate',
+  };
+}
+
+export function buildCategoriesAssistantPrompt(input: {
+  readonly locale?: unknown;
+  readonly activeGroupLabel?: unknown;
+  readonly query?: unknown;
+}): string {
+  const isEn =
+    typeof input.locale === 'string' &&
+    input.locale.trim().toLowerCase().startsWith('en');
+  const groupLabel = sanitizeCategoriesPromptFragment(
+    input.activeGroupLabel,
+    80
+  );
+  const cleanQuery = sanitizeCategoriesPromptFragment(input.query, 80);
+
+  if (isEn) {
+    const scopeParts: string[] = [];
+    if (groupLabel) scopeParts.push(`in "${groupLabel}"`);
+    if (cleanQuery) scopeParts.push(`matching "${cleanQuery}"`);
+    const scopeClause = scopeParts.length > 0 ? ` ${scopeParts.join(' ')}` : '';
+    return `Help me pick the right category on Rate${scopeClause} and suggest a practical budget plan with 5-star review criteria and trusted store checks.`;
+  }
+
+  const scopeParts: string[] = [];
+  if (groupLabel) scopeParts.push(`trong nhóm "${groupLabel}"`);
+  if (cleanQuery) scopeParts.push(`liên quan đến "${cleanQuery}"`);
+  const scopeClause = scopeParts.length > 0 ? ` ${scopeParts.join(' ')}` : '';
+  return `Hãy giúp tôi chọn danh mục phù hợp trên Rate${scopeClause} và gợi ý kế hoạch ngân sách kèm tiêu chí đánh giá thang 5 sao từ gian hàng uy tín.`;
+}
 
 function sanitizeDisplayText(raw: unknown, fallback = ''): string {
   if (typeof raw !== 'string') return fallback;
@@ -921,6 +993,25 @@ export default function CategoriesDirectoryClient({
     syncUrl('all', '');
   };
 
+  const assistantEnabled = isRateAssistantEnabled();
+  const assistantCopy = useMemo(
+    () => getCategoriesAssistantCopy(safeLocale),
+    [safeLocale]
+  );
+  const activeGroupLabel =
+    effectiveActiveGroup !== 'all'
+      ? (groupLabelMap.get(effectiveActiveGroup) ?? '')
+      : '';
+  const handleAskAssistant = () => {
+    openAssistantWithPrompt(
+      buildCategoriesAssistantPrompt({
+        locale: safeLocale,
+        activeGroupLabel,
+        query,
+      })
+    );
+  };
+
   return (
     <div className="mx-auto w-full max-w-[1320px] px-[12px] pt-[24px] sm:px-[16px]">
       {/* Search + Macro Group Filter Bar */}
@@ -962,15 +1053,46 @@ export default function CategoriesDirectoryClient({
             ) : null}
           </div>
 
-          <div
-            className="text-[13px] font-medium text-fg-muted"
-            aria-live="polite"
-          >
-            {formatTemplate(safeCopy.showingSummaryTemplate, {
-              shown: formatRatingCount(filteredCategories.length, safeLocale),
-              total: formatRatingCount(safeCategories.length, safeLocale),
-            })}
-          </div>
+          {assistantEnabled ? (
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-[8px] md:justify-end">
+              <div
+                className="text-[13px] font-medium text-fg-muted"
+                aria-live="polite"
+              >
+                {formatTemplate(safeCopy.showingSummaryTemplate, {
+                  shown: formatRatingCount(
+                    filteredCategories.length,
+                    safeLocale
+                  ),
+                  total: formatRatingCount(safeCategories.length, safeLocale),
+                })}
+              </div>
+              <button
+                type="button"
+                data-testid="categories-ask-assistant-btn"
+                aria-label={assistantCopy.ariaLabel}
+                onClick={handleAskAssistant}
+                className="inline-flex min-h-[44px] min-w-0 max-w-full cursor-pointer items-center justify-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[12px] py-[8px] text-[13px] leading-[1.2] font-semibold whitespace-normal text-fg-primary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+              >
+                <SpriteIcon
+                  name="star"
+                  aria-hidden="true"
+                  className="shrink-0 text-crimson"
+                />
+                <span>{assistantCopy.label}</span>
+              </button>
+            </div>
+          ) : (
+            <div
+              className="text-[13px] font-medium text-fg-muted"
+              aria-live="polite"
+            >
+              {formatTemplate(safeCopy.showingSummaryTemplate, {
+                shown: formatRatingCount(filteredCategories.length, safeLocale),
+                total: formatRatingCount(safeCategories.length, safeLocale),
+              })}
+            </div>
+          )}
         </div>
 
         <div
