@@ -10,6 +10,7 @@ import {
   isPlainRecord,
   sanitizeLoneSurrogates,
   setOwnProperty,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 import {
   cancelStreamReaderBestEffort,
@@ -2583,13 +2584,16 @@ export function formatMcpResourceReadCurlSnippet(
 export const MCP_COMPLETION_MAX_CONTEXT_ARGS = 10;
 const BIDI_OR_FORMAT_CHARS_RE = /[\p{Cf}\uFEFF]/gu;
 
-function sanitizeCompletionQueryValue(raw: unknown): string {
+export function sanitizeCompletionQueryValue(
+  raw: unknown,
+  maxUtf16Len: number = MCP_COMPLETION_MAX_QUERY_LENGTH
+): string {
   if (typeof raw !== 'string') return '';
   const cleaned = sanitizeLoneSurrogates(raw)
     .replace(CONTROL_CHARS_RE, '')
     .replace(BIDI_OR_FORMAT_CHARS_RE, '')
     .trim();
-  return Array.from(cleaned).slice(0, MCP_COMPLETION_MAX_QUERY_LENGTH).join('');
+  return sliceUtf16Safe(cleaned, maxUtf16Len).trim();
 }
 
 /**
