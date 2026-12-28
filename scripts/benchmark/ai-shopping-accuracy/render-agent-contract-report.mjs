@@ -98,11 +98,13 @@ export function renderAgentContractReportHtml(report) {
   const summary = report.summary ?? {};
   const thresholds = report.thresholds ?? {};
   const parity = report.parity ?? {};
+  const categoryParity = report.categoryParity ?? {};
   const probes = Array.isArray(report.probes) ? report.probes : [];
   const violations = Array.isArray(report.violations) ? report.violations : [];
   const latency = summary.latencyMs ?? {};
   const isDryRun = report.mode === 'dry-run';
   const allPassed = Boolean(summary.allPassed);
+  const probeById = new Map(probes.map((p) => [p.id, p]));
 
   const probeRowsHtml = probes
     .map((probe) => {
@@ -157,22 +159,76 @@ export function renderAgentContractReportHtml(report) {
     })
     .join('\n');
 
-  const parityMetaRowsHtml = `
+  const renderParityMetaRows = (targetParity) => `
     <tr>
       <td>URL chuẩn hóa trong phần đầu (canonicalUrl)</td>
-      <td colspan="2">${parity.evaluated ? (parity.canonicalHeaderMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
-      <td>${parity.evaluated ? renderBadge(Boolean(parity.canonicalHeaderMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
+      <td colspan="2">${targetParity.evaluated ? (targetParity.canonicalHeaderMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
+      <td>${targetParity.evaluated ? renderBadge(Boolean(targetParity.canonicalHeaderMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
     </tr>
     <tr>
       <td>Danh sách liên kết sản phẩm Markdown</td>
-      <td colspan="2">${parity.evaluated ? (parity.linksMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
-      <td>${parity.evaluated ? renderBadge(Boolean(parity.linksMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
+      <td colspan="2">${targetParity.evaluated ? (targetParity.linksMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
+      <td>${targetParity.evaluated ? renderBadge(Boolean(targetParity.linksMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
     </tr>
     <tr>
       <td>Header độ tươi dữ liệu (X-Rate-Data-Freshness)</td>
-      <td colspan="2">${parity.evaluated ? (parity.freshnessMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
-      <td>${parity.evaluated ? renderBadge(Boolean(parity.freshnessMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
+      <td colspan="2">${targetParity.evaluated ? (targetParity.freshnessMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
+      <td>${targetParity.evaluated ? renderBadge(Boolean(targetParity.freshnessMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
     </tr>`;
+
+  const parityMetaRowsHtml = renderParityMetaRows(parity);
+  const categoryParityMetaRowsHtml = renderParityMetaRows(categoryParity);
+
+  const catJsonLeakCheck = probeById
+    .get('ai_digest_category_json')
+    ?.checks?.find((c) => c.id === 'no_cross_category_leakage');
+  const catMdLeakCheck = probeById
+    .get('ai_digest_category_markdown')
+    ?.checks?.find((c) => c.id === 'no_cross_category_leakage');
+  const categoryLeakageEvaluated = Boolean(catJsonLeakCheck && catMdLeakCheck);
+
+  const categoryParityRowsHtml = parityKeys
+    .map(([key, label]) => {
+      const jsonVal = categoryParity.jsonCounts?.[key];
+      const mdVal = categoryParity.markdownCounts?.[key];
+      const match =
+        Boolean(categoryParity.evaluated) &&
+        jsonVal !== undefined &&
+        jsonVal === mdVal;
+      return `
+        <tr>
+          <td>${escapeHtml(label)}</td>
+          <td class="num mono">${escapeHtml(jsonVal ?? '-')}</td>
+          <td class="num mono">${escapeHtml(mdVal ?? '-')}</td>
+          <td>${categoryParity.evaluated ? renderBadge(match, 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
+        </tr>`;
+    })
+    .join('\n');
+
+  const discoveryRowDefs = [
+    ['mcp_tools_list', 'MCP tools/list', `${probeById.get('mcp_tools_list')?.details?.toolCount ?? '-'} / ${thresholds.expectedToolCount ?? 21}`],
+    ['mcp_prompts_list', 'MCP prompts/list', `${probeById.get('mcp_prompts_list')?.details?.promptCount ?? '-'} / ${thresholds.expectedPromptCount ?? 5}`],
+    ['mcp_prompts_get', 'MCP prompts/get (advise-buy-or-wait)', `${probeById.get('mcp_prompts_get')?.details?.messageCount ?? '-'} message`],
+    ['mcp_resources_list', 'MCP resources/list', `${probeById.get('mcp_resources_list')?.details?.resourceCount ?? '-'} / ${thresholds.expectedResourceCount ?? 4}`],
+    ['mcp_resource_read_digest_deals', 'MCP resources/read (rate://digest/deals)', `${probeById.get('mcp_resource_read_digest_deals')?.details?.linkCount ?? '-'} link`],
+    ['mcp_resource_read_llms_txt', 'MCP resources/read (rate://llms.txt)', `${probeById.get('mcp_resource_read_llms_txt')?.details?.linkCount ?? '-'} link`],
+    ['mcp_resource_templates_list', 'MCP resources/templates/list', `${probeById.get('mcp_resource_templates_list')?.details?.templateCount ?? '-'} (>= ${thresholds.minResourceTemplateCount ?? 7})`],
+    ['well_known_agent_card', 'Discovery agent-card.json', `${probeById.get('well_known_agent_card')?.details?.skillCount ?? '-'} skills`],
+    ['well_known_mcp_server_card', 'Discovery server-card.json (parity)', probeById.get('well_known_mcp_server_card')?.details?.parityEvaluated ? (probeById.get('well_known_mcp_server_card')?.details?.parityPassed ? 'KHỚP LIVE MCP' : 'LỆCH LIVE MCP') : '-'],
+  ];
+
+  const discoveryRowsHtml = discoveryRowDefs
+    .map(([id, label, detail]) => {
+      const p = probeById.get(id);
+      return `
+        <tr>
+          <td><strong>${escapeHtml(label)}</strong></td>
+          <td class="mono small">${escapeHtml(detail)}</td>
+          <td class="num mono">${escapeHtml(p ? formatMs(p.latencyMs) : '-')}</td>
+          <td>${p ? renderBadge(Boolean(p.pass)) : '<span class="badge badge-neutral">CHƯA CHẠY</span>'}</td>
+        </tr>`;
+    })
+    .join('\n');
 
   const violationsSectionHtml =
     violations.length === 0
@@ -570,13 +626,14 @@ export function renderAgentContractReportHtml(report) {
   <div class="container">
     <header class="hero">
       <div>
-        <div class="brand">RATE.VN - WAVE 193 QA CONTRACT PROBE</div>
+        <div class="brand">RATE.VN - WAVE 195 QA CONTRACT PROBE</div>
         <h1>Báo cáo kiểm tra hợp đồng AI Agent (MCP và REST)</h1>
         <div class="meta">
           <span>Nguồn: ${renderSafeUrl(report.baseUrl)}</span>
           <span>Thời điểm: ${formatTimestampVi(report.generatedAt)}</span>
           <span>Ngôn ngữ: ${escapeHtml(report.locale ?? '-')}</span>
           <span>Danh mục: ${escapeHtml(report.category ?? '-')}</span>
+          <span>Danh mục lọc: ${escapeHtml(report.filteredCategory ?? 'smartphones')}</span>
           <span>Giới hạn: ${escapeHtml(report.limit ?? '-')}</span>
           <span>Slug kiểm thử: <strong class="mono">${escapeHtml(report.slug ?? '-')}</strong></span>
         </div>
@@ -590,7 +647,9 @@ export function renderAgentContractReportHtml(report) {
     <section class="callout callout-accent">
       <strong>Phạm vi bảo vệ:</strong>
       Kiểm tra chỉ đọc (zero write, không chạm database, không lộ bí mật), cưỡng chế HTTPS allowlist chống SSRF, chặn redirect ngoại vi,
-      xác minh đủ <strong>${escapeHtml(thresholds.expectedToolCount ?? 21)}</strong> công cụ MCP (gồm <code class="mono">match_shopping_intent</code> và <code class="mono">advise_buy_or_wait</code>),
+      xác minh đủ <strong>${escapeHtml(thresholds.expectedToolCount ?? 21)}</strong> công cụ MCP, <strong>${escapeHtml(thresholds.expectedPromptCount ?? 5)}</strong> prompts (gồm <code class="mono">advise-buy-or-wait</code>),
+      <strong>${escapeHtml(thresholds.expectedResourceCount ?? 4)}</strong> resources tĩnh (<code class="mono">rate://digest/deals</code>, <code class="mono">rate://llms.txt</code>),
+      <strong>&gt;= ${escapeHtml(thresholds.minResourceTemplateCount ?? 7)}</strong> templates, đồng bộ <code class="mono">.well-known</code>,
       thang đánh giá 5 sao duy nhất, chỉ dùng gạch nối ASCII và chuẩn URL <code class="mono">https://rate.vn</code>.
     </section>
 
@@ -607,17 +666,17 @@ export function renderAgentContractReportHtml(report) {
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Đồng bộ JSON / Markdown</div>
-        <div class="kpi-value">${renderBadge(Boolean(summary.parityPassed), 'KHỚP 100%', 'LỆCH')}</div>
-        <div class="kpi-sub">Đối chiếu số lượng mục, canonical URL, liên kết và header độ tươi</div>
+        <div class="kpi-value">${renderBadge(Boolean(summary.parityPassed) && Boolean(summary.categoryParityPassed), 'KHỚP 100%', 'LỆCH')}</div>
+        <div class="kpi-sub">Chính: ${summary.parityPassed ? 'Đạt' : 'Lỗi'} - Lọc danh mục: ${summary.categoryParityPassed ? 'Đạt' : 'Lỗi'} - Không rò danh mục: ${summary.noCrossCategoryLeakage ? 'Đạt' : 'Lỗi'}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Sạch dữ liệu hiển thị</div>
-        <div class="kpi-value">${renderBadge(Boolean(summary.hygienePassed) && Boolean(summary.canonicalUrlsPassed), 'SẠCH', 'CÓ LỖI')}</div>
-        <div class="kpi-sub">URL chuẩn: ${summary.canonicalUrlsPassed ? 'Đạt' : 'Lỗi'} - 5 sao và gạch nối ASCII: ${summary.hygienePassed ? 'Đạt' : 'Lỗi'}</div>
+        <div class="kpi-label">Sạch dữ liệu &amp; .well-known</div>
+        <div class="kpi-value">${renderBadge(Boolean(summary.hygienePassed) && Boolean(summary.canonicalUrlsPassed) && Boolean(summary.serverCardParityPassed), 'SẠCH', 'CÓ LỖI')}</div>
+        <div class="kpi-sub">URL chuẩn: ${summary.canonicalUrlsPassed ? 'Đạt' : 'Lỗi'} - Hygiene: ${summary.hygienePassed ? 'Đạt' : 'Lỗi'} - Server Card: ${summary.serverCardParityPassed ? 'Khớp' : 'Lệch'}</div>
       </div>
     </section>
 
-    <h2>Tổng quan 4 bề mặt kiểm tra</h2>
+    <h2>Tổng quan ${escapeHtml(probes.length)} bề mặt kiểm tra</h2>
     <div class="table-wrap">
       <table>
         <thead>
@@ -651,6 +710,46 @@ export function renderAgentContractReportHtml(report) {
         <tbody>
           ${parityRowsHtml}
           ${parityMetaRowsHtml}
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Đối chiếu đồng bộ AI Digest lọc danh mục (${escapeHtml(report.filteredCategory ?? 'smartphones')})</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Hạng mục</th>
+            <th class="num">JSON</th>
+            <th class="num">Markdown</th>
+            <th>Trạng thái</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${categoryParityRowsHtml}
+          ${categoryParityMetaRowsHtml}
+          <tr>
+            <td>Không rò rỉ dữ liệu khác danh mục (cross-category leakage)</td>
+            <td colspan="2">${escapeHtml(report.filteredCategory ?? 'smartphones')}</td>
+            <td>${categoryLeakageEvaluated ? renderBadge(Boolean(summary.noCrossCategoryLeakage), 'SẠCH', 'RÒ RỈ') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Đối chiếu MCP Prompts, Resources, Templates và .well-known Parity</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Bề mặt</th>
+            <th>Thông số kiểm tra</th>
+            <th class="num">Độ trễ</th>
+            <th>Kết quả</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${discoveryRowsHtml}
         </tbody>
       </table>
     </div>
