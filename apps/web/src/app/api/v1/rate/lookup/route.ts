@@ -97,8 +97,12 @@ const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
 };
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (isUnsafeKey(key) || obj === null || typeof obj !== 'object') {
     return undefined;
   }
   try {
@@ -120,7 +124,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -220,7 +224,7 @@ function sanitizeSearchParamsStrict(
       count += 1;
       if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
@@ -310,7 +314,7 @@ function readOwnPropSafe(
   obj: Record<string, unknown>,
   key: string
 ): { ok: true; present: boolean; value: unknown } | { ok: false } {
-  if (UNSAFE_KEYS.has(key)) {
+  if (isUnsafeKey(key)) {
     return { ok: true, present: false, value: undefined };
   }
   try {
@@ -471,8 +475,7 @@ function isSafeOpenSearchMerchantId(merchantId: string): boolean {
   }
   const lower = merchantId.toLowerCase();
   if (
-    UNSAFE_KEYS.has(merchantId) ||
-    UNSAFE_KEYS.has(lower) ||
+    isUnsafeKey(merchantId) ||
     RESERVED_MERCHANT_IDS.has(lower) ||
     merchantId in Object.prototype ||
     lower in Object.prototype
