@@ -4,8 +4,11 @@ import React, {
   Component,
   Suspense,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from 'react';
 import {
@@ -113,6 +116,9 @@ function countEligibleShellDeals(
   return seen.size;
 }
 
+const FACADE_LAUNCH_HANDOFF_TTL_MS = 15_000;
+let pendingFacadeTriageLaunchAt: number | null = null;
+
 /**
  * Zero-initial-JS wrapper around `DealsAiTriage`: renders a compact, CLS-safe
  * trigger shell with zero automatic network requests until the user clicks
@@ -128,8 +134,37 @@ export default function LazyDealsAiTriage(props: DealsAiTriageProps) {
   const [startOnMount, setStartOnMount] = useState<boolean>(
     props.autoStart === true
   );
+  const shellRef = useRef<HTMLElement | null>(null);
 
-  const handleLaunch = useCallback(() => {
+  // If the user clicked the launch CTA while DealFinderSsrFacade was still
+  // active, LazyDealFinderWorkspace may swap in DealFinderWorkspace and mount
+  // a fresh LazyDealsAiTriage. Consume that one-shot intent on the live tree.
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      pendingFacadeTriageLaunchAt === null ||
+      mounted
+    ) {
+      return;
+    }
+    const inFacade =
+      shellRef.current?.closest('[data-deals-facade="true"]') != null;
+    if (inFacade) return;
+    const ageMs = Date.now() - pendingFacadeTriageLaunchAt;
+    pendingFacadeTriageLaunchAt = null;
+    if (ageMs >= 0 && ageMs <= FACADE_LAUNCH_HANDOFF_TTL_MS) {
+      setStartOnMount(true);
+      setMounted(true);
+    }
+  }, [mounted]);
+
+  const handleLaunch = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    if (
+      typeof window !== 'undefined' &&
+      event.currentTarget.closest('[data-deals-facade="true"]') !== null
+    ) {
+      pendingFacadeTriageLaunchAt = Date.now();
+    }
     setStartOnMount(true);
     setMounted(true);
   }, []);
@@ -165,6 +200,7 @@ export default function LazyDealsAiTriage(props: DealsAiTriageProps) {
   if (!mounted) {
     return (
       <section
+        ref={shellRef}
         aria-label={copy.regionLabel}
         data-testid="deals-ai-triage-trigger"
         data-lazy-section="deals-ai-triage"

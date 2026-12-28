@@ -83,6 +83,7 @@ import {
   DEALS_SHOPPING_INTENT_ANCHOR_HREF,
   buildDealsShoppingIntentPresets,
 } from './deals-intent-presets';
+import LazyDealsAiTriage from './LazyDealsAiTriage';
 import styles from './DealFinderWorkspace.module.css';
 
 export interface DealFinderSsrFacadeProps {
@@ -803,6 +804,14 @@ export default function DealFinderSsrFacade({
               </div>
             </div>
           )}
+
+          {campaignFilter !== 'inflated_presale_warnings' &&
+            filteredGenuineDeals.length > 0 && (
+              <LazyDealsAiTriage
+                genuineDeals={filteredGenuineDeals}
+                locale={locale}
+              />
+            )}
 
           <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
             {campaignFilter !== 'inflated_presale_warnings' && (
