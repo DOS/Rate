@@ -3349,9 +3349,6 @@ export async function runWatchlistChooseSizeCloudSync({
   }
 }
 
-export type WatchlistTargetCloudSyncOutcome =
-  'synced' | 'unauthenticated' | 'size_required' | 'failed';
-
 export async function runWatchlistTargetUpdateCloudSync({
   slug,
   targetPrice,
@@ -3368,10 +3365,10 @@ export async function runWatchlistTargetUpdateCloudSync({
   getHeaders: () => Promise<Record<string, string> | null>;
   openSizePicker: (slug: string) => void;
   timeoutMs?: number;
-}): Promise<WatchlistTargetCloudSyncOutcome> {
+}): Promise<void> {
   try {
     const headers = await getHeaders();
-    if (!headers) return 'unauthenticated';
+    if (!headers) return;
     const timeoutGuard = createLinkedWatchlistTimeoutGuard({
       timeoutMs,
       fallbackTimeoutMs: WATCHLIST_POST_TIMEOUT_MS,
@@ -3400,7 +3397,7 @@ export async function runWatchlistTargetUpdateCloudSync({
         timeoutGuard.racePromise,
       ]);
       if (racedFetch === WATCHLIST_ABORTED_OR_TIMED_OUT) {
-        return 'failed';
+        return;
       }
       const res = racedFetch;
       if (
@@ -3408,7 +3405,7 @@ export async function runWatchlistTargetUpdateCloudSync({
         isWatchlistSignalAborted(timeoutGuard.signal)
       ) {
         cancelUnreadResponseBody(res);
-        return 'failed';
+        return;
       }
       const status = readSafeWatchlistStatus(res);
       if (status === 422) {
@@ -3424,24 +3421,15 @@ export async function runWatchlistTargetUpdateCloudSync({
           isSizeRequiredAnswer(status, payload)
         ) {
           openSizePicker(slug);
-          return 'size_required';
         }
-        return 'failed';
+      } else {
+        cancelUnreadResponseBody(res);
       }
-      cancelUnreadResponseBody(res);
-      if (status === 401) {
-        return 'unauthenticated';
-      }
-      if (status !== null && status >= 200 && status < 300) {
-        return 'synced';
-      }
-      return 'failed';
     } finally {
       timeoutGuard.cleanup();
     }
   } catch {
     // Local watchlist already updated
-    return 'failed';
   }
 }
 
@@ -3453,6 +3441,7 @@ export async function runWatchlistAdvisorTargetUpdatesCloudSync({
   isMountedRef,
   getHeaders,
   openSizePicker,
+  readLatestWatchlist,
   maxConcurrency = 3,
   timeoutMs,
 }: {
@@ -3463,6 +3452,7 @@ export async function runWatchlistAdvisorTargetUpdatesCloudSync({
   isMountedRef: { current: boolean };
   getHeaders: () => Promise<Record<string, string> | null>;
   openSizePicker: (slug: string) => void;
+  readLatestWatchlist?: () => WatchlistItem[];
   maxConcurrency?: number;
   timeoutMs?: number;
 }): Promise<WatchlistAiAdvisorCloudSyncState> {
@@ -3489,17 +3479,21 @@ export async function runWatchlistAdvisorTargetUpdatesCloudSync({
   if (!headers) {
     return { kind: 'local_only', count: changedItems.length };
   }
-  const reuseHeaders = async () => headers;
+  const latestReader =
+    readLatestWatchlist ??
+    (typeof window !== 'undefined' ? getWatchlist : undefined);
   const limit = Math.max(1, Math.min(3, Math.floor(maxConcurrency)));
   let nextIdx = 0;
   let syncedCount = 0;
   let unauthCount = 0;
+  let supersededCount = 0;
 
   const worker = async () => {
     while (nextIdx < changedItems.length) {
       const idx = nextIdx;
       nextIdx += 1;
       const item = changedItems[idx]!;
+      const normalizedSlug = item.slug.trim().toLowerCase();
       const itemCurrency = resolveWatchlistItemCurrency(
         item,
         productBySlug.get(item.slug)
@@ -3509,19 +3503,74 @@ export async function runWatchlistAdvisorTargetUpdatesCloudSync({
         item.priceWhenAdded,
         itemCurrency
       );
-      const outcome = await runWatchlistTargetUpdateCloudSync({
-        slug: item.slug,
-        targetPrice: cleanTarget,
+
+      // Skip queued writes if the user manually edited or removed this item
+      // while earlier requests were still in flight.
+      if (latestReader) {
+        let superseded = false;
+        try {
+          const currentEntry = latestReader().find(
+            (x) =>
+              x &&
+              typeof x.slug === 'string' &&
+              x.slug.trim().toLowerCase() === normalizedSlug
+          );
+          if (!currentEntry) {
+            superseded = true;
+          } else {
+            const currentTarget = resolveBoundedWatchlistTargetInput(
+              currentEntry.targetPrice,
+              currentEntry.priceWhenAdded,
+              itemCurrency
+            );
+            if (currentTarget !== cleanTarget) {
+              superseded = true;
+            }
+          }
+        } catch {
+          // Fail safe and skip to avoid clobbering a newer manual edit.
+          superseded = true;
+        }
+        if (superseded) {
+          supersededCount += 1;
+          continue;
+        }
+      }
+
+      let itemStatus: WatchlistCloudSyncStatus | null = null;
+      await runWatchlistCloudAlertsSync({
+        items: [item],
+        productBySlug,
         locale: locale || 'vi',
-        isMountedRef,
-        getHeaders: reuseHeaders,
-        openSizePicker,
+        syncingRef: { current: false },
+        isMountedRef: { current: true },
+        getHeaders: async () => headers,
+        setCloudSyncStatus: (status) => {
+          itemStatus = status;
+        },
+        setIsSyncingCloud: noopWatchlist,
+        openSizePicker: (slug) => {
+          if (isMountedRef.current) {
+            openSizePicker(slug);
+          }
+        },
+        messages: {
+          sizeRequiredTitle: '',
+          cloudLoginRequired: '__ADVISOR_UNAUTH__',
+          cloudSavedAll: () => '__ADVISOR_SAVED__',
+          cloudSavedPartial: () => '__ADVISOR_FAILED__',
+          cloudSaveError: '__ADVISOR_FAILED__',
+        },
         timeoutMs,
       });
-      if (outcome === 'synced') {
-        syncedCount += 1;
-      } else if (outcome === 'unauthenticated') {
+      const resolvedStatus = itemStatus as WatchlistCloudSyncStatus | null;
+      if (resolvedStatus?.needsLogin) {
         unauthCount += 1;
+      } else if (
+        resolvedStatus?.ok === true &&
+        resolvedStatus.message === '__ADVISOR_SAVED__'
+      ) {
+        syncedCount += 1;
       }
     }
   };
@@ -3530,15 +3579,19 @@ export async function runWatchlistAdvisorTargetUpdatesCloudSync({
     Array.from({ length: Math.min(limit, changedItems.length) }, () => worker())
   );
 
-  if (unauthCount === changedItems.length) {
-    return { kind: 'local_only', count: changedItems.length };
+  const activeTotal = Math.max(0, changedItems.length - supersededCount);
+  if (activeTotal === 0) {
+    return { kind: 'local_only', count: 0 };
   }
-  if (syncedCount === changedItems.length) {
+  if (unauthCount === activeTotal) {
+    return { kind: 'local_only', count: activeTotal };
+  }
+  if (syncedCount === activeTotal) {
     return { kind: 'synced', count: syncedCount };
   }
   return {
     kind: 'failed',
-    count: changedItems.length,
+    count: activeTotal,
     syncedCount,
   };
 }

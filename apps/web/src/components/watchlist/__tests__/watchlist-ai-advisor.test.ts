@@ -946,12 +946,18 @@ describe('WatchlistAiAdvisor Wave 192 blocker regressions (DOS/Rate#6005)', () =
       assert.deepEqual(unauth, { kind: 'local_only', count: 2 });
       assert.equal(fetchCalls, 0);
 
-      // Authenticated: syncs only changedSlugs and reports synced
+      // Authenticated: syncs only changedSlugs and requires persistedInCloud === true
       const requestedSlugs: string[] = [];
       globalThis.fetch = (async (_url, init) => {
         const body = JSON.parse(String(init?.body ?? '{}'));
         requestedSlugs.push(body.slug);
-        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        return new Response(
+          JSON.stringify({ ok: true, persistedInCloud: true }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
       }) as typeof fetch;
 
       const synced = await runWatchlistAdvisorTargetUpdatesCloudSync({
@@ -969,11 +975,81 @@ describe('WatchlistAiAdvisor Wave 192 blocker regressions (DOS/Rate#6005)', () =
       assert.deepEqual(synced, { kind: 'synced', count: 2 });
       assert.deepEqual(requestedSlugs.sort(), ['a', 'b']);
 
+      // HTTP 200 with persistedInCloud: false MUST be reported as failed (never synced)
+      globalThis.fetch = (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            persistedInCloud: body.slug === 'a',
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      }) as typeof fetch;
+
+      const unpersisted = await runWatchlistAdvisorTargetUpdatesCloudSync({
+        updatedItems: items,
+        changedSlugs: ['a', 'b'],
+        productBySlug,
+        locale: 'en',
+        isMountedRef: { current: true },
+        getHeaders: async () => ({
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        }),
+        openSizePicker: () => {},
+      });
+      assert.deepEqual(unpersisted, {
+        kind: 'failed',
+        count: 2,
+        syncedCount: 1,
+      });
+
+      // Superseded queued items (user manually edited target while queued) MUST be skipped
+      const dispatchedAfterEdit: string[] = [];
+      globalThis.fetch = (async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        dispatchedAfterEdit.push(body.slug);
+        return new Response(
+          JSON.stringify({ ok: true, persistedInCloud: true }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      }) as typeof fetch;
+
+      const withSuperseded = await runWatchlistAdvisorTargetUpdatesCloudSync({
+        updatedItems: items,
+        changedSlugs: ['a', 'b'],
+        productBySlug,
+        locale: 'en',
+        isMountedRef: { current: true },
+        getHeaders: async () => ({
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-token',
+        }),
+        openSizePicker: () => {},
+        readLatestWatchlist: () => [
+          makeWatchlistItem('a', { targetPrice: 14_000_000 }),
+          // User manually changed 'b' to 10.5M before queued worker dispatched
+          makeWatchlistItem('b', { targetPrice: 10_500_000 }),
+        ],
+      });
+      assert.deepEqual(dispatchedAfterEdit, ['a']);
+      assert.deepEqual(withSuperseded, { kind: 'synced', count: 1 });
+
       // Partial failure reports failed with exact syncedCount
       globalThis.fetch = (async (_url, init) => {
         const body = JSON.parse(String(init?.body ?? '{}'));
         return body.slug === 'a'
-          ? new Response(JSON.stringify({ ok: true }), { status: 200 })
+          ? new Response(JSON.stringify({ ok: true, persistedInCloud: true }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
           : new Response('err', { status: 500 });
       }) as typeof fetch;
 
