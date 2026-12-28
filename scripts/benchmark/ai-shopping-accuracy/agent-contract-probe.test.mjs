@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { renderAgentContractReportHtml } from './render-agent-contract-report.mjs';
 import {
   BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+  BASELINE_MCP_RESOURCE_TEMPLATES,
   COMPLETION_PRODUCT_URI_TEMPLATE,
   COMPLETION_PROMPT_BUILD_PLAN,
   COMPLETION_VERSUS_URI_TEMPLATE,
@@ -887,21 +888,36 @@ test('resources/read catches 10-point ratio and em-dash in rate://digest/deals a
 });
 
 test('resources/templates/list accepts 7 or 8 templates and fails when baseline template is missing', () => {
+  const baseline7 = {
+    jsonrpc: '2.0',
+    id: 'baseline-7-templates',
+    result: {
+      resourceTemplates: BASELINE_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
+        uriTemplate,
+        name: `baseline-template-${idx + 1}`,
+        title: `Rate Baseline Template ${idx + 1}`,
+        description: `Read-only Markdown resource template ${uriTemplate} on the 5-star scale.`,
+        mimeType: 'text/markdown',
+      })),
+    },
+  };
+  const ok7 = evaluateMcpResourceTemplatesList(baseline7, { latencyMs: 10 });
+  assert.equal(ok7.pass, true);
+  assert.equal(ok7.details.templateCount, 7);
+
   const fixtures = buildDryRunFixtures();
-  const parsed8 = JSON.parse(fixtures.mcpResourceTemplatesList.body);
-  parsed8.result.resourceTemplates.push({
-    uriTemplate: 'rate://digest/deals/{category}',
-    name: 'deal-digest-category',
-    title: 'Category Deal Digest',
-    description: 'Category-scoped deal digest on the 5-star scale.',
-    mimeType: 'text/markdown',
+  const ok8 = evaluateMcpResourceTemplatesList(fixtures.mcpResourceTemplatesList.body, {
+    latencyMs: 10,
   });
-  const ok8 = evaluateMcpResourceTemplatesList(parsed8, { latencyMs: 10 });
   assert.equal(ok8.pass, true);
   assert.equal(ok8.details.templateCount, 8);
 
-  const missingOne = JSON.parse(fixtures.mcpResourceTemplatesList.body);
-  missingOne.result.resourceTemplates = missingOne.result.resourceTemplates.slice(1);
+  const missingOne = {
+    ...baseline7,
+    result: {
+      resourceTemplates: baseline7.result.resourceTemplates.slice(1),
+    },
+  };
   const badRes = evaluateMcpResourceTemplatesList(missingOne, { latencyMs: 10 });
   assert.equal(badRes.pass, false);
   assert.equal(badRes.checks.find((c) => c.id === 'template_count_min').pass, false);
