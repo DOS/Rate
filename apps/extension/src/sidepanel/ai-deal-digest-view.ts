@@ -105,13 +105,22 @@ const MAX_TEXT_LENGTH = 200;
 const MAX_MERCHANT_NAME_LENGTH = 120;
 const MAX_PLATFORM_LENGTH = 48;
 const MAX_URL_LENGTH = 500;
+const MAX_CATEGORY_SLUG_LENGTH = 64;
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9._-]*[a-z0-9]$/i;
+const VALID_CATEGORY_SLUG_RE = /^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$/;
 const EM_EN_DASH_RE = /[\u2013\u2014]+/g;
 const BIDI_OR_FORMAT_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const BIDI_OR_FORMAT_TEST_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
-const RATING_OUT_OF_10_RE =
-  /(?:(?<![\p{L}\p{N}_])(?:rating|score|rated|diem|\u0111i\u1ec3m)\s*[:=-]?\s*)?(?<![\w/.,-])(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0)?(?![\w/])/giu;
+const CONTROL_CHAR_TEST_RE = /\p{Cc}/u;
+// Split labeled and unlabeled out-of-ten stripping into linear-time regexes
+// without overlapping whitespace quantifiers around an optional separator.
+const LABELED_RATING_OUT_OF_10_RE =
+  /(?<![\p{L}\p{N}_])(?:rating|score|rated|diem|\u0111i\u1ec3m)(?:\s*[:=-]\s*|\s+)(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0+)?(?![\w/])/giu;
+const UNLABELED_RATING_OUT_OF_10_RE =
+  /(?<![\w/.,-])(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0+)?(?![\w/])/gu;
 const EMPTY_RATING_PARENS_RE = /\(\s*\)|\[\s*\]/g;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -262,10 +271,17 @@ function safeStarRating5(value: unknown): number | null {
 
 function stripOutOfTenRatings(text: string): string {
   let stripped = false;
-  const withoutRatings = text.replace(RATING_OUT_OF_10_RE, () => {
+  const withoutLabeled = text.replace(LABELED_RATING_OUT_OF_10_RE, () => {
     stripped = true;
     return ' ';
   });
+  const withoutRatings = withoutLabeled.replace(
+    UNLABELED_RATING_OUT_OF_10_RE,
+    () => {
+      stripped = true;
+      return ' ';
+    }
+  );
   return stripped ? withoutRatings.replace(EMPTY_RATING_PARENS_RE, ' ') : text;
 }
 
@@ -305,11 +321,20 @@ function sanitizeRetailCategorySlug(
   raw: unknown
 ): CanonicalCategorySlug | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = cleanText(raw, 64).toLowerCase();
-  if (!cleaned || UNSAFE_KEYS.has(cleaned)) return null;
-  if (!CANONICAL_CATEGORY_SET.has(cleaned)) return null;
-  if (NON_RETAIL_CATEGORY_SET.has(cleaned)) return null;
-  return cleaned as CanonicalCategorySlug;
+  if (raw.length === 0 || raw.length > MAX_CATEGORY_SLUG_LENGTH) return null;
+  if (
+    stripLoneSurrogates(raw) !== raw ||
+    CONTROL_CHAR_TEST_RE.test(raw) ||
+    BIDI_OR_FORMAT_TEST_RE.test(raw) ||
+    !VALID_CATEGORY_SLUG_RE.test(raw)
+  ) {
+    return null;
+  }
+  const normalized = raw.toLowerCase();
+  if (UNSAFE_KEYS.has(normalized)) return null;
+  if (!CANONICAL_CATEGORY_SET.has(normalized)) return null;
+  if (NON_RETAIL_CATEGORY_SET.has(normalized)) return null;
+  return normalized as CanonicalCategorySlug;
 }
 
 function parseStrictCanonicalRateUrl(raw: unknown): string | null {
