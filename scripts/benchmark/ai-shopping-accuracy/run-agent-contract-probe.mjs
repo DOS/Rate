@@ -652,16 +652,22 @@ function makeCheck(id, pass, message, sample = null) {
   };
 }
 
+function redactHygieneSample(sample) {
+  if (sample === null || sample === undefined) return null;
+  return redactProbeText(sample, 200) || '[REDACTED]';
+}
+
 function inspectTextHygiene(text, serializationError = null) {
   if (serializationError) {
+    const safeSerializationError = redactHygieneSample(serializationError);
     return {
       pass: false,
       serializationFailed: true,
       hasTenPointViolation: true,
       hasDashViolation: true,
       hasStarScaleViolation: false,
-      tenPointSample: serializationError,
-      dashSample: serializationError,
+      tenPointSample: safeSerializationError,
+      dashSample: safeSerializationError,
       starScaleSample: null,
     };
   }
@@ -677,14 +683,22 @@ function inspectTextHygiene(text, serializationError = null) {
     (v) =>
       v.rule === 'rating_exceeds_5_stars' || v.rule === 'worded_five_star_scale'
   );
+  const dashSample =
+    dashViolations[0]?.rule === 'html_dash_entity'
+      ? 'html_dash_entity'
+      : dashViolations[0]?.rule === 'unicode_em_or_en_dash'
+        ? 'unicode_em_or_en_dash'
+        : hasRawDash
+          ? 'unicode_or_html_dash'
+          : null;
   return {
     pass: result.pass && !hasRawDash,
     hasTenPointViolation: result.hasTenPointViolation,
     hasDashViolation: result.hasDashViolation || hasRawDash,
     hasStarScaleViolation: result.hasStarScaleViolation,
-    tenPointSample: tenPointViolations[0]?.match ?? null,
-    dashSample: dashViolations[0]?.match ?? (hasRawDash ? 'unicode_or_html_dash' : null),
-    starScaleSample: starScaleViolations[0]?.match ?? null,
+    tenPointSample: tenPointViolations[0]?.rule ?? null,
+    dashSample,
+    starScaleSample: starScaleViolations[0]?.rule ?? null,
   };
 }
 
@@ -1240,7 +1254,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
         badStarRatings.length === 0
         ? 'Strictly 5-star ratings with zero 10-point leakage in AI Digest JSON.'
         : 'Detected 10-point rating leakage or invalid 5-star rating in AI Digest JSON.',
-      badStarRatings[0] ?? hygiene.tenPointSample ?? hygiene.starScaleSample
+      redactHygieneSample(badStarRatings[0]) ?? hygiene.tenPointSample ?? hygiene.starScaleSample
     )
   );
   checks.push(
@@ -3386,7 +3400,7 @@ const EMBEDDED_UUID_RE =
 const EMBEDDED_UUID_GLOBAL_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const EMAIL_IN_TEXT_GLOBAL_RE =
-  /[^\s"'`<>()\[\]{},;:@]+@(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}|[^\s"'`<>()\[\]{},;:@]+@[a-zA-Z0-9-]+/g;
+  /[^\s"'`<>()\[\]{},;:@]+@(?:[\p{L}\p{M}\p{N}-]+\.)+[\p{L}\p{M}\p{N}]{2,}|[^\s"'`<>()\[\]{},;:@]+@[\p{L}\p{M}\p{N}-]+/gu;
 const DIGIT_RUN_GLOBAL_RE = /\+?\d(?:[^\p{L}\d]*\d){8,}/gu;
 const IMEI_OR_SERIAL_DIGITS_RE = /^\d{14,17}$/;
 const PHONE_LIKE_DIGITS_RE = /^(?:\+?84|0)\d{8,10}$/;
@@ -3518,6 +3532,17 @@ const BUSINESS_LEADING_SEP_RE = /[\s\-_.]/;
 const BUSINESS_TRAILING_NON_SLUG_SEP_RE = /[\s._]/;
 const BUSINESS_SEPARATOR_ONLY_RE = /^[\s\-_.]+$/;
 const COMBINING_MARK_ONLY_RE = /^\p{M}+$/u;
+
+function isCombiningMarkOnlyBusinessQuery(raw) {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return false;
+  const normalizedPrefix = normalizeBusinessSlugPrefix(trimmed);
+  const isSeparatorOnly = BUSINESS_SEPARATOR_ONLY_RE.test(trimmed.normalize('NFKC'));
+  return (
+    COMBINING_MARK_ONLY_RE.test(trimmed) ||
+    (normalizedPrefix.length === 0 && !isSeparatorOnly)
+  );
+}
 
 export function normalizeBusinessSlugPrefix(raw) {
   const folded = foldVietnameseCompletionText(raw).trim();
@@ -3940,11 +3965,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
     if (requireNonEmpty && values.length === 0) {
       slugErrors.push('empty business slug completion values');
     }
-    const isSeparatorOnlyQuery = BUSINESS_SEPARATOR_ONLY_RE.test(trimmedQuery.normalize('NFKC'));
-    const isCombiningMarkOnlyQuery =
-      COMBINING_MARK_ONLY_RE.test(trimmedQuery) ||
-      (trimmedQuery.length > 0 && normalizedPrefix.length === 0 && !isSeparatorOnlyQuery);
-    if (isCombiningMarkOnlyQuery && values.length > 0) {
+    if (isCombiningMarkOnlyBusinessQuery(trimmedQuery) && values.length > 0) {
       slugErrors.push('combining-mark-only query must not return business slugs');
     }
 
@@ -5168,10 +5189,11 @@ export function buildDryRunFixtures({
   ) => {
     const trimmed = typeof query === 'string' ? query.trim() : '';
     const prefix = assertSafeBusinessQueryOverride(trimmed);
+    if (isCombiningMarkOnlyBusinessQuery(trimmed)) {
+      return [];
+    }
     if (!prefix) {
-      return trimmed.length > 0 && !BUSINESS_SEPARATOR_ONLY_RE.test(trimmed.normalize('NFKC'))
-        ? []
-        : [defaultSlug];
+      return [defaultSlug];
     }
     if (prefix === defaultPrefix) {
       return [defaultSlug];
@@ -6223,11 +6245,26 @@ function recordAttemptLatency(error, latencyMs) {
   }
 }
 
-function buildErrorProbeRecord({ id, label, method, requestPath, error, latencyMs = null }) {
+function buildErrorProbeRecord({
+  id,
+  label,
+  method,
+  requestPath,
+  error,
+  latencyMs = null,
+  attemptLatencyMs = null,
+}) {
   const message = error instanceof Error ? error.message : safeFormatValue(error);
   const recordedLatency =
     error && typeof error === 'object' ? ATTEMPT_LATENCY_BY_ERROR.get(error) : undefined;
-  const effectiveLatency = recordedLatency !== undefined ? recordedLatency : latencyMs;
+  const effectiveLatency =
+    recordedLatency !== undefined
+      ? recordedLatency
+      : typeof attemptLatencyMs === 'number' &&
+          Number.isFinite(attemptLatencyMs) &&
+          attemptLatencyMs >= 0
+        ? attemptLatencyMs
+        : latencyMs;
   const safeLatency =
     typeof effectiveLatency === 'number' && Number.isFinite(effectiveLatency) && effectiveLatency >= 0
       ? roundMs(effectiveLatency)
@@ -6304,9 +6341,10 @@ async function performPacedFetch(
     delayMs = DEFAULT_DELAY_MS,
   }
 ) {
+  state.lastAttemptLatencyMs = null;
   let lastAttemptLatencyMs = null;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    if (delayMs > 0 && state.lastRequestAtMs > 0) {
+    if (delayMs > 0 && state.lastRequestAtMs !== null) {
       const elapsed = nowImpl() - state.lastRequestAtMs;
       if (elapsed < delayMs) {
         await sleepImpl(delayMs - elapsed);
@@ -6340,6 +6378,7 @@ async function performPacedFetch(
 
       if (res.status === 429 && attempt < maxRetries) {
         lastAttemptLatencyMs = roundMs(performance.now() - started);
+        state.lastAttemptLatencyMs = lastAttemptLatencyMs;
         const waitMs = parseRetryAfterMs(res.headers?.get?.('retry-after'), maxRetryAfterMs);
         if (res.body) {
           await res.body.cancel().catch(() => {});
@@ -6350,6 +6389,7 @@ async function performPacedFetch(
 
       const text = await readBoundedText(res);
       const latencyMs = roundMs(performance.now() - started);
+      state.lastAttemptLatencyMs = latencyMs;
       return {
         httpStatus: res.status,
         latencyMs,
@@ -6359,6 +6399,7 @@ async function performPacedFetch(
     } catch (error) {
       const attemptLatencyMs = roundMs(performance.now() - started);
       lastAttemptLatencyMs = attemptLatencyMs;
+      state.lastAttemptLatencyMs = attemptLatencyMs;
       recordAttemptLatency(error, attemptLatencyMs);
       throw error;
     } finally {
@@ -6367,6 +6408,7 @@ async function performPacedFetch(
   }
 
   const exhaustedError = new Error(`Exhausted retries for ${method} ${url}`);
+  state.lastAttemptLatencyMs = lastAttemptLatencyMs;
   recordAttemptLatency(exhaustedError, lastAttemptLatencyMs);
   throw exhaustedError;
 }
@@ -6503,9 +6545,13 @@ export async function runAgentContractProbe(options = {}) {
         businessViQuery,
       })
     : null;
-  const paceState = { lastRequestAtMs: 0 };
+  const paceState = { lastRequestAtMs: null, lastAttemptLatencyMs: null };
   const probes = [];
   let attemptStartMs = 0;
+  const resetAttempt = () => {
+    paceState.lastAttemptLatencyMs = null;
+    attemptStartMs = performance.now();
+  };
 
   const postMcp = (id, method, params = {}) =>
     performPacedFetch(`${validatedOrigin}${mcpPath}`, {
@@ -6528,7 +6574,7 @@ export async function runAgentContractProbe(options = {}) {
 
   // 1. MCP tools/list
   let mcpToolsDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun ? fixtures.mcpToolsList : await postMcp('probe-tools-list-1', 'tools/list', {});
     const probe = evaluateMcpToolsList(res.body, {
@@ -6549,13 +6595,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 2. MCP prompts/list
   let mcpPromptsDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun ? fixtures.mcpPromptsList : await postMcp('probe-prompts-list-1', 'prompts/list', {});
     const probe = evaluateMcpPromptsList(res.body, {
@@ -6576,12 +6623,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 3. MCP prompts/get (advise-buy-or-wait)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.mcpPromptsGet
@@ -6609,13 +6657,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 4. MCP resources/list
   let mcpResourcesDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun ? fixtures.mcpResourcesList : await postMcp('probe-resources-list-1', 'resources/list', {});
     const probe = evaluateMcpResourcesList(res.body, {
@@ -6636,12 +6685,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 5. MCP resources/read (rate://digest/deals)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.mcpResourceReadDigestDeals
@@ -6668,12 +6718,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 6. MCP resources/read (rate://llms.txt)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.mcpResourceReadLlmsTxt
@@ -6700,13 +6751,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 7. MCP resources/templates/list (>= 7 templates, merge-order independent)
   let mcpResourceTemplatesDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.mcpResourceTemplatesList
@@ -6729,12 +6781,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 8. MCP completion/complete (rate://digest/deals/{category})
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedCompletionId = dryRun
       ? 'dry-run-completion-complete'
@@ -6767,12 +6820,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 8b. MCP completion/complete (ref/prompt build-shopping-plan goal, context locale=en)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-prompt-goal-en'
@@ -6812,12 +6866,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 8c. MCP completion/complete (ref/prompt build-shopping-plan goal, context locale=vi)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-prompt-goal-vi'
@@ -6857,6 +6912,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
@@ -6866,7 +6922,7 @@ export async function runAgentContractProbe(options = {}) {
   // checked against independently resolved canonical URLs without extra HTTP calls.
   const productCompletionProbeIndex = probes.length;
   let pendingProductCompletion = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-resource-product-slug'
@@ -6890,12 +6946,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 8e. MCP completion/complete (rate://versus/{slugA}-vs-{slugB} with context slugA)
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-resource-versus-slug'
@@ -6936,6 +6993,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
@@ -6974,7 +7032,7 @@ export async function runAgentContractProbe(options = {}) {
     ];
 
     for (const spec of viGoalProbes) {
-      attemptStartMs = performance.now();
+      resetAttempt();
       try {
         const expectedId = dryRun ? spec.dryRunId : spec.liveId;
         const contextArguments = { locale: 'vi' };
@@ -7015,6 +7073,7 @@ export async function runAgentContractProbe(options = {}) {
             requestPath: mcpPath,
             error,
             latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
           })
         );
       }
@@ -7024,7 +7083,7 @@ export async function runAgentContractProbe(options = {}) {
     const hasExplicitBusinessViQuery = options.businessViQuery !== undefined;
     let discoveredBusinessSlugs = [];
     if (!dryRun && (!hasExplicitBusinessSpaceQuery || !hasExplicitBusinessViQuery)) {
-      attemptStartMs = performance.now();
+      resetAttempt();
       try {
         const discRes = await postMcp(
           'probe-completion-resource-business-slug-discovery-1',
@@ -7061,6 +7120,7 @@ export async function runAgentContractProbe(options = {}) {
             requestPath: mcpPath,
             error,
             latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
           })
         );
       }
@@ -7074,14 +7134,16 @@ export async function runAgentContractProbe(options = {}) {
           ? discoveredHyphenSlug.replace(/-/g, ' ')
           : businessSpaceQuery;
     const requireBusinessSpaceNonEmpty =
-      dryRun || hasExplicitBusinessSpaceQuery || discoveredHyphenSlug !== null;
+      !isCombiningMarkOnlyBusinessQuery(resolvedBusinessSpaceQuery) &&
+      (dryRun || hasExplicitBusinessSpaceQuery || discoveredHyphenSlug !== null);
 
     const normalizedViBizPrefix = normalizeBusinessSlugPrefix(businessViQuery);
     const hasMatchingViBusinessSlug =
       normalizedViBizPrefix.length > 0 &&
       discoveredBusinessSlugs.some((s) => s.startsWith(normalizedViBizPrefix));
     const requireBusinessViNonEmpty =
-      dryRun || hasExplicitBusinessViQuery || hasMatchingViBusinessSlug;
+      !isCombiningMarkOnlyBusinessQuery(businessViQuery) &&
+      (dryRun || hasExplicitBusinessViQuery || hasMatchingViBusinessSlug);
 
     const businessSlugProbes = [
       {
@@ -7105,7 +7167,7 @@ export async function runAgentContractProbe(options = {}) {
     ];
 
     for (const spec of businessSlugProbes) {
-      attemptStartMs = performance.now();
+      resetAttempt();
       try {
         const expectedId = dryRun ? spec.dryRunId : spec.liveId;
         const res = dryRun
@@ -7138,12 +7200,13 @@ export async function runAgentContractProbe(options = {}) {
             requestPath: mcpPath,
             error,
             latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
           })
         );
       }
     }
 
-    attemptStartMs = performance.now();
+    resetAttempt();
     try {
       const expectedId = dryRun
         ? 'dry-run-completion-resource-versus-non-retail'
@@ -7178,11 +7241,12 @@ export async function runAgentContractProbe(options = {}) {
           requestPath: mcpPath,
           error,
           latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
         })
       );
     }
 
-    attemptStartMs = performance.now();
+    resetAttempt();
     try {
       const expectedId = dryRun
         ? 'dry-run-completion-compare-list-length'
@@ -7225,6 +7289,7 @@ export async function runAgentContractProbe(options = {}) {
           requestPath: mcpPath,
           error,
           latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
         })
       );
     }
@@ -7232,7 +7297,7 @@ export async function runAgentContractProbe(options = {}) {
 
   // 9. REST ai-digest (JSON)
   let jsonProbeDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.aiDigestJson
@@ -7269,6 +7334,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: digestJsonPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
@@ -7282,7 +7348,7 @@ export async function runAgentContractProbe(options = {}) {
     freshnessMatch: false,
     mismatches: [],
   };
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.aiDigestMarkdown
@@ -7318,13 +7384,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: digestMdPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 11. REST ai-digest category=smartphones (JSON)
   let filteredJsonDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.aiDigestCategoryJson
@@ -7363,6 +7430,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: filteredDigestJsonPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
@@ -7376,7 +7444,7 @@ export async function runAgentContractProbe(options = {}) {
     freshnessMatch: false,
     mismatches: [],
   };
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.aiDigestCategoryMarkdown
@@ -7414,13 +7482,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: filteredDigestMdPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 13. REST buy-or-wait
   let buyOrWaitDetails = null;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.buyOrWait
@@ -7456,13 +7525,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: buyOrWaitPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // Finalize deferred 8d product completion probe using independently resolved category evidence
   if (pendingProductCompletion !== null) {
-    attemptStartMs = performance.now();
+    resetAttempt();
     try {
       const resolvedCategoryMap = normalizeKnownProductCategories(callerKnownProductCategories);
       collectCanonicalProductCategories(
@@ -7527,12 +7597,13 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: mcpPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: pendingProductCompletion.res.latencyMs,
       });
     }
   }
 
   // 14. Discovery /.well-known/agent-card.json
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.wellKnownAgentCard
@@ -7565,13 +7636,14 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: agentCardPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }
 
   // 15. Discovery /.well-known/mcp/server-card.json + live MCP parity
   let serverCardParityPassed = false;
-  attemptStartMs = performance.now();
+  resetAttempt();
   try {
     const res = dryRun
       ? fixtures.wellKnownMcpServerCard
@@ -7613,6 +7685,7 @@ export async function runAgentContractProbe(options = {}) {
         requestPath: serverCardPath,
         error,
         latencyMs: performance.now() - attemptStartMs,
+        attemptLatencyMs: paceState.lastAttemptLatencyMs,
       })
     );
   }

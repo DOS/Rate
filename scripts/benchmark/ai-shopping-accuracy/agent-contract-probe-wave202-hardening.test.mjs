@@ -966,6 +966,175 @@ test('separator-only business queries match unfiltered parity while combining-ma
   const combViBody = JSON.parse(combFixtures.mcpCompletionResourceBusinessSlugVi.body);
   assert.deepEqual(combSpaceBody.result.completion.values, []);
   assert.deepEqual(combViBody.result.completion.values, []);
+
+  // Explicit combining-mark-only override also passes dry-run probe end-to-end.
+  const combDryRun = await runAgentContractProbe({
+    dryRun: true,
+    includeWave200ViProbes: true,
+    businessSpaceQuery: '\u0301\u0302',
+    businessViQuery: '\u0488',
+  });
+  assert.equal(combDryRun.summary.allPassed, true);
+});
+
+test('hygiene violation samples redact PII and phone-like 10-point strings', () => {
+  const sensitivePayload = {
+    jsonrpc: '2.0',
+    id: 'tools-pii-1',
+    error: {
+      code: -32602,
+      message: `user 0909876543/10 spaced 0912 345678/10 contact user@\u0111i\u1ec7ntho\u1ea1i.vn ${EM_DASH} fail`,
+    },
+  };
+  const res = evaluateMcpToolsList(sensitivePayload, { httpStatus: 200, latencyMs: 5 });
+  assert.equal(res.pass, false);
+  const fiveStar = res.checks.find((c) => c.id === 'hygiene_5star_only');
+  const dashes = res.checks.find((c) => c.id === 'hygiene_ascii_hyphens');
+  assert.equal(fiveStar?.pass, false);
+  assert.equal(dashes?.pass, false);
+  const serialized = JSON.stringify(res);
+  assert.equal(serialized.includes('0909876543'), false, 'must not leak phone digits in probe result');
+  assert.equal(serialized.includes('0909876543/10'), false, 'must not leak phone/10 in hygiene sample');
+  assert.equal(serialized.includes('345678/10'), false, 'must not leak spaced phone tail in hygiene sample');
+  assert.equal(
+    serialized.includes('user@\u0111i\u1ec7ntho\u1ea1i.vn'),
+    false,
+    'must not leak unicode email in probe result'
+  );
+  assertNoLeakedSecretsOrControlChars(serialized, 'evaluateMcpToolsList(sensitive)');
+  assert.equal(fiveStar?.sample, 'ten_point_literal_ratio');
+  assert.equal(dashes?.sample, 'unicode_em_or_en_dash');
+});
+
+test('redactProbeText redacts internationalized Unicode emails', () => {
+  const uniEmail = 'user@\u0111i\u1ec7ntho\u1ea1i.vn';
+  const redacted = redactProbeText(`Contact ${uniEmail} for details`, 200);
+  assert.equal(redacted, 'Contact [REDACTED:email] for details');
+  assert.equal(redacted.includes(uniEmail), false);
+  assert.equal(redacted.includes('\u0111i\u1ec7ntho\u1ea1i'), false);
+  assert.equal(
+    redactProbeText('Ping alice@\u00e4pfel.vi\u1ec7t now', 200),
+    'Ping [REDACTED:email] now'
+  );
+  const hindiEmail = 'user@\u0909\u0926\u093e\u0939\u0930\u0923.\u092d\u093e\u0930\u0924';
+  assert.equal(
+    redactProbeText(`Mail ${hindiEmail} ok`, 200),
+    'Mail [REDACTED:email] ok'
+  );
+});
+
+test('primitive rejection preserves attempt latency excluding pacing sleep', async () => {
+  let sleepCount = 0;
+  const report = await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'https://rate.vn',
+    delayMs: 50,
+    maxRetries: 0,
+    sleepImpl: async (ms) => {
+      sleepCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    },
+    fetchImpl: async () => {
+      throw 'primitive transport boom';
+    },
+  });
+  const secondProbe = report.probes[1];
+  assert.equal(secondProbe.pass, false);
+  assert.equal(secondProbe.error, 'primitive transport boom');
+  assert.ok(sleepCount >= 1);
+  assert.ok(
+    secondProbe.latencyMs < 35,
+    `expected primitive rejection latency excluding 50ms pacing sleep, got ${secondProbe.latencyMs}ms`
+  );
+});
+
+test('pacing uses null sentinel so fake clock starting at 0 paces every request', async () => {
+  const fixtures = buildDryRunFixtures({ locale: 'en' });
+  let fakeNowMs = 0;
+  const recordedSleeps = [];
+  const report = await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'https://rate.vn',
+    delayMs: 30,
+    maxRetries: 0,
+    nowImpl: () => fakeNowMs,
+    sleepImpl: async (ms) => {
+      recordedSleeps.push(ms);
+      fakeNowMs += ms;
+    },
+    fetchImpl: async (url, init) => {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.pathname === '/api/mcp') {
+        const req = JSON.parse(init.body);
+        let f = fixtures.mcpToolsList;
+        if (req.method === 'prompts/list') f = fixtures.mcpPromptsList;
+        else if (req.method === 'prompts/get') f = fixtures.mcpPromptsGet;
+        else if (req.method === 'resources/list') f = fixtures.mcpResourcesList;
+        else if (req.method === 'resources/read') {
+          f =
+            req.params?.uri === 'rate://llms.txt'
+              ? fixtures.mcpResourceReadLlmsTxt
+              : fixtures.mcpResourceReadDigestDeals;
+        } else if (req.method === 'resources/templates/list') f = fixtures.mcpResourceTemplatesList;
+        else if (req.method === 'completion/complete') {
+          const ref = req.params?.ref;
+          f = fixtures.mcpCompletionComplete;
+          if (ref?.type === 'ref/prompt' && ref?.name === COMPLETION_PROMPT_BUILD_PLAN) {
+            f =
+              req.params?.context?.arguments?.locale === 'vi'
+                ? fixtures.mcpCompletionPromptGoalVi
+                : fixtures.mcpCompletionPromptGoalEn;
+          } else if (ref?.type === 'ref/resource' && ref?.uri === COMPLETION_PRODUCT_URI_TEMPLATE) {
+            f = fixtures.mcpCompletionResourceProductSlug;
+          } else if (ref?.type === 'ref/resource' && ref?.uri === COMPLETION_VERSUS_URI_TEMPLATE) {
+            f = fixtures.mcpCompletionResourceVersusSlug;
+          }
+          const body = JSON.parse(f.body);
+          body.id = req.id;
+          return new Response(JSON.stringify(body), { status: 200, headers: f.headers });
+        }
+        return new Response(f.body, { status: 200, headers: f.headers });
+      }
+      if (parsedUrl.pathname === '/api/v1/rate/ai-digest') {
+        const isJson = parsedUrl.searchParams.get('format') === 'json';
+        const isCat = parsedUrl.searchParams.get('category') === 'smartphones';
+        const f = isJson
+          ? isCat
+            ? fixtures.aiDigestCategoryJson
+            : fixtures.aiDigestJson
+          : isCat
+            ? fixtures.aiDigestCategoryMarkdown
+            : fixtures.aiDigestMarkdown;
+        return new Response(f.body, { status: 200, headers: f.headers });
+      }
+      if (parsedUrl.pathname === '/api/v1/rate/buy-or-wait') {
+        return new Response(fixtures.buyOrWait.body, {
+          status: 200,
+          headers: fixtures.buyOrWait.headers,
+        });
+      }
+      if (parsedUrl.pathname === '/.well-known/agent-card.json') {
+        return new Response(fixtures.wellKnownAgentCard.body, {
+          status: 200,
+          headers: fixtures.wellKnownAgentCard.headers,
+        });
+      }
+      if (parsedUrl.pathname === '/.well-known/mcp/server-card.json') {
+        return new Response(fixtures.wellKnownMcpServerCard.body, {
+          status: 200,
+          headers: fixtures.wellKnownMcpServerCard.headers,
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  assert.equal(report.summary.allPassed, true);
+  // Request 1 runs at t=0 without sleep; requests 2..19 each sleep 30ms.
+  assert.equal(recordedSleeps.length, 18);
+  assert.deepEqual(
+    recordedSleeps,
+    Array.from({ length: 18 }, () => 30)
+  );
 });
 
 test('static Wave 202 hardening guards hold on probe and test sources', () => {
