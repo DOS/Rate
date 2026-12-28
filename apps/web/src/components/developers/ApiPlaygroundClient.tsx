@@ -2915,6 +2915,32 @@ export default function ApiPlaygroundClient({
             2
           ),
         },
+        {
+          id: 'mcp-completion-complete',
+          method: 'POST',
+          title: t('pgPreset25Title'),
+          path: '/api/mcp',
+          description: t('pgPreset25Desc'),
+          defaultBody: JSON.stringify(
+            {
+              jsonrpc: '2.0',
+              id: 3,
+              method: 'completion/complete',
+              params: {
+                ref: {
+                  type: 'ref/resource',
+                  uri: 'rate://digest/deals/{category}',
+                },
+                argument: {
+                  name: 'category',
+                  value: 'smart',
+                },
+              },
+            },
+            null,
+            2
+          ),
+        },
       ]),
     [t]
   );
@@ -3090,6 +3116,7 @@ export default function ApiPlaygroundClient({
     [presetEndpoints, customMethod, customPath, requestBody]
   );
   const hasResponse = responseJson !== null;
+  const isMarkdownResponse = responseMediaType === 'text/markdown';
   const displayedResponse = responseJson ?? t('pgInitialResponseComment');
 
   const handleSelectPreset = (preset: ApiPresetEndpoint) => {
@@ -3097,6 +3124,8 @@ export default function ApiPlaygroundClient({
     requestSeqRef.current += 1;
     requestAbortRef.current?.abort();
     requestAbortRef.current = null;
+    clearPlaygroundTimer(copiedResponseTimerRef);
+    setCopiedResponse(false);
     clearPlaygroundTimer(liveAnnouncementTimerRef);
     clearPlaygroundAnnouncementPending(liveAnnouncementStateRef);
     setLiveAnnouncement('');
@@ -3109,6 +3138,8 @@ export default function ApiPlaygroundClient({
 
   const handleRunRequest = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    clearPlaygroundTimer(copiedResponseTimerRef);
+    setCopiedResponse(false);
     await runControlledPlaygroundRequest({
       method: customMethod,
       customPath,
@@ -3184,8 +3215,10 @@ export default function ApiPlaygroundClient({
 
   const handleCopyResponseJson = async () => {
     if (responseJson === null) return;
+    const copySeq = requestSeqRef.current;
+    const copyIsMarkdown = isMarkdownResponse;
     const ok = await copyPlaygroundTextSafe(responseJson);
-    if (ok) {
+    if (ok && mountedRef.current && copySeq === requestSeqRef.current) {
       schedulePlaygroundFeedbackReset(
         copiedResponseTimerRef,
         setCopiedResponse,
@@ -3195,7 +3228,7 @@ export default function ApiPlaygroundClient({
       schedulePlaygroundAnnouncement(
         liveAnnouncementTimerRef,
         setLiveAnnouncement,
-        t('pgCopyJsonDone'),
+        copyIsMarkdown ? t('pgCopyMarkdownDone') : t('pgCopyJsonDone'),
         2_000,
         mountedRef,
         { stateRef: liveAnnouncementStateRef }
@@ -3661,7 +3694,13 @@ export default function ApiPlaygroundClient({
                     data-testid="copy-api-response-btn"
                     className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                   >
-                    {copiedResponse ? t('pgCopyJsonDone') : t('pgCopyJsonBtn')}
+                    {copiedResponse
+                      ? isMarkdownResponse
+                        ? t('pgCopyMarkdownDone')
+                        : t('pgCopyJsonDone')
+                      : isMarkdownResponse
+                        ? t('pgCopyMarkdownBtn')
+                        : t('pgCopyJsonBtn')}
                   </Button>
                   <Button
                     type="button"
@@ -3672,7 +3711,9 @@ export default function ApiPlaygroundClient({
                     data-testid="download-api-response-btn"
                     className="min-h-11 motion-reduce:transition-none sm:min-h-9"
                   >
-                    {t('pgDownloadJsonBtn')}
+                    {isMarkdownResponse
+                      ? t('pgDownloadMarkdownBtn')
+                      : t('pgDownloadJsonBtn')}
                   </Button>
                 </div>
               </div>
