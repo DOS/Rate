@@ -396,6 +396,13 @@ describe('MCP Playground Wave 194 (DOS/Rate#6018)', () => {
             mimeType: 'text/markdown',
           },
           {
+            uriTemplate: 'rate://digest/deals/{category}',
+            name: 'category-deal-digest',
+            title: 'Category Deal Digest',
+            description: 'Category-scoped deal digest template.',
+            mimeType: 'text/markdown',
+          },
+          {
             uriTemplate: 'rate://product/../{slug}',
             name: 'bad-tpl',
             title: 'Bad',
@@ -407,12 +414,18 @@ describe('MCP Playground Wave 194 (DOS/Rate#6018)', () => {
     });
     const parsedTemplates =
       parseMcpResourceTemplatesListResponse(mockTemplatesPayload);
-    assert.equal(parsedTemplates.length, 7);
+    assert.equal(parsedTemplates.length, 8);
     assert.ok(
       parsedTemplates.some(
         (tpl) => tpl.uriTemplate === 'rate://versus/{slugA}-vs-{slugB}'
       ),
       'mixed segment template rate://versus/{slugA}-vs-{slugB} must survive parsing'
+    );
+    assert.ok(
+      parsedTemplates.some(
+        (tpl) => tpl.uriTemplate === 'rate://digest/deals/{category}'
+      ),
+      'category deal digest template must survive parsing'
     );
 
     const resListOutcome = await executeMcpResourcesListCall({
@@ -427,7 +440,7 @@ describe('MCP Playground Wave 194 (DOS/Rate#6018)', () => {
       fetchImpl: async () =>
         new Response(mockTemplatesPayload, { status: 200 }),
     });
-    assert.equal(tplListOutcome.templates.length, 7);
+    assert.equal(tplListOutcome.templates.length, 8);
 
     // Regression checks for claude-review P1/P2 findings in McpPlaygroundClient.tsx
     const clientSrc = readFileSync(
