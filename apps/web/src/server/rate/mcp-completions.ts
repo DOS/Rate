@@ -505,16 +505,18 @@ function emptyCompletionPayload(): McpCompletionPayload {
   };
 }
 
-function createCompletionDeadline(timeoutMs: number): () => number {
+export function createCompletionDeadline(
+  timeoutMs: number,
+  elapsedMs: () => number = startMonotonicTimer()
+): () => number {
   const safeTimeoutMs =
     typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
       ? timeoutMs
       : COMPLETION_READER_TIMEOUT_MS;
   const budgetMs = Math.min(Math.max(safeTimeoutMs, 1), 5_000);
-  const elapsedMs = startMonotonicTimer();
   return () => {
     const remaining = budgetMs - elapsedMs();
-    return Number.isFinite(remaining) ? Math.round(remaining) : remaining;
+    return Number.isFinite(remaining) ? Math.round(remaining) : 0;
   };
 }
 

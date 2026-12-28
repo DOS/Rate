@@ -4,6 +4,7 @@ import type { PublicBusinessProfile } from '@/lib/business-directory';
 import type { MasterProduct } from '@/lib/rate-api';
 import {
   COMPLETION_READER_TIMEOUT_MS,
+  createCompletionDeadline,
   resolveMcpCompletion,
 } from '../mcp-completions';
 
@@ -579,4 +580,165 @@ describe('DOS/Rate#6247 createCompletionDeadline guards non-finite and non-posit
       }
     });
   }
+});
+
+describe('DOS/Rate#6307 createCompletionDeadline fails closed on non-finite remaining time', () => {
+  const nonFiniteCases: Array<{
+    label: string;
+    elapsed: number;
+  }> = [
+    { label: 'NaN remaining (NaN elapsed)', elapsed: Number.NaN },
+    {
+      label: '+Infinity remaining (-Infinity elapsed)',
+      elapsed: Number.NEGATIVE_INFINITY,
+    },
+    {
+      label: '-Infinity remaining (+Infinity elapsed)',
+      elapsed: Number.POSITIVE_INFINITY,
+    },
+  ];
+
+  for (const { label, elapsed } of nonFiniteCases) {
+    it(`returns 0 for ${label}`, () => {
+      const getRemainingMs = createCompletionDeadline(200, () => elapsed);
+      assert.equal(getRemainingMs(), 0);
+    });
+  }
+
+  it('rounds finite remaining time normally', () => {
+    const getRemainingMs = createCompletionDeadline(200, () => 49.6);
+    assert.equal(getRemainingMs(), 150);
+  });
+
+  it('triggers deadline expiry across all 4 callers when monotonic delta overflows to +Infinity', async () => {
+    const runOverflowCase = async (
+      fn: (triggerOverflow: () => void) => Promise<void>
+    ) => {
+      let overflowed = false;
+      const clocks = stubClocks({
+        perfNow: () => (overflowed ? Number.MAX_VALUE : -Number.MAX_VALUE),
+      });
+      const timeoutSpy = spySetTimeoutDelays();
+      try {
+        await fn(() => {
+          overflowed = true;
+        });
+      } finally {
+        timeoutSpy.restore();
+        clocks.restore();
+      }
+      return timeoutSpy.delays;
+    };
+
+    // 1. readLiveProductSlugs
+    const productCalls: Array<string | undefined> = [];
+    const productDelays = await runOverflowCase(async (triggerOverflow) => {
+      const outcome = await resolveMcpCompletion(
+        {
+          ref: {
+            type: 'ref/resource',
+            uri: 'rate://product/{category}/{slug}',
+          },
+          argument: { name: 'slug', value: 'galaxy-s24-ultra' },
+          context: { arguments: { category: 'smartphones' } },
+        },
+        {
+          timeoutMs: 200,
+          getCachedMasterProducts: async (params) => {
+            productCalls.push(params?.search);
+            triggerOverflow();
+            return [];
+          },
+        }
+      );
+      assert.equal(outcome.kind, 'ok');
+      assert.deepEqual(outcome.result.completion.values, []);
+    });
+    assert.equal(productCalls.length, 1);
+    assert.deepEqual(productDelays, [200]);
+
+    // 2. resolveVersusSibling
+    const siblingCalls: Array<string | undefined> = [];
+    const siblingDelays = await runOverflowCase(async (triggerOverflow) => {
+      const outcome = await resolveMcpCompletion(
+        {
+          ref: {
+            type: 'ref/resource',
+            uri: 'rate://versus/{slugA}-vs-{slugB}',
+          },
+          argument: { name: 'slugB', value: 'pixel-9-pro' },
+          context: {
+            arguments: { slugA: 'iphone-16-pro', category: 'smartphones' },
+          },
+        },
+        {
+          timeoutMs: 200,
+          getCachedMasterProducts: async (params) => {
+            siblingCalls.push(params?.search);
+            triggerOverflow();
+            return [];
+          },
+        }
+      );
+      assert.equal(outcome.kind, 'ok');
+      assert.deepEqual(outcome.result.completion.values, []);
+    });
+    assert.equal(siblingCalls.length, 1);
+    assert.deepEqual(siblingDelays, [200]);
+
+    // 3. resolveVersusCompletion (candidate loop after sibling resolves)
+    const versusCalls: Array<string | undefined> = [];
+    const versusDelays = await runOverflowCase(async (triggerOverflow) => {
+      const outcome = await resolveMcpCompletion(
+        {
+          ref: {
+            type: 'ref/resource',
+            uri: 'rate://versus/{slugA}-vs-{slugB}',
+          },
+          argument: { name: 'slugB', value: 'pixel-9-pro' },
+          context: {
+            arguments: { slugA: 'iphone-16-pro', category: 'smartphones' },
+          },
+        },
+        {
+          timeoutMs: 200,
+          getCachedMasterProducts: async (params) => {
+            versusCalls.push(params?.search);
+            if (versusCalls.length === 1) {
+              return [fakeProduct('iphone-16-pro')];
+            }
+            triggerOverflow();
+            return [];
+          },
+        }
+      );
+      assert.equal(outcome.kind, 'ok');
+      assert.deepEqual(outcome.result.completion.values, []);
+    });
+    assert.equal(versusCalls.length, 2);
+    assert.deepEqual(versusDelays, [200, 200]);
+
+    // 4. readLiveBusinessSlugs
+    const businessCalls: Array<string | null | undefined> = [];
+    const businessDelays = await runOverflowCase(async (triggerOverflow) => {
+      const outcome = await resolveMcpCompletion(
+        {
+          ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+          argument: { name: 'slug', value: 'điện máy' },
+        },
+        {
+          timeoutMs: 200,
+          listPublicBusinesses: async (options) => {
+            businessCalls.push(options?.q);
+            triggerOverflow();
+            return { businesses: [], total: 0, degraded: false };
+          },
+        }
+      );
+      assert.equal(outcome.kind, 'ok');
+      assert.deepEqual(outcome.result.completion.values, []);
+    });
+    assert.equal(businessCalls.length, 1);
+    assert.deepEqual(businessDelays, [200]);
+  });
 });
