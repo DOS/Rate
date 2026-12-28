@@ -7197,6 +7197,80 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/buy-or-wait': {
+        get: {
+          operationId: 'getBuyOrWaitAdvice',
+          summary: 'Deterministic AI Buy-or-Wait timing advisor for a product',
+          description:
+            'Evaluates EU Omnibus 30-day prior price-floor certification, 90-day cycle percentile, fake-strikethrough audit, review trust status, and verified in-stock offer depth to emit a deterministic timing verdict (`buy_now`, `good_price`, `wait_for_drop`, or `avoid_inflated`) with honest `insufficient_data` degradation when verified price history is shorter than 30 days or has a blackout gap. Limited to 60 requests per minute per client IP.',
+          tags: ['Products & Specs'],
+          parameters: [
+            {
+              name: 'slug',
+              in: 'query',
+              required: true,
+              description:
+                'Canonical master product slug (e.g. `apple-iphone-16-128gb`).',
+              schema: {
+                type: 'string',
+                maxLength: 200,
+              },
+            },
+            {
+              name: 'locale',
+              in: 'query',
+              required: false,
+              description:
+                'Rationale language (`vi` or `en`; defaults to `vi`).',
+              schema: {
+                type: 'string',
+                enum: ['vi', 'en'],
+                default: 'vi',
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Buy-or-wait timing verdict, confidence band, suggested target price in VND (null when insufficient data), rationale bullets, and supporting signals.',
+              headers: {
+                'Cache-Control': publicCacheControlHeader(
+                  'public, s-maxage=120, stale-while-revalidate=300',
+                  {
+                    degradedReason:
+                      'the 90-day price history query hits the pagination cap',
+                  }
+                ),
+              },
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: { $ref: '#/components/schemas/BuyOrWaitResult' },
+                },
+              }),
+            },
+            '400': publicNoStoreErrorResponse(
+              'Missing, duplicate, or invalid `slug` or `locale` query parameter (`INVALID_QUERY`, `INVALID_SLUG`, or `INVALID_LOCALE`).'
+            ),
+            '404': publicNoStoreErrorResponse(
+              'No published master product matched the supplied `slug` (`code: "NOT_FOUND"`).'
+            ),
+            '429': publicRateLimitedResponse(
+              'More than 60 requests per minute from this client IP.',
+              60,
+              60
+            ),
+            '500': publicNoStoreErrorResponse(
+              'Unexpected server error while computing buy-or-wait advice.'
+            ),
+            '503': publicNoStoreErrorResponse(
+              'Buy-or-wait advisor is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/deals': {
         get: {
           operationId: 'getCrossPlatformDealRadar',
@@ -12098,6 +12172,148 @@ function buildBaseRateOpenApiSpec(
               },
             },
             created_at: { type: 'string', format: 'date-time' },
+          },
+        },
+        BuyOrWaitSignals: {
+          type: 'object',
+          required: [
+            'omnibusStatus',
+            'omnibusVerdict',
+            'isOmnibusCertified',
+            'observedSpanDays',
+            'validObservationCount',
+            'percentile90d',
+            'cycle90dSignal',
+            'lowestInStockPriceVnd',
+            'claimedOriginalPriceVnd',
+            'priorFloorPriceVnd',
+            'low90dVnd',
+            'high90dVnd',
+            'median90dVnd',
+            'deltaVsPriorFloorPct',
+            'claimedVsPriorFloorMarkupPct',
+            'trustedOfferCount',
+            'inStockOfferCount',
+            'outOfStockOfferCount',
+            'reviewTrustStatus',
+            'reviewAuthenticPct',
+            'reviewTotalAnalyzed',
+            'stockCount',
+            'windowTruncated',
+          ],
+          properties: {
+            omnibusStatus: {
+              type: 'string',
+              enum: [
+                'omnibus_30d_certified',
+                'partial_window',
+                'blackout_gap',
+                'insufficient_history',
+              ],
+            },
+            omnibusVerdict: {
+              type: 'string',
+              enum: [
+                'fake_strikethrough_above_floor',
+                'exaggerated_strikethrough',
+                'verified_omnibus_reduction',
+                'below_30d_floor',
+                'at_or_above_30d_floor',
+                'unverified_window',
+              ],
+            },
+            isOmnibusCertified: { type: 'boolean' },
+            observedSpanDays: { type: 'integer', minimum: 0 },
+            validObservationCount: { type: 'integer', minimum: 0 },
+            percentile90d: {
+              type: ['number', 'null'],
+              minimum: 0,
+              maximum: 100,
+            },
+            cycle90dSignal: {
+              type: 'string',
+              enum: [
+                'buy_now_floor',
+                'fair_market',
+                'above_recent_floor',
+                'insufficient_data',
+              ],
+            },
+            lowestInStockPriceVnd: { type: ['number', 'null'] },
+            claimedOriginalPriceVnd: { type: ['number', 'null'] },
+            priorFloorPriceVnd: { type: ['number', 'null'] },
+            low90dVnd: { type: ['number', 'null'] },
+            high90dVnd: { type: ['number', 'null'] },
+            median90dVnd: { type: ['number', 'null'] },
+            deltaVsPriorFloorPct: { type: ['number', 'null'] },
+            claimedVsPriorFloorMarkupPct: { type: ['number', 'null'] },
+            trustedOfferCount: { type: 'integer', minimum: 0 },
+            inStockOfferCount: { type: 'integer', minimum: 0 },
+            outOfStockOfferCount: { type: 'integer', minimum: 0 },
+            reviewTrustStatus: {
+              type: 'string',
+              enum: ['verified', 'caution', 'unverified'],
+            },
+            reviewAuthenticPct: {
+              type: ['number', 'null'],
+              minimum: 0,
+              maximum: 100,
+            },
+            reviewTotalAnalyzed: { type: 'integer', minimum: 0 },
+            stockCount: { type: 'integer', minimum: 0 },
+            windowTruncated: { type: 'boolean' },
+          },
+        },
+        BuyOrWaitResult: {
+          type: 'object',
+          required: [
+            'slug',
+            'locale',
+            'currency',
+            'verdict',
+            'dataStatus',
+            'insufficientData',
+            'confidence',
+            'confidenceBand',
+            'suggestedTargetPriceVnd',
+            'reasons',
+            'signals',
+            'observedAt',
+            'canonicalUrl',
+          ],
+          properties: {
+            slug: { type: 'string' },
+            locale: { type: 'string', enum: ['vi', 'en'] },
+            currency: PRICE_CURRENCY_SCHEMA,
+            verdict: {
+              type: 'string',
+              enum: [
+                'buy_now',
+                'good_price',
+                'wait_for_drop',
+                'avoid_inflated',
+              ],
+            },
+            dataStatus: {
+              type: 'string',
+              enum: ['ok', 'insufficient_data'],
+            },
+            insufficientData: { type: 'boolean' },
+            confidence: { type: 'integer', minimum: 0, maximum: 100 },
+            confidenceBand: {
+              type: 'string',
+              enum: ['high', 'medium', 'low'],
+            },
+            suggestedTargetPriceVnd: { type: ['integer', 'null'] },
+            reasons: {
+              type: 'array',
+              minItems: 2,
+              maxItems: 4,
+              items: { type: 'string' },
+            },
+            signals: { $ref: '#/components/schemas/BuyOrWaitSignals' },
+            observedAt: { type: 'string', format: 'date-time' },
+            canonicalUrl: { type: 'string', format: 'uri' },
           },
         },
       },
