@@ -17,11 +17,13 @@ import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import LazyWatchlistAiAdvisor from '../LazyWatchlistAiAdvisor';
 import WatchlistAiAdvisor, {
+  ADVISOR_CLAW_PROMPT_MAX_LEN,
   ADVISOR_COMBO_MAX_ITEMS,
   ADVISOR_MAX_CONCURRENCY,
   buildAdvisorCacheKey,
   buildAdvisorComboHref,
   buildAdvisorComboSelection,
+  buildWatchlistPrioritizePrompt,
   clampAdvisorConcurrency,
   formatDeltaVsPriorFloor,
   isAdvisorTargetSyncEligible,
@@ -269,9 +271,9 @@ describe('WatchlistAiAdvisor pure helpers and hygiene (DOS/Rate#5966)', () => {
     const en = resolveWatchlistAiAdvisorCopy('en');
     assert.match(vi.title, /Nên mua ngay/);
     assert.match(en.title, /Buy now/);
-    assert.equal(vi.bulkSyncBtn(3), 'Đồng bộ 3 giá mục tiêu AI');
-    assert.equal(en.bulkSyncBtn(1), 'Sync 1 smart target');
-    assert.equal(en.bulkSyncBtn(2), 'Sync 2 smart targets');
+    assert.equal(vi.bulkSyncBtn(3), 'Áp dụng tất cả mục tiêu gợi ý (3)');
+    assert.equal(en.bulkSyncBtn(1), 'Apply all suggested targets (1)');
+    assert.equal(en.bulkSyncBtn(2), 'Apply all suggested targets (2)');
 
     // Honesty copy tightened to 30/90-day floor (Req 10).
     assert.equal(vi.verdictHints.buy_now, 'Gần đáy 30/90 ngày');
@@ -1357,7 +1359,7 @@ describe('WatchlistAiAdvisor SSR rendering and WatchlistWorkspace mount', () => 
     assert.match(html, /data-testid="ai-advisor-summary-avoid_inflated"/);
     assert.match(html, /92% confidence - High/);
     assert.match(html, /-8\.5%/);
-    assert.match(html, /Sync 4 smart targets/);
+    assert.match(html, /Apply all suggested targets \(4\)/);
     assert.match(html, /href="\/watchlist\?items=item-buy,item-good"/);
     assert.match(html, /Optimize combo \(2 items\)/);
     assert.match(html, /Skipped: 1 non-retail, 1 %-denominated/);
@@ -1393,5 +1395,199 @@ describe('WatchlistAiAdvisor SSR rendering and WatchlistWorkspace mount', () => 
       'vi'
     );
     assert.match(populatedHtml, /data-testid="watchlist-ai-advisor-trigger"/);
+  });
+});
+
+describe('WatchlistAiAdvisor Wave 194 DOS Claw handoff & metadata-safe bulk apply (DOS/Rate#6021)', () => {
+  it('preserves existing addedAt, priceWhenAdded, and rating metadata while counting skipped items', () => {
+    const persisted = new Map<string, WatchlistItem>([
+      [
+        'eligible-item',
+        makeWatchlistItem('eligible-item', {
+          priceWhenAdded: 24_990_000,
+          targetPrice: 21_000_000,
+          addedAt: '2026-09-01T10:00:00.000Z',
+          buyerRating: 4.7,
+          reviewCount: 42,
+          expertScore10: 8.8,
+          expertScoreOrigin: 'external_expert',
+        }),
+      ],
+    ]);
+
+    const entries = [
+      makeAdvisorItem(
+        'eligible-item',
+        { currentMinPrice: 20_000_000 },
+        {
+          // Intentionally stale prop snapshot to verify pre-read merge preserves live metadata
+          priceWhenAdded: 19_990_000,
+          targetPrice: 21_000_000,
+          addedAt: '2026-12-28T00:00:00.000Z',
+        }
+      ),
+      makeAdvisorItem('pct-item', {
+        currency: 'PCT',
+        isEligible: false,
+        skipReason: 'pct_currency',
+      }),
+      makeAdvisorItem('insuff-item', { currentMinPrice: 15_000_000 }),
+    ];
+
+    const resultsBySlug: Record<string, BuyOrWaitResult> = {
+      'eligible-item': makeBuyOrWaitResult(
+        'eligible-item',
+        { suggestedTargetPriceVnd: 18_500_000 },
+        { lowestInStockPriceVnd: 20_000_000 }
+      ),
+      'pct-item': makeBuyOrWaitResult('pct-item', {
+        currency: 'PCT',
+        suggestedTargetPriceVnd: 6.2,
+      }),
+      'insuff-item': makeBuyOrWaitResult(
+        'insuff-item',
+        { insufficientData: true, suggestedTargetPriceVnd: 13_000_000 },
+        { lowestInStockPriceVnd: 15_000_000 }
+      ),
+    };
+
+    const outcome = syncAdvisorTargets(
+      entries,
+      resultsBySlug,
+      (item) => {
+        persisted.set(item.slug, item);
+        return Array.from(persisted.values());
+      },
+      () => Array.from(persisted.values())
+    );
+
+    assert.equal(outcome.syncedCount, 1);
+    assert.deepEqual(outcome.syncedSlugs, ['eligible-item']);
+    assert.equal(outcome.failedSlugs.length, 0);
+    assert.equal(outcome.skippedCount, 2);
+
+    const updated = persisted.get('eligible-item');
+    assert.ok(updated);
+    assert.equal(updated.targetPrice, 18_500_000);
+    assert.equal(updated.priceWhenAdded, 24_990_000);
+    assert.equal(updated.addedAt, '2026-09-01T10:00:00.000Z');
+    assert.equal(updated.buyerRating, 4.7);
+    assert.equal(updated.reviewCount, 42);
+    assert.equal(updated.expertScore10, 8.8);
+    assert.equal(updated.expertScoreOrigin, 'external_expert');
+  });
+
+  it('builds bounded, safe prioritization prompts skipping PCT and hiding unverified verdicts', () => {
+    const entries = [
+      makeAdvisorItem('iphone-16-pro'),
+      makeAdvisorItem('galaxy-s25-ultra'),
+      makeAdvisorItem('bank-saving-pct', {
+        currency: 'PCT',
+        isEligible: false,
+        skipReason: 'pct_currency',
+      }),
+      ...Array.from({ length: 15 }, (_, idx) =>
+        makeAdvisorItem(`extra-device-${idx + 1}`)
+      ),
+      makeAdvisorItem('bad slug/with spaces'),
+    ];
+    const resultsBySlug: Record<string, BuyOrWaitResult> = {
+      'iphone-16-pro': makeBuyOrWaitResult('iphone-16-pro', {
+        verdict: 'buy_now',
+      }),
+      'galaxy-s25-ultra': makeBuyOrWaitResult('galaxy-s25-ultra', {
+        verdict: 'buy_now',
+        insufficientData: true,
+      }),
+    };
+
+    const promptEn = buildWatchlistPrioritizePrompt({
+      entries,
+      resultsBySlug,
+      locale: 'en',
+    });
+    assert.ok(promptEn);
+    assert.ok(promptEn.length <= ADVISOR_CLAW_PROMPT_MAX_LEN);
+    assert.match(promptEn, /iphone-16-pro: Buy now/);
+    assert.match(promptEn, /galaxy-s25-ultra: insufficient data/);
+    assert.doesNotMatch(promptEn, /bank-saving-pct/);
+    assert.doesNotMatch(promptEn, /bad slug/);
+    assert.match(promptEn, /\.\.\.and \d+ more item\(s\)\./);
+    assert.equal(EM_EN_DASH_RE.test(promptEn), false);
+
+    const promptVi = buildWatchlistPrioritizePrompt({
+      entries: [makeAdvisorItem('iphone-16-pro')],
+      resultsBySlug,
+      locale: 'vi',
+    });
+    assert.ok(promptVi);
+    assert.match(promptVi, /iphone-16-pro: Nên mua ngay/);
+    assert.equal(EM_EN_DASH_RE.test(promptVi), false);
+
+    assert.equal(
+      buildWatchlistPrioritizePrompt({
+        entries: [
+          makeAdvisorItem('only-pct', {
+            currency: 'PCT',
+            isEligible: false,
+            skipReason: 'pct_currency',
+          }),
+        ],
+        resultsBySlug: {},
+        locale: 'en',
+      }),
+      null
+    );
+  });
+
+  it('renders Ask DOS Claw prioritize button only when assistant flag is enabled', () => {
+    const prevEnv = process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+    const items = [makeAdvisorItem('iphone-16-pro')];
+    const initialResults = {
+      'iphone-16-pro': makeBuyOrWaitResult('iphone-16-pro', {
+        verdict: 'buy_now',
+      }),
+    };
+    try {
+      delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      const hiddenHtml = renderWithProviders(
+        React.createElement(WatchlistAiAdvisor, {
+          items,
+          locale: 'en',
+          initialResults,
+        }),
+        'en'
+      );
+      assert.doesNotMatch(hiddenHtml, /data-testid="ai-advisor-ask-claw-btn"/);
+
+      process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = 'true';
+      const shownEn = renderWithProviders(
+        React.createElement(WatchlistAiAdvisor, {
+          items,
+          locale: 'en',
+          initialResults,
+        }),
+        'en'
+      );
+      assert.match(shownEn, /data-testid="ai-advisor-ask-claw-btn"/);
+      assert.match(shownEn, /Ask DOS Claw to prioritize my watchlist/);
+
+      const shownVi = renderWithProviders(
+        React.createElement(WatchlistAiAdvisor, {
+          items,
+          locale: 'vi',
+          initialResults,
+        }),
+        'vi'
+      );
+      assert.match(shownVi, /Hỏi DOS Claw ưu tiên danh sách/);
+      assert.equal(EM_EN_DASH_RE.test(shownVi), false);
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      } else {
+        process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = prevEnv;
+      }
+    }
   });
 });

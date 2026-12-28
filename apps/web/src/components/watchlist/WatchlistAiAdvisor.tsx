@@ -29,6 +29,10 @@ import {
 } from '@/lib/locale-format';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
 import { cn } from '@/lib/utils';
+import {
+  isRateAssistantEnabled,
+  openAssistantWithPrompt,
+} from '@/components/assistant/LazyAssistantHost';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge, type BadgeVariant } from '@/components/ui/badge';
@@ -51,6 +55,13 @@ export const ADVISOR_MIN_TARGET_VND = 1_000;
 export const ADVISOR_MAX_RESPONSE_BYTES = 64 * 1024;
 export const ADVISOR_REQUEST_TIMEOUT_MS = 10_000;
 export const ADVISOR_COMBO_MAX_ITEMS = 5;
+export const ADVISOR_CLAW_PROMPT_MAX_LEN = 1_800;
+const MAX_ADVISOR_CLAW_ITEMS = 12;
+const MAX_ADVISOR_CLAW_SLUG_LEN = 80;
+const ADVISOR_CLAW_SAFE_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
+const ADVISOR_DASH_RE = /[\u2013\u2014]/g;
+const ADVISOR_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const MAX_ADVISOR_REASONS = 10;
 const MAX_ADVISOR_REASON_LEN = 320;
 const ADVISOR_CONTROL_CHAR_RE = /\p{Cc}+/gu;
@@ -140,6 +151,7 @@ export interface AdvisorTargetSyncResult {
   readonly syncedCount: number;
   readonly syncedSlugs: string[];
   readonly failedSlugs: string[];
+  readonly skippedCount: number;
   readonly latestItems: WatchlistItem[];
 }
 
@@ -632,6 +644,108 @@ export function formatDeltaVsPriorFloor(
   return `${absText}%`;
 }
 
+function sanitizeClawText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(ADVISOR_LONE_SURROGATE_RE, '')
+    .replace(ADVISOR_CONTROL_CHAR_RE, ' ')
+    .replace(ADVISOR_DASH_RE, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  let end = maxLen;
+  const lastCode = cleaned.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return end > 0 ? cleaned.slice(0, end).trim() : '';
+}
+
+export function buildWatchlistPrioritizePrompt(params: {
+  readonly entries: readonly WatchlistAiAdvisorItem[];
+  readonly resultsBySlug: Readonly<Record<string, BuyOrWaitResult>>;
+  readonly locale: WatchlistAiAdvisorLocale;
+  readonly maxItems?: number;
+  readonly maxLength?: number;
+}): string | null {
+  const copy = resolveWatchlistAiAdvisorCopy(params.locale);
+  const maxItems =
+    typeof params.maxItems === 'number' && Number.isFinite(params.maxItems)
+      ? Math.max(
+          1,
+          Math.min(MAX_ADVISOR_CLAW_ITEMS, Math.floor(params.maxItems))
+        )
+      : MAX_ADVISOR_CLAW_ITEMS;
+  const maxLen =
+    typeof params.maxLength === 'number' && Number.isFinite(params.maxLength)
+      ? Math.max(
+          120,
+          Math.min(ADVISOR_CLAW_PROMPT_MAX_LEN, Math.floor(params.maxLength))
+        )
+      : ADVISOR_CLAW_PROMPT_MAX_LEN;
+
+  const eligibleEntries: WatchlistAiAdvisorItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < params.entries.length; i += 1) {
+    const entry = params.entries[i];
+    if (!entry || !entry.isEligible || entry.currency !== 'VND') continue;
+    const slug = sanitizeClawText(entry.item?.slug, MAX_ADVISOR_CLAW_SLUG_LEN);
+    if (!slug || !ADVISOR_CLAW_SAFE_SLUG_RE.test(slug)) continue;
+    const key = slug.toLowerCase();
+    if (seen.has(key)) continue;
+    const advice = Object.hasOwn(params.resultsBySlug, entry.item.slug)
+      ? params.resultsBySlug[entry.item.slug]
+      : undefined;
+    if (advice && advice.currency === 'PCT') continue;
+    seen.add(key);
+    eligibleEntries.push(entry);
+  }
+  if (eligibleEntries.length === 0) return null;
+
+  const header = copy.askClawPrioritizeIntro;
+  const footer = copy.askClawPrioritizeQuestion;
+  const lines: string[] = [];
+  let usedLen = header.length + 1 + footer.length + 1;
+  let included = 0;
+
+  for (let i = 0; i < eligibleEntries.length && included < maxItems; i += 1) {
+    const entry = eligibleEntries[i]!;
+    const slug = sanitizeClawText(entry.item.slug, MAX_ADVISOR_CLAW_SLUG_LEN);
+    const advice = Object.hasOwn(params.resultsBySlug, entry.item.slug)
+      ? params.resultsBySlug[entry.item.slug]
+      : undefined;
+    const statusLabel = !advice
+      ? copy.askClawPrioritizePending
+      : advice.insufficientData
+        ? copy.askClawPrioritizeInsufficient
+        : copy.verdictLabels[advice.verdict];
+    const line = `- ${slug}: ${statusLabel}`;
+    const remainingAfter = eligibleEntries.length - (included + 1);
+    const reserveForMore =
+      remainingAfter > 0
+        ? copy.askClawPrioritizeMore(remainingAfter).length + 1
+        : 0;
+    if (usedLen + line.length + 1 + reserveForMore > maxLen && included > 0) {
+      break;
+    }
+    lines.push(line);
+    usedLen += line.length + 1;
+    included += 1;
+  }
+
+  if (lines.length === 0) return null;
+  const remaining = eligibleEntries.length - included;
+  const parts = [header, ...lines];
+  if (remaining > 0) {
+    parts.push(copy.askClawPrioritizeMore(remaining));
+  }
+  parts.push(footer);
+  const joined = parts.join('\n').replace(ADVISOR_DASH_RE, '-').trim();
+  return joined.length <= maxLen
+    ? joined
+    : joined.slice(0, maxLen).trim() || null;
+}
+
 export function syncAdvisorTargets(
   entries: readonly WatchlistAiAdvisorItem[],
   resultsBySlug: Readonly<Record<string, BuyOrWaitResult>>,
@@ -639,11 +753,31 @@ export function syncAdvisorTargets(
   readFn?: () => WatchlistItem[]
 ): AdvisorTargetSyncResult {
   let syncedCount = 0;
+  let skippedCount = 0;
   const syncedSlugs: string[] = [];
   const failedSlugs: string[] = [];
   let latestItems: WatchlistItem[] = [];
   const verifyRead =
     readFn ?? (upsertFn === upsertWatchlistItem ? getWatchlist : undefined);
+
+  const existingBySlug = new Map<string, WatchlistItem>();
+  if (verifyRead) {
+    try {
+      const snapshot = verifyRead();
+      if (Array.isArray(snapshot)) {
+        for (let i = 0; i < snapshot.length; i += 1) {
+          const existing = snapshot[i];
+          if (!existing || typeof existing.slug !== 'string') continue;
+          const key = existing.slug.trim().toLowerCase();
+          if (key && !existingBySlug.has(key)) {
+            existingBySlug.set(key, existing);
+          }
+        }
+      }
+    } catch {
+      // Fall back to entry.item metadata if pre-read throws.
+    }
+  }
 
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
@@ -654,12 +788,14 @@ export function syncAdvisorTargets(
       ? resultsBySlug[slug]
       : undefined;
     if (!isAdvisorTargetSyncEligible(entry, advice, { requireChange: true })) {
+      skippedCount += 1;
       continue;
     }
     const nextTarget = Math.round(advice!.suggestedTargetPriceVnd!);
+    const baseItem = existingBySlug.get(normalizedSlug) ?? entry.item;
     try {
       const nextList = upsertFn({
-        ...entry.item,
+        ...baseItem,
         targetPrice: nextTarget,
       });
       if (!Array.isArray(nextList)) {
@@ -698,6 +834,7 @@ export function syncAdvisorTargets(
           continue;
         }
         latestItems = persistedList;
+        existingBySlug.set(normalizedSlug, persistedEntry);
       }
       syncedCount += 1;
       syncedSlugs.push(slug);
@@ -706,7 +843,7 @@ export function syncAdvisorTargets(
     }
   }
 
-  return { syncedCount, syncedSlugs, failedSlugs, latestItems };
+  return { syncedCount, syncedSlugs, failedSlugs, skippedCount, latestItems };
 }
 
 type FetchOutcome =
@@ -1020,25 +1157,33 @@ export default function WatchlistAiAdvisor({
     | {
         readonly kind: 'local_only';
         readonly count: number;
+        readonly skippedCount: number;
         readonly failedStorageCount: number;
       }
     | {
         readonly kind: 'saving_cloud';
         readonly count: number;
+        readonly skippedCount: number;
         readonly failedStorageCount: number;
       }
     | {
         readonly kind: 'cloud_synced';
         readonly count: number;
+        readonly skippedCount: number;
         readonly failedStorageCount: number;
       }
     | {
         readonly kind: 'cloud_failed';
         readonly count: number;
+        readonly skippedCount: number;
         readonly syncedCloudCount: number;
         readonly failedStorageCount: number;
       }
-    | { readonly kind: 'storage_failed'; readonly failedStorageCount: number }
+    | {
+        readonly kind: 'storage_failed';
+        readonly skippedCount: number;
+        readonly failedStorageCount: number;
+      }
     | null
   >(null);
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
@@ -1230,6 +1375,23 @@ export default function WatchlistAiAdvisor({
 
   const errorCount = useMemo(() => Object.keys(errors).length, [errors]);
   const totalSkippedPct = skippedPct + runtimeSkippedPct;
+  const assistantEnabled = isRateAssistantEnabled();
+  const prioritizePrompt = useMemo(
+    () =>
+      assistantEnabled
+        ? buildWatchlistPrioritizePrompt({
+            entries: eligible,
+            resultsBySlug: results,
+            locale: advisorLocale,
+          })
+        : null,
+    [advisorLocale, assistantEnabled, eligible, results]
+  );
+
+  const handleAskClawPrioritize = useCallback(() => {
+    if (!assistantEnabled || !prioritizePrompt) return;
+    openAssistantWithPrompt(prioritizePrompt);
+  }, [assistantEnabled, prioritizePrompt]);
 
   const visibleEntries = useMemo(() => {
     return eligible.filter((entry) => {
@@ -1251,9 +1413,14 @@ export default function WatchlistAiAdvisor({
     if (isCloudSyncing) return;
     const syncOutcome = syncAdvisorTargets(eligible, results);
     const failedStorageCount = syncOutcome.failedSlugs.length;
+    const skippedCount = syncOutcome.skippedCount + totalSkippedPct;
     if (syncOutcome.syncedCount === 0) {
       if (failedStorageCount > 0) {
-        setBulkSyncStatus({ kind: 'storage_failed', failedStorageCount });
+        setBulkSyncStatus({
+          kind: 'storage_failed',
+          skippedCount,
+          failedStorageCount,
+        });
       }
       return;
     }
@@ -1268,6 +1435,7 @@ export default function WatchlistAiAdvisor({
       setBulkSyncStatus({
         kind: 'local_only',
         count: syncOutcome.syncedCount,
+        skippedCount,
         failedStorageCount,
       });
       return;
@@ -1276,6 +1444,7 @@ export default function WatchlistAiAdvisor({
     setBulkSyncStatus({
       kind: 'saving_cloud',
       count: syncOutcome.syncedCount,
+      skippedCount,
       failedStorageCount,
     });
     try {
@@ -1288,18 +1457,21 @@ export default function WatchlistAiAdvisor({
         setBulkSyncStatus({
           kind: 'local_only',
           count: syncOutcome.syncedCount,
+          skippedCount,
           failedStorageCount,
         });
       } else if (cloudResult.kind === 'synced') {
         setBulkSyncStatus({
           kind: 'cloud_synced',
           count: cloudResult.count,
+          skippedCount,
           failedStorageCount,
         });
       } else {
         setBulkSyncStatus({
           kind: 'cloud_failed',
           count: cloudResult.count,
+          skippedCount,
           syncedCloudCount: cloudResult.syncedCount,
           failedStorageCount,
         });
@@ -1309,6 +1481,7 @@ export default function WatchlistAiAdvisor({
       setBulkSyncStatus({
         kind: 'cloud_failed',
         count: syncOutcome.syncedCount,
+        skippedCount,
         syncedCloudCount: 0,
         failedStorageCount,
       });
@@ -1317,7 +1490,7 @@ export default function WatchlistAiAdvisor({
         setIsCloudSyncing(false);
       }
     }
-  }, [eligible, isCloudSyncing, onItemsSynced, results]);
+  }, [eligible, isCloudSyncing, onItemsSynced, results, totalSkippedPct]);
 
   const handleCancelScan = useCallback(() => {
     autoStartCompletedRef.current = true;
@@ -1416,6 +1589,20 @@ export default function WatchlistAiAdvisor({
               </IntentLink>
             </Button>
           )}
+
+          {assistantEnabled && prioritizePrompt !== null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              wrap
+              onClick={handleAskClawPrioritize}
+              data-testid="ai-advisor-ask-claw-btn"
+              className="min-h-[44px] motion-reduce:transition-none"
+            >
+              {copy.askClawPrioritizeBtn}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1503,6 +1690,10 @@ export default function WatchlistAiAdvisor({
                         bulkSyncStatus.count
                       )
                     : copy.bulkSyncLocalOnly(bulkSyncStatus.count)}
+            {bulkSyncStatus.kind !== 'storage_failed' &&
+            bulkSyncStatus.skippedCount > 0
+              ? copy.bulkSyncSkippedSuffix(bulkSyncStatus.skippedCount)
+              : ''}
             {bulkSyncStatus.kind !== 'storage_failed' &&
             bulkSyncStatus.failedStorageCount > 0
               ? ` ${copy.bulkSyncStoragePartial(

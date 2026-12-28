@@ -63,6 +63,13 @@ export interface WatchlistAiAdvisorCopy {
     failedCount: number
   ) => string;
   readonly bulkSyncStorageFailed: (failedCount: number) => string;
+  readonly bulkSyncSkippedSuffix: (skippedCount: number) => string;
+  readonly askClawPrioritizeBtn: string;
+  readonly askClawPrioritizeIntro: string;
+  readonly askClawPrioritizePending: string;
+  readonly askClawPrioritizeInsufficient: string;
+  readonly askClawPrioritizeMore: (count: number) => string;
+  readonly askClawPrioritizeQuestion: string;
   readonly comboOptimizerCta: (count: number) => string;
   readonly comboSubsetNote: (selected: number, total: number) => string;
   readonly viewItemLink: string;
@@ -144,8 +151,8 @@ const VI_COPY: WatchlistAiAdvisorCopy = {
   deltaNoFloorLabel: 'Chưa có đáy 30 ngày đã xác minh',
   targetSyncedChip: 'Đã đồng bộ mục tiêu',
   targetAlreadyLowerChip: 'Đã đặt bằng gợi ý',
-  bulkSyncBtn: (count) => `Đồng bộ ${count} giá mục tiêu AI`,
-  bulkSyncDisabledBtn: 'Không có mục tiêu mới để đồng bộ',
+  bulkSyncBtn: (count) => `Áp dụng tất cả mục tiêu gợi ý (${count})`,
+  bulkSyncDisabledBtn: 'Không có mục tiêu mới để áp dụng',
   bulkSyncDone: (count) =>
     `Đã cập nhật giá mục tiêu AI cho ${count} sản phẩm trong danh sách theo dõi.`,
   bulkSyncSavingCloud: (count) =>
@@ -160,6 +167,15 @@ const VI_COPY: WatchlistAiAdvisorCopy = {
     `Đã lưu ${syncedCount} mục tiêu AI, nhưng ${failedCount} mục không thể ghi vào bộ nhớ trình duyệt.`,
   bulkSyncStorageFailed: (failedCount) =>
     `Không thể ghi ${failedCount} mục tiêu AI vào bộ nhớ trình duyệt. Vui lòng kiểm tra dung lượng lưu trữ.`,
+  bulkSyncSkippedSuffix: (skippedCount) => ` (đã bỏ qua ${skippedCount} mục)`,
+  askClawPrioritizeBtn: 'Hỏi DOS Claw ưu tiên danh sách',
+  askClawPrioritizeIntro:
+    'Hãy giúp tôi sắp xếp thứ tự ưu tiên mua cho danh sách theo dõi Rate này dựa trên tín hiệu giá hiện có:',
+  askClawPrioritizePending: 'chưa phân tích',
+  askClawPrioritizeInsufficient: 'chưa đủ dữ liệu',
+  askClawPrioritizeMore: (count) => `...và ${count} sản phẩm khác.`,
+  askClawPrioritizeQuestion:
+    'Nên mua món nào trước, món nào nên chờ giảm giá thêm, và món nào cần theo dõi kỹ?',
   comboOptimizerCta: (count) => `Tối ưu combo (${count} sản phẩm)`,
   comboSubsetNote: (selected, total) =>
     `Tối ưu combo lấy ${selected}/${total} sản phẩm đủ điều kiện đầu tiên.`,
@@ -243,8 +259,8 @@ const EN_COPY: WatchlistAiAdvisorCopy = {
   deltaNoFloorLabel: 'No verified 30d floor yet',
   targetSyncedChip: 'Target synced',
   targetAlreadyLowerChip: 'Already matched',
-  bulkSyncBtn: (count) => `Sync ${count} smart target${count === 1 ? '' : 's'}`,
-  bulkSyncDisabledBtn: 'No new smart targets to sync',
+  bulkSyncBtn: (count) => `Apply all suggested targets (${count})`,
+  bulkSyncDisabledBtn: 'No new suggested targets to apply',
   bulkSyncDone: (count) =>
     `Updated smart target price for ${count} watched item${count === 1 ? '' : 's'}.`,
   bulkSyncSavingCloud: (count) =>
@@ -259,6 +275,15 @@ const EN_COPY: WatchlistAiAdvisorCopy = {
     `Saved ${syncedCount} smart target${syncedCount === 1 ? '' : 's'}, but ${failedCount} could not be persisted to browser storage.`,
   bulkSyncStorageFailed: (failedCount) =>
     `Could not persist ${failedCount} smart target${failedCount === 1 ? '' : 's'} to browser storage. Check storage availability.`,
+  bulkSyncSkippedSuffix: (skippedCount) => ` (skipped ${skippedCount})`,
+  askClawPrioritizeBtn: 'Ask DOS Claw to prioritize my watchlist',
+  askClawPrioritizeIntro:
+    'Help me prioritize what to buy first from my Rate watchlist based on these current timing signals:',
+  askClawPrioritizePending: 'not analyzed yet',
+  askClawPrioritizeInsufficient: 'insufficient data',
+  askClawPrioritizeMore: (count) => `...and ${count} more item(s).`,
+  askClawPrioritizeQuestion:
+    'Which should I buy first, which should I wait on, and what target drops should I watch closely?',
   comboOptimizerCta: (count) => `Optimize combo (${count} items)`,
   comboSubsetNote: (selected, total) =>
     `Combo optimizer includes the first ${selected} of ${total} eligible items.`,
