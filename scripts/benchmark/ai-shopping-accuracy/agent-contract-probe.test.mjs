@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { renderAgentContractReportHtml } from './render-agent-contract-report.mjs';
 import {
   BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+  EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
   EXPECTED_MCP_PROMPT_COUNT,
   EXPECTED_MCP_RESOURCE_COUNT,
   EXPECTED_MCP_TOOL_COUNT,
@@ -17,6 +18,7 @@ import {
   evaluateAiDigestJson,
   evaluateAiDigestMarkdown,
   evaluateBuyOrWait,
+  evaluateMcpCompletionComplete,
   evaluateMcpPromptsGet,
   evaluateMcpPromptsList,
   evaluateMcpResourceRead,
@@ -25,6 +27,7 @@ import {
   evaluateMcpToolsList,
   evaluateWellKnownAgentCard,
   evaluateWellKnownMcpServerCard,
+  expectedAiDigestCanonicalUrl,
   hasCanonicalRateOriginUrl,
   isCanonicalRateUrl,
   parseAiDigestMarkdown,
@@ -93,6 +96,11 @@ function respondMcpFixture(reqBody, fixtures, res) {
     res.end(fixtures.mcpResourceTemplatesList.body);
     return true;
   }
+  if (parsed.method === 'completion/complete') {
+    res.writeHead(200, fixtures.mcpCompletionComplete.headers);
+    res.end(fixtures.mcpCompletionComplete.body);
+    return true;
+  }
   res.writeHead(200, fixtures.mcpToolsList.headers);
   res.end(fixtures.mcpToolsList.body);
   return true;
@@ -108,7 +116,7 @@ function readReqBody(req) {
   });
 }
 
-test('dry-run mode executes offline with zero network calls and passes all 14 probes', async () => {
+test('dry-run mode executes offline with zero network calls and passes all 15 probes', async () => {
   const report = await runAgentContractProbe({
     dryRun: true,
     baseUrl: 'https://rate.vn',
@@ -122,8 +130,8 @@ test('dry-run mode executes offline with zero network calls and passes all 14 pr
 
   assert.equal(report.mode, 'dry-run');
   assert.equal(report.baseUrl, 'https://rate.vn');
-  assert.equal(report.summary.totalProbes, 14);
-  assert.equal(report.summary.passedProbes, 14);
+  assert.equal(report.summary.totalProbes, 15);
+  assert.equal(report.summary.passedProbes, 15);
   assert.equal(report.summary.allPassed, true);
   assert.equal(report.summary.hygienePassed, true);
   assert.equal(report.summary.canonicalUrlsPassed, true);
@@ -146,6 +154,10 @@ test('dry-run mode executes offline with zero network calls and passes all 14 pr
   assert.equal(resProbe.details.resourceCount, EXPECTED_MCP_RESOURCE_COUNT);
   const tplProbe = report.probes.find((p) => p.id === 'mcp_resource_templates_list');
   assert.equal(tplProbe.details.templateCount >= BASELINE_MCP_RESOURCE_TEMPLATE_COUNT, true);
+  const completionProbe = report.probes.find((p) => p.id === 'mcp_completion_complete');
+  assert.equal(completionProbe.details.valueCount, EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT);
+  assert.equal(completionProbe.details.total, EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT);
+  assert.equal(completionProbe.details.hasMore, false);
   assert.equal(report.summary.latencyMs.p95 > 0, true);
 });
 
@@ -453,7 +465,7 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
     assert.equal(buyOrWaitAttempts, 2);
     assert.equal(seenRequests[0].protocolVersion, '2025-06-18');
     assert.match(seenRequests[0].userAgent, /Rate-AI-Agent-Contract-Probe/);
-    assert.equal(seenRequests.length, 15);
+    assert.equal(seenRequests.length, 16);
     assert.equal(seenRequests[1].at - seenRequests[0].at >= 20, true);
   } finally {
     await mock.close();
@@ -982,7 +994,7 @@ test('dark-theme Vietnamese HTML report renders Wave 195 sections for passing an
   const passReport = await runAgentContractProbe({ dryRun: true });
   const passHtml = renderAgentContractReportHtml(passReport);
   assert.match(passHtml, /WAVE 195 QA CONTRACT PROBE/);
-  assert.match(passHtml, /Tổng quan 14 bề mặt kiểm tra/);
+  assert.match(passHtml, /Tổng quan 15 bề mặt kiểm tra/);
   assert.match(passHtml, /AI Digest lọc danh mục \(smartphones\)/);
   assert.match(passHtml, /MCP Prompts, Resources, Templates và \.well-known Parity/);
   assert.equal(UNICODE_DASH_RE.test(passHtml), false);
@@ -1025,4 +1037,249 @@ test('CLI smoke test runs --dry-run, renders dark HTML, and rejects unsafe --bas
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('parseAiDigestMarkdown and evaluators reject duplicate or missing section headers', () => {
+  const fixtures = buildDryRunFixtures({ locale: 'en' });
+
+  // Duplicate section header replacing a missing one (total still equals 4)
+  const dupReplacingMissingMd = fixtures.aiDigestMarkdown.body.replace(
+    '## Fake-Sale Traps',
+    '## Verified Genuine Deals'
+  );
+  const parsedDupReplace = parseAiDigestMarkdown(dupReplacingMissingMd);
+  assert.equal(parsedDupReplace.sectionHeadersFound, 4);
+  assert.equal(parsedDupReplace.sectionHeaderCounts.genuineDeals, 2);
+  assert.equal(parsedDupReplace.sectionHeaderCounts.fakeSaleTraps, 0);
+
+  const mdDupReplaceRes = evaluateAiDigestMarkdown(dupReplacingMissingMd, {
+    headers: fixtures.aiDigestMarkdown.headers,
+    expectedCategory: 'all',
+    latencyMs: 10,
+  });
+  assert.equal(mdDupReplaceRes.pass, false);
+  assert.equal(mdDupReplaceRes.checks.find((c) => c.id === 'markdown_structure_valid').pass, false);
+  assert.match(
+    mdDupReplaceRes.checks.find((c) => c.id === 'markdown_structure_valid').message,
+    /genuineDeals=2/
+  );
+  assert.match(
+    mdDupReplaceRes.checks.find((c) => c.id === 'markdown_structure_valid').message,
+    /fakeSaleTraps=0/
+  );
+
+  // Extra duplicated section (total equals 5)
+  const extraDupMd = `${fixtures.aiDigestMarkdown.body}\n## Category Counts\n- smartphones: 1\n`;
+  const parsedExtraDup = parseAiDigestMarkdown(extraDupMd);
+  assert.equal(parsedExtraDup.sectionHeaderCounts.categoryCounts, 2);
+  const mdExtraDupRes = evaluateAiDigestMarkdown(extraDupMd, {
+    headers: fixtures.aiDigestMarkdown.headers,
+    expectedCategory: 'all',
+    latencyMs: 10,
+  });
+  assert.equal(mdExtraDupRes.pass, false);
+  assert.equal(mdExtraDupRes.checks.find((c) => c.id === 'markdown_structure_valid').pass, false);
+
+  // Missing section in rate://digest/deals MCP resource
+  const badResource = JSON.parse(fixtures.mcpResourceReadDigestDeals.body);
+  badResource.result.contents[0].text = dupReplacingMissingMd;
+  const resourceRes = evaluateMcpResourceRead(badResource, {
+    uri: 'rate://digest/deals',
+    latencyMs: 10,
+  });
+  assert.equal(resourceRes.pass, false);
+  assert.equal(resourceRes.checks.find((c) => c.id === 'resource_content_valid').pass, false);
+});
+
+test('evaluateAiDigestJson and evaluateAiDigestMarkdown enforce exact canonicalUrl for all and filtered categories', () => {
+  assert.equal(expectedAiDigestCanonicalUrl('all'), 'https://rate.vn/deals');
+  assert.equal(
+    expectedAiDigestCanonicalUrl('smartphones'),
+    'https://rate.vn/deals?cat=smartphones'
+  );
+  assert.equal(
+    expectedAiDigestCanonicalUrl('air purifiers'),
+    'https://rate.vn/deals?cat=air%20purifiers'
+  );
+
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones' });
+
+  // category=all with filtered canonical URL must fail
+  const allWithCatJson = JSON.parse(fixtures.aiDigestJson.body);
+  allWithCatJson.data.canonicalUrl = 'https://rate.vn/deals?cat=smartphones';
+  const allJsonRes = evaluateAiDigestJson(allWithCatJson, {
+    headers: fixtures.aiDigestJson.headers,
+    expectedCategory: 'all',
+    latencyMs: 10,
+  });
+  assert.equal(allJsonRes.pass, false);
+  assert.equal(allJsonRes.checks.find((c) => c.id === 'canonical_rate_urls').pass, false);
+
+  // category=smartphones with unfiltered canonical URL or wrong category must fail
+  for (const badUrl of [
+    'https://rate.vn/deals',
+    'https://rate.vn/deals?cat=laptops',
+    'https://rate.vn/deals?cat=smartphones&limit=5',
+  ]) {
+    const filteredJson = JSON.parse(fixtures.aiDigestCategoryJson.body);
+    filteredJson.data.canonicalUrl = badUrl;
+    const jsonRes = evaluateAiDigestJson(filteredJson, {
+      headers: fixtures.aiDigestCategoryJson.headers,
+      expectedCategory: 'smartphones',
+      latencyMs: 10,
+    });
+    assert.equal(jsonRes.pass, false, `expected JSON fail for ${badUrl}`);
+    assert.equal(
+      jsonRes.checks.find((c) => c.id === 'canonical_rate_urls').pass,
+      false,
+      `expected JSON canonical_rate_urls fail for ${badUrl}`
+    );
+
+    const filteredMd = fixtures.aiDigestCategoryMarkdown.body.replace(
+      'https://rate.vn/deals?cat=smartphones',
+      badUrl
+    );
+    const mdRes = evaluateAiDigestMarkdown(filteredMd, {
+      headers: fixtures.aiDigestCategoryMarkdown.headers,
+      expectedCategory: 'smartphones',
+      latencyMs: 10,
+    });
+    assert.equal(mdRes.pass, false, `expected MD fail for ${badUrl}`);
+    assert.equal(
+      mdRes.checks.find((c) => c.id === 'canonical_rate_urls').pass,
+      false,
+      `expected MD canonical_rate_urls fail for ${badUrl}`
+    );
+  }
+
+  // rate://digest/deals MCP resource must use unfiltered https://rate.vn/deals
+  const badResource = JSON.parse(fixtures.mcpResourceReadDigestDeals.body);
+  badResource.result.contents[0].text = badResource.result.contents[0].text.replace(
+    'https://rate.vn/deals',
+    'https://rate.vn/deals?cat=smartphones'
+  );
+  const resourceRes = evaluateMcpResourceRead(badResource, {
+    uri: 'rate://digest/deals',
+    latencyMs: 10,
+  });
+  assert.equal(resourceRes.pass, false);
+  assert.equal(resourceRes.checks.find((c) => c.id === 'canonical_rate_urls').pass, false);
+});
+
+test('evaluateMcpCompletionComplete passes valid 19 Deal Radar categories and fails on invalid responses', () => {
+  const fixtures = buildDryRunFixtures();
+  const okRes = evaluateMcpCompletionComplete(fixtures.mcpCompletionComplete.body, {
+    headers: fixtures.mcpCompletionComplete.headers,
+    latencyMs: 10,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(okRes.details.valueCount, EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT);
+  assert.equal(okRes.details.total, EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT);
+  assert.equal(okRes.details.hasMore, false);
+
+  // Prefix query subset passes when all returned slugs match prefix
+  const prefixRes = evaluateMcpCompletionComplete(
+    {
+      jsonrpc: '2.0',
+      id: 'c-prefix',
+      result: {
+        completion: {
+          values: ['smartphones', 'smartwatches'],
+          total: 2,
+          hasMore: false,
+        },
+      },
+    },
+    { argumentValue: 'smart', latencyMs: 10 }
+  );
+  assert.equal(prefixRes.pass, true);
+
+  // Prefix mismatch fails
+  const badPrefixRes = evaluateMcpCompletionComplete(
+    {
+      jsonrpc: '2.0',
+      id: 'c-bad-prefix',
+      result: {
+        completion: {
+          values: ['laptops'],
+          total: 1,
+          hasMore: false,
+        },
+      },
+    },
+    { argumentValue: 'smart', latencyMs: 10 }
+  );
+  assert.equal(badPrefixRes.pass, false);
+  assert.equal(badPrefixRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+
+  // Missing category / wrong count fails
+  const missingCat = JSON.parse(fixtures.mcpCompletionComplete.body);
+  missingCat.result.completion.values = missingCat.result.completion.values.slice(1);
+  missingCat.result.completion.total = 18;
+  const missingRes = evaluateMcpCompletionComplete(missingCat, { latencyMs: 10 });
+  assert.equal(missingRes.pass, false);
+  assert.equal(missingRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+  assert.ok(missingRes.details.missingCategories.includes('smartphones'));
+
+  // Forbidden non-retail category or 'all' fails
+  const forbiddenCat = JSON.parse(fixtures.mcpCompletionComplete.body);
+  forbiddenCat.result.completion.values[0] = 'restaurants';
+  const forbiddenRes = evaluateMcpCompletionComplete(forbiddenCat, { latencyMs: 10 });
+  assert.equal(forbiddenRes.pass, false);
+  assert.equal(forbiddenRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+  assert.ok(forbiddenRes.details.forbiddenFound.includes('restaurants'));
+
+  // Duplicate entries fail
+  const dupCat = JSON.parse(fixtures.mcpCompletionComplete.body);
+  dupCat.result.completion.values[1] = dupCat.result.completion.values[0];
+  const dupRes = evaluateMcpCompletionComplete(dupCat, { latencyMs: 10 });
+  assert.equal(dupRes.pass, false);
+  assert.equal(dupRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+
+  // JSON-RPC error or hasMore=true fails for full listing
+  const hasMorePayload = JSON.parse(fixtures.mcpCompletionComplete.body);
+  hasMorePayload.result.completion.hasMore = true;
+  const hasMoreRes = evaluateMcpCompletionComplete(hasMorePayload, { latencyMs: 10 });
+  assert.equal(hasMoreRes.pass, false);
+  assert.equal(hasMoreRes.checks.find((c) => c.id === 'completion_values_valid').pass, false);
+
+  const rpcErrRes = evaluateMcpCompletionComplete(
+    { jsonrpc: '2.0', id: 'c-err', error: { code: -32601, message: 'Method not found' } },
+    { latencyMs: 10 }
+  );
+  assert.equal(rpcErrRes.pass, false);
+  assert.equal(rpcErrRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  // Envelope violations: total mismatch when hasMore=false and values.length > 100
+  const badTotalPayload = JSON.parse(fixtures.mcpCompletionComplete.body);
+  badTotalPayload.result.completion.total = 20;
+  const badTotalRes = evaluateMcpCompletionComplete(badTotalPayload, { latencyMs: 10 });
+  assert.equal(badTotalRes.pass, false);
+  assert.equal(badTotalRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  const oversizedValues = Array.from({ length: 101 }, (_, idx) => `cat-${idx}`);
+  const oversizedRes = evaluateMcpCompletionComplete(
+    {
+      jsonrpc: '2.0',
+      id: 'c-big',
+      result: {
+        completion: {
+          values: oversizedValues,
+          total: 101,
+          hasMore: true,
+        },
+      },
+    },
+    { latencyMs: 10 }
+  );
+  assert.equal(oversizedRes.pass, false);
+  assert.equal(oversizedRes.checks.find((c) => c.id === 'jsonrpc_valid').pass, false);
+
+  // Hygiene checks trigger on 10-point ratio and em-dash
+  const dirtyPayload = JSON.parse(fixtures.mcpCompletionComplete.body);
+  dirtyPayload.note = `Score ${TEN_POINT_RATIO} ${EM_DASH} forbidden`;
+  const dirtyRes = evaluateMcpCompletionComplete(dirtyPayload, { latencyMs: 10 });
+  assert.equal(dirtyRes.pass, false);
+  assert.equal(dirtyRes.checks.find((c) => c.id === 'hygiene_5star_only').pass, false);
+  assert.equal(dirtyRes.checks.find((c) => c.id === 'hygiene_ascii_hyphens').pass, false);
 });
