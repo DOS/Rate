@@ -1136,8 +1136,8 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
 
   const mdCrossCategoryLeaks = [];
   if (expectedCategory && expectedCategory !== 'all') {
-    if (parsed.category && parsed.category !== expectedCategory) {
-      mdCrossCategoryLeaks.push(`header:${parsed.category}`);
+    if (parsed.category !== expectedCategory) {
+      mdCrossCategoryLeaks.push(`header:${parsed.category ?? 'missing'}`);
     }
     for (const slugEntry of parsed.categoryCountSlugs) {
       if (slugEntry !== expectedCategory) {
@@ -3617,8 +3617,14 @@ export async function runAgentContractProbe(options = {}) {
   if (category !== 'all' && !CATEGORY_SLUG_RE.test(category)) {
     throw new Error(`Invalid category slug "${category}".`);
   }
-  if (typeof filteredCategory !== 'string' || !CATEGORY_SLUG_RE.test(filteredCategory)) {
-    throw new Error(`Invalid filteredCategory slug "${filteredCategory}".`);
+  if (
+    typeof filteredCategory !== 'string' ||
+    filteredCategory === 'all' ||
+    !CATEGORY_SLUG_RE.test(filteredCategory)
+  ) {
+    throw new Error(
+      `Invalid filteredCategory slug "${filteredCategory}". Expected a specific category slug (not "all").`
+    );
   }
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) {
     throw new Error(`Invalid limit "${limit}". Expected integer 1..20.`);

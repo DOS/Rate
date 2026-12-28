@@ -831,6 +831,25 @@ test('dry-run passes for non-smartphone category and empty Markdown body does no
   assert.equal(emptyMdRes.pass, false);
   assert.equal(emptyMdRes.checks.find((c) => c.id === 'http_200').pass, true);
   assert.equal(emptyMdRes.checks.find((c) => c.id === 'markdown_structure_valid').pass, false);
+
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones' });
+  const missingCatLineMd = fixtures.aiDigestCategoryMarkdown.body
+    .split('\n')
+    .filter((line) => !/^-\s+Category:/i.test(line))
+    .join('\n');
+  const missingCatRes = evaluateAiDigestMarkdown(missingCatLineMd, {
+    probeId: 'ai_digest_category_markdown',
+    headers: fixtures.aiDigestCategoryMarkdown.headers,
+    expectedCategory: 'smartphones',
+    latencyMs: 10,
+  });
+  assert.equal(missingCatRes.pass, false);
+  assert.equal(missingCatRes.checks.find((c) => c.id === 'no_cross_category_leakage').pass, false);
+
+  await assert.rejects(
+    () => runAgentContractProbe({ dryRun: true, filteredCategory: 'all' }),
+    /filteredCategory/
+  );
 });
 
 test('agent-card.json catches missing advise-buy-or-wait skill and server-card.json catches MCP drift', () => {

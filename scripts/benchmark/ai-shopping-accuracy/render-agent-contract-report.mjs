@@ -159,22 +159,33 @@ export function renderAgentContractReportHtml(report) {
     })
     .join('\n');
 
-  const parityMetaRowsHtml = `
+  const renderParityMetaRows = (targetParity) => `
     <tr>
       <td>URL chuẩn hóa trong phần đầu (canonicalUrl)</td>
-      <td colspan="2">${parity.evaluated ? (parity.canonicalHeaderMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
-      <td>${parity.evaluated ? renderBadge(Boolean(parity.canonicalHeaderMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
+      <td colspan="2">${targetParity.evaluated ? (targetParity.canonicalHeaderMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
+      <td>${targetParity.evaluated ? renderBadge(Boolean(targetParity.canonicalHeaderMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
     </tr>
     <tr>
       <td>Danh sách liên kết sản phẩm Markdown</td>
-      <td colspan="2">${parity.evaluated ? (parity.linksMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
-      <td>${parity.evaluated ? renderBadge(Boolean(parity.linksMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
+      <td colspan="2">${targetParity.evaluated ? (targetParity.linksMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
+      <td>${targetParity.evaluated ? renderBadge(Boolean(targetParity.linksMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
     </tr>
     <tr>
       <td>Header độ tươi dữ liệu (X-Rate-Data-Freshness)</td>
-      <td colspan="2">${parity.evaluated ? (parity.freshnessMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
-      <td>${parity.evaluated ? renderBadge(Boolean(parity.freshnessMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
+      <td colspan="2">${targetParity.evaluated ? (targetParity.freshnessMatch ? 'Giống nhau' : 'Không khớp') : '-'}</td>
+      <td>${targetParity.evaluated ? renderBadge(Boolean(targetParity.freshnessMatch), 'KHỚP', 'LỆCH') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
     </tr>`;
+
+  const parityMetaRowsHtml = renderParityMetaRows(parity);
+  const categoryParityMetaRowsHtml = renderParityMetaRows(categoryParity);
+
+  const catJsonLeakCheck = probeById
+    .get('ai_digest_category_json')
+    ?.checks?.find((c) => c.id === 'no_cross_category_leakage');
+  const catMdLeakCheck = probeById
+    .get('ai_digest_category_markdown')
+    ?.checks?.find((c) => c.id === 'no_cross_category_leakage');
+  const categoryLeakageEvaluated = Boolean(catJsonLeakCheck && catMdLeakCheck);
 
   const categoryParityRowsHtml = parityKeys
     .map(([key, label]) => {
@@ -716,10 +727,11 @@ export function renderAgentContractReportHtml(report) {
         </thead>
         <tbody>
           ${categoryParityRowsHtml}
+          ${categoryParityMetaRowsHtml}
           <tr>
             <td>Không rò rỉ dữ liệu khác danh mục (cross-category leakage)</td>
             <td colspan="2">${escapeHtml(report.filteredCategory ?? 'smartphones')}</td>
-            <td>${renderBadge(Boolean(summary.noCrossCategoryLeakage), 'SẠCH', 'RÒ RỈ')}</td>
+            <td>${categoryLeakageEvaluated ? renderBadge(Boolean(summary.noCrossCategoryLeakage), 'SẠCH', 'RÒ RỈ') : '<span class="badge badge-neutral">CHƯA ĐÁNH GIÁ</span>'}</td>
           </tr>
         </tbody>
       </table>
