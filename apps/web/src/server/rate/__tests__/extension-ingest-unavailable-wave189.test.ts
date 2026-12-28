@@ -356,8 +356,23 @@ describe('Wave 189: ingestExtensionCrowdSignal transient outage propagation for 
           }),
         ],
         [
+          'PostgREST PGRST000 could not connect to database',
+          { code: 'PGRST000', message: `connect failed ${SECRET_LEAK_TOKEN}` },
+        ],
+        [
+          'PostgREST PGRST001 internal connection error',
+          { code: 'PGRST001', message: `internal conn ${SECRET_LEAK_TOKEN}` },
+        ],
+        [
           'PostgREST PGRST002',
           { code: 'PGRST002', message: `schema cache ${SECRET_LEAK_TOKEN}` },
+        ],
+        [
+          'PostgREST PGRST003 connection pool timeout',
+          {
+            code: 'PGRST003',
+            message: `pool acquire timeout ${SECRET_LEAK_TOKEN}`,
+          },
         ],
         [
           'Postgres 57P01 admin shutdown',
@@ -556,12 +571,56 @@ describe('Wave 189: ingestExtensionCrowdSignal transient outage propagation for 
           },
         ],
         [
+          'PGRST000 envelope with 503 status',
+          {
+            data: null,
+            error: {
+              code: 'PGRST000',
+              message: `Database connection error ${SECRET_LEAK_TOKEN}`,
+            },
+            status: 503,
+          },
+        ],
+        [
+          'PGRST001 envelope with 503 status',
+          {
+            data: null,
+            error: {
+              code: 'PGRST001',
+              message: `Database internal connection failure ${SECRET_LEAK_TOKEN}`,
+            },
+            status: 503,
+          },
+        ],
+        [
           'PGRST002 envelope with 503 status',
           {
             data: null,
             error: {
               code: 'PGRST002',
               message: `Could not query schema cache ${SECRET_LEAK_TOKEN}`,
+            },
+            status: 503,
+          },
+        ],
+        [
+          'PGRST003 connection-pool timeout envelope with 504 status',
+          {
+            data: null,
+            error: {
+              code: 'PGRST003',
+              message: `Timed out acquiring connection from connection pool ${SECRET_LEAK_TOKEN}`,
+            },
+            status: 504,
+          },
+        ],
+        [
+          'PGRST003 connection-pool timeout envelope with 503 status',
+          {
+            data: null,
+            error: {
+              code: 'PGRST003',
+              message: `Timed out acquiring connection from connection pool ${SECRET_LEAK_TOKEN}`,
             },
             status: 503,
           },
@@ -699,10 +758,34 @@ describe('Wave 189: ingestExtensionCrowdSignal transient outage propagation for 
               },
             ],
             [
+              'HTTP 400 with PGRST000 (contradictory 4xx status)',
+              {
+                data: null,
+                error: { code: 'PGRST000', message: 'bad request' },
+                status: 400,
+              },
+            ],
+            [
+              'HTTP 400 with PGRST001 (contradictory 4xx status)',
+              {
+                data: null,
+                error: { code: 'PGRST001', message: 'bad request' },
+                status: 400,
+              },
+            ],
+            [
               'HTTP 400 with PGRST002 (contradictory 4xx status)',
               {
                 data: null,
                 error: { code: 'PGRST002', message: 'bad request' },
+                status: 400,
+              },
+            ],
+            [
+              'HTTP 400 with PGRST003 (contradictory 4xx status)',
+              {
+                data: null,
+                error: { code: 'PGRST003', message: 'bad request' },
                 status: 400,
               },
             ],
@@ -952,6 +1035,32 @@ describe('Wave 189: ingestExtensionCrowdSignal transient outage propagation for 
         readonly [string, CrowdIngestRpcClient]
       > = [
         [
+          'PostgREST PGRST000 503 connection outage envelope',
+          {
+            rpc: async () => ({
+              data: null,
+              error: {
+                code: 'PGRST000',
+                message: `Could not connect to database (${SECRET_LEAK_TOKEN})`,
+              },
+              status: 503,
+            }),
+          },
+        ],
+        [
+          'PostgREST PGRST001 503 internal connection error envelope',
+          {
+            rpc: async () => ({
+              data: null,
+              error: {
+                code: 'PGRST001',
+                message: `Internal database connection error (${SECRET_LEAK_TOKEN})`,
+              },
+              status: 503,
+            }),
+          },
+        ],
+        [
           'PostgREST 503 gateway envelope',
           {
             rpc: async () => ({
@@ -961,6 +1070,19 @@ describe('Wave 189: ingestExtensionCrowdSignal transient outage propagation for 
                 message: `Could not query schema cache (${SECRET_LEAK_TOKEN})`,
               },
               status: 503,
+            }),
+          },
+        ],
+        [
+          'PostgREST PGRST003 504 connection-pool timeout envelope',
+          {
+            rpc: async () => ({
+              data: null,
+              error: {
+                code: 'PGRST003',
+                message: `Timed out acquiring connection from connection pool (${SECRET_LEAK_TOKEN})`,
+              },
+              status: 504,
             }),
           },
         ],
