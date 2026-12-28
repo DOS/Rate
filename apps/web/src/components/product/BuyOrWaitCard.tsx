@@ -7,9 +7,15 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
   getWatchlist,
+  subscribeWatchlist,
   upsertWatchlistItem,
   type WatchlistItem,
 } from '@/components/watchlist/watchlist-store';
+import {
+  extractVariantItemKeys,
+  resolveActiveVariantItem,
+  useSelectedVariant,
+} from '@/components/product/item/selected-variant';
 import {
   isPlainRecord,
   normalizeZero,
@@ -69,6 +75,16 @@ export interface BuyOrWaitPayload {
   readonly signals: BuyOrWaitCardSignals;
 }
 
+export interface BuyOrWaitVariantItem {
+  readonly slug: string;
+  readonly name: string;
+  readonly brand: string;
+  readonly categoryPath: string;
+  readonly thumbnail: string | null;
+  readonly min_price: number;
+  readonly currency?: 'VND' | 'PCT';
+}
+
 export interface BuyOrWaitCardProps {
   readonly slug: string;
   readonly name: string;
@@ -80,6 +96,9 @@ export interface BuyOrWaitCardProps {
   readonly currency?: 'VND' | 'PCT';
   readonly priceUnit?: string | null;
   readonly locale: string;
+  /** Optional multi-size variant map from PDV so ?v= changes update advice & auto-watch. */
+  readonly variantItems?: Readonly<Record<string, BuyOrWaitVariantItem>>;
+  readonly defaultVariantKey?: string;
   /** Optional pre-parsed payload for deterministic SSR tests and previews. */
   readonly initialData?: BuyOrWaitPayload | null;
 }
@@ -322,6 +341,22 @@ export function buildBuyOrWaitWatchlistItem(params: {
   };
 }
 
+export function persistBuyOrWaitWatchlistItem(
+  item: WatchlistItem
+):
+  { readonly ok: true; readonly targetPrice: number } | { readonly ok: false } {
+  try {
+    upsertWatchlistItem(item);
+    const persisted = getWatchlist().find((entry) => entry.slug === item.slug);
+    if (persisted && persisted.targetPrice === item.targetPrice) {
+      return { ok: true, targetPrice: persisted.targetPrice };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
 type FetchState =
   | { readonly status: 'loading' }
   | { readonly status: 'loaded'; readonly data: BuyOrWaitPayload }
@@ -339,12 +374,36 @@ export function BuyOrWaitCard({
   currency,
   priceUnit,
   locale,
+  variantItems,
+  defaultVariantKey,
   initialData,
 }: BuyOrWaitCardProps) {
   const resolvedLocale = resolveBuyOrWaitLocale(locale);
   const copy = getBuyOrWaitCopy(resolvedLocale);
   const headingId = useId();
-  const safeSlug = sanitizeCardSlug(slug);
+  const variantKeys = extractVariantItemKeys(variantItems);
+  const selectedVariantKey = useSelectedVariant(
+    variantKeys,
+    defaultVariantKey ?? ''
+  );
+  const activeItem = resolveActiveVariantItem(
+    {
+      slug,
+      name,
+      brand,
+      categoryPath,
+      thumbnail,
+      min_price: currentMinPrice,
+      currency: currency ?? 'VND',
+    },
+    variantItems,
+    selectedVariantKey
+  );
+  const activeSlug = sanitizeCardSlug(activeItem.slug);
+  const activeCategoryPath = activeItem.categoryPath || categoryPath;
+  const activeCategorySlug =
+    categorySlug ?? activeCategoryPath.replace(/^\/+/, '');
+  const activeCurrencyProp = activeItem.currency ?? currency;
   const [retryCount, setRetryCount] = useState(0);
   const [fetchState, setFetchState] = useState<FetchState>(() =>
     initialData
@@ -359,7 +418,7 @@ export function BuyOrWaitCard({
     if (initialData) {
       return;
     }
-    if (!safeSlug) {
+    if (!activeSlug) {
       setFetchState({ status: 'not_found' });
       return;
     }
@@ -376,9 +435,10 @@ export function BuyOrWaitCard({
     const run = async () => {
       try {
         const res = await fetch(
-          buildBuyOrWaitApiUrl(safeSlug, resolvedLocale),
+          buildBuyOrWaitApiUrl(activeSlug, resolvedLocale),
           {
             method: 'GET',
+            redirect: 'error',
             signal: controller.signal,
             headers: { Accept: 'application/json' },
           }
@@ -416,23 +476,33 @@ export function BuyOrWaitCard({
       clearTimeout(timeoutId);
       controller.abort();
     };
-  }, [initialData, safeSlug, resolvedLocale, retryCount]);
+  }, [initialData, activeSlug, resolvedLocale, retryCount]);
 
   useEffect(() => {
+    const sync = () => {
+      if (!activeSlug) {
+        setExistingTarget(null);
+        setSavedTarget(null);
+        return;
+      }
+      try {
+        const items = getWatchlist();
+        const match = items.find((item) => item.slug === activeSlug);
+        const currentTarget = match ? match.targetPrice : null;
+        setExistingTarget(currentTarget);
+        setSavedTarget((prev) =>
+          prev !== null && currentTarget === prev ? prev : null
+        );
+      } catch {
+        setExistingTarget(null);
+        setSavedTarget(null);
+      }
+    };
     setSavedTarget(null);
     setSaveError(false);
-    if (!safeSlug) {
-      setExistingTarget(null);
-      return;
-    }
-    try {
-      const items = getWatchlist();
-      const match = items.find((item) => item.slug === safeSlug);
-      setExistingTarget(match ? match.targetPrice : null);
-    } catch {
-      setExistingTarget(null);
-    }
-  }, [safeSlug]);
+    sync();
+    return subscribeWatchlist(sync);
+  }, [activeSlug]);
 
   if (fetchState.status === 'loading') {
     return (
@@ -542,7 +612,7 @@ export function BuyOrWaitCard({
 
   const data = fetchState.data;
   const activeCurrency: 'VND' | 'PCT' =
-    data.currency === 'PCT' || currency === 'PCT' ? 'PCT' : 'VND';
+    data.currency === 'PCT' || activeCurrencyProp === 'PCT' ? 'PCT' : 'VND';
   const verdictLabel = copy.verdicts[data.verdict];
   const verdictVariant = resolveVerdictBadgeVariant(
     data.verdict,
@@ -569,14 +639,13 @@ export function BuyOrWaitCard({
         suggestedTarget,
         activeCurrency,
         resolvedLocale,
-        categorySlug ?? categoryPath.replace(/^\/+/, ''),
+        activeCategorySlug,
         priceUnit
       )
     : null;
 
   const isSavedAtSuggested =
-    hasSuggestedTarget &&
-    (savedTarget === suggestedTarget || existingTarget === suggestedTarget);
+    hasSuggestedTarget && existingTarget === suggestedTarget;
   const isUpdatingExisting =
     hasSuggestedTarget &&
     !isSavedAtSuggested &&
@@ -584,33 +653,29 @@ export function BuyOrWaitCard({
     existingTarget > 0;
 
   const handleAutoWatch = () => {
-    if (!hasSuggestedTarget || !safeSlug) return;
+    if (!hasSuggestedTarget || !activeSlug) return;
     setSaveError(false);
     const basePrice =
       data.signals.lowestInStockPriceVnd !== null &&
       data.signals.lowestInStockPriceVnd > 0
         ? data.signals.lowestInStockPriceVnd
-        : currentMinPrice;
+        : activeItem.min_price;
     const item = buildBuyOrWaitWatchlistItem({
-      slug: safeSlug,
-      name,
-      brand,
-      categoryPath,
-      thumbnail,
+      slug: activeSlug,
+      name: activeItem.name,
+      brand: activeItem.brand,
+      categoryPath: activeCategoryPath,
+      thumbnail: activeItem.thumbnail,
       priceWhenAdded: basePrice,
       targetPrice: suggestedTarget,
       currency: activeCurrency,
     });
-    try {
-      const next = upsertWatchlistItem(item);
-      const persisted = next.find((entry) => entry.slug === item.slug);
-      if (persisted) {
-        setSavedTarget(persisted.targetPrice);
-        setExistingTarget(persisted.targetPrice);
-      } else {
-        setSaveError(true);
-      }
-    } catch {
+    const result = persistBuyOrWaitWatchlistItem(item);
+    if (result.ok) {
+      setSavedTarget(result.targetPrice);
+      setExistingTarget(result.targetPrice);
+    } else {
+      setSavedTarget(null);
       setSaveError(true);
     }
   };
@@ -634,12 +699,12 @@ export function BuyOrWaitCard({
             });
 
   const confirmedPriceText =
-    savedTarget !== null
+    savedTarget !== null && existingTarget === savedTarget
       ? formatBuyOrWaitTargetPrice(
           savedTarget,
           activeCurrency,
           resolvedLocale,
-          categorySlug ?? categoryPath.replace(/^\/+/, ''),
+          activeCategorySlug,
           priceUnit
         )
       : null;

@@ -3479,6 +3479,7 @@ export async function ProductDetailView({
                     currency={effectiveCurrency}
                     priceUnit={effectivePriceUnit}
                     locale={locale}
+                    {...quickActionVariantProps}
                   />
                   <div id="pdv-price-history">
                     {isItemGroup

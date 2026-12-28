@@ -100,6 +100,7 @@ async function runTests() {
         buildBuyOrWaitWatchlistItem,
         formatBuyOrWaitTargetPrice,
         parseBuyOrWaitResponse,
+        persistBuyOrWaitWatchlistItem,
         resolveVerdictBadgeVariant,
       },
       {
@@ -284,6 +285,36 @@ async function runTests() {
       );
       assert.ok(reread);
       assert.equal(reread.targetPrice, 27_990_000);
+
+      // persistBuyOrWaitWatchlistItem confirms persistence when storage succeeds.
+      const okResult = persistBuyOrWaitWatchlistItem({
+        ...watchlistItem,
+        slug: 'galaxy-s25-ultra-512gb',
+        targetPrice: 26_500_000,
+      });
+      assert.deepEqual(okResult, { ok: true, targetPrice: 26_500_000 });
+
+      // When localStorage.setItem throws (quota/blocked), persistence check MUST fail closed.
+      const originalSetItem = (
+        globalThis as { window: { localStorage: { setItem: unknown } } }
+      ).window.localStorage.setItem;
+      (
+        globalThis as { window: { localStorage: { setItem: unknown } } }
+      ).window.localStorage.setItem = () => {
+        throw new Error('QuotaExceededError');
+      };
+      try {
+        const failResult = persistBuyOrWaitWatchlistItem({
+          ...watchlistItem,
+          slug: 'blocked-storage-item',
+          targetPrice: 19_990_000,
+        });
+        assert.deepEqual(failResult, { ok: false });
+      } finally {
+        (
+          globalThis as { window: { localStorage: { setItem: unknown } } }
+        ).window.localStorage.setItem = originalSetItem;
+      }
     } finally {
       if (prevWindow === undefined) {
         delete (globalThis as { window?: unknown }).window;
@@ -291,6 +322,41 @@ async function runTests() {
         (globalThis as { window?: unknown }).window = prevWindow;
       }
     }
+
+    // 7b. Variant binding & watchlist subscription guards in source.
+    const cardSource = readFileSync(
+      join(productDir, 'BuyOrWaitCard.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      cardSource.includes("redirect: 'error'"),
+      'BuyOrWaitCard fetch must set redirect: error'
+    );
+    assert.ok(
+      cardSource.includes('subscribeWatchlist'),
+      'BuyOrWaitCard must subscribe to watchlist updates'
+    );
+    assert.ok(
+      cardSource.includes('useSelectedVariant'),
+      'BuyOrWaitCard must bind to selected variant on multi-size Item pages'
+    );
+    const pageSource = readFileSync(
+      join(
+        productDir,
+        '..',
+        '..',
+        'app',
+        '[locale]',
+        'smartphones',
+        '[slug]',
+        'page.tsx'
+      ),
+      'utf8'
+    );
+    assert.ok(
+      pageSource.includes('{...quickActionVariantProps}'),
+      'PDV page must forward quickActionVariantProps to LazyBuyOrWaitCard'
+    );
 
     // 8. Lazy mount observer triggers cleanly, respects hash deep-link, and cleans up.
     assert.equal(BUY_OR_WAIT_OBSERVER_OPTIONS.rootMargin, '400px 0px');
