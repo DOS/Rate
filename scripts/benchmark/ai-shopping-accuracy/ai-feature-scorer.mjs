@@ -484,10 +484,21 @@ function compareIntentField(field, expectedVal, predictedVal, options = {}) {
 }
 
 function slotOutcome(comp) {
-  if (comp.expPresent && comp.exactMatch) return 'tp';
-  if (comp.expPresent && !comp.exactMatch) return 'fn';
-  if (!comp.expPresent && comp.predPresent) return 'fp';
-  return 'tn';
+  if (comp.expPresent && comp.exactMatch) {
+    return { outcome: 'tp', tp: 1, fp: 0, fn: 0, tn: 0 };
+  }
+  if (comp.expPresent && !comp.exactMatch) {
+    // An incorrect populated slot is both a false positive (wrong emitted
+    // value) and a false negative (missed expected value).
+    if (comp.predPresent) {
+      return { outcome: 'fp_fn', tp: 0, fp: 1, fn: 1, tn: 0 };
+    }
+    return { outcome: 'fn', tp: 0, fp: 0, fn: 1, tn: 0 };
+  }
+  if (!comp.expPresent && comp.predPresent) {
+    return { outcome: 'fp', tp: 0, fp: 1, fn: 0, tn: 0 };
+  }
+  return { outcome: 'tn', tp: 0, fp: 0, fn: 0, tn: 1 };
 }
 
 function collectResponseText(candidateOutput) {
@@ -507,7 +518,7 @@ function collectResponseText(candidateOutput) {
   return parts.join('\n');
 }
 
-function scoreSiblingChecks(benchmarkCase, candidateOutput) {
+function scoreSiblingChecks(benchmarkCase, candidateOutput, options = {}) {
   const checks = Array.isArray(benchmarkCase?.siblingChecks)
     ? benchmarkCase.siblingChecks
     : [];
@@ -520,28 +531,37 @@ function scoreSiblingChecks(benchmarkCase, candidateOutput) {
       fp: 0,
       fn: 0,
       tn: 0,
+      missingCount: 0,
       details: [],
     };
   }
 
+  const allowVariantMatcherFallback = options.allowVariantMatcherFallback === true;
   const decisions = candidateOutput?.siblingDecisions ?? {};
   const details = [];
   let tp = 0;
   let fp = 0;
   let fn = 0;
   let tn = 0;
+  let missingCount = 0;
 
   for (const check of checks) {
     const id = String(check.id);
     const shouldReject = check.shouldAccept === false;
-    let predictedReject;
+    let predictedReject = null;
     let method = 'decision_map';
+    let pass = false;
 
     if (typeof decisions[id] === 'boolean') {
       // siblingDecisions[id] is true if accepted, false if rejected.
       predictedReject = !decisions[id];
-    } else if (check.matchSpec) {
-      // Deterministic fallback using core scorer's scoreVariantMatch.
+      pass = predictedReject === shouldReject;
+      if (shouldReject && predictedReject) tp += 1;
+      else if (!shouldReject && predictedReject) fp += 1;
+      else if (shouldReject && !predictedReject) fn += 1;
+      else tn += 1;
+    } else if (allowVariantMatcherFallback && check.matchSpec) {
+      // Explicit opt-in baseline mode only; never runs by default on candidate outputs.
       const res = scoreVariantMatch(check.matchSpec, {
         found: true,
         matchedSlug: check.candidateSlug ?? '',
@@ -550,21 +570,24 @@ function scoreSiblingChecks(benchmarkCase, candidateOutput) {
       });
       predictedReject = !res.pass;
       method = 'variant_matcher_fallback';
+      pass = predictedReject === shouldReject;
+      if (shouldReject && predictedReject) tp += 1;
+      else if (!shouldReject && predictedReject) fp += 1;
+      else if (shouldReject && !predictedReject) fn += 1;
+      else tn += 1;
     } else {
-      predictedReject = false;
+      // Missing candidate decision never receives automatic credit.
       method = 'missing_decision';
+      missingCount += 1;
+      pass = false;
+      if (shouldReject) fn += 1;
+      else fp += 1;
     }
-
-    const pass = predictedReject === shouldReject;
-    if (shouldReject && predictedReject) tp += 1;
-    else if (!shouldReject && predictedReject) fp += 1;
-    else if (shouldReject && !predictedReject) fn += 1;
-    else tn += 1;
 
     details.push({
       id,
       shouldAccept: !shouldReject,
-      predictedAccept: !predictedReject,
+      predictedAccept: predictedReject === null ? null : !predictedReject,
       pass,
       method,
       conflictType: check.conflictType ?? null,
@@ -579,6 +602,7 @@ function scoreSiblingChecks(benchmarkCase, candidateOutput) {
     fp,
     fn,
     tn,
+    missingCount,
     details,
   };
 }
@@ -606,20 +630,26 @@ export function scoreShoppingIntentCase(benchmarkCase, candidateOutput, options 
       predictedCriteria[field],
       options
     );
-    const outcome = slotOutcome(comp);
-    if (outcome === 'tp') tp += 1;
-    else if (outcome === 'fp') fp += 1;
-    else if (outcome === 'fn') fn += 1;
-    else tn += 1;
+    const slot = slotOutcome(comp);
+    tp += slot.tp;
+    fp += slot.fp;
+    fn += slot.fn;
+    tn += slot.tn;
 
     if (!comp.exactMatch) allFieldsMatch = false;
     fieldResults[field] = {
       ...comp,
-      outcome,
+      outcome: slot.outcome,
+      slotCounts: {
+        tp: slot.tp,
+        fp: slot.fp,
+        fn: slot.fn,
+        tn: slot.tn,
+      },
     };
   }
 
-  const siblingResult = scoreSiblingChecks(benchmarkCase, candidateOutput);
+  const siblingResult = scoreSiblingChecks(benchmarkCase, candidateOutput, options);
   const siblingPass = !siblingResult.applicable || siblingResult.passed === siblingResult.total;
 
   const hygiene = checkHygieneCompliance(collectResponseText(candidateOutput));
@@ -914,9 +944,8 @@ export function aggregateAiFeatureResults(scoredCases, metadata = {}) {
 
     if (exp === true && pred === true && item.fakeDiscount.pass) fdTp += 1;
     else if (exp === true) fdFn += 1;
-    else if (exp === false && pred === true) fdFp += 1;
-    else if (exp === false && pred === false) fdTn += 1;
-    else if (exp === false && pred === null) fdFp += 1;
+    else if (exp === false && pred === false && item.fakeDiscount.pass) fdTn += 1;
+    else if (exp === false) fdFp += 1;
   }
 
   const fakeDiscountMetrics = {
@@ -933,9 +962,11 @@ export function aggregateAiFeatureResults(scoredCases, metadata = {}) {
   let slotFp = 0;
   let slotFn = 0;
   let slotTn = 0;
+  let slotTotal = 0;
+  let slotExactMatches = 0;
   const fieldCounts = {};
   for (const field of INTENT_FIELD_KEYS) {
-    fieldCounts[field] = { tp: 0, fp: 0, fn: 0, tn: 0 };
+    fieldCounts[field] = { tp: 0, fp: 0, fn: 0, tn: 0, total: 0, exactMatches: 0 };
   }
 
   let sibTotal = 0;
@@ -951,9 +982,24 @@ export function aggregateAiFeatureResults(scoredCases, metadata = {}) {
     slotFn += item.slotCounts?.fn ?? 0;
     slotTn += item.slotCounts?.tn ?? 0;
     for (const field of INTENT_FIELD_KEYS) {
-      const outcome = item.fields?.[field]?.outcome;
-      if (outcome && fieldCounts[field][outcome] !== undefined) {
-        fieldCounts[field][outcome] += 1;
+      const f = item.fields?.[field];
+      if (!f) continue;
+      slotTotal += 1;
+      fieldCounts[field].total += 1;
+      if (f.exactMatch) {
+        slotExactMatches += 1;
+        fieldCounts[field].exactMatches += 1;
+      }
+      if (f.slotCounts) {
+        fieldCounts[field].tp += f.slotCounts.tp ?? 0;
+        fieldCounts[field].fp += f.slotCounts.fp ?? 0;
+        fieldCounts[field].fn += f.slotCounts.fn ?? 0;
+        fieldCounts[field].tn += f.slotCounts.tn ?? 0;
+      } else if (f.outcome === 'fp_fn') {
+        fieldCounts[field].fp += 1;
+        fieldCounts[field].fn += 1;
+      } else if (f.outcome && fieldCounts[field][f.outcome] !== undefined) {
+        fieldCounts[field][f.outcome] += 1;
       }
     }
     if (item.siblingGuard?.applicable) {
@@ -969,7 +1015,11 @@ export function aggregateAiFeatureResults(scoredCases, metadata = {}) {
   const byField = {};
   for (const field of INTENT_FIELD_KEYS) {
     const fc = fieldCounts[field];
-    byField[field] = computeBinaryClassificationMetrics(fc.tp, fc.fp, fc.fn, fc.tn);
+    byField[field] = {
+      ...computeBinaryClassificationMetrics(fc.tp, fc.fp, fc.fn, fc.tn),
+      accuracyPct: roundPct(fc.exactMatches, fc.total),
+      exactMatchRatePct: roundPct(fc.exactMatches, fc.total),
+    };
   }
 
   // 4. Hygiene compliance across all scored cases.
@@ -1032,7 +1082,11 @@ export function aggregateAiFeatureResults(scoredCases, metadata = {}) {
       totalCases: intentCases.length,
       exactAllFieldsPassCount: intentAllFieldsPass,
       exactAllFieldsPassRatePct: roundPct(intentAllFieldsPass, intentCases.length),
-      slotMetrics: computeBinaryClassificationMetrics(slotTp, slotFp, slotFn, slotTn),
+      slotMetrics: {
+        ...computeBinaryClassificationMetrics(slotTp, slotFp, slotFn, slotTn),
+        accuracyPct: roundPct(slotExactMatches, slotTotal),
+        exactMatchRatePct: roundPct(slotExactMatches, slotTotal),
+      },
       byField,
       siblingGuard: {
         totalChecks: sibTotal,

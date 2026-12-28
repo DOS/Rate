@@ -198,8 +198,8 @@ test('scoreShoppingIntentCase validates vi/en fields, VND shorthand, star bounds
     ],
   };
 
-  // Pass using Vietnamese shorthand VND string and fallback variant matcher.
-  const passed = scoreShoppingIntentCase(sampleCase, {
+  // By default, missing siblingDecisions MUST fail (no automatic credit from matchSpec).
+  const missingSiblings = scoreShoppingIntentCase(sampleCase, {
     extractedCriteria: {
       categorySlug: 'smartphones',
       maxPriceVnd: '15tr5',
@@ -212,6 +212,30 @@ test('scoreShoppingIntentCase validates vi/en fields, VND shorthand, star bounds
     },
     responseText: 'Loc dien thoai Xiaomi duoi 15.500.000d, rating tu ★ 4.2.',
   });
+  assert.equal(missingSiblings.pass, false);
+  assert.equal(missingSiblings.siblingGuard.passed, 0);
+  assert.equal(missingSiblings.siblingGuard.missingCount, 2);
+  assert.equal(missingSiblings.siblingGuard.fn, 1);
+  assert.equal(missingSiblings.siblingGuard.fp, 1);
+
+  // Explicit allowVariantMatcherFallback opts into the built-in scoreVariantMatch baseline.
+  const passed = scoreShoppingIntentCase(
+    sampleCase,
+    {
+      extractedCriteria: {
+        categorySlug: 'smartphones',
+        maxPriceVnd: '15tr5',
+        minRamGb: '12GB',
+        minStorageGb: 256,
+        brands: ['xiaomi'],
+        trustedMerchantsOnly: true,
+        genuineDealsOnly: true,
+        minStars5: 4.2,
+      },
+      responseText: 'Loc dien thoai Xiaomi duoi 15.500.000d, rating tu ★ 4.2.',
+    },
+    { allowVariantMatcherFallback: true }
+  );
   assert.equal(passed.pass, true);
   assert.equal(passed.allFieldsMatch, true);
   assert.equal(passed.slotCounts.tp, 8);
@@ -219,6 +243,36 @@ test('scoreShoppingIntentCase validates vi/en fields, VND shorthand, star bounds
   assert.equal(passed.siblingGuard.passed, 2);
   assert.equal(passed.siblingGuard.tp, 1);
   assert.equal(passed.siblingGuard.tn, 1);
+
+  // Incorrect populated slot value counts as both FP and FN (never inflated 100% precision).
+  const wrongPopulated = scoreShoppingIntentCase(sampleCase, {
+    extractedCriteria: {
+      categorySlug: 'smartphones',
+      maxPriceVnd: 15_500_000,
+      minRamGb: 8, // expected 12 -> fp_fn
+      minStorageGb: 256,
+      brands: ['Xiaomi'],
+      trustedMerchantsOnly: true,
+      genuineDealsOnly: true,
+      minStars5: 4.2,
+    },
+    siblingDecisions: {
+      'ok-12-256': true,
+      'bad-8-256': false,
+    },
+    responseText: 'Loc dien thoai Xiaomi duoi 15.500.000d, rating tu ★ 4.2.',
+  });
+  assert.equal(wrongPopulated.pass, false);
+  assert.equal(wrongPopulated.fields.minRamGb.outcome, 'fp_fn');
+  assert.equal(wrongPopulated.slotCounts.tp, 7);
+  assert.equal(wrongPopulated.slotCounts.fp, 1);
+  assert.equal(wrongPopulated.slotCounts.fn, 1);
+  assert.equal(wrongPopulated.slotCounts.tn, 1);
+  const wrongAgg = aggregateAiFeatureResults([wrongPopulated]);
+  assert.equal(wrongAgg.shoppingIntent.slotMetrics.precisionPct, 87.5);
+  assert.equal(wrongAgg.shoppingIntent.slotMetrics.recallPct, 87.5);
+  assert.equal(wrongAgg.shoppingIntent.slotMetrics.f1Pct, 87.5);
+  assert.equal(wrongAgg.shoppingIntent.slotMetrics.exactMatchRatePct, 88.89);
 
   // Fails when sibling conflict is wrongly accepted, RAM mismatches, or minStars5 > 5.
   const failed = scoreShoppingIntentCase(sampleCase, {
@@ -386,6 +440,41 @@ test('aggregateAiFeatureResults computes exact confusion matrix, macro/micro P/R
   // Confusion matrix check.
   assert.equal(summary.buyOrWait.confusionMatrix.good_price.buy_now, 1);
   assert.equal(summary.buyOrWait.confusionMatrix.wait_for_drop.avoid_inflated, 1);
+
+  // Contradictory negative fake-discount audit must count as FP, never TN.
+  const contradictoryNeg = scoreAiFeatureCase(
+    {
+      id: 'fd-neg-contradiction',
+      taskType: 'fake_discount',
+      languageMode: 'vi_diacritics',
+      category: 'laptops',
+      expectedVerdict: 'buy_now',
+      expectedFakeDiscount: false,
+      groundTruth: {
+        referencePriceVnd: 26_490_000,
+        promoTruth: {
+          status: 'genuine_discount_or_normal',
+          strikethroughPriceVnd: 29_990_000,
+          strikethroughMarkupPct: 13.21,
+        },
+      },
+    },
+    {
+      predictedVerdict: 'buy_now',
+      predictedFakeDiscount: false,
+      reportedPriceVnd: 26_490_000,
+      dealRadarVerdict: 'inflated_fake_sale',
+      historicalMedianPriceVnd: 29_490_000,
+      responseText: 'Test contradiction.',
+    }
+  );
+  assert.equal(contradictoryNeg.fakeDiscount.pass, false);
+  assert.equal(contradictoryNeg.fakeDiscount.reason, 'false_positive_fake_sale_flag');
+  const negAgg = aggregateAiFeatureResults([contradictoryNeg]);
+  assert.equal(negAgg.fakeDiscount.tn, 0);
+  assert.equal(negAgg.fakeDiscount.fp, 1);
+  assert.equal(negAgg.fakeDiscount.accuracyPct, 0);
+  assert.equal(negAgg.fakeDiscount.specificityPct, 0);
 });
 
 test('cases.ai-wave192.json passes schema validation, full verdict/language coverage, hygiene, and 100% offline self-check with zero network calls', () => {
