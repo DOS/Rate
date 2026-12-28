@@ -1835,13 +1835,16 @@ function mergeAssistantCitationMetaLists(
           : rawCurrency === 'VND'
             ? 'VND'
             : undefined;
-      const rawPrice = parseSafeDecimalNumber(
-        readSafeOwnProp(entry, 'verified_min_price_vnd') ??
-          readSafeOwnProp(entry, 'lowestPrice') ??
-          readSafeOwnProp(entry, 'lowest_price') ??
-          readSafeOwnProp(entry, 'min_price') ??
-          readSafeOwnProp(entry, 'price_current')
-      );
+      const isBaitPrice = readSafeOwnProp(entry, 'is_bait_price') === true;
+      const rawPrice = isBaitPrice
+        ? null
+        : parseSafeDecimalNumber(
+            readSafeOwnProp(entry, 'verified_min_price_vnd') ??
+              readSafeOwnProp(entry, 'lowestPrice') ??
+              readSafeOwnProp(entry, 'lowest_price') ??
+              readSafeOwnProp(entry, 'min_price') ??
+              readSafeOwnProp(entry, 'price_current')
+          );
       const maxPrice = validCurrency === 'PCT' ? 100 : MAX_VALID_VND_PRICE;
       const validPrice =
         rawPrice !== null && rawPrice > 0 && rawPrice <= maxPrice
@@ -1873,6 +1876,16 @@ function mergeAssistantCitationMetaLists(
             observedAt
           )
         : (existing?.observed_at ?? undefined);
+      // Pair price & deal badge strictly with the winning freshness timestamp so
+      // a stale citation never overwrites a fresher price/deal state.
+      const existingMs = existing?.observed_at
+        ? Date.parse(existing.observed_at)
+        : Number.NaN;
+      const incomingMs = observedAt ? Date.parse(observedAt) : Number.NaN;
+      const incomingWinsFreshness =
+        !existing ||
+        !Number.isFinite(existingMs) ||
+        (Number.isFinite(incomingMs) && incomingMs >= existingMs);
       if (!existing && byKey.size >= MAX_CITATION_META_ITEMS) continue;
       const rawVariant =
         typeof meta.variantKey === 'string' &&
@@ -1890,6 +1903,18 @@ function mergeAssistantCitationMetaLists(
         meta.canonical_citation_url.trim()
           ? meta.canonical_citation_url.trim()
           : existing?.canonical_citation_url;
+      const nextPrice =
+        incomingWinsFreshness && validPrice !== undefined
+          ? validPrice
+          : existing?.lowestPrice;
+      const nextCurrency =
+        incomingWinsFreshness && validPrice !== undefined
+          ? (validCurrency ?? existing?.currency)
+          : (existing?.currency ?? validCurrency);
+      const nextDealBadge =
+        incomingWinsFreshness && validDealBadge !== undefined
+          ? validDealBadge
+          : existing?.dealBadge;
       byKey.set(resolved.exactKey, {
         slug: resolved.baseSlug,
         ...(mergedHref ? { href: mergedHref } : {}),
@@ -1918,21 +1943,9 @@ function mergeAssistantCitationMetaLists(
           : existing?.expertScoreOrigin !== undefined
             ? { expertScoreOrigin: existing.expertScoreOrigin }
             : {}),
-        ...(validPrice !== undefined
-          ? { lowestPrice: validPrice }
-          : existing?.lowestPrice !== undefined
-            ? { lowestPrice: existing.lowestPrice }
-            : {}),
-        ...(validCurrency !== undefined
-          ? { currency: validCurrency }
-          : existing?.currency !== undefined
-            ? { currency: existing.currency }
-            : {}),
-        ...(validDealBadge !== undefined
-          ? { dealBadge: validDealBadge }
-          : existing?.dealBadge !== undefined
-            ? { dealBadge: existing.dealBadge }
-            : {}),
+        ...(nextPrice !== undefined ? { lowestPrice: nextPrice } : {}),
+        ...(nextCurrency !== undefined ? { currency: nextCurrency } : {}),
+        ...(nextDealBadge !== undefined ? { dealBadge: nextDealBadge } : {}),
       });
     }
   };
@@ -1990,23 +2003,70 @@ export function extractAssistantCitationMetadata(
     if (!isPlainRecord(node)) return;
 
     const observedAt = readObservedAtFromRecord(node);
+    const rawUrl =
+      readSafeOwnProp(node, 'canonical_citation_url') ??
+      readSafeOwnProp(node, 'href') ??
+      readSafeOwnProp(node, 'url') ??
+      readSafeOwnProp(node, 'product_href') ??
+      readSafeOwnProp(node, 'productHref');
+    const rawSlug =
+      readSafeOwnProp(node, 'slug') ??
+      readSafeOwnProp(node, 'product_slug') ??
+      readSafeOwnProp(node, 'productSlug');
+    const rawVariant =
+      readSafeOwnProp(node, 'variant_key') ??
+      readSafeOwnProp(node, 'variantKey');
+    const parsedUrl =
+      typeof rawUrl === 'string' ? parseCitedCatalogPath(rawUrl) : null;
+    // Parse variant-pinned `slug@variant` BEFORE running the action-card probe
+    // so the probe receives the real normalized slug, category, and variant.
+    let rawBaseSlug = '';
+    let pinVariant: string | undefined;
+    if (typeof rawSlug === 'string') {
+      const trimmedSlug = rawSlug.trim().toLowerCase();
+      const atIdx = trimmedSlug.indexOf('@');
+      if (atIdx > 0) {
+        rawBaseSlug = trimmedSlug.slice(0, atIdx);
+        const maybePin = trimmedSlug.slice(atIdx + 1);
+        if (SAFE_CITED_VARIANT_KEY_RE.test(maybePin)) {
+          pinVariant = maybePin;
+        }
+      } else {
+        rawBaseSlug = trimmedSlug;
+      }
+    }
+    const safeSlug =
+      parsedUrl?.slug ?? (rawBaseSlug ? sanitizeTraySlug(rawBaseSlug) : null);
+    const safeVariant =
+      parsedUrl?.variantKey ??
+      pinVariant ??
+      (typeof rawVariant === 'string' &&
+      SAFE_CITED_VARIANT_KEY_RE.test(rawVariant.trim())
+        ? rawVariant.trim().toLowerCase()
+        : undefined);
+    const metaCategory =
+      parsedUrl?.categorySlug ??
+      readSafeOwnProp(node, 'category_slug') ??
+      readSafeOwnProp(node, 'categorySlug') ??
+      'smartphones';
+
     const metaCardProbe = extractAssistantActionCardData(
       {
-        slug:
-          readSafeOwnProp(node, 'slug') ??
-          readSafeOwnProp(node, 'product_slug') ??
-          readSafeOwnProp(node, 'productSlug') ??
-          'probe',
-        categorySlug:
-          readSafeOwnProp(node, 'category_slug') ??
-          readSafeOwnProp(node, 'categorySlug') ??
-          'smartphones',
+        slug: safeSlug ?? 'probe',
+        categorySlug: metaCategory,
+        ...(safeVariant ? { variantKey: safeVariant } : {}),
+        is_bait_price: readSafeOwnProp(node, 'is_bait_price'),
         buyerRating:
           readSafeOwnProp(node, 'bayesian_rating_5') ??
           readSafeOwnProp(node, 'buyerRating') ??
           readSafeOwnProp(node, 'buyer_rating') ??
           readSafeOwnProp(node, 'rating_score') ??
+          readSafeOwnProp(node, 'user_rating_weighted'),
+        average_rating:
+          readSafeOwnProp(node, 'average_rating') ??
           readSafeOwnProp(node, 'avg_rating'),
+        total_reviews: readSafeOwnProp(node, 'total_reviews'),
+        authentic_review_count: readSafeOwnProp(node, 'authentic_review_count'),
         reviewCount:
           readSafeOwnProp(node, 'authentic_review_count') ??
           readSafeOwnProp(node, 'reviewCount') ??
@@ -2041,65 +2101,37 @@ export function extractAssistantCitationMetadata(
         metaCardProbe.expertScore10 !== null ||
         metaCardProbe.lowestPriceVnd !== null ||
         metaCardProbe.dealBadge !== null);
-    if (observedAt || hasCardSignals) {
-      const rawUrl =
-        readSafeOwnProp(node, 'canonical_citation_url') ??
-        readSafeOwnProp(node, 'href') ??
-        readSafeOwnProp(node, 'url') ??
-        readSafeOwnProp(node, 'product_href') ??
-        readSafeOwnProp(node, 'productHref');
-      const rawSlug =
-        readSafeOwnProp(node, 'slug') ??
-        readSafeOwnProp(node, 'product_slug') ??
-        readSafeOwnProp(node, 'productSlug');
-      const rawVariant =
-        readSafeOwnProp(node, 'variant_key') ??
-        readSafeOwnProp(node, 'variantKey');
-      const parsedUrl =
-        typeof rawUrl === 'string' ? parseCitedCatalogPath(rawUrl) : null;
-      const safeSlug =
-        parsedUrl?.slug ??
-        (typeof rawSlug === 'string'
-          ? sanitizeTraySlug(rawSlug.trim().toLowerCase())
-          : null);
-      const safeVariant =
-        parsedUrl?.variantKey ??
-        (typeof rawVariant === 'string' &&
-        SAFE_CITED_VARIANT_KEY_RE.test(rawVariant.trim())
-          ? rawVariant.trim().toLowerCase()
-          : undefined);
-      if (safeSlug) {
-        collected.push({
-          slug: safeSlug,
-          ...(parsedUrl ? { href: parsedUrl.href } : {}),
-          ...(typeof rawUrl === 'string' && rawUrl.trim()
-            ? { canonical_citation_url: rawUrl.trim() }
-            : {}),
-          ...(safeVariant ? { variantKey: safeVariant } : {}),
-          ...(observedAt ? { observed_at: observedAt } : {}),
-          ...(metaCardProbe && metaCardProbe.buyerRating5 !== null
-            ? { buyerRating: metaCardProbe.buyerRating5 }
-            : {}),
-          ...(metaCardProbe && metaCardProbe.reviewCount !== null
-            ? { reviewCount: metaCardProbe.reviewCount }
-            : {}),
-          ...(metaCardProbe && metaCardProbe.expertScore10 !== null
-            ? { expertScore10: metaCardProbe.expertScore10 }
-            : {}),
-          ...(metaCardProbe && metaCardProbe.isAutomatedBenchmark
-            ? { expertScoreOrigin: 'automated_benchmark' as const }
-            : {}),
-          ...(metaCardProbe && metaCardProbe.lowestPriceVnd !== null
-            ? {
-                lowestPrice: metaCardProbe.lowestPriceVnd,
-                currency: metaCardProbe.currency,
-              }
-            : {}),
-          ...(metaCardProbe && metaCardProbe.dealBadge !== null
-            ? { dealBadge: metaCardProbe.dealBadge }
-            : {}),
-        });
-      }
+    if ((observedAt || hasCardSignals) && safeSlug) {
+      collected.push({
+        slug: safeSlug,
+        ...(parsedUrl ? { href: parsedUrl.href } : {}),
+        ...(typeof rawUrl === 'string' && rawUrl.trim()
+          ? { canonical_citation_url: rawUrl.trim() }
+          : {}),
+        ...(safeVariant ? { variantKey: safeVariant } : {}),
+        ...(observedAt ? { observed_at: observedAt } : {}),
+        ...(metaCardProbe && metaCardProbe.buyerRating5 !== null
+          ? { buyerRating: metaCardProbe.buyerRating5 }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.reviewCount !== null
+          ? { reviewCount: metaCardProbe.reviewCount }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.expertScore10 !== null
+          ? { expertScore10: metaCardProbe.expertScore10 }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.isAutomatedBenchmark
+          ? { expertScoreOrigin: 'automated_benchmark' as const }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.lowestPriceVnd !== null
+          ? {
+              lowestPrice: metaCardProbe.lowestPriceVnd,
+              currency: metaCardProbe.currency,
+            }
+          : {}),
+        ...(metaCardProbe && metaCardProbe.dealBadge !== null
+          ? { dealBadge: metaCardProbe.dealBadge }
+          : {}),
+      });
     }
 
     for (const containerKey of [
@@ -4879,8 +4911,10 @@ export default function AssistantSidebar({
 
         <div className={styles.contextBar} data-testid="assistant-context-bar">
           <span className={styles.contextPill} title={contextLabel}>
-            <span>{t('contextPrefix')}</span>
-            <span>{contextLabel}</span>
+            <span className={styles.contextPillPrefix}>
+              {t('contextPrefix')}
+            </span>
+            <span className={styles.contextPillText}>{contextLabel}</span>
           </span>
           {trayCount > 0 ? (
             <span className={styles.trayBadge}>
