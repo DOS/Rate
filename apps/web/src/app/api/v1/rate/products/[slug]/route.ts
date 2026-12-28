@@ -35,10 +35,11 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
-  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
   resolveNewestFreshnessIso,
+  safeExtractRecordsFreshness,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -603,66 +604,6 @@ export async function OPTIONS() {
  * `unknown_variant_offers` (DOS/Rate#1158). With the flag off the response
  * is unchanged.
  */
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
-function collectChunkedFreshness(
-  items: readonly unknown[],
-  target: string[]
-): void {
-  for (let i = 0; i < items.length; i += 200) {
-    const chunkFreshness = extractRecordsFreshness(items.slice(i, i + 200));
-    if (
-      typeof chunkFreshness === 'string' &&
-      chunkFreshness.length > 0 &&
-      chunkFreshness !== DATA_FRESHNESS_UNKNOWN
-    ) {
-      appendItem(target, chunkFreshness);
-    }
-  }
-}
-
 function safeExtractProductDetailFreshness(
   productRecord: Record<string, unknown>,
   offers: readonly unknown[],
@@ -670,19 +611,27 @@ function safeExtractProductDetailFreshness(
 ): string {
   try {
     const candidates: string[] = [];
-    const productFreshness = extractRecordsFreshness(productRecord);
-    if (
-      typeof productFreshness === 'string' &&
-      productFreshness.length > 0 &&
-      productFreshness !== DATA_FRESHNESS_UNKNOWN
-    ) {
+    const productFreshness = safeExtractRecordsFreshness(productRecord);
+    if (productFreshness !== DATA_FRESHNESS_UNKNOWN) {
       appendItem(candidates, productFreshness);
     }
     if (offers.length > 0) {
-      collectChunkedFreshness(offers, candidates);
+      const offersFreshness = safeExtractRecordsFreshness(offers, undefined, {
+        chunked: true,
+      });
+      if (offersFreshness !== DATA_FRESHNESS_UNKNOWN) {
+        appendItem(candidates, offersFreshness);
+      }
     }
     if (unknownOffers.length > 0) {
-      collectChunkedFreshness(unknownOffers, candidates);
+      const unknownFreshness = safeExtractRecordsFreshness(
+        unknownOffers,
+        undefined,
+        { chunked: true }
+      );
+      if (unknownFreshness !== DATA_FRESHNESS_UNKNOWN) {
+        appendItem(candidates, unknownFreshness);
+      }
     }
     return candidates.length > 0
       ? resolveNewestFreshnessIso(candidates)

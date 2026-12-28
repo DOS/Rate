@@ -26,7 +26,11 @@ import {
   recordMcpCallMetric,
   recordPublicApiCallMetric,
   resolveNewestFreshnessIso,
+  safeExtractComboCartFreshness,
+  safeExtractRecordsFreshness,
+  safeFilterPlausibleCurrentOffers,
   setTelemetryMetricSinkForTests,
+  startMonotonicTimer,
   type MetricAttributes,
   type PublicApiEndpoint,
 } from '@/server/rate/agent-telemetry';
@@ -1377,5 +1381,257 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         );
       }
     }
+  });
+});
+
+describe('Shared timer and freshness helpers (DOS/Rate#6195)', () => {
+  test('startMonotonicTimer prefers performance.now, clamps negative deltas, and falls back to Date.now', () => {
+    const origPerfDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'performance'
+    );
+    const origDateNow = Date.now;
+
+    try {
+      let perfSamples = [100, 142.5];
+      Object.defineProperty(globalThis, 'performance', {
+        configurable: true,
+        writable: true,
+        value: {
+          now: () => perfSamples.shift() ?? 200,
+        },
+      });
+      const elapsed = startMonotonicTimer();
+      assert.equal(elapsed(), 42.5);
+
+      // Negative delta clamps to +0 (never -0).
+      perfSamples = [500, 490];
+      const clampedElapsed = startMonotonicTimer();
+      const clampedValue = clampedElapsed();
+      assert.equal(Object.is(clampedValue, 0), true);
+
+      // Falls back to Date.now when performance.now throws.
+      Object.defineProperty(globalThis, 'performance', {
+        configurable: true,
+        writable: true,
+        value: {
+          now: () => {
+            throw new Error('clock failure');
+          },
+        },
+      });
+      const dateSamples = [1000, 1075];
+      Date.now = () => dateSamples.shift() ?? 1100;
+      const fallbackElapsed = startMonotonicTimer();
+      assert.equal(fallbackElapsed(), 75);
+
+      // Returns +0 when both clocks throw.
+      Date.now = () => {
+        throw new Error('date failure');
+      };
+      const brokenElapsed = startMonotonicTimer();
+      assert.equal(Object.is(brokenElapsed(), 0), true);
+    } finally {
+      Date.now = origDateNow;
+      if (origPerfDesc) {
+        Object.defineProperty(globalThis, 'performance', origPerfDesc);
+      } else {
+        delete (globalThis as { performance?: unknown }).performance;
+      }
+    }
+  });
+
+  test('safeExtractRecordsFreshness supports chunked scanning beyond 200 records', () => {
+    const olderIso = '2026-10-01T00:00:00.000Z';
+    const newestIso = '2026-12-20T12:34:56.000Z';
+    const records: Array<{ updated_at: string }> = [];
+    for (let i = 0; i < 450; i += 1) {
+      records.push({ updated_at: i === 420 ? newestIso : olderIso });
+    }
+
+    // Without chunked mode, extractRecordsFreshness caps at the first 200 records.
+    assert.equal(safeExtractRecordsFreshness(records), olderIso);
+    // With chunked mode, scans every 200-record slice and finds index 420.
+    assert.equal(
+      safeExtractRecordsFreshness(records, undefined, { chunked: true }),
+      newestIso
+    );
+
+    // Empty array still evaluates offersByMasterId when provided.
+    const offerIso = '2026-12-21T01:02:03.000Z';
+    const offersMap = new Map([['master-1', [{ observed_at: offerIso }]]]);
+    assert.equal(
+      safeExtractRecordsFreshness([], offersMap, { chunked: true }),
+      offerIso
+    );
+    assert.equal(
+      safeExtractRecordsFreshness([], undefined, { chunked: true }),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    // Hostile getter safely degrades to unknown.
+    const hostile = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') throw new Error('length boom');
+        return Reflect.get(target, prop);
+      },
+    });
+    assert.equal(
+      safeExtractRecordsFreshness(hostile, undefined, { chunked: true }),
+      DATA_FRESHNESS_UNKNOWN
+    );
+  });
+
+  test('safeExtractComboCartFreshness prefers selected allocations and filters case-insensitive unsafe keys', () => {
+    const allocIso = '2026-12-22T08:00:00.000Z';
+    const masterIso = '2026-11-15T00:00:00.000Z';
+    const poisonedIso = '2099-01-01T00:00:00.000Z';
+
+    const selectedResult = {
+      data: {
+        singleStoreBest: {
+          allocations: [
+            { itemSlug: 'Alpha-Phone', offerId: 'offer-1' },
+            { itemSlug: 'Constructor', offerId: 'offer-2' },
+            { itemSlug: 'beta-phone', offerId: 'PROTOTYPE' },
+          ],
+        },
+        alternatives: [
+          {
+            allocations: [{ itemSlug: 'gamma-phone', offerId: 'offer-3' }],
+          },
+        ],
+      },
+      offerObservedAtByAllocationKey: {
+        'alpha-phone::offer-1': allocIso,
+        'constructor::offer-2': poisonedIso,
+        'beta-phone::PROTOTYPE': poisonedIso,
+        'gamma-phone::offer-3': '2026-12-20T00:00:00.000Z',
+      },
+      masterUpdatedAtById: {
+        'm-1': poisonedIso,
+      },
+    };
+    assert.equal(safeExtractComboCartFreshness(selectedResult), allocIso);
+
+    // Fallback to masterUpdatedAtById ignores case-insensitive unsafe keys.
+    const fallbackMasterMap: Record<string, string> = {};
+    Object.defineProperty(fallbackMasterMap, 'Constructor', {
+      enumerable: true,
+      value: poisonedIso,
+    });
+    Object.defineProperty(fallbackMasterMap, '__PROTO__', {
+      enumerable: true,
+      value: poisonedIso,
+    });
+    Object.defineProperty(fallbackMasterMap, 'PROTOTYPE', {
+      enumerable: true,
+      value: poisonedIso,
+    });
+    fallbackMasterMap['m-safe'] = masterIso;
+
+    assert.equal(
+      safeExtractComboCartFreshness({
+        data: {},
+        offerObservedAtByAllocationKey: {},
+        masterUpdatedAtById: fallbackMasterMap,
+      }),
+      masterIso
+    );
+
+    // Non-plain inputs degrade safely.
+    assert.equal(safeExtractComboCartFreshness(null), DATA_FRESHNESS_UNKNOWN);
+    assert.equal(safeExtractComboCartFreshness([]), DATA_FRESHNESS_UNKNOWN);
+  });
+
+  test('safeFilterPlausibleCurrentOffers guards throwing getters, applies deps, and bounds output', () => {
+    interface TestOffer {
+      availability?: string;
+      observed_at?: string;
+      platform?: string;
+      title?: string;
+      price_current?: number;
+    }
+
+    const throwingOffer: TestOffer = {
+      availability: 'in_stock',
+      observed_at: '2026-12-20T00:00:00.000Z',
+      platform: 'shopee',
+      title: 'Throwing Offer',
+    };
+    Object.defineProperty(throwingOffer, 'price_current', {
+      enumerable: true,
+      get() {
+        throw new Error('getter boom');
+      },
+    });
+
+    const usedOffer: TestOffer = {
+      availability: 'in_stock',
+      observed_at: '2026-12-20T00:00:00.000Z',
+      platform: 'shopee',
+      title: 'Used Phone',
+      price_current: 10_000_000,
+    };
+    const outOfStockOffer: TestOffer = {
+      availability: 'out_of_stock',
+      observed_at: '2026-12-20T00:00:00.000Z',
+      platform: 'shopee',
+      title: 'OOS Phone',
+      price_current: 15_000_000,
+    };
+    const goodOffer1: TestOffer = {
+      availability: 'in_stock',
+      observed_at: '2026-12-20T00:00:00.000Z',
+      platform: 'shopee',
+      title: 'New Phone 1',
+      price_current: 15_000_000,
+    };
+    const goodOffer2: TestOffer = {
+      availability: 'in_stock',
+      observed_at: '2026-12-21T00:00:00.000Z',
+      platform: 'tiki',
+      title: 'New Phone 2',
+      price_current: 16_000_000,
+    };
+
+    const sparseInput: Array<TestOffer | undefined> = [];
+    sparseInput[0] = throwingOffer;
+    sparseInput[2] = usedOffer;
+    sparseInput[4] = outOfStockOffer;
+    sparseInput[6] = goodOffer1;
+    sparseInput[8] = goodOffer2;
+
+    const filtered = safeFilterPlausibleCurrentOffers<TestOffer>(sparseInput, {
+      isOfferCurrent: (offer) => offer.availability === 'in_stock',
+      isOfferNonNew: (offer) =>
+        typeof offer.title === 'string' && offer.title.includes('Used'),
+      plausibleOffers: (offers) =>
+        offers.filter((o) => (o.price_current ?? 0) >= 12_000_000),
+      maxOffers: 10,
+    });
+    assert.deepEqual(filtered, [goodOffer1, goodOffer2]);
+
+    // Bounded maxOffers caps scanned input before filtering.
+    const capped = safeFilterPlausibleCurrentOffers<TestOffer>(
+      [goodOffer1, goodOffer2],
+      {
+        isOfferCurrent: () => true,
+        isOfferNonNew: () => false,
+        plausibleOffers: (offers) => offers,
+        maxOffers: 1,
+      }
+    );
+    assert.deepEqual(capped, [goodOffer1]);
+
+    // Throwing plausibleOffers returns [] instead of throwing.
+    const thrown = safeFilterPlausibleCurrentOffers<TestOffer>([goodOffer1], {
+      isOfferCurrent: () => true,
+      isOfferNonNew: () => false,
+      plausibleOffers: () => {
+        throw new Error('plausible boom');
+      },
+    });
+    assert.deepEqual(thrown, []);
   });
 });

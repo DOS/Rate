@@ -35,10 +35,13 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
-  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
   resolveNewestFreshnessIso,
+  safeExtractComboCartFreshness,
+  safeExtractRecordsFreshness,
+  safeFilterPlausibleCurrentOffers,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -1283,64 +1286,6 @@ export async function OPTIONS() {
   return response;
 }
 
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
-function safeExtractRecordsFreshness(
-  records: unknown,
-  offersByMasterId?: unknown
-): string {
-  try {
-    const freshness = extractRecordsFreshness(records, offersByMasterId);
-    return typeof freshness === 'string' && freshness.length > 0
-      ? freshness
-      : DATA_FRESHNESS_UNKNOWN;
-  } catch {
-    return DATA_FRESHNESS_UNKNOWN;
-  }
-}
-
 function safeResolveFreshnessFromFields(
   records: unknown,
   keys: readonly string[]
@@ -1365,140 +1310,6 @@ function safeResolveFreshnessFromFields(
     return resolveNewestFreshnessIso(candidates);
   } catch {
     return DATA_FRESHNESS_UNKNOWN;
-  }
-}
-
-function safeExtractComboCartFreshness(
-  result: Record<string, unknown>
-): string {
-  try {
-    const offerObservedByKey = readOwnProperty(
-      result,
-      'offerObservedAtByAllocationKey'
-    );
-    const data = readOwnProperty(result, 'data');
-    if (isPlainRecord(offerObservedByKey) && isPlainRecord(data)) {
-      const plans: unknown[] = [];
-      for (const planKey of [
-        'singleStoreBest',
-        'multiStoreOptimal',
-        'multiStoreBest',
-      ] as const) {
-        const plan = readOwnProperty(data, planKey);
-        if (isPlainRecord(plan)) {
-          appendItem(plans, plan);
-        }
-      }
-      const alternatives = collectDenseArrayItems<unknown>(
-        readOwnProperty(data, 'alternatives'),
-        32
-      );
-      for (let i = 0; i < alternatives.length; i += 1) {
-        const alt = alternatives[i];
-        if (isPlainRecord(alt)) {
-          appendItem(plans, alt);
-        }
-      }
-
-      const selectedCandidates: unknown[] = [];
-      for (let p = 0; p < plans.length; p += 1) {
-        const plan = plans[p];
-        if (!isPlainRecord(plan)) continue;
-        const allocations = collectDenseArrayItems<unknown>(
-          readOwnProperty(plan, 'allocations'),
-          64
-        );
-        for (let a = 0; a < allocations.length; a += 1) {
-          const alloc = allocations[a];
-          if (!isPlainRecord(alloc)) continue;
-          const rawItemSlug = readOwnProperty(alloc, 'itemSlug');
-          const rawOfferId = readOwnProperty(alloc, 'offerId');
-          if (
-            typeof rawItemSlug !== 'string' ||
-            typeof rawOfferId !== 'string'
-          ) {
-            continue;
-          }
-          const itemSlug = rawItemSlug.trim().toLowerCase();
-          const offerId = rawOfferId.trim();
-          if (
-            !itemSlug ||
-            !offerId ||
-            isUnsafeKey(itemSlug) ||
-            isUnsafeKey(offerId)
-          ) {
-            continue;
-          }
-          const ts = readOwnProperty(
-            offerObservedByKey,
-            `${itemSlug}::${offerId}`
-          );
-          if (typeof ts === 'string') {
-            appendItem(selectedCandidates, ts);
-          }
-        }
-      }
-
-      const newestSelected = resolveNewestFreshnessIso(selectedCandidates);
-      if (newestSelected !== DATA_FRESHNESS_UNKNOWN) {
-        return newestSelected;
-      }
-    }
-
-    const masterMap = readOwnProperty(result, 'masterUpdatedAtById');
-    if (!isPlainRecord(masterMap)) return DATA_FRESHNESS_UNKNOWN;
-    const masterValues: unknown[] = [];
-    let keys: string[];
-    try {
-      keys = Object.keys(masterMap);
-    } catch {
-      return DATA_FRESHNESS_UNKNOWN;
-    }
-    for (let i = 0; i < keys.length && i < 256; i += 1) {
-      const key = keys[i];
-      if (key === undefined || UNSAFE_KEYS.has(key)) continue;
-      const val = readOwnProperty(masterMap, key);
-      if (typeof val === 'string') {
-        appendItem(masterValues, val);
-      }
-    }
-    return resolveNewestFreshnessIso(masterValues);
-  } catch {
-    return DATA_FRESHNESS_UNKNOWN;
-  }
-}
-
-function safeFilterPlausibleCurrentOffers(
-  offers: readonly MerchantOffer[]
-): MerchantOffer[] {
-  const currentNew: MerchantOffer[] = [];
-  const limit = Math.min(offers.length, MAX_MARKDOWN_FRESHNESS_OFFERS);
-  for (let i = 0; i < limit; i += 1) {
-    const offer = offers[i];
-    if (!isPlainRecord(offer)) continue;
-    try {
-      // Touch offer fields inside the guard because isOfferCurrent/isOfferNonNew
-      // swallow getter throws instead of rejecting malformed offers.
-      void offer.availability;
-      void offer.observed_at;
-      void offer.platform;
-      void (offer as { title?: unknown }).title;
-      void offer.price_current;
-      if (isOfferCurrent(offer) && !isOfferNonNew(offer)) {
-        appendItem(currentNew, offer);
-      }
-    } catch {
-      // Skip malformed offers whose getters throw during freshness or condition checks.
-    }
-  }
-  if (currentNew.length === 0) return [];
-  try {
-    return collectDenseArrayItems<MerchantOffer>(
-      plausibleOffers(currentNew),
-      MAX_MARKDOWN_FRESHNESS_OFFERS
-    );
-  } catch {
-    return [];
   }
 }
 
@@ -3108,7 +2919,12 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       }
       const plausibleFreshOffers = isNonRetail
         ? []
-        : safeFilterPlausibleCurrentOffers(offers);
+        : safeFilterPlausibleCurrentOffers<MerchantOffer>(offers, {
+            isOfferCurrent,
+            isOfferNonNew,
+            plausibleOffers,
+            maxOffers: MAX_MARKDOWN_FRESHNESS_OFFERS,
+          });
       const freshOffersByMasterId =
         plausibleFreshOffers.length > 0 &&
         typeof product.id === 'string' &&

@@ -11,6 +11,7 @@ import {
   parseValidIsoTimestampMs,
   recordMcpCallMetric,
   resolveNewestFreshnessIso,
+  startMonotonicTimer,
   type McpMethodTag,
   type McpToolTag,
   type TelemetryOutcome,
@@ -14570,7 +14571,7 @@ export async function handleMcpHttpPost(
   request: Request,
   options?: HandleMcpRequestOptions
 ): Promise<NextResponse> {
-  const startedAt = Date.now();
+  const readElapsedMs = startMonotonicTimer();
   const userAgent = safeGetRequestHeader(request, 'user-agent');
   let telemetryMethod: McpMethodTag = 'invalid_request';
   let telemetryTool: McpToolTag = 'none';
@@ -15907,7 +15908,7 @@ export async function handleMcpHttpPost(
     tool: telemetryTool,
     userAgent,
     outcome,
-    durationMs: Date.now() - startedAt,
+    durationMs: readElapsedMs(),
   });
   return response;
 }

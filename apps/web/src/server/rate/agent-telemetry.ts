@@ -1,7 +1,9 @@
 import 'server-only';
 import { metric } from '@vercel/functions';
 import {
+  appendItem,
   isPlainRecord,
+  normalizeZero,
   safeIsArray,
   setSafeOwnProperty,
 } from '@/lib/client-guards';
@@ -171,13 +173,97 @@ export function setTelemetryMetricSinkForTests(
   testMetricSink = typeof sink === 'function' ? sink : null;
 }
 
+const RECORDS_FRESHNESS_CHUNK_SIZE = 200;
+export const DEFAULT_MAX_FRESHNESS_OFFERS = 20_000;
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+  if (isUnsafeKey(key)) return undefined;
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
     return undefined;
   }
+}
+
+function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(obj);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i];
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
+      appendItem(out, key);
+    }
+  }
+  return out;
+}
+
+function collectDenseOwnItems<T>(input: unknown, maxItems: number): T[] {
+  const out: T[] = [];
+  if (maxItems <= 0) return out;
+  forEachDenseOwnItem(input, maxItems, (entry) => {
+    if (entry !== undefined) {
+      appendItem(out, entry as T);
+    }
+  });
+  return out;
+}
+
+/**
+ * Starts a monotonic elapsed timer (milliseconds) preferring
+ * `globalThis.performance.now()` with a safe `Date.now()` fallback.
+ * Never throws and clamps negative or non-finite deltas to `0`.
+ */
+export function startMonotonicTimer(): () => number {
+  try {
+    if (typeof globalThis.performance?.now === 'function') {
+      const start = globalThis.performance.now();
+      if (typeof start === 'number' && Number.isFinite(start)) {
+        return () => {
+          try {
+            const end = globalThis.performance.now();
+            if (typeof end === 'number' && Number.isFinite(end)) {
+              const delta = end - start;
+              return delta > 0 ? normalizeZero(delta) : 0;
+            }
+          } catch {
+            // Ignore clock read failure.
+          }
+          return 0;
+        };
+      }
+    }
+  } catch {
+    // Fall through to Date.now fallback.
+  }
+  try {
+    const start = Date.now();
+    if (typeof start === 'number' && Number.isFinite(start)) {
+      return () => {
+        try {
+          const end = Date.now();
+          if (typeof end === 'number' && Number.isFinite(end)) {
+            const delta = end - start;
+            return delta > 0 ? normalizeZero(delta) : 0;
+          }
+        } catch {
+          // Ignore clock read failure.
+        }
+        return 0;
+      };
+    }
+  } catch {
+    // Ignore clock read failure.
+  }
+  return () => 0;
 }
 
 function forEachDenseOwnItem(
@@ -724,4 +810,228 @@ export function extractRecordsFreshness(
   }
 
   return resolveNewestFreshnessIso(candidates);
+}
+
+export interface SafeExtractRecordsFreshnessOptions {
+  readonly chunked?: boolean;
+}
+
+/**
+ * Safely extracts the newest valid ISO-8601 UTC freshness timestamp across
+ * public read API records (and optional offer-by-master `Map`), returning
+ * `'unknown'` on errors or missing timestamps. When `options.chunked` is `true`
+ * and `records` is an array longer than 200 items, scans every 200-item chunk
+ * and resolves the newest timestamp across all chunks.
+ */
+export function safeExtractRecordsFreshness(
+  records: unknown,
+  offersByMasterId?: unknown,
+  options?: SafeExtractRecordsFreshnessOptions
+): string {
+  try {
+    if (options?.chunked === true && safeIsArray(records)) {
+      let len = 0;
+      try {
+        const rawLen = records.length;
+        len =
+          typeof rawLen === 'number' &&
+          Number.isSafeInteger(rawLen) &&
+          rawLen > 0
+            ? rawLen
+            : 0;
+      } catch {
+        return DATA_FRESHNESS_UNKNOWN;
+      }
+      if (len === 0 && offersByMasterId === undefined) {
+        return DATA_FRESHNESS_UNKNOWN;
+      }
+      if (len <= RECORDS_FRESHNESS_CHUNK_SIZE) {
+        const freshness = extractRecordsFreshness(records, offersByMasterId);
+        return typeof freshness === 'string' && freshness.length > 0
+          ? freshness
+          : DATA_FRESHNESS_UNKNOWN;
+      }
+      const candidates: string[] = [];
+      for (let i = 0; i < len; i += RECORDS_FRESHNESS_CHUNK_SIZE) {
+        let chunk: unknown[];
+        try {
+          chunk = records.slice(i, i + RECORDS_FRESHNESS_CHUNK_SIZE);
+        } catch {
+          return DATA_FRESHNESS_UNKNOWN;
+        }
+        const chunkFreshness = extractRecordsFreshness(
+          chunk,
+          i === 0 ? offersByMasterId : undefined
+        );
+        if (
+          typeof chunkFreshness === 'string' &&
+          chunkFreshness.length > 0 &&
+          chunkFreshness !== DATA_FRESHNESS_UNKNOWN
+        ) {
+          appendItem(candidates, chunkFreshness);
+        }
+      }
+      return candidates.length > 0
+        ? resolveNewestFreshnessIso(candidates)
+        : DATA_FRESHNESS_UNKNOWN;
+    }
+
+    const freshness = extractRecordsFreshness(records, offersByMasterId);
+    return typeof freshness === 'string' && freshness.length > 0
+      ? freshness
+      : DATA_FRESHNESS_UNKNOWN;
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+/**
+ * Safely extracts the newest valid ISO-8601 UTC freshness timestamp from a
+ * combo-cart optimization result, preferring selected allocation timestamps
+ * and falling back to safe own keys of `masterUpdatedAtById` (case-insensitive
+ * unsafe-key filtering).
+ */
+export function safeExtractComboCartFreshness(result: unknown): string {
+  try {
+    if (!isPlainRecord(result)) return DATA_FRESHNESS_UNKNOWN;
+    const offerObservedByKey = safeGetOwn(
+      result,
+      'offerObservedAtByAllocationKey'
+    );
+    const data = safeGetOwn(result, 'data');
+    if (isPlainRecord(offerObservedByKey) && isPlainRecord(data)) {
+      const plans: unknown[] = [];
+      for (const planKey of [
+        'singleStoreBest',
+        'multiStoreOptimal',
+        'multiStoreBest',
+      ] as const) {
+        const plan = safeGetOwn(data, planKey);
+        if (isPlainRecord(plan)) {
+          appendItem(plans, plan);
+        }
+      }
+      const alternatives = collectDenseOwnItems<unknown>(
+        safeGetOwn(data, 'alternatives'),
+        32
+      );
+      for (let i = 0; i < alternatives.length; i += 1) {
+        const alt = alternatives[i];
+        if (isPlainRecord(alt)) {
+          appendItem(plans, alt);
+        }
+      }
+
+      const selectedCandidates: unknown[] = [];
+      for (let p = 0; p < plans.length; p += 1) {
+        const plan = plans[p];
+        if (!isPlainRecord(plan)) continue;
+        const allocations = collectDenseOwnItems<unknown>(
+          safeGetOwn(plan, 'allocations'),
+          64
+        );
+        for (let a = 0; a < allocations.length; a += 1) {
+          const alloc = allocations[a];
+          if (!isPlainRecord(alloc)) continue;
+          const rawItemSlug = safeGetOwn(alloc, 'itemSlug');
+          const rawOfferId = safeGetOwn(alloc, 'offerId');
+          if (
+            typeof rawItemSlug !== 'string' ||
+            typeof rawOfferId !== 'string'
+          ) {
+            continue;
+          }
+          const itemSlug = rawItemSlug.trim().toLowerCase();
+          const offerId = rawOfferId.trim();
+          if (
+            !itemSlug ||
+            !offerId ||
+            isUnsafeKey(itemSlug) ||
+            isUnsafeKey(offerId)
+          ) {
+            continue;
+          }
+          const ts = safeGetOwn(offerObservedByKey, `${itemSlug}::${offerId}`);
+          if (typeof ts === 'string') {
+            appendItem(selectedCandidates, ts);
+          }
+        }
+      }
+
+      const newestSelected = resolveNewestFreshnessIso(selectedCandidates);
+      if (newestSelected !== DATA_FRESHNESS_UNKNOWN) {
+        return newestSelected;
+      }
+    }
+
+    const masterMap = safeGetOwn(result, 'masterUpdatedAtById');
+    if (!isPlainRecord(masterMap)) return DATA_FRESHNESS_UNKNOWN;
+    const masterValues: unknown[] = [];
+    const keys = safeOwnRecordKeys(masterMap);
+    for (let i = 0; i < keys.length && i < 256; i += 1) {
+      const key = keys[i];
+      if (key === undefined) continue;
+      const val = safeGetOwn(masterMap, key);
+      if (typeof val === 'string') {
+        appendItem(masterValues, val);
+      }
+    }
+    return resolveNewestFreshnessIso(masterValues);
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
+}
+
+export interface SafeFilterPlausibleCurrentOffersDeps<T> {
+  readonly isOfferCurrent: (offer: T) => boolean;
+  readonly isOfferNonNew: (offer: T) => boolean;
+  readonly plausibleOffers: (offers: T[]) => readonly T[];
+  readonly maxOffers?: number;
+}
+
+/**
+ * Filters an untrusted offer collection to current, new, and plausible offers
+ * for freshness calculation. Touches getter-backed offer fields inside a guard
+ * so throwing getters are skipped rather than poisoning or aborting the read.
+ */
+export function safeFilterPlausibleCurrentOffers<T>(
+  offers: unknown,
+  deps: SafeFilterPlausibleCurrentOffersDeps<T>
+): T[] {
+  if (!deps || typeof deps !== 'object') return [];
+  const maxOffers =
+    typeof deps.maxOffers === 'number' &&
+    Number.isSafeInteger(deps.maxOffers) &&
+    deps.maxOffers > 0
+      ? deps.maxOffers
+      : DEFAULT_MAX_FRESHNESS_OFFERS;
+  const dense = collectDenseOwnItems<T>(offers, maxOffers);
+  if (dense.length === 0) return [];
+
+  const currentNew: T[] = [];
+  for (let i = 0; i < dense.length; i += 1) {
+    const offer = dense[i];
+    if (!isPlainRecord(offer)) continue;
+    try {
+      // Touch offer fields inside the guard because isOfferCurrent/isOfferNonNew
+      // swallow getter throws instead of rejecting malformed offers.
+      void (offer as Record<string, unknown>).availability;
+      void (offer as Record<string, unknown>).observed_at;
+      void (offer as Record<string, unknown>).platform;
+      void (offer as Record<string, unknown>).title;
+      void (offer as Record<string, unknown>).price_current;
+      if (deps.isOfferCurrent(offer as T) && !deps.isOfferNonNew(offer as T)) {
+        appendItem(currentNew, offer as T);
+      }
+    } catch {
+      // Skip malformed offers whose getters throw during freshness or condition checks.
+    }
+  }
+  if (currentNew.length === 0) return [];
+  try {
+    const plausible = deps.plausibleOffers(currentNew);
+    return collectDenseOwnItems<T>(plausible, maxOffers);
+  } catch {
+    return [];
+  }
 }
