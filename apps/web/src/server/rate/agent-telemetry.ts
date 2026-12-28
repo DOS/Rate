@@ -48,6 +48,8 @@ export const PUBLIC_API_ENDPOINTS = [
   '/api/v1/rate/watchlist/intent-parse',
   '/api/v1/rate/watchlist/intent-match',
   '/api/v1/rate/watchlist/intent-check',
+  '/api/v1/rate/origin-lookup',
+  '/api/v1/rate/origin-evidence/[uid]',
 ] as const;
 
 export type PublicApiEndpoint = (typeof PUBLIC_API_ENDPOINTS)[number];

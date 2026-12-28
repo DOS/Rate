@@ -14,6 +14,7 @@ import {
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
   isPlainRecord,
+  normalizeZero,
   safeIsArray,
   sanitizeInlineText,
   sanitizeLoneSurrogates,
@@ -21,6 +22,11 @@ import {
 } from '@/lib/client-guards';
 import { isOriginSchemaMissingError } from '@/lib/product-origin-profile';
 import { getRateClient } from '@/lib/rate-api';
+import {
+  classifyHttpOutcome,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
 import {
   PUBLIC_API_CORS_HEADERS,
   buildPublicPolicyRateLimitHeaders,
@@ -1080,7 +1086,7 @@ export async function OPTIONS() {
  * - Returns raw bytes verbatim without re-serialization, along with immutable
  *   CDN caching and `X-Content-SHA256`.
  */
-export async function GET(
+async function handleOriginEvidenceGet(
   request: NextRequest | Request,
   context: OriginEvidenceRouteContext
 ) {
@@ -1346,4 +1352,47 @@ export async function GET(
     }
     return buildInternalErrorResponse(rateLimitCheck);
   }
+}
+
+export async function GET(
+  request: NextRequest | Request,
+  context: OriginEvidenceRouteContext
+) {
+  let startedAt = 0;
+  try {
+    startedAt = Date.now();
+  } catch {
+    startedAt = 0;
+  }
+
+  let userAgent: string | null = null;
+  try {
+    const rawUa = extractRequestUserAgent(request);
+    userAgent = typeof rawUa === 'string' ? rawUa : null;
+  } catch {
+    userAgent = null;
+  }
+
+  const response = await handleOriginEvidenceGet(request, context);
+
+  try {
+    const status = typeof response.status === 'number' ? response.status : 500;
+    const rawDuration = startedAt > 0 ? Date.now() - startedAt : 0;
+    const durationMs =
+      typeof rawDuration === 'number' &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? normalizeZero(rawDuration)
+        : 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/origin-evidence/[uid]',
+      userAgent,
+      outcome: classifyHttpOutcome(status),
+      durationMs,
+    });
+  } catch {
+    // Telemetry failures must never reject API responses.
+  }
+
+  return response;
 }
