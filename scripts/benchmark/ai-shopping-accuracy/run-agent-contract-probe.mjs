@@ -3483,39 +3483,59 @@ function startsWithValidTimestamp(text) {
   return isValidCalendarDate(text.slice(0, 4), match[1], match[2]);
 }
 
+function findNextValidTimestampIndex(text) {
+  const tsRe = new RegExp(STANDARD_TIMESTAMP_GLOBAL_RE.source, STANDARD_TIMESTAMP_GLOBAL_RE.flags);
+  let tsMatch;
+  while ((tsMatch = tsRe.exec(text)) !== null) {
+    if (isValidCalendarDate(tsMatch[1], tsMatch[2], tsMatch[3])) {
+      return tsMatch.index;
+    }
+  }
+  return -1;
+}
+
 function shouldDropTimestampSuffix(suffix, after, isColonTz) {
   const trimmedSuffix = suffix.trimStart();
   if (!trimmedSuffix || trimmedSuffix === 'Z' || !after) return false;
-  const trimmedAfter = after.trimStart();
-  if (!trimmedAfter) return false;
+  if (!after.trimStart()) return false;
 
   // Avoid consuming the leading year of a hyphen-joined second timestamp (e.g., ts1-2026-12-28 15:27:00).
   if (trimmedSuffix.startsWith('-') && startsWithValidTimestamp(`${trimmedSuffix.slice(1)}${after}`)) {
     return true;
   }
 
-  // Only guard when after actually continues with a digit (with optional non-letter separators).
-  if (!/^[^\p{L}\d]*\d/u.test(after)) return false;
+  // Bound suffix lookahead to the next valid exempt timestamp so it cannot split a digit run.
+  const nextTsIdx = findNextValidTimestampIndex(after);
+  const boundedAfter = nextTsIdx >= 0 ? after.slice(0, nextTsIdx) : after;
 
-  // Only guard when suffix + after would actually match DIGIT_RUN_GLOBAL_RE.
-  const combinedCandidate = `${trimmedSuffix.replace(/^[.-]/, '')}${after}`;
+  // Only guard when boundedAfter actually continues with a digit (with optional non-letter separators).
+  if (!/^[^\p{L}\d]*\d/u.test(boundedAfter)) return false;
+
+  // Only guard when suffix + boundedAfter would actually match DIGIT_RUN_GLOBAL_RE.
+  const combinedCandidate = `${trimmedSuffix.replace(/^[.-]/, '')}${boundedAfter}`;
   if (!LEADING_DIGIT_RUN_RE.test(combinedCandidate)) return false;
 
   // Never let an optional TZ or fractional suffix swallow digits joined by a hyphen.
-  if (after.startsWith('-')) return true;
+  if (boundedAfter.startsWith('-')) return true;
 
-  const afterDigitsStart = after.replace(/^[^\p{L}\d]+/u, '');
-  if (startsWithValidTimestamp(trimmedAfter)) return false;
+  const afterDigitsStart = boundedAfter.replace(/^[^\p{L}\d]+/u, '');
 
   if (trimmedSuffix.startsWith('+') || trimmedSuffix.startsWith('-')) {
     if (!isColonTz) {
-      return !(/^[ ,;)\]]/.test(after) && LEADING_CONTIGUOUS_DIGIT_RUN_RE.test(afterDigitsStart));
+      if (!/^[ ,;)\]]/.test(boundedAfter)) return true;
+      if (LEADING_CONTIGUOUS_DIGIT_RUN_RE.test(afterDigitsStart)) return false;
+      // Keep only VN-phone-shaped grouped runs here so IMEI/numeric_id prefixes (e.g. +0912 3456 7890 12) fail closed.
+      const leadRun = LEADING_DIGIT_RUN_RE.exec(afterDigitsStart);
+      const isStandaloneGroupedPhone =
+        leadRun !== null &&
+        classifyPiiOrInternalId(leadRun[0].replace(/\D/g, '')) === 'phone';
+      return !isStandaloneGroupedPhone;
     }
-    return !(LEADING_DIGIT_RUN_RE.test(afterDigitsStart));
+    return !LEADING_DIGIT_RUN_RE.test(afterDigitsStart);
   }
 
   if (trimmedSuffix.startsWith('.')) {
-    return !LEADING_DIGIT_RUN_RE.test(trimmedAfter);
+    return !LEADING_DIGIT_RUN_RE.test(afterDigitsStart);
   }
 
   return false;

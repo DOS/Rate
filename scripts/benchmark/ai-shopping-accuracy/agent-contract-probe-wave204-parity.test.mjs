@@ -322,6 +322,86 @@ test('redactProbeText exempts standard timestamps while preserving PII and ID re
     redactProbeText('2026-12-28 15:26:51+0700 0912345678', 200),
     '2026-12-28 15:26:51+0700 [REDACTED:phone]'
   );
+  // Separated compact TZ offset followed by a grouped phone preserves the offset (matching colon TZ).
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700 0912 345 678', 200),
+    '2026-12-28 15:26:51+0700 [REDACTED:phone]'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700, 0912 345 678', 200),
+    '2026-12-28 15:26:51+0700, [REDACTED:phone]'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700; 0912 345 678', 200),
+    '2026-12-28 15:26:51+0700; [REDACTED:phone]'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700) 0912 345 678', 200),
+    '2026-12-28 15:26:51+0700) [REDACTED:phone]'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700] 0912 345 678', 200),
+    '2026-12-28 15:26:51+0700] [REDACTED:phone]'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700 +84 912 345 678', 200),
+    '2026-12-28 15:26:51+0700 [REDACTED:phone]'
+  );
+  // Non-phone grouped numbers after a compact offset stay fail-closed to protect IMEI/numeric_id prefixes.
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700 555 123 4567', 200),
+    '2026-12-28 15:26:51[REDACTED:imei_or_serial]'
+  );
+  // Fractional-second separator handling aligns with the colon-TZ branch.
+  assert.equal(
+    redactProbeText('2026-12-28T10:00:00.123, 0912345678', 200),
+    '2026-12-28T10:00:00.123, [REDACTED:phone]'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28T10:00:00.123, 0912 345 678', 200),
+    '2026-12-28T10:00:00.123, [REDACTED:phone]'
+  );
+  // Suffix lookahead must stop at the next valid exempt timestamp so digits cannot slip through.
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51.0912 345 678 2026-12-28 15:27:00', 200),
+    '2026-12-28 15:26:51.[REDACTED:phone] 2026-12-28 15:27:00'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+07:00 123456', 200),
+    '2026-12-28 15:26:51[REDACTED:phone]'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+07:00 123456 2026-12-28 15:27:00', 200),
+    '2026-12-28 15:26:51[REDACTED:phone] 2026-12-28 15:27:00'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+09:12 345 678 2026-12-28 15:27:00', 200),
+    '2026-12-28 15:26:51[REDACTED:phone] 2026-12-28 15:27:00'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51.123, 2026-12-28 15:27:00', 200),
+    '2026-12-28 15:26:51.123, 2026-12-28 15:27:00'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51.123456789, 2026-12-28 15:27:00', 200),
+    '2026-12-28 15:26:51.123456789, 2026-12-28 15:27:00'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700, 2026-12-28 15:27:00', 200),
+    '2026-12-28 15:26:51+0700, 2026-12-28 15:27:00'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51+0700 0912 345 678 2026-12-28 15:27:00', 200),
+    '2026-12-28 15:26:51+0700 [REDACTED:phone] 2026-12-28 15:27:00'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51.0912 2026-02-31 15:26:51 2026-12-28 15:27:00', 200),
+    '2026-12-28 15:26:51.0912 [REDACTED:imei_or_serial] 2026-12-28 15:27:00'
+  );
+  assert.equal(
+    redactProbeText('2026-12-28 15:26:51.123-2026-12-28 15:27:00.1234567890', 200),
+    '2026-12-28 15:26:51.[REDACTED:numeric_id]'
+  );
   // Hyphen-joined timestamps keep both timestamps intact.
   assert.equal(
     redactProbeText('2026-12-28 15:26:51-2026-12-28 15:27:00', 200),
