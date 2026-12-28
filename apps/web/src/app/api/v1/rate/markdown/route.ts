@@ -2542,9 +2542,10 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           observedAt,
         });
       }
-      const denseListings = collectDenseArrayItems<
+      const allListings = collectDenseArrayItems<
         NonNullable<typeof profile.listings>[number]
-      >(profile.listings, 15);
+      >(readOwnProperty(profile, 'listings'));
+      const denseListings = allListings.slice(0, 15);
       const seenListingSlugs = new Set<string>();
       const listingSlugs: string[] = [];
       for (let i = 0; i < denseListings.length; i += 1) {
@@ -2573,8 +2574,8 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         safeMerchantId
       )}`;
       const merchantFreshnessRecords: unknown[] = [profile];
-      for (let i = 0; i < denseListings.length; i += 1) {
-        const listing = denseListings[i];
+      for (let i = 0; i < allListings.length; i += 1) {
+        const listing = allListings[i];
         if (isPlainRecord(listing)) {
           appendItem(merchantFreshnessRecords, listing);
           const mp = readOwnProperty(listing, 'master_product');
@@ -2594,7 +2595,11 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
-          dataFreshness: safeExtractRecordsFreshness(merchantFreshnessRecords),
+          dataFreshness: safeExtractRecordsFreshness(
+            merchantFreshnessRecords,
+            undefined,
+            { chunked: true }
+          ),
           ...(itemSlugsResult.degraded ? { cacheControl: 'no-store' } : {}),
         }
       );
