@@ -1250,7 +1250,8 @@ const DIGEST_EXPERT_HEADER_RE = /^(?:expert rating|chuyên gia)$/i;
 const UNICODE_DASH_TEST_RE = /[\u2013\u2014]/;
 const HTML_DASH_ENTITY_TEST_RE = /&(?:m|n)dash;/i;
 const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
-const VN_PHONE_PII_RE = /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/;
+const VN_PHONE_PII_RE =
+  /(?<![\da-fA-F])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?:(?:\(\+84\)|\+84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/;
 const IMEI_LABEL_PII_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/i;
 const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;
 const CCCD_PII_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/i;
@@ -1650,14 +1651,14 @@ export function scoreGenuineDealsResponse(response, options = {}) {
         .toLowerCase();
       if (cat && cat !== expectedCategory) {
         categoryConsistent = false;
-        errors.push(`deal_${i}_category_leakage_${cat}`);
+        errors.push(`deal_${i}_category_leakage`);
       }
       const urlCat = extractCanonicalProductCategoryFromUrl(
         deal.canonical_citation_url
       );
       if (urlCat && urlCat !== expectedCategory) {
         categoryConsistent = false;
-        errors.push(`deal_${i}_url_category_leakage_${urlCat}`);
+        errors.push(`deal_${i}_url_category_leakage`);
       }
     }
   }
@@ -1859,7 +1860,7 @@ export function scoreComboCartResponse(response, options = {}) {
     }
     for (const reqSlug of expectedItemSlugs) {
       if (!allocatedSlugs.has(reqSlug)) {
-        errors.push(`${label}_missing_item_allocation:${reqSlug}`);
+        errors.push(`${label}_missing_item_allocation`);
       }
     }
     return true;
@@ -2000,10 +2001,14 @@ export function scoreOriginVerifyResponse(response, options = {}) {
     }
   }
 
-  const originStatus =
+  const rawOriginStatus =
     typeof response.origin_status === 'string' ? response.origin_status : null;
+  const originStatus =
+    rawOriginStatus && VALID_ORIGIN_STATUSES.has(rawOriginStatus)
+      ? rawOriginStatus
+      : null;
   if (found) {
-    if (!originStatus || !VALID_ORIGIN_STATUSES.has(originStatus)) {
+    if (!originStatus) {
       errors.push('invalid_origin_status');
     } else if (originStatus === 'resolved') {
       if (
@@ -2178,7 +2183,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
     const headerCat = catHeaderMatch ? catHeaderMatch[1].toLowerCase() : null;
     if (headerCat !== expectedCategory) {
       categoryConsistent = false;
-      errors.push(`category_header_mismatch:${headerCat ?? 'missing'}`);
+      errors.push('category_header_mismatch');
     }
     const countsIdx = text.search(/^##\s+(?:Category Counts|Số lượng theo danh mục)\b/m);
     if (countsIdx >= 0) {
@@ -2211,7 +2216,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
       productLinkCount += 1;
       if (expectedCategory && linkCat !== expectedCategory) {
         categoryConsistent = false;
-        errors.push(`markdown_link_category_leakage:${linkCat}`);
+        errors.push('markdown_link_category_leakage');
       }
     }
   }
