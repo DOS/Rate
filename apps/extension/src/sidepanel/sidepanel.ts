@@ -82,6 +82,10 @@ import {
   shouldFetchBuyOrWait,
   type BuyOrWaitAdvicePayload,
 } from './buy-or-wait-view.js';
+import {
+  getBuyOrWaitHandoffCopy,
+  isSmartTargetReached,
+} from './buy-or-wait-handoff.js';
 import { verdictTexts } from '../verdict-display.js';
 
 const MAX_STANDINGS_ITEMS = 20;
@@ -898,6 +902,30 @@ function syncBuyOrWaitPinButtonInSlot(): void {
     existing.targetPriceVnd === smartTargetVnd;
   const uiLocale = t('langCode');
   const copy = getBuyOrWaitCopy(uiLocale);
+  const handoffCopy = getBuyOrWaitHandoffCopy(uiLocale);
+  const livePriceVnd =
+    safePositivePrice(currentBuyOrWaitContext?.bestPriceVnd) ??
+    safePositivePrice(pinnedLivePriceCache.get(advice.slug.toLowerCase())) ??
+    safePositivePrice(advice.signals?.lowestInStockPriceVnd);
+  const targetHit =
+    existing !== null &&
+    isSmartTargetReached({
+      livePriceVnd,
+      pinnedTargetVnd: existing.targetPriceVnd,
+      currency: advice.currency,
+    });
+  for (const hitSlot of safeQuerySelectorAll<HTMLElement>(
+    slot,
+    '[data-buy-or-wait-target-hit-slot="true"]'
+  )) {
+    try {
+      hitSlot.innerHTML = targetHit
+        ? `<span class="bow-target-hit-pill" data-buy-or-wait-target-hit="true" role="status">${escapeHtml(handoffCopy.targetReachedPill)}</span>`
+        : '';
+    } catch {
+      // Ignore detached or poisoned DOM nodes.
+    }
+  }
   const label =
     isPinnedSmartTarget && smartTargetVnd !== null
       ? copy.pinSmartTargetActive(
@@ -977,9 +1005,12 @@ async function fetchAndRenderBuyOrWait(params: {
   slot.innerHTML = renderBuyOrWaitCardHtml(advice, {
     apiBaseUrl: params.settings.apiBaseUrl,
     detailUrl: params.detailUrl,
+    productName: params.productName,
+    categorySlug: params.categorySlug,
+    liveBestPriceVnd: params.bestPriceVnd,
     locale: uiLocale,
     isPinned: isPinnedSmartTarget,
-    pinnedTargetVnd: isPinnedSmartTarget ? targetVnd : null,
+    pinnedTargetVnd: existing?.targetPriceVnd ?? null,
     canPinTarget,
   });
 
@@ -1118,6 +1149,13 @@ function syncPinnedAlertsFromCurrentLookup(): void {
   const liveBest = resolveLookupBestPriceVnd(lookup, currentRenderedSignal);
   const key = activeSlug.toLowerCase();
   pinnedLivePriceCache.set(key, liveBest);
+  if (
+    currentBuyOrWaitContext &&
+    currentBuyOrWaitContext.slug.toLowerCase() === key
+  ) {
+    currentBuyOrWaitContext.bestPriceVnd = liveBest;
+    syncBuyOrWaitPinButtonInSlot();
+  }
   if (!pinnedAlertsHydrated || currentPinnedAlerts.length === 0) return;
   const singleUpdate = new Map<string, number | null>([[key, liveBest]]);
   void mutatePinnedAlerts(
