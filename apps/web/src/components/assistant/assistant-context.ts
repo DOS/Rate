@@ -4,6 +4,8 @@ import {
   sanitizeTraySlug,
 } from '@/components/compare/compare-tray';
 import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
   forEachOwnArrayEntry,
   sanitizeInlineText,
@@ -511,9 +513,131 @@ const QUICK_PROMPTS: Readonly<
 };
 
 const MAX_PROMPT_ENTITY_LEN = 48;
+const MAX_VERSUS_SLUG_LEN = 200;
+const MAX_VERSUS_LABEL_LEN = 36;
 const MAX_QUICK_PROMPT_LEN = 140;
 const PROMPT_DASH_RE = /[\u2013\u2014]+/g;
 const PROMPT_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
+const SAFE_VERSUS_SIDE_RE = /^[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?$/i;
+const VERSUS_SPLIT_RE = /-vs-/i;
+
+const VERSUS_LABEL_WORD_MAP: Readonly<Record<string, string>> = {
+  iphone: 'iPhone',
+  ipad: 'iPad',
+  ipod: 'iPod',
+  macbook: 'MacBook',
+  imac: 'iMac',
+  airpods: 'AirPods',
+  airtag: 'AirTag',
+  oneplus: 'OnePlus',
+  playstation: 'PlayStation',
+  tv: 'TV',
+  tvs: 'TVs',
+  oled: 'OLED',
+  qled: 'QLED',
+  miniled: 'MiniLED',
+  lcd: 'LCD',
+  led: 'LED',
+  uhd: 'UHD',
+  hd: 'HD',
+  fhd: 'FHD',
+  qhd: 'QHD',
+  wifi: 'WiFi',
+  usb: 'USB',
+  ssd: 'SSD',
+  hdd: 'HDD',
+  ram: 'RAM',
+  cpu: 'CPU',
+  gpu: 'GPU',
+  anc: 'ANC',
+  tws: 'TWS',
+  nfc: 'NFC',
+  gps: 'GPS',
+  lte: 'LTE',
+  ai: 'AI',
+  pc: 'PC',
+  se: 'SE',
+  fe: 'FE',
+  xl: 'XL',
+  xs: 'XS',
+  xr: 'XR',
+  gt: 'GT',
+  hp: 'HP',
+  lg: 'LG',
+  msi: 'MSI',
+  jbl: 'JBL',
+  tcl: 'TCL',
+};
+
+function formatVersusSideLabel(side: string): string | null {
+  const tokens = side.split(/[-_.]+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+  const formatted = tokens.map((token) => {
+    const lower = token.toLowerCase();
+    if (Object.hasOwn(VERSUS_LABEL_WORD_MAP, lower)) {
+      return VERSUS_LABEL_WORD_MAP[lower]!;
+    }
+    if (/^\d+(?:gb|tb|mb|mah|hz|khz|w|kw|mm|cm|inch|g)$/i.test(token)) {
+      return token.toUpperCase();
+    }
+    if (/^[a-z]\d+[a-z0-9]*$/i.test(token)) {
+      return token.toUpperCase();
+    }
+    return `${lower.charAt(0).toUpperCase()}${lower.slice(1)}`;
+  });
+  const cleaned = sanitizeInlineText(
+    formatted
+      .join(' ')
+      .replace(PROMPT_DASH_RE, '-')
+      .replace(PROMPT_OUT_OF_10_RE, ''),
+    MAX_VERSUS_LABEL_LEN * 2,
+    true
+  );
+  if (!cleaned) return null;
+  if (cleaned.length <= MAX_VERSUS_LABEL_LEN) return cleaned;
+  return `${sliceUtf16Safe(cleaned, MAX_VERSUS_LABEL_LEN - 3).trimEnd()}...`;
+}
+
+/**
+ * Parses a bounded `-vs-` compare slug (e.g. `iphone-16-vs-galaxy-s25`) into
+ * a pair of safe, human-readable labels for quick prompts. Returns `null` for
+ * malformed, ambiguous (multiple `-vs-`), self-compared, or unsafe slugs.
+ */
+export function parseVersusSlugLabels(
+  rawSlug: unknown
+): readonly [string, string] | null {
+  if (typeof rawSlug !== 'string') return null;
+  if (
+    rawSlug.length === 0 ||
+    rawSlug.length > MAX_VERSUS_SLUG_LEN ||
+    HAS_CONTROL_CHAR_RE.test(rawSlug) ||
+    HAS_LONE_SURROGATE_RE.test(rawSlug) ||
+    /\s/.test(rawSlug)
+  ) {
+    return null;
+  }
+  const parts = rawSlug.split(VERSUS_SPLIT_RE);
+  if (parts.length !== 2) return null;
+  const sideA = parts[0]!;
+  const sideB = parts[1]!;
+  if (
+    !sideA ||
+    !sideB ||
+    sideA.includes('..') ||
+    sideB.includes('..') ||
+    !SAFE_VERSUS_SIDE_RE.test(sideA) ||
+    !SAFE_VERSUS_SIDE_RE.test(sideB) ||
+    UNSAFE_OBJECT_KEYS.has(sideA.toLowerCase()) ||
+    UNSAFE_OBJECT_KEYS.has(sideB.toLowerCase()) ||
+    sideA.toLowerCase() === sideB.toLowerCase()
+  ) {
+    return null;
+  }
+  const labelA = formatVersusSideLabel(sideA);
+  const labelB = formatVersusSideLabel(sideB);
+  if (!labelA || !labelB) return null;
+  return [labelA, labelB];
+}
 
 const PROMPT_CATEGORY_LABELS: Readonly<
   Record<AssistantLocale, Readonly<Record<string, string>>>
@@ -602,6 +726,8 @@ export function getAssistantQuickPrompts(
   const entity = sanitizePromptEntity(ctx.title);
   const catLabel = resolvePromptCategoryLabel(ctx.category, ctx.locale);
   const compareCount = resolvePromptCompareCount(ctx);
+  const versusPair =
+    ctx.pageType === 'compare' ? parseVersusSlugLabels(ctx.slug) : null;
 
   if (ctx.locale === 'en') {
     switch (ctx.pageType) {
@@ -621,6 +747,20 @@ export function getAssistantQuickPrompts(
         }
         return base;
       case 'compare': {
+        if (versusPair) {
+          const [labelA, labelB] = versusPair;
+          return [
+            boundQuickPrompt(
+              `Compare ${labelA} vs ${labelB}: which gives better value?`
+            ),
+            boundQuickPrompt(
+              `Compare 5-star buyer and expert ratings: ${labelA} vs ${labelB}`
+            ),
+            boundQuickPrompt(
+              `Buy now or wait for a price drop: ${labelA} vs ${labelB}?`
+            ),
+          ];
+        }
         const p0 =
           compareCount !== null
             ? boundQuickPrompt(
@@ -737,6 +877,20 @@ export function getAssistantQuickPrompts(
       }
       return base;
     case 'compare': {
+      if (versusPair) {
+        const [labelA, labelB] = versusPair;
+        return [
+          boundQuickPrompt(
+            `So sánh ${labelA} và ${labelB}: lựa chọn nào đáng tiền hơn?`
+          ),
+          boundQuickPrompt(
+            `So sánh điểm 5 sao người mua và chuyên gia: ${labelA} vs ${labelB}`
+          ),
+          boundQuickPrompt(
+            `Nên mua ngay hay chờ giảm giá giữa ${labelA} và ${labelB}?`
+          ),
+        ];
+      }
       const p0 =
         compareCount !== null
           ? boundQuickPrompt(

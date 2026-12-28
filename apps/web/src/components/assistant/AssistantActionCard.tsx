@@ -4,6 +4,12 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import { getAiDealHuntCopy } from '@/lib/ai-deal-hunt-bridge';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  sanitizeInlineText,
+} from '@/lib/client-guards';
 import { formatListingPrice } from '@/lib/locale-format';
 import { formatCitationFreshnessBadge } from './assistant-citation-freshness';
 import {
@@ -47,7 +53,48 @@ export interface AssistantActionCardProps {
   readonly onCheckBuyOrWait?: () => void;
   readonly onDismissBuyOrWait?: () => void;
   readonly onBuyOrWaitWatch?: (data: AssistantBuyOrWaitData) => void;
+  readonly dealHuntHref?: string | null;
+  readonly compareWithTrayHref?: string | null;
+  readonly compareWithTrayLabel?: string | null;
   readonly children?: ReactNode;
+}
+
+const MAX_DEAL_HUNT_HREF_LEN = 900;
+const MAX_COMPARE_TRAY_HREF_LEN = 760;
+
+function sanitizeSafeDealHuntHref(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_DEAL_HUNT_HREF_LEN ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    raw.startsWith('//') ||
+    raw.includes('\\') ||
+    /\s/.test(raw) ||
+    !raw.startsWith('/watchlist?')
+  ) {
+    return null;
+  }
+  return raw;
+}
+
+function sanitizeSafeCompareTrayHref(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_COMPARE_TRAY_HREF_LEN ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    raw.startsWith('//') ||
+    raw.includes('\\') ||
+    raw.includes('..') ||
+    /\s/.test(raw) ||
+    (!raw.startsWith('/compare/') && !raw.startsWith('/compare?'))
+  ) {
+    return null;
+  }
+  return raw;
 }
 
 function resolveDealBadgePresentation(
@@ -121,9 +168,21 @@ export function AssistantActionCard({
   onCheckBuyOrWait,
   onDismissBuyOrWait,
   onBuyOrWaitWatch,
+  dealHuntHref = null,
+  compareWithTrayHref = null,
+  compareWithTrayLabel = null,
   children,
 }: AssistantActionCardProps) {
   const copy = getAssistantActionCardCopy(locale);
+  const dealHuntCopy = getAiDealHuntCopy(locale);
+  const safeDealHuntHref = sanitizeSafeDealHuntHref(dealHuntHref);
+  const safeCompareWithTrayHref =
+    sanitizeSafeCompareTrayHref(compareWithTrayHref);
+  const resolvedCompareWithTrayLabel =
+    sanitizeInlineText(compareWithTrayLabel, 80, true) ||
+    (locale.toLowerCase().startsWith('en')
+      ? 'Compare with Tray'
+      : 'So sánh với khay');
   const bowVerdict = buyOrWaitData
     ? resolveBuyOrWaitVerdictPresentation(buyOrWaitData, locale)
     : null;
@@ -149,6 +208,13 @@ export function AssistantActionCard({
     buyOrWaitData.suggestedTargetPriceVnd !== null &&
     buyOrWaitData.suggestedTargetPriceVnd >= 10_000 &&
     onBuyOrWaitWatch
+  );
+  const showBowDealHunt = Boolean(
+    buyOrWaitData &&
+    !buyOrWaitData.insufficientData &&
+    (buyOrWaitData.verdict === 'wait_for_drop' ||
+      buyOrWaitData.verdict === 'avoid_inflated') &&
+    safeDealHuntHref !== null
   );
   const freshnessBadge = formatCitationFreshnessBadge(
     data.observedAtIso,
@@ -287,6 +353,19 @@ export function AssistantActionCard({
           {copy.inspectLabel}
         </IntentLink>
 
+        {safeCompareWithTrayHref ? (
+          <IntentLink
+            href={safeCompareWithTrayHref}
+            data-slot="link"
+            data-testid="assistant-citation-compare-tray-link"
+            aria-label={`${resolvedCompareWithTrayLabel}: ${data.name}`}
+            className={styles.citationChip}
+            onClick={onNavigate}
+          >
+            {resolvedCompareWithTrayLabel}
+          </IntentLink>
+        ) : null}
+
         {canCheckBuyOrWait && !buyOrWaitData && onCheckBuyOrWait ? (
           <button
             type="button"
@@ -374,23 +453,37 @@ export function AssistantActionCard({
             <p className={styles.urlAuditNote}>{buyOrWaitData.reasons[0]}</p>
           ) : null}
 
-          {canBowWatchTarget ? (
+          {canBowWatchTarget || showBowDealHunt ? (
             <div className={styles.citationChips}>
-              <button
-                type="button"
-                data-testid="assistant-bow-watch-btn"
-                data-watched={buyOrWaitWatched ? 'true' : 'false'}
-                aria-pressed={buyOrWaitWatched}
-                aria-label={`${buyOrWaitWatched ? copy.bowWatchingLabel : copy.bowWatchBtnLabel}: ${data.name}`}
-                className={`${styles.citationChip} ${
-                  buyOrWaitWatched ? styles.citationChipActive : ''
-                }`}
-                onClick={() => onBuyOrWaitWatch?.(buyOrWaitData)}
-              >
-                {buyOrWaitWatched
-                  ? copy.bowWatchingLabel
-                  : copy.bowWatchBtnLabel}
-              </button>
+              {canBowWatchTarget ? (
+                <button
+                  type="button"
+                  data-testid="assistant-bow-watch-btn"
+                  data-watched={buyOrWaitWatched ? 'true' : 'false'}
+                  aria-pressed={buyOrWaitWatched}
+                  aria-label={`${buyOrWaitWatched ? copy.bowWatchingLabel : copy.bowWatchBtnLabel}: ${data.name}`}
+                  className={`${styles.citationChip} ${
+                    buyOrWaitWatched ? styles.citationChipActive : ''
+                  }`}
+                  onClick={() => onBuyOrWaitWatch?.(buyOrWaitData)}
+                >
+                  {buyOrWaitWatched
+                    ? copy.bowWatchingLabel
+                    : copy.bowWatchBtnLabel}
+                </button>
+              ) : null}
+              {showBowDealHunt && safeDealHuntHref ? (
+                <IntentLink
+                  href={safeDealHuntHref}
+                  data-slot="link"
+                  data-testid="assistant-bow-deal-hunt-link"
+                  aria-label={`${dealHuntCopy.buttonAriaPrefix}: ${data.name}`}
+                  className={styles.citationChip}
+                  onClick={onNavigate}
+                >
+                  {dealHuntCopy.buttonShortLabel}
+                </IntentLink>
+              ) : null}
             </div>
           ) : null}
 
