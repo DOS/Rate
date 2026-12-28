@@ -968,9 +968,51 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew an
 
   assert.equal(stalePriceReport.tools.compare_devices_by_use_case.status, 'fail');
   assert.equal(stalePriceReport.tools.calculate_effective_price.status, 'fail');
+
+  // no_data fallback with 30-day-old product_updated_at must report no_data (not fail).
+  const oldNoDataReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    maxFreshnessHours: 24,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        calculate_effective_price: {
+          ...base.calculate_effective_price,
+          freshness_source: 'product_updated_at',
+          observed_at: thirtyDaysAgo,
+          price_observed_at: thirtyDaysAgo,
+          base_price_source: 'catalog_min_price_fallback',
+          product: {
+            ...base.calculate_effective_price.product,
+            observed_at: thirtyDaysAgo,
+          },
+          best_plausible_offer: null,
+          best_official_vna_offer: null,
+          best_official_vna_effective_price: null,
+        },
+        get_price_history_summary: {
+          ...base.get_price_history_summary,
+          freshness_source: 'product_updated_at',
+          observed_at: thirtyDaysAgo,
+          price_observed_at: null,
+          price_summary: {
+            ...base.get_price_history_summary.price_summary,
+            active_offer_count: 0,
+            history_point_count: 0,
+            sample_count: 0,
+            price_observed_at: null,
+            observed_at: thirtyDaysAgo,
+          },
+        },
+      },
+    }),
+  });
+
+  assert.equal(oldNoDataReport.tools.calculate_effective_price.status, 'no_data');
+  assert.equal(oldNoDataReport.tools.get_price_history_summary.status, 'no_data');
 });
 
-test('Third-party titles/unclustered display_name allow dashes while preserving PII scan, and branch phone allows VN phone formats only', async () => {
+test('Third-party titles/unclustered display_name/review excerpts allow dashes while preserving PII scan, leaderboard enforces category, and entity slugs are checked', async () => {
   const base = getBaseExtended();
 
   const passReport = await runExtendedMcpToolsProbe({
@@ -1013,6 +1055,26 @@ test('Third-party titles/unclustered display_name allow dashes while preserving 
             },
           ],
         },
+        get_reviewer_profile: {
+          ...base.get_reviewer_profile,
+          reviewer: {
+            ...base.get_reviewer_profile.reviewer,
+            recent_reviews: [
+              {
+                id: 'r-1',
+                target_title: 'iPhone 16 Pro Max 256GB',
+                rating_5: 4.5,
+                rating_display: '★ 4.5/5',
+                body_excerpt: 'Solid phone \u2013 would score 9/10 for camera.',
+                verified_purchase: true,
+                verified_label: 'Verified',
+                helpful_count: 2,
+                created_at: NOW_ISO,
+                canonical_citation_url: 'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb',
+              },
+            ],
+          },
+        },
       },
     }),
   });
@@ -1020,6 +1082,30 @@ test('Third-party titles/unclustered display_name allow dashes while preserving 
   assert.equal(passReport.tools.calculate_effective_price.status, 'pass');
   assert.equal(passReport.tools.get_merchant_trust_profile.status, 'pass');
   assert.equal(passReport.tools.get_chain_branches.status, 'pass');
+  assert.equal(passReport.tools.get_reviewer_profile.status, 'pass');
+
+  // Leaderboard item category mismatch must fail.
+  const wrongCatReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        get_category_leaderboard: {
+          ...base.get_category_leaderboard,
+          items: [
+            {
+              ...base.get_category_leaderboard.items[0],
+              category: 'laptops',
+            },
+          ],
+        },
+      },
+    }),
+  });
+  assert.equal(wrongCatReport.tools.get_category_leaderboard.status, 'fail');
+  assert.ok(
+    wrongCatReport.tools.get_category_leaderboard.scored.errors.includes('item_0_category_mismatch')
+  );
 
   // Clustered listing display_name with dash must still fail Rate hygiene.
   const clusteredDashReport = await runExtendedMcpToolsProbe({
@@ -1083,6 +1169,11 @@ test('Third-party titles/unclustered display_name allow dashes while preserving 
         get_merchant_trust_profile: {
           ...base.get_merchant_trust_profile,
           query: { id: null, slug: 'other-merchant' },
+          merchant: {
+            ...base.get_merchant_trust_profile.merchant,
+            id: 'other-id',
+            slug: 'other-merchant',
+          },
         },
         get_chain_branches: {
           ...base.get_chain_branches,
@@ -1091,6 +1182,10 @@ test('Third-party titles/unclustered display_name allow dashes while preserving 
         get_item_relations: {
           ...base.get_item_relations,
           slug: 'other-item',
+          item: {
+            ...base.get_item_relations.item,
+            slug: 'other-item',
+          },
         },
         get_business_profile: {
           ...base.get_business_profile,
@@ -1114,6 +1209,16 @@ test('Third-party titles/unclustered display_name allow dashes while preserving 
     assert.equal(mismatchReport.tools[toolName].status, 'fail', `${toolName} should fail slug mismatch`);
     assert.ok(mismatchReport.tools[toolName].scored.errors.includes('slug_mismatch'));
   }
+  assert.ok(
+    mismatchReport.tools.get_merchant_trust_profile.scored.errors.includes(
+      'merchant_entity_slug_mismatch'
+    )
+  );
+  assert.ok(
+    mismatchReport.tools.get_item_relations.scored.errors.includes(
+      'item_entity_slug_mismatch'
+    )
+  );
 });
 
 test('Wave 206 touched files contain zero Unicode em-dashes, en-dashes, or HTML dash entities', () => {

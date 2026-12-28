@@ -2004,7 +2004,10 @@ function scoreEffectivePriceResponse(data, options = {}) {
     errors.push('invalid_excluded_bait_offer_count');
   }
   if (data.price_observed_at !== null && data.price_observed_at !== undefined) {
-    const pObs = checkFreshnessTimestamp(data.price_observed_at, options);
+    const pObs =
+      data.freshness_source === 'product_updated_at'
+        ? checkRecordTimestamp(data.price_observed_at, options)
+        : checkFreshnessTimestamp(data.price_observed_at, options);
     if (!pObs.valid) {
       freshnessValid = false;
       errors.push(`price_observed_at_${pObs.reason}`);
@@ -2138,6 +2141,16 @@ function scoreMerchantTrustProfileResponse(data, options = {}) {
       errors.push('missing_merchant_object');
     } else {
       if (!isNonEmptyString(m.id)) errors.push('merchant_missing_id');
+      if (isNonEmptyString(options.expectedSlug)) {
+        const wanted = options.expectedSlug.trim().toLowerCase();
+        const actualSlug =
+          typeof m.slug === 'string' ? m.slug.trim().toLowerCase() : '';
+        const actualId =
+          typeof m.id === 'string' ? m.id.trim().toLowerCase() : '';
+        if (actualSlug !== wanted && actualId !== wanted) {
+          errors.push('merchant_entity_slug_mismatch');
+        }
+      }
       if (!isNonEmptyString(m.name)) errors.push('merchant_missing_name');
       if (!isNonEmptyString(m.platform)) errors.push('merchant_missing_platform');
       if (typeof m.is_official !== 'boolean') errors.push('merchant_is_official_must_be_boolean');
@@ -2272,7 +2285,15 @@ function scoreCategoryLeaderboardResponse(data, options = {}) {
       if (item.rank !== i + 1) errors.push(`item_${i}_rank_not_sequential`);
       if (!isNonEmptyString(item.slug)) errors.push(`item_${i}_missing_slug`);
       if (!isNonEmptyString(item.name)) errors.push(`item_${i}_missing_name`);
-      if (!isNonEmptyString(item.category)) errors.push(`item_${i}_missing_category`);
+      if (!isNonEmptyString(item.category)) {
+        errors.push(`item_${i}_missing_category`);
+      } else if (
+        isNonEmptyString(options.expectedCategory) &&
+        options.expectedCategory !== 'all' &&
+        item.category !== options.expectedCategory
+      ) {
+        errors.push(`item_${i}_category_mismatch`);
+      }
       if (!isCanonicalRateCitation(item.canonical_citation_url)) {
         citationsValid = false;
         errors.push(`item_${i}_missing_or_foreign_citation_url`);
@@ -2321,11 +2342,15 @@ function scorePriceHistorySummaryResponse(data, options = {}) {
     data,
     'get_price_history_summary',
     options,
-    errors
+    errors,
+    { recordEditTimestamp: data.freshness_source === 'product_updated_at' }
   );
   if (!isNonEmptyString(data.freshness_source)) errors.push('missing_freshness_source');
   if (data.price_observed_at !== null && data.price_observed_at !== undefined) {
-    const pObs = checkFreshnessTimestamp(data.price_observed_at, options);
+    const pObs =
+      data.freshness_source === 'product_updated_at'
+        ? checkRecordTimestamp(data.price_observed_at, options)
+        : checkFreshnessTimestamp(data.price_observed_at, options);
     if (!pObs.valid) {
       freshnessValid = false;
       errors.push(`price_observed_at_${pObs.reason}`);
@@ -2838,6 +2863,14 @@ function scoreItemRelationsResponse(data, options = {}) {
     if (incoming && incoming.length !== 0) errors.push('not_found_incoming_must_be_empty');
   } else if (data.found === true) {
     validateParty(data.item, 'item');
+    if (
+      isPlainObject(data.item) &&
+      isNonEmptyString(options.expectedSlug) &&
+      String(data.item.slug ?? '').trim().toLowerCase() !==
+        options.expectedSlug.trim().toLowerCase()
+    ) {
+      errors.push('item_entity_slug_mismatch');
+    }
     if (outgoing) {
       for (let i = 0; i < outgoing.length; i += 1) {
         const rel = outgoing[i];
@@ -3224,7 +3257,9 @@ function scoreReviewerProfileResponse(data, options = {}) {
       }
     }
   }
-  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors);
+  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors, {
+    hygieneExemptPaths: [['reviewer', 'recent_reviews', '*', 'body_excerpt']],
+  });
   return buildExtendedResult('get_reviewer_profile', errors, {
     citationsValid,
     freshnessValid,
