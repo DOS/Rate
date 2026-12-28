@@ -511,6 +511,50 @@ describe('VersusAiTimingVerdict & LazyVersusAiTimingVerdict (DOS/Rate#5992)', ()
       okEnv.restore();
     }
 
+    // Preserves existing baseline metadata when updating targetPrice (Codex P1).
+    const mergeStorage = createMemoryStorage();
+    const mergeEnv = installMockWindow(mergeStorage);
+    try {
+      const { upsertWatchlistItem } =
+        await import('@/components/watchlist/watchlist-store');
+      upsertWatchlistItem({
+        slug: 'iphone-16-pro',
+        name: 'iPhone 16 Pro (Original)',
+        brand: 'Apple',
+        categoryPath: '/smartphones',
+        thumbnail: 'https://cdn.rate.vn/orig.webp',
+        priceWhenAdded: 30_000_000,
+        targetPrice: 28_000_000,
+        currency: 'VND',
+        addedAt: '2026-11-01T00:00:00.000Z',
+        buyerRating: 4.8,
+        reviewCount: 42,
+        expertScore10: 8.6,
+        expertScoreOrigin: 'external_expert',
+      });
+      const updated = persistVersusTimingWatchlistItem(
+        buildVersusTimingWatchlistItem({
+          item,
+          priceWhenAdded: 25_000_000,
+          targetPrice: 23_500_000,
+          addedAt: '2026-12-28T00:00:00.000Z',
+        })
+      );
+      assert.deepEqual(updated, { ok: true, targetPrice: 23_500_000 });
+      const after = getWatchlist();
+      assert.equal(after.length, 1);
+      assert.equal(after[0]?.targetPrice, 23_500_000);
+      assert.equal(after[0]?.priceWhenAdded, 30_000_000);
+      assert.equal(after[0]?.addedAt, '2026-11-01T00:00:00.000Z');
+      assert.equal(after[0]?.buyerRating, 4.8);
+      assert.equal(after[0]?.reviewCount, 42);
+      assert.equal(after[0]?.expertScore10, 8.6);
+      assert.equal(after[0]?.expertScoreOrigin, 'external_expert');
+      assert.equal(after[0]?.thumbnail, 'https://cdn.rate.vn/orig.webp');
+    } finally {
+      mergeEnv.restore();
+    }
+
     const dropStorage = createMemoryStorage({ dropOnSet: true });
     const dropEnv = installMockWindow(dropStorage);
     try {

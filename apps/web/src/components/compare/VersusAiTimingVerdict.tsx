@@ -594,7 +594,27 @@ export function persistVersusTimingWatchlistItem(
     return { ok: false };
   }
   try {
-    upsertWatchlistItem(item);
+    const existing = getWatchlist().find((entry) => entry.slug === item.slug);
+    if (existing && existing.targetPrice === item.targetPrice) {
+      return { ok: true, targetPrice: existing.targetPrice };
+    }
+    const nextItem: WatchlistItem = existing
+      ? {
+          ...existing,
+          name: existing.name || item.name,
+          brand: existing.brand || item.brand,
+          categoryPath: existing.categoryPath || item.categoryPath,
+          thumbnail: existing.thumbnail ?? item.thumbnail,
+          priceWhenAdded:
+            existing.priceWhenAdded > 0
+              ? existing.priceWhenAdded
+              : item.priceWhenAdded,
+          targetPrice: item.targetPrice,
+          currency: existing.currency ?? item.currency,
+          addedAt: existing.addedAt || item.addedAt,
+        }
+      : item;
+    upsertWatchlistItem(nextItem);
     const persisted = getWatchlist().find((entry) => entry.slug === item.slug);
     if (persisted && persisted.targetPrice === item.targetPrice) {
       return { ok: true, targetPrice: persisted.targetPrice };
