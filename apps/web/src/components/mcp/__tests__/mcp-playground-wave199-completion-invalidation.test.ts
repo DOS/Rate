@@ -11,9 +11,15 @@ import {
   buildMcpPromptGetRequest,
   buildPromptCompletionContextArgs,
   executeMcpPromptGetCall,
+  sanitizeCompletionQueryValue,
   serializePromptCompletionContextKey,
   type McpListedPrompt,
 } from '../mcp-playground-config';
+import {
+  MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH,
+  MAX_MCP_COMPLETION_VALUE_LENGTH,
+  resolveMcpCompletion,
+} from '@/server/rate/mcp-completions';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const mcpDir = join(here, '..');
@@ -298,7 +304,7 @@ describe('MCP Playground Wave 199 Prompt Execution & Completion Invalidation (DO
     assert.notEqual(collisionA, collisionB);
   });
 
-  it('slices completion query values by Unicode code point without splitting surrogate pairs', () => {
+  it('enforces surrogate-safe UTF-16 length caps matching server completion/complete limits', async () => {
     // Place a 2-code-unit astral character (emoji) right across the UTF-16 boundary
     const prefix = 'a'.repeat(MCP_COMPLETION_MAX_QUERY_LENGTH - 1);
     const emoji = '\u{1F4F1}'; // mobile phone emoji (UTF-16 length 2, code points 1)
@@ -320,39 +326,134 @@ describe('MCP Playground Wave 199 Prompt Execution & Completion Invalidation (DO
       context: { arguments: Record<string, string> };
     };
     const truncatedValue = params.argument.value;
-    assert.equal(
-      Array.from(truncatedValue).length,
-      MCP_COMPLETION_MAX_QUERY_LENGTH
-    );
-    assert.equal(truncatedValue, `${prefix}${emoji}`);
+    assert.ok(truncatedValue.length <= MCP_COMPLETION_MAX_QUERY_LENGTH);
+    assert.equal(truncatedValue.length, MCP_COMPLETION_MAX_QUERY_LENGTH - 1);
+    assert.equal(truncatedValue, prefix);
     assert.equal(LONE_SURROGATE_RE.test(truncatedValue), false);
 
     const truncatedContextNote = params.context.arguments.note!;
+    assert.ok(truncatedContextNote.length <= MCP_COMPLETION_MAX_QUERY_LENGTH);
     assert.equal(
-      Array.from(truncatedContextNote).length,
-      MCP_COMPLETION_MAX_QUERY_LENGTH
+      truncatedContextNote.length,
+      MCP_COMPLETION_MAX_QUERY_LENGTH - 1
     );
-    assert.equal(truncatedContextNote, `${prefix}${emoji}`);
+    assert.equal(truncatedContextNote, prefix);
     assert.equal(LONE_SURROGATE_RE.test(truncatedContextNote), false);
 
-    // All-emoji string at exact max code points stays intact (2x UTF-16 length)
+    // All-emoji string fits strictly within the UTF-16 cap without splitting pairs
+    const maxWholeEmojis = Math.floor(MCP_COMPLETION_MAX_QUERY_LENGTH / 2);
     const allEmoji = emoji.repeat(MCP_COMPLETION_MAX_QUERY_LENGTH + 5);
     const allEmojiReq = buildMcpCompleteRequest({
       ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
       argumentName: 'slug',
       value: allEmoji,
+      contextArgs: {
+        locale: 'en',
+        note: allEmoji,
+      },
       requestId: 4,
     });
     assert.ok(allEmojiReq);
-    const allEmojiValue = (
-      allEmojiReq.params as { argument: { value: string } }
-    ).argument.value;
-    assert.equal(
-      Array.from(allEmojiValue).length,
-      MCP_COMPLETION_MAX_QUERY_LENGTH
-    );
+    const allEmojiParams = allEmojiReq.params as {
+      argument: { value: string };
+      context: { arguments: Record<string, string> };
+    };
+    const allEmojiValue = allEmojiParams.argument.value;
+    assert.ok(allEmojiValue.length <= MCP_COMPLETION_MAX_QUERY_LENGTH);
+    assert.equal(allEmojiValue.length, maxWholeEmojis * 2);
     assert.equal(LONE_SURROGATE_RE.test(allEmojiValue), false);
-    assert.equal(allEmojiValue, emoji.repeat(MCP_COMPLETION_MAX_QUERY_LENGTH));
+    assert.equal(allEmojiValue, emoji.repeat(maxWholeEmojis));
+
+    const allEmojiContext = allEmojiParams.context.arguments.note!;
+    assert.ok(allEmojiContext.length <= MCP_COMPLETION_MAX_QUERY_LENGTH);
+    assert.equal(allEmojiContext, emoji.repeat(maxWholeEmojis));
+    assert.equal(LONE_SURROGATE_RE.test(allEmojiContext), false);
+
+    // Odd-offset emoji string drops trailing high surrogate cleanly
+    const oddEmoji = sanitizeCompletionQueryValue(`a${allEmoji}`);
+    assert.equal(oddEmoji.length, MCP_COMPLETION_MAX_QUERY_LENGTH - 1);
+    assert.equal(LONE_SURROGATE_RE.test(oddEmoji), false);
+    assert.equal(
+      oddEmoji,
+      `a${emoji.repeat(Math.floor((MCP_COMPLETION_MAX_QUERY_LENGTH - 1) / 2))}`
+    );
+
+    // Trailing space exposed by dropping a boundary surrogate is trimmed
+    const spacedPrefix = 'a'.repeat(MCP_COMPLETION_MAX_QUERY_LENGTH - 2);
+    assert.equal(
+      sanitizeCompletionQueryValue(`${spacedPrefix} ${emoji}extra`),
+      spacedPrefix
+    );
+
+    // Verify server acceptance for default 128 cap and explicit 160 / 200 caps
+    const stubReaders = {
+      getCachedMasterProducts: async () => [],
+    };
+    assert.ok(
+      MCP_COMPLETION_MAX_QUERY_LENGTH <= MAX_MCP_COMPLETION_VALUE_LENGTH
+    );
+    assert.ok(
+      MAX_MCP_COMPLETION_VALUE_LENGTH <= MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH
+    );
+
+    const serverDefaultOutcome = await resolveMcpCompletion(
+      allEmojiReq.params,
+      stubReaders
+    );
+    assert.equal(serverDefaultOutcome.kind, 'ok');
+
+    const capped160 = sanitizeCompletionQueryValue(
+      `${'b'.repeat(MAX_MCP_COMPLETION_VALUE_LENGTH - 1)}${emoji}extra`,
+      MAX_MCP_COMPLETION_VALUE_LENGTH
+    );
+    assert.ok(capped160.length <= MAX_MCP_COMPLETION_VALUE_LENGTH);
+    assert.equal(capped160.length, MAX_MCP_COMPLETION_VALUE_LENGTH - 1);
+    assert.equal(LONE_SURROGATE_RE.test(capped160), false);
+
+    const capped160AllEmoji = sanitizeCompletionQueryValue(
+      emoji.repeat(MAX_MCP_COMPLETION_VALUE_LENGTH),
+      MAX_MCP_COMPLETION_VALUE_LENGTH
+    );
+    assert.equal(capped160AllEmoji.length, MAX_MCP_COMPLETION_VALUE_LENGTH);
+    assert.equal(LONE_SURROGATE_RE.test(capped160AllEmoji), false);
+
+    const server160Outcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/prompt', name: 'advise-buy-or-wait' },
+        argument: { name: 'slug', value: capped160AllEmoji },
+        context: { arguments: { locale: 'en', note: capped160 } },
+      },
+      stubReaders
+    );
+    assert.equal(server160Outcome.kind, 'ok');
+
+    const capped200 = sanitizeCompletionQueryValue(
+      `${'c'.repeat(MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH - 1)}${emoji}extra`,
+      MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH
+    );
+    assert.ok(capped200.length <= MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH);
+    assert.equal(capped200.length, MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH - 1);
+    assert.equal(LONE_SURROGATE_RE.test(capped200), false);
+
+    const capped200AllEmoji = sanitizeCompletionQueryValue(
+      emoji.repeat(MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH),
+      MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH
+    );
+    assert.equal(
+      capped200AllEmoji.length,
+      MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH
+    );
+    assert.equal(LONE_SURROGATE_RE.test(capped200AllEmoji), false);
+
+    const server200Outcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/prompt', name: 'compare-products' },
+        argument: { name: 'query_or_slugs', value: capped200AllEmoji },
+        context: { arguments: { locale: 'en', note: capped200AllEmoji } },
+      },
+      stubReaders
+    );
+    assert.equal(server200Outcome.kind, 'ok');
   });
 
   it('wires context-key invalidation and executable prompt arg filtering in McpPlaygroundClient', () => {
@@ -391,10 +492,7 @@ describe('MCP Playground Wave 199 Prompt Execution & Completion Invalidation (DO
       'buildExecutablePromptArgs must be used for both prompts/get cURL preview and live executeRunPrompt'
     );
     assert.match(clientSrc, /args:\s*executableArgs/);
-    assert.match(
-      configSrc,
-      /Array\.from\(cleaned\)\s*\.slice\(0, MCP_COMPLETION_MAX_QUERY_LENGTH\)\s*\.join\(''\)/
-    );
+    assert.match(configSrc, /sliceUtf16Safe\(cleaned, maxUtf16Len\)\.trim\(\)/);
 
     for (const src of [clientSrc, configSrc]) {
       assert.equal(DASH_RE.test(src), false);
