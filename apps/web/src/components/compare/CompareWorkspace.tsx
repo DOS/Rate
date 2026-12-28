@@ -110,14 +110,10 @@ import {
 import {
   getRadarSignal,
   isMultiPlatformFloor,
-  RADAR_CSV_HEADERS,
-  radarCsvCells,
   radarExportFields,
-  radarLabel,
   radarMarkdownCell,
   type RadarSignal,
 } from '@/lib/deal-radar-client';
-import { escapeCsvCell } from '@/lib/csv-safe';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import {
   type CompareTrayItem,
@@ -4299,10 +4295,6 @@ export default function CompareWorkspace({
 }: CompareWorkspaceProps) {
   const t = useTranslations('compare');
   const router = useRouter();
-  const fmtLocale = toFormatLocale(locale);
-  const expertPrefix = fmtLocale === 'vi' ? 'Chuyên gia' : 'Expert';
-  const automatedPrefix =
-    fmtLocale === 'vi' ? 'Điểm benchmark tự động' : 'Automated benchmark score';
   const specDict = useMemo(() => getSpecUiDictionary(locale), [locale]);
   const categoryTabs = useMemo(() => buildCategoryTabs(t), [t]);
   const [activeCategory, setActiveCategory] = useState<CanonicalCategorySlug>(
@@ -4340,23 +4332,17 @@ export default function CompareWorkspace({
   const mountedRef = useRef(true);
   const remoteSearchGenerationRef = useRef(0);
   const copiedLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copiedMarkdownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null
-  );
   const watchedAllToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
   const copiedLinkSeqRef = useRef(0);
-  const copiedMarkdownSeqRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       remoteSearchGenerationRef.current += 1;
       copiedLinkSeqRef.current += 1;
-      copiedMarkdownSeqRef.current += 1;
       clearCompareToastTimer(copiedLinkTimerRef);
-      clearCompareToastTimer(copiedMarkdownTimerRef);
       clearCompareToastTimer(watchedAllToastTimerRef);
     };
   }, []);
@@ -5063,10 +5049,9 @@ export default function CompareWorkspace({
   // Rows known to carry their full spec sheet: the page's own and the search
   // API's. A picker candidate carries only the ranking fields (DOS/Rate#1515),
   // so a candidate that joins the comparison has its sheet read from the
-  // products API; the exports wait for it.
+  // products API.
   const fullRowsRef = useRef(new Map<string, MasterProduct>());
   const fullRowsLocaleRef = useRef(toFormatLocale(locale));
-  const [specsLoading, setSpecsLoading] = useState(false);
   useEffect(() => {
     for (const p of initialProducts) fullRowsRef.current.set(p.slug, p);
   }, [initialProducts]);
@@ -5090,7 +5075,6 @@ export default function CompareWorkspace({
     const missing = storedProducts
       .map((p) => p.slug)
       .filter((slug) => !known.has(slug));
-    setSpecsLoading(missing.length > 0);
     if (missing.length === 0) return;
     let cancelled = false;
     const controller = new AbortController();
@@ -5118,9 +5102,6 @@ export default function CompareWorkspace({
       if (rows.some(Boolean)) {
         setProducts((prev) => prev.map((p) => known.get(p.slug) ?? p));
       }
-      // A failed read leaves the exports shut: the navigation's server render
-      // still brings the full row, and a short export would be wrong.
-      setSpecsLoading(rows.some((row) => !row));
     });
     return () => {
       cancelled = true;
@@ -5556,7 +5537,6 @@ export default function CompareWorkspace({
   };
 
   const [watchedAllToast, setWatchedAllToast] = useState(false);
-  const [copiedMarkdown, setCopiedMarkdown] = useState(false);
 
   const handleCopyShareLink = async () => {
     if (typeof window === 'undefined' || !mountedRef.current) return;
@@ -5582,169 +5562,6 @@ export default function CompareWorkspace({
       },
       delayMs: COMPARE_COPIED_LINK_RESET_MS,
     });
-  };
-
-  const handleCopyMarkdownReport = async () => {
-    if (
-      typeof window === 'undefined' ||
-      products.length === 0 ||
-      !mountedRef.current
-    ) {
-      return;
-    }
-    const safeCategoryLabel = sanitizeCompareMarkdownCell(
-      activeCategoryMeta.label
-    );
-    const markdown = buildCompareMarkdownReport({
-      title: t('mdReportTitle', { category: safeCategoryLabel }),
-      auditUrlLabel: t('mdAuditUrl'),
-      rawUrl: readSafeCompareLocationHref(),
-      colSpecLabel: t('mdReportColSpec'),
-      rowUserRatingLabel: t('mdRowUserRating'),
-      rowExpertRatingLabel: t(
-        allExpertScoredAreAutomated
-          ? 'mdRowAutomatedBenchmarkRating'
-          : 'mdRowExpertRating'
-      ),
-      rowMinPriceLabel: t('mdRowMinPrice'),
-      rowDealRadarLabel: t('mdRowDealRadar'),
-      rowHardwareMemoryLabel: t('mdRowHardwareMemory'),
-      rowBatteryEnergyLabel: t('mdRowBatteryEnergy'),
-      unratedShortLabel: t('unratedShort'),
-      expertPrefix,
-      automatedPrefix,
-      products,
-      locale,
-      getSignal: (slug) => getRadarSignal(radarIndex, slug),
-    });
-    if (!markdown) return;
-    const seq = copiedMarkdownSeqRef.current + 1;
-    copiedMarkdownSeqRef.current = seq;
-    clearCompareToastTimer(copiedMarkdownTimerRef);
-    const copied = await writeCompareClipboardText(markdown);
-    if (!mountedRef.current || copiedMarkdownSeqRef.current !== seq) return;
-    if (!copied) {
-      setCopiedMarkdown(false);
-      return;
-    }
-    setCopiedMarkdown(true);
-    scheduleCompareToastReset({
-      timerRef: copiedMarkdownTimerRef,
-      mountedRef,
-      onReset: () => {
-        if (copiedMarkdownSeqRef.current === seq) {
-          setCopiedMarkdown(false);
-        }
-      },
-      delayMs: COMPARE_COPIED_MARKDOWN_RESET_MS,
-    });
-  };
-
-  const handleDownloadCompareCsv = () => {
-    if (typeof window === 'undefined' || products.length === 0) return;
-    const headers = [
-      t('csvColSpecGroup'),
-      t('csvColTechCriterion'),
-      ...products.map((p) => p.name),
-    ];
-    const productRadarCells = products.map((p) =>
-      radarCsvCells(getRadarSignal(radarIndex, p.slug))
-    );
-    const radarRows: string[] = [
-      [
-        t('csvRadarGroupTitle'),
-        t('csvRadarVerdictRow'),
-        ...products.map((p) =>
-          radarLabel(getRadarSignal(radarIndex, p.slug), 0, locale)
-        ),
-      ]
-        .map((c) => escapeCsvCell(c))
-        .join(','),
-      ...RADAR_CSV_HEADERS.map((hdr, idx) =>
-        [
-          t('csvRadarGroupTitle'),
-          hdr,
-          ...productRadarCells.map((cells) => cells[idx] ?? ''),
-        ]
-          .map((c) => escapeCsvCell(c))
-          .join(',')
-      ),
-    ];
-    // The 22-store price signal does not exist for places and organizations.
-    const rows: string[] = [
-      headers.map(escapeCsvCell).join(','),
-      ...(isNonRetailCategory ? [] : radarRows),
-    ];
-    for (const group of specGroups) {
-      for (const row of group.rows) {
-        const vals = products.map((p) => row.renderValue(p));
-        if (vals.every((v) => !v || v === '-')) continue;
-        rows.push(
-          [groupHeading(group), row.label, ...vals]
-            .map((c) => escapeCsvCell(c))
-            .join(',')
-        );
-      }
-    }
-    const filename = sanitizeCompareExportFilename(
-      activeCategory,
-      products.map((p) => p.slug),
-      'csv'
-    );
-    triggerCompareFileDownload(
-      `\uFEFF${rows.join('\n')}`,
-      'text/csv;charset=utf-8;',
-      filename
-    );
-  };
-
-  const handleDownloadCompareJson = () => {
-    if (typeof window === 'undefined' || products.length === 0) return;
-    const payload = {
-      source: 'Rate Compare Matrix',
-      category: activeCategory,
-      exportedAt: new Date().toISOString(),
-      productCount: products.length,
-      products: products.map((p) =>
-        buildCompareJsonProductEntry(p, getRadarSignal(radarIndex, p.slug))
-      ),
-      matrix: specGroups.map((group) => ({
-        groupId: group.id,
-        groupTitle: groupHeading(group),
-        // Like the CSV, no row that every product leaves empty.
-        rows: group.rows
-          .filter((row) =>
-            compareRowIsShown(
-              products.map((p) => row.renderValue(p)),
-              false
-            )
-          )
-          .map((row) => ({
-            id: row.id,
-            label: row.label,
-            values: buildCompareMatrixRowValues(products, (p) =>
-              row.renderValue(p)
-            ),
-          })),
-      })),
-    };
-    let serialized: string;
-    try {
-      serialized = JSON.stringify(payload, null, 2);
-    } catch {
-      return;
-    }
-    if (typeof serialized !== 'string' || !serialized) return;
-    const filename = sanitizeCompareExportFilename(
-      activeCategory,
-      products.map((p) => p.slug),
-      'json'
-    );
-    triggerCompareFileDownload(
-      serialized,
-      'application/json;charset=utf-8;',
-      filename
-    );
   };
 
   const handleWatchAllCompared = () => {
@@ -6464,57 +6281,18 @@ export default function CompareWorkspace({
               </Button>
 
               {products.length > 0 && (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline-primary"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    onClick={handleCopyMarkdownReport}
-                    disabled={specsLoading}
-                  >
-                    {copiedMarkdown
-                      ? t('copiedMarkdownToast')
-                      : t('copyMarkdownTableBtn')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    onClick={handleDownloadCompareCsv}
-                    disabled={specsLoading}
-                    data-testid="compare-export-csv-btn"
-                  >
-                    CSV ({products.length})
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    onClick={handleDownloadCompareJson}
-                    disabled={specsLoading}
-                    data-testid="compare-export-json-btn"
-                  >
-                    JSON ({products.length})
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] whitespace-nowrap sm:min-h-9"
-                    onClick={handleClearAllProducts}
-                    data-testid="compare-clear-all-btn"
-                    data-compare-action="clear-all"
-                  >
-                    {t('trayClearAll')}
-                  </Button>
-                </>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] whitespace-nowrap sm:min-h-9"
+                  onClick={handleClearAllProducts}
+                  data-testid="compare-clear-all-btn"
+                  data-compare-action="clear-all"
+                >
+                  {t('trayClearAll')}
+                </Button>
               )}
 
               {products.length === 2 &&

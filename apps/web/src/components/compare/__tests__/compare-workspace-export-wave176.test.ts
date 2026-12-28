@@ -130,21 +130,26 @@ describe('CompareWorkspace Wave 176 export & clipboard hardening (DOS/Rate#5740)
 
       const src = readFileSync(COMPONENT_PATH, 'utf8');
 
-      // All three toast reset timers must be tracked in refs and cleared on unmount.
+      // Remaining toast reset timers must be tracked in refs and cleared on unmount.
       assert.match(src, /const\s+copiedLinkTimerRef\s*=\s*useRef/);
-      assert.match(src, /const\s+copiedMarkdownTimerRef\s*=\s*useRef/);
       assert.match(src, /const\s+watchedAllToastTimerRef\s*=\s*useRef/);
       assert.match(src, /clearCompareToastTimer\(copiedLinkTimerRef\)/);
-      assert.match(src, /clearCompareToastTimer\(copiedMarkdownTimerRef\)/);
       assert.match(src, /clearCompareToastTimer\(watchedAllToastTimerRef\)/);
 
-      // Export & clipboard handlers must route through the hardened helpers.
+      // Consumer Markdown/CSV/JSON export buttons and handlers are removed (DOS/Rate#6029).
+      assert.doesNotMatch(src, /compare-export-csv-btn/);
+      assert.doesNotMatch(src, /compare-export-json-btn/);
+      assert.doesNotMatch(src, /handleCopyMarkdownReport/);
+      assert.doesNotMatch(src, /handleDownloadCompareCsv/);
+      assert.doesNotMatch(src, /handleDownloadCompareJson/);
+
+      // Export & clipboard helpers stay hardened and wired for copy-link.
       assert.match(src, /writeCompareClipboardText\(/);
       assert.match(src, /sanitizeCompareExportUrl\(/);
-      assert.match(src, /buildCompareMarkdownReport\(/);
-      assert.match(src, /sanitizeCompareExportFilename\(/);
-      assert.match(src, /triggerCompareFileDownload\(/);
-      assert.match(src, /buildCompareMatrixRowValues\(/);
+      assert.match(src, /export function buildCompareMarkdownReport\(/);
+      assert.match(src, /export function sanitizeCompareExportFilename\(/);
+      assert.match(src, /export function triggerCompareFileDownload\(/);
+      assert.match(src, /export function buildCompareMatrixRowValues\(/);
 
       // Legacy unguarded calls must be gone.
       assert.doesNotMatch(

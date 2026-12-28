@@ -500,8 +500,6 @@ export type CompareHubFacadeControlDescriptor =
   | { readonly kind: 'add-product' }
   | { readonly kind: 'toggle-diff' }
   | { readonly kind: 'toggle-winners' }
-  | { readonly kind: 'export-csv' }
-  | { readonly kind: 'export-json' }
   | { readonly kind: 'clear-all' }
   | { readonly kind: 'empty-seed-top3' }
   | { readonly kind: 'spec-collapse' }
@@ -666,12 +664,6 @@ export function detectCompareHubFacadeControl(
   if (testId === 'compare-add-product-btn') {
     return { kind: 'add-product' };
   }
-  if (testId === 'compare-export-csv-btn') {
-    return { kind: 'export-csv' };
-  }
-  if (testId === 'compare-export-json-btn') {
-    return { kind: 'export-json' };
-  }
   if (testId === 'compare-clear-all-btn') {
     return { kind: 'clear-all' };
   }
@@ -754,11 +746,7 @@ export function detectCompareHubFacadeControl(
   if (action === 'clear-all') {
     return { kind: 'clear-all' };
   }
-  if (
-    action === 'copy-link' ||
-    action === 'copy-markdown' ||
-    action === 'watch-all'
-  ) {
+  if (action === 'copy-link' || action === 'watch-all') {
     return {
       kind: 'toolbar-action',
       action,
@@ -1353,14 +1341,6 @@ function queryLiveCompareControl(
     case 'toggle-winners':
       return container.querySelector<HTMLElement>(
         'input#toggle-highlight-winners'
-      );
-    case 'export-csv':
-      return container.querySelector<HTMLElement>(
-        'button[data-testid="compare-export-csv-btn"]'
-      );
-    case 'export-json':
-      return container.querySelector<HTMLElement>(
-        'button[data-testid="compare-export-json-btn"]'
       );
     case 'clear-all':
       return container.querySelector<HTMLElement>(

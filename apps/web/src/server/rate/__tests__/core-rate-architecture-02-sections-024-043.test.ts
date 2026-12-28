@@ -93,19 +93,23 @@ async function runPart02() {
   );
 
   assert.ok(
-    compareWorkspaceSrcUpdated.includes('handleDownloadCompareCsv') &&
-      compareWorkspaceSrcUpdated.includes('handleDownloadCompareJson'),
-    'CompareWorkspace must provide 1-Click CSV and JSON export of the multi-product 10-Group comparison matrix'
+    !compareWorkspaceSrcUpdated.includes('handleDownloadCompareCsv') &&
+      !compareWorkspaceSrcUpdated.includes('handleDownloadCompareJson') &&
+      !compareWorkspaceSrcUpdated.includes('compare-export-csv-btn') &&
+      !compareWorkspaceSrcUpdated.includes('compare-export-json-btn'),
+    'CompareWorkspace must omit consumer CSV and JSON export buttons (#5982, #6029)'
   );
 
   assert.ok(
-    versusScoreboardSrcUpdated.includes('handleDownloadVersusCsv') &&
-      versusScoreboardSrcUpdated.includes('handleDownloadVersusJson'),
-    'VersusInteractiveScoreboard must provide 1-Click CSV and JSON export of the 1v1 JReviews scoreboard'
+    !versusScoreboardSrcUpdated.includes('handleDownloadVersusCsv') &&
+      !versusScoreboardSrcUpdated.includes('handleDownloadVersusJson') &&
+      !versusScoreboardSrcUpdated.includes('versus-export-csv-btn') &&
+      !versusScoreboardSrcUpdated.includes('versus-export-json-btn'),
+    'VersusInteractiveScoreboard must omit consumer CSV and JSON export buttons (#5982, #6029)'
   );
 
   console.log(
-    '  ✅ [24/24] Compare Matrix CSV/JSON Export (#75) & 1v1 Versus Scoreboard CSV/JSON Export (#76) passed'
+    '  ✅ [24/24] Compare Matrix & 1v1 Versus Scoreboard consumer CSV/JSON export removal (#5982, #6029) passed'
   );
 
   // 25. DealFinderWorkspace Markdown/CSV/JSON Export (#77) & Inspect/Merchant CSV/JSON Export (#78)
@@ -935,8 +939,8 @@ async function runPart02() {
     compareWorkspaceRadarExportSrc.includes('radarMarkdownCell') &&
       compareWorkspaceRadarExportSrc.includes('dealRadar: radarExportFields') &&
       versusScoreboardRadarExportSrc.includes('radarMarkdownCell') &&
-      versusScoreboardRadarExportSrc.includes('dealRadar: radarExportFields'),
-    'CompareWorkspace and VersusInteractiveScoreboard exports must include Deal Radar (#117)'
+      !versusScoreboardRadarExportSrc.includes('handleDownloadVersusJson'),
+    'CompareWorkspace helpers keep Deal Radar and VersusInteractiveScoreboard omits consumer JSON export while keeping verdict copy (#117, #5982, #6029)'
   );
 
   console.log(
@@ -1294,11 +1298,11 @@ async function runPart02() {
   );
 
   assert.ok(
-    compareWorkspaceSrc128.includes('RADAR_CSV_HEADERS.map') &&
-      compareWorkspaceSrc128.includes('radarCsvCells') &&
-      versusScoreboardSrc128.includes('RADAR_CSV_HEADERS.map') &&
-      versusScoreboardSrc128.includes('radarCsvCells'),
-    'CompareWorkspace and VersusInteractiveScoreboard CSV exports must include the 4 canonical RADAR_CSV_HEADERS rows (#128)'
+    !compareWorkspaceSrc128.includes('RADAR_CSV_HEADERS.map') &&
+      !compareWorkspaceSrc128.includes('compare-export-csv-btn') &&
+      !versusScoreboardSrc128.includes('RADAR_CSV_HEADERS.map') &&
+      !versusScoreboardSrc128.includes('versus-export-csv-btn'),
+    'CompareWorkspace and VersusInteractiveScoreboard omit consumer CSV exports (#128, #5982, #6029)'
   );
 
   assert.ok(

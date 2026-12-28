@@ -994,8 +994,25 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
     const csvBtn = createMockElement('button', {
       'data-testid': 'compare-export-csv-btn',
     });
-    assert.deepEqual(detectCompareHubFacadeControl(csvBtn), {
-      kind: 'export-csv',
+    assert.equal(detectCompareHubFacadeControl(csvBtn), null);
+
+    const jsonBtn = createMockElement('button', {
+      'data-testid': 'compare-export-json-btn',
+    });
+    assert.equal(detectCompareHubFacadeControl(jsonBtn), null);
+
+    const copyMdBtn = createMockElement('button', {
+      'data-compare-action': 'copy-markdown',
+    });
+    assert.equal(detectCompareHubFacadeControl(copyMdBtn), null);
+
+    const copyLinkBtn = createMockElement('button', {
+      'data-compare-action': 'copy-link',
+    });
+    assert.deepEqual(detectCompareHubFacadeControl(copyLinkBtn), {
+      kind: 'toolbar-action',
+      action: 'copy-link',
+      labelText: '',
     });
   });
 

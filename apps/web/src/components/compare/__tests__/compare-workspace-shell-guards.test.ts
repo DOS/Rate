@@ -543,12 +543,9 @@ describe('CompareWorkspace shell isolation & expert 5-star parity guards (DOS/Ra
       'lib/deal-radar-client.ts'
     );
     for (const expected of [
-      'RADAR_CSV_HEADERS',
       'getRadarSignal',
       'isMultiPlatformFloor',
-      'radarCsvCells',
       'radarExportFields',
-      'radarLabel',
       'radarMarkdownCell',
     ]) {
       assert.ok(

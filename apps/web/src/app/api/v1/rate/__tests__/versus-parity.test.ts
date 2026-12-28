@@ -884,15 +884,13 @@ async function main() {
   );
   assert.ok(!pageSrc.includes('weightedResult.'));
   // The overall stars of a model with no buyer rating carry their source
-  // label in the header, the banner, the note and the exports (#1663).
+  // label in the header, the banner, the note and the verdict copy (#1663).
   const normalizedPageSrc = pageSrc.replace(/\s+/g, ' ');
   for (const wired of [
     'expertSourceBadge( overallResult.sourceA, scoreA.name',
     'expertSourceBadge( overallResult.sourceB, scoreB.name',
     'sourceSuffix(overallResult.sourceA',
     'sourceSuffix(overallResult.sourceB',
-    'overallScoreSource: overallResult.sourceA',
-    'overallScoreSource: overallResult.sourceB',
     "expertSourceTag: t('overallSourceExpertBadge')",
     "t('versusVerdictExpertSource'",
     "t('versusVerdictAutomatedBenchmarkSource'",
@@ -903,12 +901,12 @@ async function main() {
     );
   }
   // The preset lead never stands in for the overall result: it is read only
-  // for its own line, its CSV row and its JSON field.
+  // for its own verdict copy line (consumer CSV/JSON exports removed in #6029).
   assert.ok(!/personaResult\s*\?\?|\?\?\s*personaResult/.test(pageSrc));
   assert.equal(
-    pageSrc.match(/personaResult\.winner\b/g)?.length,
-    2,
-    'personaResult.winner only in the CSV lead row and the JSON export'
+    pageSrc.match(/personaResult\?\.winner\b/g)?.length,
+    1,
+    'personaResult?.winner only in the verdict copy line'
   );
 
   // Non-retail place & organization pairs must skip merchant_offers queries (#2191).

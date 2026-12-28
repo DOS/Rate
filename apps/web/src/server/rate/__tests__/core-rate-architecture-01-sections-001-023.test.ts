@@ -1053,9 +1053,9 @@ async function runPart01() {
   );
 
   assert.ok(
-    compareWorkspaceSrc.includes('handleCopyMarkdownReport') &&
+    !compareWorkspaceSrc.includes('handleCopyMarkdownReport') &&
       compareWorkspaceSrc.includes('popularBattles'),
-    'CompareWorkspace must include 1-click Markdown Audit export and Popular 1v1 Battles Hub'
+    'CompareWorkspace keeps Popular 1v1 Battles Hub without consumer Markdown Audit export (#5982, #6029)'
   );
 
   // The versus page scores the pair in its hero, so its workspace shows the

@@ -490,8 +490,6 @@ function main() {
       'data-slot="link"',
       'data-testid="versus-verdict"',
       'data-testid="versus-combo-cart-link"',
-      'data-testid="versus-export-csv-btn"',
-      'data-testid="versus-export-json-btn"',
       'data-testid="versus-swap-btn"',
       'data-testid="versus-official-score-label"',
       'data-testid="versus-custom-score-banner"',
@@ -502,6 +500,17 @@ function main() {
       assert.ok(
         versusHtml.includes(expected),
         `${locale}: VersusInteractiveScoreboard must include ${expected}`
+      );
+    }
+
+    for (const removed of [
+      'data-testid="versus-export-csv-btn"',
+      'data-testid="versus-export-json-btn"',
+    ]) {
+      assert.equal(
+        versusHtml.includes(removed),
+        false,
+        `${locale}: VersusInteractiveScoreboard must not render ${removed} (DOS/Rate#6029)`
       );
     }
 
