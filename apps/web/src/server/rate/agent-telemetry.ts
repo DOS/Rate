@@ -182,6 +182,7 @@ export function setTelemetryMetricSinkForTests(
 
 const RECORDS_FRESHNESS_CHUNK_SIZE = 200;
 export const DEFAULT_MAX_FRESHNESS_OFFERS = 20_000;
+const MAX_FRESHNESS_OFFER_GROUPS = DEFAULT_MAX_FRESHNESS_OFFERS;
 
 function isUnsafeKey(key: string): boolean {
   return UNSAFE_KEYS.has(key.toLowerCase());
@@ -775,16 +776,28 @@ const NESTED_RECORD_ARRAY_KEYS = [
   'priceSpreadLeaders',
 ] as const;
 
-function collectRecordTimestamps(
+interface FreshnessAccumulator {
+  newestMs: number | null;
+}
+
+function recordTimestampCandidate(
+  acc: FreshnessAccumulator,
+  value: unknown
+): void {
+  if (typeof value !== 'string') return;
+  const ms = parseValidIsoTimestampMs(value);
+  if (ms !== null && (acc.newestMs === null || ms > acc.newestMs)) {
+    acc.newestMs = ms;
+  }
+}
+
+function collectRecordNewestTimestamp(
   record: Record<string, unknown>,
-  target: unknown[]
+  acc: FreshnessAccumulator
 ): void {
   for (let i = 0; i < RECORD_TIMESTAMP_KEYS.length; i += 1) {
     const key = RECORD_TIMESTAMP_KEYS[i]!;
-    const val = safeGetOwn(record, key);
-    if (typeof val === 'string') {
-      target.push(val);
-    }
+    recordTimestampCandidate(acc, safeGetOwn(record, key));
   }
   for (let n = 0; n < NESTED_RECORD_ARRAY_KEYS.length; n += 1) {
     const arrayKey = NESTED_RECORD_ARRAY_KEYS[n]!;
@@ -794,64 +807,79 @@ function collectRecordTimestamps(
       if (!isPlainRecord(nested)) return;
       for (let i = 0; i < RECORD_TIMESTAMP_KEYS.length; i += 1) {
         const key = RECORD_TIMESTAMP_KEYS[i]!;
-        const val = safeGetOwn(nested, key);
-        if (typeof val === 'string') {
-          target.push(val);
-        }
+        recordTimestampCandidate(acc, safeGetOwn(nested, key));
       }
     });
+  }
+}
+
+function scanOffersByMasterIdFreshness(
+  offersByMasterId: unknown,
+  acc: FreshnessAccumulator
+): void {
+  if (
+    !offersByMasterId ||
+    typeof offersByMasterId !== 'object' ||
+    safeIsArray(offersByMasterId)
+  ) {
+    return;
+  }
+  try {
+    const valuesFn = (offersByMasterId as ReadonlyMap<string, unknown>).values;
+    if (typeof valuesFn !== 'function') return;
+    let groupCount = 0;
+    let visitedOfferCount = 0;
+    for (const offerList of valuesFn.call(offersByMasterId)) {
+      if (
+        groupCount >= MAX_FRESHNESS_OFFER_GROUPS ||
+        visitedOfferCount >= DEFAULT_MAX_FRESHNESS_OFFERS
+      ) {
+        break;
+      }
+      groupCount += 1;
+      const remaining = DEFAULT_MAX_FRESHNESS_OFFERS - visitedOfferCount;
+      forEachDenseOwnItem(offerList, remaining, (offer) => {
+        visitedOfferCount += 1;
+        if (isPlainRecord(offer)) {
+          collectRecordNewestTimestamp(offer, acc);
+        }
+      });
+    }
+  } catch {
+    // Ignore malformed Map iterators or hostile values() getters.
   }
 }
 
 /**
  * Extracts the newest valid ISO-8601 UTC freshness timestamp across public read
  * API records (`MasterProduct`, `MerchantOffer`, `MerchantSummary`, `DealRadar`)
- * and optional offer-by-master `Map` collections. Returns `'unknown'` when absent.
+ * and optional offer-by-master `Map` collections. Scans every offer group and
+ * offer entry in `offersByMasterId` up to `DEFAULT_MAX_FRESHNESS_OFFERS` using
+ * a constant-memory running max so timestamps past 64 offers/product, 200 groups,
+ * 600 total offers, or 1024 timestamp candidates are never truncated. Returns
+ * `'unknown'` when absent.
  */
 export function extractRecordsFreshness(
   records: unknown,
   offersByMasterId?: unknown
 ): string {
-  const candidates: unknown[] = [];
+  const acc: FreshnessAccumulator = { newestMs: null };
 
   if (safeIsArray(records)) {
-    forEachDenseOwnItem(records, 200, (entry) => {
+    forEachDenseOwnItem(records, RECORDS_FRESHNESS_CHUNK_SIZE, (entry) => {
       if (isPlainRecord(entry)) {
-        collectRecordTimestamps(entry, candidates);
+        collectRecordNewestTimestamp(entry, acc);
       }
     });
   } else if (isPlainRecord(records)) {
-    collectRecordTimestamps(records, candidates);
+    collectRecordNewestTimestamp(records, acc);
   }
 
-  if (
-    offersByMasterId &&
-    typeof offersByMasterId === 'object' &&
-    typeof (offersByMasterId as ReadonlyMap<string, unknown>).values ===
-      'function'
-  ) {
-    try {
-      let groupCount = 0;
-      let offerCount = 0;
-      for (const offerList of (
-        offersByMasterId as ReadonlyMap<string, unknown>
-      ).values()) {
-        if (groupCount >= 200 || offerCount >= 600) break;
-        groupCount += 1;
-        forEachDenseOwnItem(offerList, 64, (offer) => {
-          if (offerCount >= 600) return;
-          if (isPlainRecord(offer)) {
-            offerCount += 1;
-            collectRecordTimestamps(offer, candidates);
-          }
-        });
-      }
-    } catch {
-      // Ignore malformed Map iterators.
-    }
-  }
+  scanOffersByMasterIdFreshness(offersByMasterId, acc);
 
-  return resolveNewestFreshnessIso(candidates);
+  return acc.newestMs !== null
+    ? new Date(acc.newestMs).toISOString()
+    : DATA_FRESHNESS_UNKNOWN;
 }
 
 export interface SafeExtractRecordsFreshnessOptions {
@@ -893,7 +921,7 @@ export function safeExtractRecordsFreshness(
           ? freshness
           : DATA_FRESHNESS_UNKNOWN;
       }
-      const candidates: string[] = [];
+      const acc: FreshnessAccumulator = { newestMs: null };
       for (let i = 0; i < len; i += RECORDS_FRESHNESS_CHUNK_SIZE) {
         let chunk: unknown[];
         try {
@@ -910,11 +938,11 @@ export function safeExtractRecordsFreshness(
           chunkFreshness.length > 0 &&
           chunkFreshness !== DATA_FRESHNESS_UNKNOWN
         ) {
-          appendItem(candidates, chunkFreshness);
+          recordTimestampCandidate(acc, chunkFreshness);
         }
       }
-      return candidates.length > 0
-        ? resolveNewestFreshnessIso(candidates)
+      return acc.newestMs !== null
+        ? new Date(acc.newestMs).toISOString()
         : DATA_FRESHNESS_UNKNOWN;
     }
 

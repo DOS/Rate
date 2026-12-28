@@ -9,6 +9,7 @@ import {
   AGENT_CLIENT_GROUPS,
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
+  DEFAULT_MAX_FRESHNESS_OFFERS,
   MCP_CALLS_METRIC,
   MCP_DURATION_METRIC,
   MCP_METHOD_TAGS,
@@ -1640,5 +1641,172 @@ describe('Shared timer and freshness helpers (DOS/Rate#6195)', () => {
       },
     });
     assert.deepEqual(thrown, []);
+  });
+});
+
+describe('Full offersByMasterId Map freshness scanning (DOS/Rate#6228)', () => {
+  test('scans beyond 64 offers in a single product group including sparse arrays', () => {
+    const olderIso = '2026-10-01T00:00:00.000Z';
+    const newestIso = '2026-12-27T18:45:00.000Z';
+
+    const offers: Array<{ observed_at: string }> = [];
+    for (let i = 0; i < 90; i += 1) {
+      offers.push({ observed_at: i === 75 ? newestIso : olderIso });
+    }
+    const offersMap = new Map([['master-1', offers]]);
+
+    assert.equal(extractRecordsFreshness([], offersMap), newestIso);
+    assert.equal(safeExtractRecordsFreshness([], offersMap), newestIso);
+    assert.equal(
+      safeExtractRecordsFreshness([], offersMap, { chunked: true }),
+      newestIso
+    );
+
+    // Sparse array past index 64 must never touch holes and still find index 80.
+    const sparseOffers = new Array<{ price_observed_at: string }>(120);
+    sparseOffers[2] = { price_observed_at: olderIso };
+    sparseOffers[80] = { price_observed_at: newestIso };
+    const sparseProxy = new Proxy(sparseOffers, {
+      get(target, prop, receiver) {
+        if (
+          typeof prop === 'string' &&
+          /^\d+$/.test(prop) &&
+          !Object.hasOwn(target, prop)
+        ) {
+          throw new Error(`Sparse hole accessed at index ${prop}`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    assert.equal(
+      safeExtractRecordsFreshness([], new Map([['m-sparse', sparseProxy]]), {
+        chunked: true,
+      }),
+      newestIso
+    );
+  });
+
+  test('scans beyond 200 groups, 600 total offers, and 1024 timestamp candidates', () => {
+    const olderIso = '2026-10-01T00:00:00.000Z';
+    const newestIso = '2026-12-28T09:15:30.000Z';
+
+    const offersMap = new Map<string, Array<Record<string, string>>>();
+    const recordList: Array<{ updated_at: string }> = [];
+    // 250 groups * 3 offers = 750 offers; 5 timestamp keys each = 3,750 candidates (> 1024).
+    for (let g = 0; g < 250; g += 1) {
+      recordList.push({ updated_at: olderIso });
+      const groupOffers: Array<Record<string, string>> = [];
+      for (let o = 0; o < 3; o += 1) {
+        const isNewest = g === 249 && o === 2;
+        groupOffers.push({
+          price_observed_at: olderIso,
+          observed_at: olderIso,
+          last_crawled_at: olderIso,
+          updated_at: olderIso,
+          review_risk_updated_at: isNewest ? newestIso : olderIso,
+        });
+      }
+      offersMap.set(`master-${g}`, groupOffers);
+    }
+
+    assert.equal(extractRecordsFreshness([], offersMap), newestIso);
+    assert.equal(safeExtractRecordsFreshness([], offersMap), newestIso);
+    assert.equal(
+      safeExtractRecordsFreshness(recordList, offersMap, { chunked: true }),
+      newestIso
+    );
+    assert.equal(safeExtractRecordsFreshness(recordList, offersMap), newestIso);
+  });
+
+  test('preserves fail-open behavior, prototype safety, and DEFAULT_MAX_FRESHNESS_OFFERS bound', () => {
+    const recordIso = '2026-11-10T00:00:00.000Z';
+    const offerIso = '2026-12-10T00:00:00.000Z';
+    const poisonedIso = '2099-01-01T00:00:00.000Z';
+
+    // Hostile values() getter falls back to valid record timestamp or unknown.
+    const hostileGetterMap = {};
+    Object.defineProperty(hostileGetterMap, 'values', {
+      enumerable: true,
+      get() {
+        throw new Error('values getter boom');
+      },
+    });
+    assert.equal(
+      extractRecordsFreshness([{ updated_at: recordIso }], hostileGetterMap),
+      recordIso
+    );
+    assert.equal(
+      extractRecordsFreshness([], hostileGetterMap),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    // Mid-iteration throw preserves timestamps already scanned before the throw.
+    const partialThrowingMap = {
+      *values() {
+        yield [{ observed_at: offerIso }];
+        throw new Error('iterator boom');
+      },
+    };
+    assert.equal(
+      extractRecordsFreshness([{ updated_at: recordIso }], partialThrowingMap),
+      offerIso
+    );
+
+    // Array passed as offersByMasterId is ignored safely.
+    assert.equal(
+      extractRecordsFreshness([], [[{ observed_at: poisonedIso }]]),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    // Non-plain offers, throwing offer getters, and inherited prototype timestamps are ignored.
+    const inheritedOffer = Object.create({
+      observed_at: poisonedIso,
+    }) as Record<string, unknown>;
+    const throwingOffer: Record<string, unknown> = {};
+    Object.defineProperty(throwingOffer, 'observed_at', {
+      enumerable: true,
+      get() {
+        throw new Error('offer getter boom');
+      },
+    });
+    const safeOffer = { observed_at: offerIso };
+    assert.equal(
+      extractRecordsFreshness(
+        [],
+        new Map([
+          ['m-1', [null, 'bad', inheritedOffer, throwingOffer, safeOffer]],
+        ])
+      ),
+      offerIso
+    );
+
+    // Total visited offer entries are bounded by DEFAULT_MAX_FRESHNESS_OFFERS.
+    const fillerCount = DEFAULT_MAX_FRESHNESS_OFFERS;
+    const boundedOffers: Array<{ observed_at: string } | null> = new Array(
+      fillerCount + 1
+    ).fill(null);
+    boundedOffers[fillerCount] = { observed_at: poisonedIso };
+    assert.equal(
+      extractRecordsFreshness([], new Map([['m-bound', boundedOffers]])),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    // First entry after a hostile group whose length getter throws is still scanned.
+    const badGroup = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') throw new Error('length boom');
+        return Reflect.get(target, prop);
+      },
+    });
+    assert.equal(
+      extractRecordsFreshness(
+        [],
+        new Map<string, unknown>([
+          ['m-bad', badGroup],
+          ['m-good', [{ observed_at: offerIso }]],
+        ])
+      ),
+      offerIso
+    );
   });
 });
