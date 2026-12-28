@@ -921,8 +921,14 @@ export function redactSecretPatterns(
         if (trimmed.length >= 6) {
           if (isOversized) {
             appendArrayElement(oversizedPrefixes, trimmed);
+            if (trimmed.length > maxCandidateLength) {
+              maxCandidateLength = trimmed.length;
+            }
             if (sanitizedRaw !== trimmed) {
               appendArrayElement(oversizedPrefixes, sanitizedRaw);
+              if (sanitizedRaw.length > maxCandidateLength) {
+                maxCandidateLength = sanitizedRaw.length;
+              }
             }
           } else {
             if (sanitizedRaw !== trimmed) {

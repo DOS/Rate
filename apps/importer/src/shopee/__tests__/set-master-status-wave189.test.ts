@@ -961,3 +961,27 @@ test('#5943 URL-prefix env/candidate literal unions with URL-userinfo span witho
   const fullOut = redactSecrets('https://u:p@db.internal/v1', ['https://u:p@db.internal']);
   assert.equal(fullOut, '[REDACTED]/v1');
 });
+
+test('#5943 oversized (>256KiB) extra secret after 6k or 262k prefix is included in scan margin and leaks zero fragments', () => {
+  const secretHead = 'OVERSIZED_SECRET_HEAD_MARKER_112233';
+  const secretTail = 'OVERSIZED_SECRET_TAIL_MARKER_445566';
+  const oversizedSecret = `${secretHead}${'S'.repeat(304_000 - secretHead.length - secretTail.length)}${secretTail}`;
+  assert.equal(oversizedSecret.length, 304_000);
+
+  // 1. Exact Codex repro: 304,000-char secret after 6,000 chars of ordinary text
+  const after6k = `${'a'.repeat(6000)} ${oversizedSecret}`;
+  const out6kFull = redactSecretPatterns(after6k, [oversizedSecret]);
+  assert.equal(out6kFull.includes(secretHead), false, 'leaked oversized secret head after 6k');
+  assert.equal(out6kFull.includes('SSSSSSSS'), false, 'leaked oversized secret body after 6k');
+  assert.equal(out6kFull.includes(secretTail), false, 'leaked oversized secret tail after 6k');
+  assert.equal(out6kFull, `${'a'.repeat(6000)} [REDACTED]`);
+
+  // 2. Oversized secret straddling the 256 KiB scan boundary leaks zero fragments
+  const after262k = `msg ${'x'.repeat(262_132)} ${oversizedSecret}`;
+  const out262k = formatErrorMessage(new Error(after262k), {
+    SUPABASE_SECRET_KEY: oversizedSecret,
+  });
+  assert.equal(out262k.includes(secretHead), false, 'leaked oversized secret head at 262k');
+  assert.equal(out262k.includes('SSSSSSSS'), false, 'leaked oversized secret body at 262k');
+  assert.equal(out262k.includes(secretTail), false, 'leaked oversized secret tail at 262k');
+});
