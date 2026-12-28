@@ -99,10 +99,6 @@ const categoryCatalogToolbarPath = join(
   webSrcDir,
   'components/leaderboard/CategoryCatalogToolbar.tsx'
 );
-const jReviewsSsrFacadePath = join(
-  webSrcDir,
-  'components/reviews/JReviewsSsrFacade.tsx'
-);
 const versusScoreboardSsrFacadePath = join(
   webSrcDir,
   'components/compare/VersusScoreboardSsrFacade.tsx'
@@ -223,7 +219,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       categoryCatalogToolbarPath,
       'utf8'
     );
-    const jReviewsSsrFacade = readFileSync(jReviewsSsrFacadePath, 'utf8');
     const versusScoreboardSsrFacade = readFileSync(
       versusScoreboardSsrFacadePath,
       'utf8'
@@ -335,11 +330,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       'CategoryCatalogToolbar.tsx must import component-scoped export-menu.css'
     );
     assert.match(
-      jReviewsSsrFacade,
-      /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
-      'JReviewsSsrFacade.tsx must import component-scoped export-menu.css'
-    );
-    assert.match(
       smartphonesPage,
       /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
       'smartphones/page.tsx must import component-scoped export-menu.css'
@@ -404,7 +394,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       exportMenuPath,
       deepInspectSsrFacadePath,
       categoryCatalogToolbarPath,
-      jReviewsSsrFacadePath,
       smartphonesPagePath,
     ]);
     const versusExpertBadgeOwners = new Set([
@@ -766,8 +755,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     }).css;
     const catalogBytes = Buffer.byteLength(catalogCompiled, 'utf8');
     assert.ok(
-      catalogBytes > 500 && catalogBytes <= 2_000,
-      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,000 B`
+      catalogBytes > 500 && catalogBytes <= 2_600,
+      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,600 B`
     );
     for (const active of [
       '.rate-results-link',

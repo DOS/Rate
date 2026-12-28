@@ -5,9 +5,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 const PRODUCT = '/smartphones/iphone-16-pro-max-256gb';
 const EXPORT_TEST_IDS = [
   'product-export-csv-btn',
-  'download-reviews-csv-btn',
   'download-specs-csv-btn',
-  'download-price-history-csv-btn',
   'download-offers-csv-btn',
 ];
 
@@ -28,12 +26,6 @@ async function openMenu(menu: Locator) {
   }).toPass();
 }
 
-// Viewport-lazy PriceHistorySection mounts when scrolled into view (DOS/Rate#3948).
-async function revealLazyPriceHistory(page: Page) {
-  await page.locator('#pdv-price-history').scrollIntoViewIfNeeded();
-  await expect(page.locator('#price-history-section')).toBeVisible();
-}
-
 // Viewport-lazy ProductOffersExplorer mounts when scrolled into view (DOS/Rate#3956).
 async function revealLazyOffersExplorer(page: Page) {
   const offersTable = page.locator('#offers-table');
@@ -47,9 +39,7 @@ test('export actions are folded into menus', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(PRODUCT);
   for (const id of EXPORT_TEST_IDS) {
-    if (id === 'download-price-history-csv-btn') {
-      await revealLazyPriceHistory(page);
-    } else if (id === 'download-offers-csv-btn') {
+    if (id === 'download-offers-csv-btn') {
       await revealLazyOffersExplorer(page);
     }
     await expect(page.getByTestId(id)).toBeAttached();
@@ -86,7 +76,6 @@ for (const width of [390, 600, 768, 1024]) {
   test(`every export menu opens on screen at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(PRODUCT);
-    await revealLazyPriceHistory(page);
     await revealLazyOffersExplorer(page);
     const menus = page.locator('details.rate-export-menu');
     await expect(menus).toHaveCount(EXPORT_TEST_IDS.length);

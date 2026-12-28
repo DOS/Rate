@@ -1,14 +1,12 @@
-import '@/components/elementary/export-menu.css';
 import React, { useId } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import ContentText from '@/components/elementary/ContentText';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import {
@@ -86,7 +84,6 @@ import {
   reviewTierBadgeKey,
   shownReviewTier,
 } from '@/lib/review-value-display';
-import { cn } from '@/lib/utils';
 import {
   RATING_CRITERION_KEYS,
   getRatingCriteria,
@@ -819,6 +816,7 @@ export default function JReviewsSsrFacade({
         ) ||
           !Object.hasOwn(objectiveAutomatedCriteria5, crit.key)))
   );
+  const showSummaryRightColumn = summaryCriteria.length > 0 || hasExpertData;
   const hasSummaryData =
     overallStars != null ||
     displayRating(shownUserScore) != null ||
@@ -913,35 +911,8 @@ export default function JReviewsSsrFacade({
             {t('sectionSubtitle')}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <details className="rate-export-menu">
-            <summary
-              data-slot="button"
-              className={cn(
-                buttonVariants({ variant: 'outline', size: 'sm' }),
-                'min-h-[44px] sm:min-h-9'
-              )}
-            >
-              <CatalogUiIcon
-                name="download"
-                aria-hidden="true"
-                className="shrink-0"
-              />
-              {t('exportMenu')}
-            </summary>
-            <div className="rate-export-menu-list">
-              <button type="button" data-testid="copy-reviews-md-btn">
-                {t('copyReviewsMdBtn')}
-              </button>
-              <button type="button" data-testid="download-reviews-csv-btn">
-                {t('exportReviewsCsvBtn')}
-              </button>
-              <button type="button" data-testid="download-reviews-json-btn">
-                {t('exportJsonBtn')}
-              </button>
-            </div>
-          </details>
-          {canWriteReview && (
+        {canWriteReview && (
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="primary"
@@ -952,8 +923,8 @@ export default function JReviewsSsrFacade({
             >
               {t('openWriteFormBtn')}
             </Button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Part 1: Compact 2-Column Score Overview */}
@@ -965,7 +936,7 @@ export default function JReviewsSsrFacade({
         >
           <div
             className={
-              effectiveStarCounts.total > 0
+              effectiveStarCounts.total > 0 && showSummaryRightColumn
                 ? styles.top
                 : `${styles.top} ${styles.topCompact}`
             }
@@ -1062,230 +1033,231 @@ export default function JReviewsSsrFacade({
               )}
             </div>
 
-            <div className={styles.rc}>
-              {/* Buyer rating ALWAYS before Expert rating */}
-              <div
-                className={`rate-rehub-dual-grid${hasExpertData ? ' is-dual md:grid-cols-2' : ''}${effectiveStarCounts.total > 0 ? ' mt-4 pt-[16px]' : ' mt-0 pt-[14px]'} grid grid-cols-1 gap-[20px] border-t border-border-subtle`}
-                data-testid="review-dual-score-grid"
-              >
+            {showSummaryRightColumn && (
+              <div className={styles.rc}>
+                {/* Buyer rating ALWAYS before Expert rating */}
                 <div
-                  className={`rate-rehub-col ${styles.sc}`}
-                  data-testid="review-summary-buyer"
+                  className={`rate-rehub-dual-grid${hasExpertData ? ' is-dual md:grid-cols-2' : ''}${effectiveStarCounts.total > 0 ? ' mt-4 pt-[16px]' : ' mt-0 pt-[14px]'} grid grid-cols-1 gap-[20px] border-t border-border-subtle`}
+                  data-testid="review-dual-score-grid"
                 >
-                  <div className="rate-rehub-col-head is-user">
-                    <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
-                      {t('authenticUserScoreTitle')}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <StarRating
-                        value={shownUserScore}
-                        count={
-                          shownUserScore != null && counts.authentic > 0
-                            ? counts.authentic
-                            : null
-                        }
-                        size="sm"
-                        emptyLabel={t('notAvailableShort')}
-                        testId="jreviews-user-score"
-                        title={userScoreTitle}
-                      />
-                      {authenticCountScopeKey &&
-                        shownUserScore != null &&
-                        counts.authentic > 0 && (
-                          <span
-                            className="text-xs text-fg-secondary"
-                            data-testid="jreviews-user-score-scope"
-                          >
-                            ({t(authenticCountScopeKey)})
-                          </span>
-                        )}
+                  <div
+                    className={`rate-rehub-col ${styles.sc}`}
+                    data-testid="review-summary-buyer"
+                  >
+                    <div className="rate-rehub-col-head is-user">
+                      <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
+                        {t('authenticUserScoreTitle')}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <StarRating
+                          value={shownUserScore}
+                          count={
+                            shownUserScore != null && counts.authentic > 0
+                              ? counts.authentic
+                              : null
+                          }
+                          size="sm"
+                          emptyLabel={t('notAvailableShort')}
+                          testId="jreviews-user-score"
+                          title={userScoreTitle}
+                        />
+                        {authenticCountScopeKey &&
+                          shownUserScore != null &&
+                          counts.authentic > 0 && (
+                            <span
+                              className="text-xs text-fg-secondary"
+                              data-testid="jreviews-user-score-scope"
+                            >
+                              ({t(authenticCountScopeKey)})
+                            </span>
+                          )}
+                      </div>
                     </div>
+
+                    {summaryCriteria.length > 0 &&
+                      (availablePointCriteria.size === 0 &&
+                      summaryCriteria.every((c) => c.score == null) ? (
+                        effectiveStarCounts.total === 0 &&
+                        counts.authentic === 0 &&
+                        displayRating(shownUserScore) == null ? (
+                          <p
+                            className="mt-3 mb-0! text-[12.5px] leading-[1.45] text-fg-secondary!"
+                            data-testid="review-buyer-criteria-empty"
+                          >
+                            {t('summaryEmpty')}
+                          </p>
+                        ) : null
+                      ) : (
+                        <div className="mt-3" data-testid="review-criteria">
+                          {availablePointCriteria.size > 0 && (
+                            <span
+                              id={`${fieldId}-points-filter-desc`}
+                              className="sr-only"
+                            >
+                              {t('pointsCriterionHint')}
+                            </span>
+                          )}
+                          <div
+                            className={`rate-rv-criteria-grid mt-[8px] grid grid-cols-1 gap-y-[8px]${hasExpertData ? '' : ' gap-x-[18px] sm:grid-cols-2'}`}
+                          >
+                            {summaryCriteria.map((crit) => {
+                              const pct =
+                                crit.score != null
+                                  ? Math.min(
+                                      100,
+                                      Math.round((crit.score / 5) * 100)
+                                    )
+                                  : 0;
+                              const critTone =
+                                crit.score == null
+                                  ? ''
+                                  : crit.score >= 4.5
+                                    ? ' is-high'
+                                    : crit.score >= 3.8
+                                      ? ' is-mid'
+                                      : ' is-low';
+                              const canFilterPoints =
+                                availablePointCriteria.has(crit.key);
+                              const inner = (
+                                <>
+                                  <span className="rate-rv-crit-head">
+                                    <span className="rate-rv-crit-label">
+                                      {crit.label}
+                                    </span>
+                                    <StarRating
+                                      variant="single"
+                                      value={crit.score}
+                                      size="sm"
+                                      emptyLabel="-"
+                                    />
+                                  </span>
+                                  <span
+                                    className="rate-rv-bar is-thin rate-rehub-crit-bar"
+                                    aria-hidden="true"
+                                  >
+                                    <span
+                                      className={`rate-rv-bar-fill${critTone}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </span>
+                                </>
+                              );
+                              return canFilterPoints ? (
+                                <button
+                                  key={crit.key}
+                                  type="button"
+                                  aria-pressed={false}
+                                  aria-describedby={`${fieldId}-points-filter-desc`}
+                                  data-criterion-card={crit.key}
+                                  data-testid={`jreviews-criterion-${crit.key}`}
+                                  className="rate-rv-crit rate-rv-crit-btn"
+                                >
+                                  {inner}
+                                </button>
+                              ) : (
+                                <div
+                                  key={crit.key}
+                                  data-criterion-card={crit.key}
+                                  className="rate-rv-crit"
+                                >
+                                  {inner}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
                   </div>
 
-                  {summaryCriteria.length > 0 &&
-                    (availablePointCriteria.size === 0 &&
-                    summaryCriteria.every((c) => c.score == null) ? (
-                      effectiveStarCounts.total === 0 &&
-                      counts.authentic === 0 &&
-                      displayRating(shownUserScore) == null ? (
+                  {hasExpertData && (
+                    <div
+                      className={`rate-rehub-col ${styles.sc}`}
+                      data-testid="review-summary-expert"
+                    >
+                      <div className="rate-rehub-col-head is-expert">
+                        <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
+                          {expertHeadingLabel}
+                        </span>
+                        <StarRating
+                          value={computedExpert}
+                          count={
+                            computedExpert != null && expertSourceCount > 0
+                              ? expertSourceCount
+                              : null
+                          }
+                          size="sm"
+                          tone="expert"
+                          className="rate-stars-expert"
+                          emptyLabel={t('expertPendingShort')}
+                          testId="jreviews-expert-score"
+                        />
+                      </div>
+                      {expertReviewSummary && computedExpert != null && (
                         <p
-                          className="mt-3 mb-0! text-[12.5px] leading-[1.45] text-fg-secondary!"
-                          data-testid="review-buyer-criteria-empty"
+                          className="mt-[6px]! mb-0! line-clamp-2 text-[12.5px] text-fg-secondary!"
+                          title={expertReviewSummary}
                         >
-                          {t('summaryEmpty')}
-                        </p>
-                      ) : null
-                    ) : (
-                      <div className="mt-3" data-testid="review-criteria">
-                        {availablePointCriteria.size > 0 && (
-                          <span
-                            id={`${fieldId}-points-filter-desc`}
-                            className="sr-only"
-                          >
-                            {t('pointsCriterionHint')}
+                          <span lang={contentLang(expertReviewSummary, locale)}>
+                            {expertReviewSummary}
                           </span>
-                        )}
+                        </p>
+                      )}
+                      {automatedObjectiveCriteriaRows.length > 0 && (
                         <div
-                          className={`rate-rv-criteria-grid mt-[8px] grid grid-cols-1 gap-y-[8px]${hasExpertData ? '' : ' gap-x-[18px] sm:grid-cols-2'}`}
+                          className="mt-3"
+                          data-testid="automated-benchmark-objective-criteria"
                         >
-                          {summaryCriteria.map((crit) => {
-                            const pct =
-                              crit.score != null
-                                ? Math.min(
-                                    100,
-                                    Math.round((crit.score / 5) * 100)
-                                  )
-                                : 0;
-                            const critTone =
-                              crit.score == null
-                                ? ''
-                                : crit.score >= 4.5
+                          <div className="rate-rv-criteria-grid mt-[8px] grid grid-cols-1 gap-y-[8px]">
+                            {automatedObjectiveCriteriaRows.map((crit) => {
+                              const pct = Math.min(
+                                100,
+                                Math.round((crit.score / 5) * 100)
+                              );
+                              const critTone =
+                                crit.score >= 4.5
                                   ? ' is-high'
                                   : crit.score >= 3.8
                                     ? ' is-mid'
                                     : ' is-low';
-                            const canFilterPoints = availablePointCriteria.has(
-                              crit.key
-                            );
-                            const inner = (
-                              <>
-                                <span className="rate-rv-crit-head">
-                                  <span className="rate-rv-crit-label">
-                                    {crit.label}
-                                  </span>
-                                  <StarRating
-                                    variant="single"
-                                    value={crit.score}
-                                    size="sm"
-                                    emptyLabel="-"
-                                  />
-                                </span>
-                                <span
-                                  className="rate-rv-bar is-thin rate-rehub-crit-bar"
-                                  aria-hidden="true"
+                              return (
+                                <div
+                                  key={crit.key}
+                                  data-criterion-card={crit.key}
+                                  className="rate-rv-crit"
                                 >
+                                  <span className="rate-rv-crit-head">
+                                    <span className="rate-rv-crit-label">
+                                      {crit.label}
+                                    </span>
+                                    <StarRating
+                                      variant="single"
+                                      value={crit.score}
+                                      size="sm"
+                                      tone="expert"
+                                      className="rate-stars-expert"
+                                      emptyLabel="-"
+                                    />
+                                  </span>
                                   <span
-                                    className={`rate-rv-bar-fill${critTone}`}
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </span>
-                              </>
-                            );
-                            return canFilterPoints ? (
-                              <button
-                                key={crit.key}
-                                type="button"
-                                aria-pressed={false}
-                                aria-describedby={`${fieldId}-points-filter-desc`}
-                                data-criterion-card={crit.key}
-                                data-testid={`jreviews-criterion-${crit.key}`}
-                                className="rate-rv-crit rate-rv-crit-btn"
-                              >
-                                {inner}
-                              </button>
-                            ) : (
-                              <div
-                                key={crit.key}
-                                data-criterion-card={crit.key}
-                                className="rate-rv-crit"
-                              >
-                                {inner}
-                              </div>
-                            );
-                          })}
+                                    className="rate-rv-bar is-thin rate-rehub-crit-bar"
+                                    aria-hidden="true"
+                                  >
+                                    <span
+                                      className={`rate-rv-bar-fill${critTone}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                </div>
-
-                {hasExpertData && (
-                  <div
-                    className={`rate-rehub-col ${styles.sc}`}
-                    data-testid="review-summary-expert"
-                  >
-                    <div className="rate-rehub-col-head is-expert">
-                      <span className="text-xs font-bold tracking-[0.05em] text-fg-secondary uppercase">
-                        {expertHeadingLabel}
-                      </span>
-                      <StarRating
-                        value={computedExpert}
-                        count={
-                          computedExpert != null && expertSourceCount > 0
-                            ? expertSourceCount
-                            : null
-                        }
-                        size="sm"
-                        tone="expert"
-                        className="rate-stars-expert"
-                        emptyLabel={t('expertPendingShort')}
-                        testId="jreviews-expert-score"
-                      />
+                      )}
                     </div>
-                    {expertReviewSummary && computedExpert != null && (
-                      <p
-                        className="mt-[6px]! mb-0! line-clamp-2 text-[12.5px] text-fg-secondary!"
-                        title={expertReviewSummary}
-                      >
-                        <span lang={contentLang(expertReviewSummary, locale)}>
-                          {expertReviewSummary}
-                        </span>
-                      </p>
-                    )}
-                    {automatedObjectiveCriteriaRows.length > 0 && (
-                      <div
-                        className="mt-3"
-                        data-testid="automated-benchmark-objective-criteria"
-                      >
-                        <div className="rate-rv-criteria-grid mt-[8px] grid grid-cols-1 gap-y-[8px]">
-                          {automatedObjectiveCriteriaRows.map((crit) => {
-                            const pct = Math.min(
-                              100,
-                              Math.round((crit.score / 5) * 100)
-                            );
-                            const critTone =
-                              crit.score >= 4.5
-                                ? ' is-high'
-                                : crit.score >= 3.8
-                                  ? ' is-mid'
-                                  : ' is-low';
-                            return (
-                              <div
-                                key={crit.key}
-                                data-criterion-card={crit.key}
-                                className="rate-rv-crit"
-                              >
-                                <span className="rate-rv-crit-head">
-                                  <span className="rate-rv-crit-label">
-                                    {crit.label}
-                                  </span>
-                                  <StarRating
-                                    variant="single"
-                                    value={crit.score}
-                                    size="sm"
-                                    tone="expert"
-                                    className="rate-stars-expert"
-                                    emptyLabel="-"
-                                  />
-                                </span>
-                                <span
-                                  className="rate-rv-bar is-thin rate-rehub-crit-bar"
-                                  aria-hidden="true"
-                                >
-                                  <span
-                                    className={`rate-rv-bar-fill${critTone}`}
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           <div
@@ -1853,7 +1825,9 @@ export default function JReviewsSsrFacade({
             const isFlaggedOrExcluded = isFlaggedOrExcludedReview(rev);
             const tier = shownReviewTier(rev);
             const tierKey = reviewTierBadgeKey(tier);
-            const createdAtIso = sanitizeReviewTimestamp(rev.created_at);
+            const createdAtIso =
+              sanitizeReviewTimestamp(rev.platform_created_at) ??
+              sanitizeReviewTimestamp(rev.created_at);
             const createdAtDate = createdAtIso
               ? formatDate(createdAtIso, locale, {
                   timeZone: 'Asia/Ho_Chi_Minh',

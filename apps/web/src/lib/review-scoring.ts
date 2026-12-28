@@ -278,6 +278,7 @@ export interface ReviewItem {
   comment: string;
   variation: string | null;
   created_at: string;
+  platform_created_at?: string | null;
   edited_at?: string | null;
   seller_reply?: string | null;
   seller_reply_at?: string | null;

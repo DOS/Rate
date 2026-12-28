@@ -57,8 +57,6 @@ const SESSION_COOKIE_RE =
 const STAR_HISTOGRAM_TESTID_RE = /^review-star-histogram-btn-[1-5]$/;
 const CRITERION_CARD_TESTID_RE = /^jreviews-criterion-[a-z0-9_-]{1,48}$/;
 const CRITERION_KEY_RE = /^[a-z0-9_-]{1,48}$/;
-const EXPORT_BTN_TESTID_RE =
-  /^(?:copy-reviews-md-btn|download-reviews-csv-btn|download-reviews-json-btn)$/;
 const VALID_SORT_MODES: ReadonlySet<string> = new Set([
   'weight_desc',
   'newest',
@@ -269,8 +267,6 @@ export interface PendingJReviewsInteraction {
   chipIndex: number | null;
   starFilterIndex: number | null;
   openWriteForm: boolean;
-  openExportMenu: boolean;
-  exportTestId: string | null;
   expandPhoneCollapsible: boolean;
   loadMore: boolean;
   pageAction: 'prev' | 'next' | null;
@@ -301,8 +297,6 @@ export function createEmptyPendingJReviewsInteraction(): PendingJReviewsInteract
     chipIndex: null,
     starFilterIndex: null,
     openWriteForm: false,
-    openExportMenu: false,
-    exportTestId: null,
     expandPhoneCollapsible: false,
     loadMore: false,
     pageAction: null,
@@ -625,28 +619,7 @@ export function observeJReviewsFacadeInteraction(
         return;
       }
 
-      // 5. Export menu buttons or summary toggle
-      const exportBtn = el.closest(
-        '[data-testid="copy-reviews-md-btn"], [data-testid="download-reviews-csv-btn"], [data-testid="download-reviews-json-btn"]'
-      );
-      if (exportBtn) {
-        const tid = exportBtn.getAttribute('data-testid');
-        if (tid && EXPORT_BTN_TESTID_RE.test(tid)) {
-          pending.exportTestId = tid;
-          shouldTriggerMount = true;
-          return;
-        }
-      }
-      const exportSummary = el.closest('.rate-export-menu > summary');
-      if (exportSummary) {
-        const details =
-          exportSummary.parentElement as HTMLDetailsElement | null;
-        pending.openExportMenu = details ? !details.open : true;
-        shouldTriggerMount = true;
-        return;
-      }
-
-      // 6. Helpful / Downvote / Report vote buttons (queued so multi-card rapid
+      // 5. Helpful / Downvote / Report vote buttons (queued so multi-card rapid
       // clicks replay in exact order, e.g. review-vote-rollback E2E).
       const voteBtn = el.closest(
         'button[data-facade-card-index][data-facade-vote]'
@@ -996,25 +969,6 @@ export function replayPendingJReviewsInteraction(
       );
       if (btn && btn.getAttribute('aria-expanded') === 'false') {
         clickElement(btn);
-      }
-    });
-  }
-
-  if (
-    snapshot.exportTestId &&
-    EXPORT_BTN_TESTID_RE.test(snapshot.exportTestId)
-  ) {
-    const tid = snapshot.exportTestId;
-    actions.push(() => {
-      clickElement(container.querySelector(`[data-testid="${tid}"]`));
-    });
-  } else if (snapshot.openExportMenu) {
-    actions.push(() => {
-      const details = container.querySelector<HTMLDetailsElement>(
-        'details.rate-export-menu'
-      );
-      if (details) {
-        details.open = true;
       }
     });
   }

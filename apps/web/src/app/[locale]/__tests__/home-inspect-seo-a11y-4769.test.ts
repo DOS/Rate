@@ -473,7 +473,7 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
     assert.match(panelSrc, /min-h-\[44px\] sm:min-h-9/);
   });
 
-  it('mirrors ExportMenu 44px mobile touch target on smartphones and JReviews SSR facades (DOS/Rate#4772)', () => {
+  it('mirrors ExportMenu 44px mobile touch target on smartphones SSR facade and omits ExportMenu from JReviews SSR facade (DOS/Rate#4772, #5981)', () => {
     const smartphonesPageSrc = readSrc('app/[locale]/smartphones/page.tsx');
     assert.match(
       smartphonesPageSrc,
@@ -484,10 +484,10 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
     const jreviewsFacadeSrc = readSrc(
       'components/reviews/JReviewsSsrFacade.tsx'
     );
-    assert.match(
-      jreviewsFacadeSrc,
-      /<details className="rate-export-menu">[\s\S]*?<summary[\s\S]*?buttonVariants\(\{ variant: 'outline', size: 'sm' \}\),[\s\S]*?'min-h-\[44px\] sm:min-h-9'[\s\S]*?>/,
-      'JReviewsSsrFacade.tsx static ExportMenu <summary> facade must mirror min-h-[44px] sm:min-h-9'
+    assert.equal(
+      jreviewsFacadeSrc.includes('rate-export-menu'),
+      false,
+      'JReviewsSsrFacade.tsx must omit consumer ExportMenu (#5981)'
     );
   });
 
