@@ -537,6 +537,9 @@ test('Core shopping/trust 6 tools catch contract, schema, scale, and no_data edg
           },
           review_highlights: {
             ...base.get_item_review_highlights.review_highlights,
+            selection_tier: 'none',
+            eligible_verified_count: 0,
+            high_trust_verified_count: 0,
             returned_count: 0,
             items: [],
           },
@@ -839,7 +842,7 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew an
         },
         search_verified_businesses: {
           ...base.search_verified_businesses,
-          observed_at: thirtyDaysAgo,
+          observed_at: NOW_ISO,
           businesses: [
             {
               ...base.search_verified_businesses.businesses[0],
@@ -1031,6 +1034,34 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew an
     }),
   });
   assert.equal(compareFallbackReport.tools.compare_devices_by_use_case.status, 'pass');
+
+  // search_verified_businesses envelope observed_at is snapshotAt and must obey maxFreshnessHours.
+  const staleBizSnapshotReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    maxFreshnessHours: 24,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        search_verified_businesses: {
+          ...base.search_verified_businesses,
+          observed_at: thirtyDaysAgo,
+          businesses: [
+            {
+              ...base.search_verified_businesses.businesses[0],
+              observed_at: NOW_ISO,
+            },
+          ],
+        },
+      },
+    }),
+  });
+  assert.equal(staleBizSnapshotReport.tools.search_verified_businesses.status, 'fail');
+  assert.equal(staleBizSnapshotReport.tools.search_verified_businesses.scored.freshnessValid, false);
+  assert.ok(
+    staleBizSnapshotReport.tools.search_verified_businesses.scored.errors.some((e) =>
+      e.startsWith('observed_at_')
+    )
+  );
 });
 
 test('Third-party titles/unclustered display_name/review excerpts allow dashes while preserving PII scan, leaderboard enforces category, and entity slugs are checked', async () => {
@@ -1306,6 +1337,423 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
       'compare_missing_requested_slug'
     )
   );
+});
+
+test('Wave 206 #6241 regression: redacted bounded probe errors preserve HTTP status and latency', async () => {
+  const jwt = [
+    'eyJ' + 'hbGciOiJIUzI1NiJ9',
+    'eyJ' + 'zdWIiOiIxMjM0NTY3ODkwIn0',
+    'synthetic_sig_123',
+  ].join('.');
+  const email = 'victim@example.com';
+  const phone = '0912345678';
+  const longNoise = 'x'.repeat(500);
+
+  const mockFetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr.startsWith('https://rate.vn/api/mcp') && init.method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const toolName = body.params?.name;
+        if (toolName === 'get_bank_type_facets') {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              error: {
+                code: -32603,
+                message: `Upstream failure for ${email} ${phone} ${longNoise}`,
+              },
+            }),
+            { status: 502, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (toolName === 'get_business_profile') {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: {
+                isError: true,
+                structuredContent: {
+                  ok: false,
+                  error: 'Database unavailable',
+                  secret_email: email,
+                  token: jwt,
+                },
+              },
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (toolName === 'get_reviewer_profile') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: {
+                isError: true,
+                structuredContent: {
+                  ok: false,
+                  error: 'Temporarily overloaded',
+                },
+              },
+            }),
+            { status: 503, headers: { 'content-type': 'application/json' } }
+          );
+        }
+      }
+    }
+    return createMockFetch()(url, init);
+  };
+
+  const report = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: mockFetch,
+  });
+
+  const rpcErrEntry = report.tools.get_bank_type_facets;
+  assert.equal(rpcErrEntry.status, 'fail');
+  assert.equal(rpcErrEntry.httpStatus, 502);
+  assert.equal(typeof rpcErrEntry.latencyMs, 'number');
+  assert.ok(rpcErrEntry.latencyMs >= 15);
+  assert.equal(rpcErrEntry.scored.piiFree, false);
+  assert.ok(rpcErrEntry.scored.errors[0].startsWith('probe_error:'));
+  assert.ok(rpcErrEntry.scored.errors[0].length <= 220);
+  const rpcErrJoined = rpcErrEntry.scored.errors.join(' | ');
+  assert.equal(rpcErrJoined.includes(email), false);
+  assert.equal(rpcErrJoined.includes(phone), false);
+  assert.equal(rpcErrJoined.includes('x'.repeat(200)), false);
+  assert.ok(rpcErrJoined.includes('pii_detected:'));
+
+  const dataErrEntry = report.tools.get_business_profile;
+  assert.equal(dataErrEntry.status, 'fail');
+  assert.equal(dataErrEntry.httpStatus, 500);
+  assert.equal(typeof dataErrEntry.latencyMs, 'number');
+  assert.ok(dataErrEntry.latencyMs >= 15);
+  assert.equal(dataErrEntry.scored.piiFree, false);
+  const dataErrJoined = dataErrEntry.scored.errors.join(' | ');
+  assert.equal(dataErrJoined.includes(email), false);
+  assert.equal(dataErrJoined.includes(jwt), false);
+  assert.equal(dataErrJoined.includes('secret_email'), false);
+  assert.ok(dataErrJoined.includes('email_detected'));
+  assert.ok(dataErrJoined.includes('jwt_token_detected'));
+
+  const cleanErrEntry = report.tools.get_reviewer_profile;
+  assert.equal(cleanErrEntry.status, 'fail');
+  assert.equal(cleanErrEntry.httpStatus, 503);
+  assert.equal(cleanErrEntry.scored.piiFree, true);
+  assert.ok(cleanErrEntry.scored.errors[0].includes('HTTP 503'));
+  assert.ok(cleanErrEntry.scored.errors[0].includes('Temporarily overloaded'));
+});
+
+test('Wave 206 #6241 regression: tightened 13-tool scorers cover all 7 P2 findings', async () => {
+  const base = getBaseExtended();
+  assert.equal(base.get_item_review_highlights.review_highlights.items[0].reviewer_type, 'user');
+  assert.equal(base.get_item_review_highlights.review_highlights.items[0].origin, 'community');
+
+  const failReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        // P2: Duplicate normalized compare device slugs
+        compare_devices_by_use_case: {
+          ...base.compare_devices_by_use_case,
+          devices: [
+            {
+              ...base.compare_devices_by_use_case.devices[0],
+              slug: 'apple-iphone-16-pro-max-256gb',
+            },
+            {
+              ...base.compare_devices_by_use_case.devices[1],
+              slug: 'APPLE-IPHONE-16-PRO-MAX-256GB',
+            },
+          ],
+        },
+        // P2: Effective price inputs, base price vs offer, fixed discount math
+        calculate_effective_price: {
+          ...base.calculate_effective_price,
+          inputs: {
+            ...base.calculate_effective_price.inputs,
+            discount_amount_vnd: 0,
+          },
+          best_plausible_effective_price: {
+            ...base.calculate_effective_price.best_plausible_effective_price,
+            base_price_vnd: 29_990_000,
+            voucher_savings_vnd: 0,
+            price_after_voucher_vnd: 29_990_000,
+            net_cash_payable_vnd: 29_990_000,
+            total_paid_vnd: 29_990_000,
+          },
+        },
+        // P2: Leaderboard 5-star display badges consistent with numeric scores
+        get_category_leaderboard: {
+          ...base.get_category_leaderboard,
+          items: [
+            {
+              ...base.get_category_leaderboard.items[0],
+              combined_rating_5: 4.6,
+              combined_rating_display: '★ 3.1/5',
+              buyer_rating_5: null,
+              buyer_rating_display: '★ 4.5/5',
+              expert_rating_5: 4.5,
+              expert_rating_display: '9.0',
+              active_criterion_rating_5: 4.6,
+              active_criterion_rating_display: null,
+            },
+          ],
+        },
+        // P2: Review highlights + clustered points shape and citations
+        get_item_review_highlights: {
+          ...base.get_item_review_highlights,
+          clustered_points: {
+            ...base.get_item_review_highlights.clustered_points,
+            pros: ['not-an-object'],
+            cons: [
+              {
+                ...base.get_item_review_highlights.clustered_points.cons[0],
+                canonical_citation_url: 'https://evil.example/con',
+              },
+            ],
+          },
+          review_highlights: {
+            ...base.get_item_review_highlights.review_highlights,
+            selection_tier: 'high_trust_verified',
+            returned_count: 3,
+            items: [
+              {
+                ...base.get_item_review_highlights.review_highlights.items[0],
+                verified: false,
+                verdict: 'suspicious',
+                rating_5: null,
+                authenticity_score: 0.5,
+                reviewer_type: 'verified_buyer',
+                origin: 'rate',
+              },
+              {
+                ...base.get_item_review_highlights.review_highlights.items[0],
+                id: 'rev-2',
+                verdict: 'fake',
+              },
+              {
+                ...base.get_item_review_highlights.review_highlights.items[0],
+                id: 'rev-3',
+                verified: true,
+                verdict: 'authentic',
+                rating_5: 4.5,
+                rating_display: '★ 1.0/5',
+                authenticity_score: 0.9,
+                origin: 'leak@example.com',
+              },
+            ],
+          },
+        },
+        // P2: Nested entity slug mismatches with matching outer data.slug
+        get_chain_branches: {
+          ...base.get_chain_branches,
+          chain: {
+            ...base.get_chain_branches.chain,
+            slug: 'other-chain',
+          },
+        },
+        get_business_profile: {
+          ...base.get_business_profile,
+          business: {
+            ...base.get_business_profile.business,
+            slug: 'other-business',
+          },
+        },
+        get_reviewer_profile: {
+          ...base.get_reviewer_profile,
+          reviewer: {
+            ...base.get_reviewer_profile.reviewer,
+            slug: 'other-reviewer',
+          },
+        },
+      },
+    }),
+  });
+
+  const cmpErrors = failReport.tools.compare_devices_by_use_case.scored.errors;
+  assert.ok(cmpErrors.includes('device_1_duplicate_slug'));
+  assert.ok(cmpErrors.includes('insufficient_distinct_compared_devices'));
+
+  const effErrors = failReport.tools.calculate_effective_price.scored.errors;
+  assert.ok(effErrors.includes('inputs_discount_amount_vnd_mismatch'));
+  assert.ok(effErrors.includes('best_plausible_effective_price_base_price_mismatch_offer'));
+  assert.ok(effErrors.includes('best_plausible_effective_price_voucher_savings_mismatch'));
+  assert.ok(effErrors.includes('best_plausible_effective_price_price_after_voucher_mismatch'));
+  assert.ok(effErrors.includes('best_plausible_effective_price_net_cash_payable_mismatch'));
+  assert.ok(effErrors.includes('best_plausible_effective_price_total_paid_mismatch'));
+
+  const lbErrors = failReport.tools.get_category_leaderboard.scored.errors;
+  assert.ok(lbErrors.includes('item_0_combined_rating_display_mismatch'));
+  assert.ok(lbErrors.includes('item_0_buyer_rating_display_mismatch'));
+  assert.ok(lbErrors.includes('item_0_expert_rating_display_invalid'));
+  assert.ok(lbErrors.includes('item_0_active_criterion_rating_display_missing'));
+
+  const rhErrors = failReport.tools.get_item_review_highlights.scored.errors;
+  assert.equal(failReport.tools.get_item_review_highlights.scored.citationsValid, false);
+  assert.ok(rhErrors.includes('clustered_pro_0_must_be_object'));
+  assert.ok(rhErrors.includes('clustered_con_0_missing_or_foreign_citation_url'));
+  assert.ok(rhErrors.includes('highlight_0_rating_out_of_5_star_scale'));
+  assert.ok(rhErrors.includes('highlight_0_not_verified'));
+  assert.ok(rhErrors.includes('highlight_0_disallowed_verdict:suspicious'));
+  assert.ok(rhErrors.includes('highlight_0_below_high_trust_threshold'));
+  assert.ok(rhErrors.includes('highlight_0_invalid_reviewer_type:verified_buyer'));
+  assert.ok(rhErrors.includes('highlight_0_invalid_origin:rate'));
+  assert.ok(rhErrors.includes('highlight_1_disallowed_verdict:fake'));
+  assert.ok(rhErrors.includes('highlight_2_rating_display_mismatch'));
+  assert.ok(rhErrors.includes('highlight_2_invalid_origin:[redacted-email]'));
+  assert.equal(rhErrors.join(' | ').includes('leak@example.com'), false);
+
+  assert.ok(
+    failReport.tools.get_chain_branches.scored.errors.includes('chain_entity_slug_mismatch')
+  );
+  assert.ok(
+    failReport.tools.get_business_profile.scored.errors.includes('business_entity_slug_mismatch')
+  );
+  assert.ok(
+    failReport.tools.get_reviewer_profile.scored.errors.includes('reviewer_entity_slug_mismatch')
+  );
+
+  // Positive parity & edge-case checks: capped 500k discount, half-up star badge,
+  // review_summary_fallback clustered points, and verified_fallback highlights.
+  const passEdgeReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        calculate_effective_price: {
+          ...base.calculate_effective_price,
+          best_plausible_offer: {
+            ...base.calculate_effective_price.best_plausible_offer,
+            price_current_vnd: 300_000,
+          },
+          best_plausible_effective_price: {
+            ...base.calculate_effective_price.best_plausible_effective_price,
+            base_price_vnd: 300_000,
+            voucher_savings_vnd: 300_000,
+            price_after_voucher_vnd: 0,
+            net_cash_payable_vnd: 0,
+            total_paid_vnd: 0,
+          },
+          best_official_vna_offer: {
+            ...base.calculate_effective_price.best_official_vna_offer,
+            price_current_vnd: 300_000,
+          },
+          best_official_vna_effective_price: {
+            ...base.calculate_effective_price.best_official_vna_effective_price,
+            base_price_vnd: 300_000,
+            voucher_savings_vnd: 300_000,
+            price_after_voucher_vnd: 0,
+            net_cash_payable_vnd: 0,
+            total_paid_vnd: 0,
+          },
+        },
+        get_category_leaderboard: {
+          ...base.get_category_leaderboard,
+          items: [
+            {
+              ...base.get_category_leaderboard.items[0],
+              buyer_rating_5: 4.35,
+              buyer_rating_display: '★ 4.4/5',
+            },
+          ],
+        },
+        get_item_review_highlights: {
+          ...base.get_item_review_highlights,
+          clustered_points: {
+            ...base.get_item_review_highlights.clustered_points,
+            source: 'review_summary_fallback',
+            method: 'review_summary',
+            pros: [
+              {
+                id: 'summary_pro_1',
+                label: 'Solid battery life',
+                criterion_key: null,
+                reviewer_count: null,
+                support_weight: null,
+                has_expert: false,
+                method: 'review_summary',
+                canonical_citation_url:
+                  'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb#jreviews-section',
+              },
+            ],
+            cons: [],
+          },
+          review_highlights: {
+            ...base.get_item_review_highlights.review_highlights,
+            selection_tier: 'verified_fallback',
+            high_trust_verified_count: 0,
+            returned_count: 1,
+            items: [
+              {
+                ...base.get_item_review_highlights.review_highlights.items[0],
+                reviewer_type: 'expert',
+                origin: 'crawl',
+                authenticity_score: 0.55,
+                verified: true,
+                verdict: 'authentic',
+              },
+            ],
+          },
+        },
+      },
+    }),
+  });
+
+  assert.equal(passEdgeReport.tools.calculate_effective_price.status, 'pass');
+  assert.equal(passEdgeReport.tools.get_category_leaderboard.status, 'pass');
+  assert.equal(passEdgeReport.tools.get_item_review_highlights.status, 'pass');
+
+  // Invalid review_summary_fallback shape and foreign citation must fail.
+  const badFallbackReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        get_item_review_highlights: {
+          ...base.get_item_review_highlights,
+          clustered_points: {
+            ...base.get_item_review_highlights.clustered_points,
+            source: 'review_summary_fallback',
+            method: 'review_summary',
+            pros: [
+              {
+                id: 'summary_pro_1',
+                label: 'Solid battery life',
+                criterion_key: null,
+                reviewer_count: 5,
+                support_weight: 0.8,
+                has_expert: true,
+                method: 'ai',
+                canonical_citation_url: 'https://evil.example/summary',
+              },
+            ],
+            cons: [],
+          },
+        },
+      },
+    }),
+  });
+  const fbErrors = badFallbackReport.tools.get_item_review_highlights.scored.errors;
+  assert.ok(fbErrors.includes('clustered_pro_0_fallback_reviewer_count_must_be_null'));
+  assert.ok(fbErrors.includes('clustered_pro_0_fallback_support_weight_must_be_null'));
+  assert.ok(fbErrors.includes('clustered_pro_0_fallback_has_expert_must_be_false'));
+  assert.ok(fbErrors.includes('clustered_pro_0_invalid_method'));
+  assert.ok(fbErrors.includes('clustered_pro_0_missing_or_foreign_citation_url'));
 });
 
 test('Wave 206 touched files contain zero Unicode em-dashes, en-dashes, or HTML dash entities', () => {
