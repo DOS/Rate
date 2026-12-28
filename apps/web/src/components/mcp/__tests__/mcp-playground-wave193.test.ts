@@ -31,8 +31,8 @@ const TEN_POINT_RE = new RegExp('/' + '10\\b|thang\\s+10', 'i');
 const DOS_LABS_RE = new RegExp('\\bDOS' + ' Labs\\b', 'i');
 
 describe('MCP Playground Wave 193 (DOS/Rate#5994)', () => {
-  it('registers advise_buy_or_wait as preset #8 and clears stale match_shopping_intent rollout copy', () => {
-    assert.equal(MCP_TOOL_PRESETS.length, 8);
+  it('registers advise_buy_or_wait as preset #8 (of 21) and clears stale match_shopping_intent rollout copy', () => {
+    assert.equal(MCP_TOOL_PRESETS.length, 21);
     assert.equal(MCP_TOOL_PRESETS[7]?.id, 'advise_buy_or_wait');
     assert.equal(MCP_TOOL_PRESETS[7]?.name, 'advise_buy_or_wait');
 
@@ -49,7 +49,11 @@ describe('MCP Playground Wave 193 (DOS/Rate#5994)', () => {
         const parsed = parseMcpArgumentsInput(rawArgs, locale);
         assert.equal(parsed.ok, true);
         if (parsed.ok) {
-          assert.equal(parsed.args.locale, locale);
+          if (Object.hasOwn(preset.defaultArgs, 'locale')) {
+            assert.equal(parsed.args.locale, locale);
+          } else {
+            assert.equal(Object.hasOwn(parsed.args, 'locale'), false);
+          }
           const rpc = buildMcpJsonRpcRequest(preset.name, parsed.args, 8);
           assert.equal(rpc.params.name, preset.name);
         }
@@ -59,9 +63,9 @@ describe('MCP Playground Wave 193 (DOS/Rate#5994)', () => {
     for (const locale of ['vi', 'en'] as const) {
       assert.doesNotMatch(
         MCP_PLAYGROUND_COPY[locale].toolNotFoundBody,
-        /match_shopping_intent|awaits rollout|chờ triển khai|6 công cụ|6 live presets/i
+        /match_shopping_intent|awaits rollout|chờ triển khai|6 công cụ|6 live presets|8 công cụ|8 live/i
       );
-      assert.match(MCP_PLAYGROUND_COPY[locale].toolNotFoundBody, /\b8\b/);
+      assert.match(MCP_PLAYGROUND_COPY[locale].toolNotFoundBody, /\b21\b/);
     }
   });
 

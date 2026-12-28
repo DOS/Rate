@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 import {
+  AI_DIGEST_INSPECTOR_CATEGORIES,
   AI_DIGEST_INSPECTOR_DEFAULT_LIMIT,
   AI_DIGEST_INSPECTOR_FORMATS,
   MCP_AGENT_RECIPES,
@@ -14,20 +15,37 @@ import {
   MCP_PLAYGROUND_CANONICAL_URL,
   MCP_PLAYGROUND_COPY,
   MCP_PLAYGROUND_MAX_ARGS_CHARS,
+  MCP_PLAYGROUND_MODES,
+  MCP_RESOURCE_URI_MAX_LENGTH,
   MCP_TOOL_PRESETS,
+  MCP_TOOL_PRESET_GROUPS,
+  buildDefaultPromptArgs,
   copyMcpTextSafe,
+  doesAiDigestResponseMatchParams,
   executeAiDigestInspectorCall,
   executeMcpPlaygroundCall,
+  executeMcpPromptGetCall,
+  executeMcpPromptsListCall,
+  executeMcpResourceReadCall,
+  executeMcpResourceTemplatesListCall,
+  executeMcpResourcesListCall,
   formatAiDigestCurlSnippet,
   formatMcpCurlSnippet,
+  formatMcpPromptGetCurlSnippet,
+  formatMcpResourceReadCurlSnippet,
   formatPresetArgsJson,
   parseMcpArgumentsInput,
   resolveRecipeStepSelection,
+  validateMcpResourceUriInput,
   type AiDigestInspectorFormat,
   type McpAgentRecipeId,
   type McpClientConfigId,
+  type McpListedPrompt,
+  type McpListedResource,
+  type McpListedResourceTemplate,
   type McpOutputTab,
   type McpPlaygroundLocale,
+  type McpPlaygroundMode,
   type McpToolPresetId,
   type ParsedAiDigestResponse,
   type ParsedMcpResponse,
@@ -38,7 +56,15 @@ export interface McpPlaygroundClientProps {
 }
 
 type CopyTarget =
-  'curl' | 'output' | 'config' | 'digest-curl' | 'digest-output';
+  | 'curl'
+  | 'output'
+  | 'prompt-curl'
+  | 'prompt-output'
+  | 'resource-curl'
+  | 'resource-output'
+  | 'config'
+  | 'digest-curl'
+  | 'digest-output';
 
 const COPY_FEEDBACK_MS = 2000;
 const DIGEST_LIMIT_OPTIONS: readonly number[] = [1, 3, 5, 10, 15, 20];
@@ -79,15 +105,24 @@ export default function McpPlaygroundClient({
   locale,
 }: McpPlaygroundClientProps) {
   const copy = MCP_PLAYGROUND_COPY[locale];
+  const modeTabPrefix = useId();
   const argsInputId = useId();
   const argsErrorId = useId();
   const outputTabPrefix = useId();
+  const promptArgsInputId = useId();
+  const promptArgsErrorId = useId();
+  const promptOutputTabPrefix = useId();
+  const resourceUriInputId = useId();
+  const resourceUriErrorId = useId();
+  const resourceOutputTabPrefix = useId();
   const clientTabPrefix = useId();
   const digestFormatTabPrefix = useId();
   const digestLocaleId = useId();
+  const digestCategoryId = useId();
   const digestLimitId = useId();
 
   const defaultPreset = MCP_TOOL_PRESETS[0]!;
+  const [activeMode, setActiveMode] = useState<McpPlaygroundMode>('tools');
   const [selectedPresetId, setSelectedPresetId] = useState<McpToolPresetId>(
     defaultPreset.id
   );
@@ -104,9 +139,46 @@ export default function McpPlaygroundClient({
   const [isRunning, setIsRunning] = useState(false);
   const [response, setResponse] = useState<ParsedMcpResponse | null>(null);
   const [outputTab, setOutputTab] = useState<McpOutputTab>('json');
+
+  // Dynamic Prompts tester state
+  const [promptsList, setPromptsList] = useState<readonly McpListedPrompt[]>(
+    []
+  );
+  const [promptsListLoaded, setPromptsListLoaded] = useState(false);
+  const [promptsListLoading, setPromptsListLoading] = useState(false);
+  const [promptsListError, setPromptsListError] = useState<string | null>(null);
+  const [selectedPromptName, setSelectedPromptName] = useState<string>('');
+  const [promptArgsText, setPromptArgsText] = useState<string>('{}');
+  const [promptArgsError, setPromptArgsError] = useState<string | null>(null);
+  const [promptRunning, setPromptRunning] = useState(false);
+  const [promptResponse, setPromptResponse] =
+    useState<ParsedMcpResponse | null>(null);
+  const [promptOutputTab, setPromptOutputTab] = useState<McpOutputTab>('json');
+
+  // Dynamic Resources tester state
+  const [resourcesList, setResourcesList] = useState<
+    readonly McpListedResource[]
+  >([]);
+  const [resourceTemplates, setResourceTemplates] = useState<
+    readonly McpListedResourceTemplate[]
+  >([]);
+  const [resourcesListLoaded, setResourcesListLoaded] = useState(false);
+  const [resourcesListLoading, setResourcesListLoading] = useState(false);
+  const [resourcesListError, setResourcesListError] = useState<string | null>(
+    null
+  );
+  const [resourceUri, setResourceUri] = useState<string>('rate://llms.txt');
+  const [resourceUriError, setResourceUriError] = useState<string | null>(null);
+  const [resourceRunning, setResourceRunning] = useState(false);
+  const [resourceResponse, setResourceResponse] =
+    useState<ParsedMcpResponse | null>(null);
+  const [resourceOutputTab, setResourceOutputTab] =
+    useState<McpOutputTab>('json');
+
   const [digestFormat, setDigestFormat] =
     useState<AiDigestInspectorFormat>('json');
   const [digestLocale, setDigestLocale] = useState<McpPlaygroundLocale>(locale);
+  const [digestCategory, setDigestCategory] = useState<string>('');
   const [digestLimit, setDigestLimit] = useState<number>(
     AI_DIGEST_INSPECTOR_DEFAULT_LIMIT
   );
@@ -123,13 +195,30 @@ export default function McpPlaygroundClient({
 
   const abortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
+  const promptsListAbortRef = useRef<AbortController | null>(null);
+  const promptsListSeqRef = useRef(0);
+  const promptRunAbortRef = useRef<AbortController | null>(null);
+  const promptRunSeqRef = useRef(0);
+  const resourcesListAbortRef = useRef<AbortController | null>(null);
+  const resourcesListSeqRef = useRef(0);
+  const resourceRunAbortRef = useRef<AbortController | null>(null);
+  const resourceRunSeqRef = useRef(0);
   const digestAbortRef = useRef<AbortController | null>(null);
   const digestSeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLiveMsgRef = useRef('');
   const mountedRef = useRef(true);
+  const modeTabRefs = useRef<
+    Partial<Record<McpPlaygroundMode, HTMLButtonElement | null>>
+  >({});
   const outputTabRefs = useRef<
+    Partial<Record<McpOutputTab, HTMLButtonElement | null>>
+  >({});
+  const promptOutputTabRefs = useRef<
+    Partial<Record<McpOutputTab, HTMLButtonElement | null>>
+  >({});
+  const resourceOutputTabRefs = useRef<
     Partial<Record<McpOutputTab, HTMLButtonElement | null>>
   >({});
   const digestFormatTabRefs = useRef<
@@ -144,6 +233,10 @@ export default function McpPlaygroundClient({
     return () => {
       mountedRef.current = false;
       abortRef.current?.abort();
+      promptsListAbortRef.current?.abort();
+      promptRunAbortRef.current?.abort();
+      resourcesListAbortRef.current?.abort();
+      resourceRunAbortRef.current?.abort();
       digestAbortRef.current?.abort();
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       if (liveTimerRef.current) clearTimeout(liveTimerRef.current);
@@ -155,6 +248,23 @@ export default function McpPlaygroundClient({
       MCP_TOOL_PRESETS.find((preset) => preset.id === selectedPresetId) ??
       defaultPreset,
     [selectedPresetId, defaultPreset]
+  );
+
+  const groupedPresets = useMemo(
+    () =>
+      MCP_TOOL_PRESET_GROUPS.map((group) => ({
+        group,
+        presets: MCP_TOOL_PRESETS.filter((preset) => preset.group === group.id),
+      })),
+    []
+  );
+
+  const selectedPrompt = useMemo(
+    () =>
+      promptsList.find((item) => item.name === selectedPromptName) ??
+      promptsList[0] ??
+      null,
+    [promptsList, selectedPromptName]
   );
 
   const selectedClient = useMemo(
@@ -169,6 +279,11 @@ export default function McpPlaygroundClient({
     [argsText, locale]
   );
 
+  const parsedPromptArgsPreview = useMemo(
+    () => parseMcpArgumentsInput(promptArgsText, locale),
+    [promptArgsText, locale]
+  );
+
   const curlSnippet = useMemo(
     () =>
       formatMcpCurlSnippet(
@@ -179,14 +294,34 @@ export default function McpPlaygroundClient({
     [selectedPreset.name, parsedArgsPreview]
   );
 
+  const promptCurlSnippet = useMemo(
+    () =>
+      formatMcpPromptGetCurlSnippet(
+        selectedPrompt?.name ?? selectedPromptName ?? 'compare-products',
+        parsedPromptArgsPreview.ok ? parsedPromptArgsPreview.args : {},
+        MCP_PLAYGROUND_CANONICAL_URL
+      ),
+    [selectedPrompt, selectedPromptName, parsedPromptArgsPreview]
+  );
+
+  const resourceCurlSnippet = useMemo(
+    () =>
+      formatMcpResourceReadCurlSnippet(
+        resourceUri,
+        MCP_PLAYGROUND_CANONICAL_URL
+      ),
+    [resourceUri]
+  );
+
   const digestCurlSnippet = useMemo(
     () =>
       formatAiDigestCurlSnippet({
         format: digestFormat,
         locale: digestLocale,
+        category: digestCategory || undefined,
         limit: digestLimit,
       }),
-    [digestFormat, digestLocale, digestLimit]
+    [digestFormat, digestLocale, digestCategory, digestLimit]
   );
 
   const announce = (rawMessage: string) => {
@@ -261,11 +396,300 @@ export default function McpPlaygroundClient({
     );
   };
 
+  const handleLoadPromptsList = async () => {
+    promptsListAbortRef.current?.abort();
+    const controller = new AbortController();
+    promptsListAbortRef.current = controller;
+    const seq = ++promptsListSeqRef.current;
+    setPromptsListLoading(true);
+    setPromptsListError(null);
+
+    try {
+      const outcome = await executeMcpPromptsListCall({
+        locale,
+        requestId: seq,
+        signal: controller.signal,
+      });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        promptsListSeqRef.current !== seq ||
+        outcome.response.errorKind === 'aborted'
+      ) {
+        return;
+      }
+      if (!outcome.response.ok) {
+        setPromptsListError(
+          outcome.response.errorMessage ?? copy.promptsListError
+        );
+        return;
+      }
+      setPromptsList(outcome.prompts);
+      setPromptsListLoaded(true);
+      if (outcome.prompts.length > 0) {
+        const current =
+          outcome.prompts.find((p) => p.name === selectedPromptName) ??
+          outcome.prompts[0]!;
+        if (!selectedPromptName || current.name !== selectedPromptName) {
+          setSelectedPromptName(current.name);
+          setPromptArgsText(
+            JSON.stringify(buildDefaultPromptArgs(current, locale), null, 2)
+          );
+          setPromptArgsError(null);
+        }
+      }
+      announce(`${copy.promptsLoadedAnnouncement} (${outcome.prompts.length})`);
+    } finally {
+      if (promptsListAbortRef.current === controller) {
+        promptsListAbortRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        promptsListSeqRef.current === seq
+      ) {
+        setPromptsListLoading(false);
+      }
+    }
+  };
+
+  const handleSelectPrompt = (prompt: McpListedPrompt) => {
+    promptRunAbortRef.current?.abort();
+    promptRunAbortRef.current = null;
+    promptRunSeqRef.current += 1;
+    setPromptRunning(false);
+    setSelectedPromptName(prompt.name);
+    setPromptArgsText(
+      JSON.stringify(buildDefaultPromptArgs(prompt, locale), null, 2)
+    );
+    setPromptArgsError(null);
+    setPromptResponse(null);
+  };
+
+  const handleCancelPromptRun = () => {
+    promptRunAbortRef.current?.abort();
+    promptRunAbortRef.current = null;
+    promptRunSeqRef.current += 1;
+    setPromptRunning(false);
+  };
+
+  const handleRunPrompt = async () => {
+    const targetName = selectedPrompt?.name ?? selectedPromptName;
+    if (!targetName) return;
+    const parsed = parseMcpArgumentsInput(promptArgsText, locale);
+    if (!parsed.ok) {
+      setPromptArgsError(parsed.message);
+      announce(parsed.message);
+      return;
+    }
+
+    setPromptArgsError(null);
+    promptRunAbortRef.current?.abort();
+    const controller = new AbortController();
+    promptRunAbortRef.current = controller;
+    const seq = ++promptRunSeqRef.current;
+    setPromptRunning(true);
+
+    try {
+      const outcome = await executeMcpPromptGetCall({
+        promptName: targetName,
+        args: parsed.args,
+        locale,
+        requestId: seq,
+        signal: controller.signal,
+      });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        promptRunSeqRef.current !== seq ||
+        outcome.errorKind === 'aborted'
+      ) {
+        return;
+      }
+      setPromptResponse(outcome);
+      const statusText = outcome.ok
+        ? copy.statusOk
+        : (outcome.errorMessage ?? copy.statusError);
+      announce(
+        outcome.latencyMs !== null
+          ? `${targetName}: ${statusText} (${outcome.latencyMs} ${copy.latencyUnitMs})`
+          : `${targetName}: ${statusText}`
+      );
+    } finally {
+      if (promptRunAbortRef.current === controller) {
+        promptRunAbortRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        promptRunSeqRef.current === seq
+      ) {
+        setPromptRunning(false);
+      }
+    }
+  };
+
+  const handleLoadResourcesList = async () => {
+    resourcesListAbortRef.current?.abort();
+    const controller = new AbortController();
+    resourcesListAbortRef.current = controller;
+    const seq = ++resourcesListSeqRef.current;
+    setResourcesListLoading(true);
+    setResourcesListError(null);
+
+    try {
+      const [resOutcome, tplOutcome] = await Promise.all([
+        executeMcpResourcesListCall({
+          locale,
+          requestId: seq * 2 - 1,
+          signal: controller.signal,
+        }),
+        executeMcpResourceTemplatesListCall({
+          locale,
+          requestId: seq * 2,
+          signal: controller.signal,
+        }),
+      ]);
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        resourcesListSeqRef.current !== seq ||
+        resOutcome.response.errorKind === 'aborted' ||
+        tplOutcome.response.errorKind === 'aborted'
+      ) {
+        return;
+      }
+      if (!resOutcome.response.ok && !tplOutcome.response.ok) {
+        setResourcesListError(
+          resOutcome.response.errorMessage ?? copy.resourcesListError
+        );
+        return;
+      }
+      if (resOutcome.response.ok) {
+        setResourcesList(resOutcome.resources);
+      }
+      if (tplOutcome.response.ok) {
+        setResourceTemplates(tplOutcome.templates);
+      }
+      setResourcesListLoaded(true);
+      if (
+        resOutcome.resources.length > 0 &&
+        resourceUri === 'rate://llms.txt'
+      ) {
+        setResourceUri(resOutcome.resources[0]!.uri);
+      }
+      announce(
+        `${copy.resourcesLoadedAnnouncement} (${resOutcome.resources.length} + ${tplOutcome.templates.length})`
+      );
+    } finally {
+      if (resourcesListAbortRef.current === controller) {
+        resourcesListAbortRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        resourcesListSeqRef.current === seq
+      ) {
+        setResourcesListLoading(false);
+      }
+    }
+  };
+
+  const handleCancelResourceRun = () => {
+    resourceRunAbortRef.current?.abort();
+    resourceRunAbortRef.current = null;
+    resourceRunSeqRef.current += 1;
+    setResourceRunning(false);
+  };
+
+  const handleReadResource = async () => {
+    const validated = validateMcpResourceUriInput(resourceUri, locale);
+    if (!validated.ok) {
+      setResourceUriError(validated.message);
+      announce(validated.message);
+      return;
+    }
+
+    setResourceUriError(null);
+    resourceRunAbortRef.current?.abort();
+    const controller = new AbortController();
+    resourceRunAbortRef.current = controller;
+    const seq = ++resourceRunSeqRef.current;
+    setResourceRunning(true);
+
+    try {
+      const outcome = await executeMcpResourceReadCall({
+        uri: validated.uri,
+        locale,
+        requestId: seq,
+        signal: controller.signal,
+      });
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        resourceRunSeqRef.current !== seq ||
+        outcome.errorKind === 'aborted'
+      ) {
+        return;
+      }
+      setResourceResponse(outcome);
+      const statusText = outcome.ok
+        ? copy.statusOk
+        : (outcome.errorMessage ?? copy.statusError);
+      announce(
+        outcome.latencyMs !== null
+          ? `${validated.uri}: ${statusText} (${outcome.latencyMs} ${copy.latencyUnitMs})`
+          : `${validated.uri}: ${statusText}`
+      );
+    } finally {
+      if (resourceRunAbortRef.current === controller) {
+        resourceRunAbortRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        resourceRunSeqRef.current === seq
+      ) {
+        setResourceRunning(false);
+      }
+    }
+  };
+
+  const handleSelectMode = (nextMode: McpPlaygroundMode) => {
+    setActiveMode(nextMode);
+    if (nextMode === 'prompts' && !promptsListLoaded && !promptsListLoading) {
+      void handleLoadPromptsList();
+    } else if (
+      nextMode === 'resources' &&
+      !resourcesListLoaded &&
+      !resourcesListLoading
+    ) {
+      void handleLoadResourcesList();
+    }
+  };
+
   const handleCancelDigest = () => {
     digestAbortRef.current?.abort();
     digestAbortRef.current = null;
     digestSeqRef.current += 1;
     setDigestLoading(false);
+  };
+
+  const handleDigestParamChange = (next: {
+    format?: AiDigestInspectorFormat;
+    locale?: McpPlaygroundLocale;
+    category?: string;
+    limit?: number;
+  }) => {
+    digestAbortRef.current?.abort();
+    digestAbortRef.current = null;
+    digestSeqRef.current += 1;
+    setDigestLoading(false);
+    setDigestResponse(null);
+    if (next.format !== undefined) setDigestFormat(next.format);
+    if (next.locale !== undefined) setDigestLocale(next.locale);
+    if (next.category !== undefined) setDigestCategory(next.category);
+    if (next.limit !== undefined) setDigestLimit(next.limit);
   };
 
   const handleFetchDigest = async () => {
@@ -279,6 +703,7 @@ export default function McpPlaygroundClient({
       const outcome = await executeAiDigestInspectorCall({
         format: digestFormat,
         locale: digestLocale,
+        category: digestCategory || undefined,
         limit: digestLimit,
         uiLocale: locale,
         signal: controller.signal,
@@ -387,59 +812,95 @@ export default function McpPlaygroundClient({
     return outputTab === 'markdown' ? response.markdown : response.rawJson;
   }, [response, outputTab]);
 
-  const statusBadgeVariant = !response
-    ? 'default'
-    : response.isToolNotFound
-      ? 'warning'
-      : response.ok
-        ? 'success'
-        : response.errorKind === 'timeout' || response.errorKind === 'too_large'
-          ? 'warning'
-          : 'danger';
+  const activePromptOutputText = useMemo(() => {
+    if (!promptResponse) return '';
+    return promptOutputTab === 'markdown'
+      ? promptResponse.markdown
+      : promptResponse.rawJson;
+  }, [promptResponse, promptOutputTab]);
 
-  const statusBadgeText = !response
-    ? null
-    : response.isToolNotFound
-      ? copy.statusToolNotFound
-      : response.errorKind === 'timeout'
-        ? copy.statusTimeout
-        : response.errorKind === 'too_large'
-          ? copy.statusTooLarge
-          : response.errorKind === 'network_error'
-            ? copy.statusNetworkError
-            : response.errorKind === 'invalid_json'
-              ? copy.statusInvalidJson
-              : response.ok
-                ? `HTTP ${response.statusCode} - ${copy.statusOk}`
-                : response.statusCode > 0
-                  ? `HTTP ${response.statusCode} - ${copy.statusError}`
-                  : copy.statusError;
+  const activeResourceOutputText = useMemo(() => {
+    if (!resourceResponse) return '';
+    return resourceOutputTab === 'markdown'
+      ? resourceResponse.markdown
+      : resourceResponse.rawJson;
+  }, [resourceResponse, resourceOutputTab]);
 
-  const digestStatusVariant = !digestResponse
+  const resolveRpcBadgeMeta = (res: ParsedMcpResponse | null) => {
+    const variant: 'default' | 'warning' | 'success' | 'danger' = !res
+      ? 'default'
+      : res.isToolNotFound
+        ? 'warning'
+        : res.ok
+          ? 'success'
+          : res.errorKind === 'timeout' || res.errorKind === 'too_large'
+            ? 'warning'
+            : 'danger';
+    const text = !res
+      ? null
+      : res.isToolNotFound
+        ? copy.statusToolNotFound
+        : res.errorKind === 'timeout'
+          ? copy.statusTimeout
+          : res.errorKind === 'too_large'
+            ? copy.statusTooLarge
+            : res.errorKind === 'network_error'
+              ? copy.statusNetworkError
+              : res.errorKind === 'invalid_json'
+                ? copy.statusInvalidJson
+                : res.ok
+                  ? `HTTP ${res.statusCode} - ${copy.statusOk}`
+                  : res.statusCode > 0
+                    ? `HTTP ${res.statusCode} - ${copy.statusError}`
+                    : copy.statusError;
+    return { variant, text };
+  };
+
+  const { variant: statusBadgeVariant, text: statusBadgeText } =
+    resolveRpcBadgeMeta(response);
+  const { variant: promptStatusVariant, text: promptStatusText } =
+    resolveRpcBadgeMeta(promptResponse);
+  const { variant: resourceStatusVariant, text: resourceStatusText } =
+    resolveRpcBadgeMeta(resourceResponse);
+
+  const activeDigestResponse = useMemo(
+    () =>
+      doesAiDigestResponseMatchParams(digestResponse, {
+        format: digestFormat,
+        locale: digestLocale,
+        category: digestCategory || null,
+        limit: digestLimit,
+      })
+        ? digestResponse
+        : null,
+    [digestResponse, digestFormat, digestLocale, digestCategory, digestLimit]
+  );
+
+  const digestStatusVariant = !activeDigestResponse
     ? 'default'
-    : digestResponse.ok
+    : activeDigestResponse.ok
       ? 'success'
-      : digestResponse.errorKind === 'timeout' ||
-          digestResponse.errorKind === 'too_large'
+      : activeDigestResponse.errorKind === 'timeout' ||
+          activeDigestResponse.errorKind === 'too_large'
         ? 'warning'
         : 'danger';
 
-  const digestStatusText = !digestResponse
+  const digestStatusText = !activeDigestResponse
     ? null
-    : digestResponse.errorKind === 'timeout'
+    : activeDigestResponse.errorKind === 'timeout'
       ? copy.statusTimeout
-      : digestResponse.errorKind === 'too_large'
+      : activeDigestResponse.errorKind === 'too_large'
         ? copy.statusTooLarge
-        : digestResponse.errorKind === 'network_error'
+        : activeDigestResponse.errorKind === 'network_error'
           ? copy.statusNetworkError
-          : digestResponse.errorKind === 'invalid_json'
+          : activeDigestResponse.errorKind === 'invalid_json'
             ? copy.statusInvalidJson
-            : digestResponse.errorKind === 'invalid_query'
+            : activeDigestResponse.errorKind === 'invalid_query'
               ? copy.digestInvalidQuery
-              : digestResponse.ok
-                ? `HTTP ${digestResponse.statusCode} - ${copy.statusOk}`
-                : digestResponse.statusCode > 0
-                  ? `HTTP ${digestResponse.statusCode} - ${copy.statusError}`
+              : activeDigestResponse.ok
+                ? `HTTP ${activeDigestResponse.statusCode} - ${copy.statusOk}`
+                : activeDigestResponse.statusCode > 0
+                  ? `HTTP ${activeDigestResponse.statusCode} - ${copy.statusError}`
                   : copy.statusError;
 
   const outputTabIds: readonly McpOutputTab[] = ['json', 'markdown'];
@@ -475,406 +936,1223 @@ export default function McpPlaygroundClient({
           </p>
         </div>
 
-        {/* Preset Selector */}
-        <div className="mb-[20px]">
-          <div className="mb-[10px] text-[13px] font-semibold text-fg-primary">
-            {copy.presetsLabel}
-          </div>
-          <div
-            role="group"
-            aria-label={copy.presetsLabel}
-            className="grid grid-cols-1 gap-[8px] sm:grid-cols-2 lg:grid-cols-4"
-          >
-            {MCP_TOOL_PRESETS.map((preset) => {
-              const isSelected = preset.id === selectedPreset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  aria-pressed={isSelected}
-                  onClick={() => handleSelectPreset(preset.id)}
-                  className={cn(
-                    'flex min-h-[44px] w-full flex-col items-start justify-start rounded-[10px] border-[1px] border-solid p-[12px] text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
-                    isSelected
-                      ? 'border-ink-primary bg-brand-bg/70 text-fg-primary'
-                      : 'border-border-strong bg-elevated text-fg-primary hover:border-ink-primary/60 hover:bg-surface'
-                  )}
-                >
-                  <span className="flex w-full items-center justify-between gap-[8px]">
-                    <span className="text-[13px] font-semibold text-fg-primary">
-                      {preset.label[locale]}
-                    </span>
-                    {preset.previewOnly ? (
-                      <span className="shrink-0 rounded-[4px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg px-[6px] py-[1px] text-[11px] font-semibold text-status-warn-fg">
-                        {copy.previewTag}
-                      </span>
-                    ) : null}
-                  </span>
-                  <code className="mt-[2px] break-all font-mono text-[11px] text-ink-primary">
-                    {preset.name}
-                  </code>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-[8px] mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
-            {selectedPreset.description[locale]}
-          </p>
+        {/* Playground Mode Switcher: Tools (21) / Prompts / Resources */}
+        <div
+          role="tablist"
+          aria-label={copy.modeTabsAriaLabel}
+          className="mb-[20px] flex flex-nowrap gap-[4px] overflow-x-auto border-b-[1px] border-solid border-border-subtle"
+        >
+          {MCP_PLAYGROUND_MODES.map((mode) => {
+            const isActive = activeMode === mode;
+            const label =
+              mode === 'tools'
+                ? copy.modeTabTools
+                : mode === 'prompts'
+                  ? copy.modeTabPrompts
+                  : copy.modeTabResources;
+            return (
+              <button
+                key={mode}
+                ref={(el) => {
+                  modeTabRefs.current[mode] = el;
+                }}
+                id={`${modeTabPrefix}-tab-${mode}`}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={isActive ? 0 : -1}
+                onClick={() => handleSelectMode(mode)}
+                onKeyDown={(event) =>
+                  handleTablistKeyDown(
+                    event,
+                    MCP_PLAYGROUND_MODES,
+                    mode,
+                    handleSelectMode,
+                    modeTabRefs
+                  )
+                }
+                className={cn(
+                  'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                  isActive
+                    ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
+                    : 'text-fg-secondary hover:text-fg-primary'
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
-        {/* Multi-step Agent Recipes */}
+        {/* Tools Panel (All 21 Read-Only MCP Tools Grouped) */}
         <div
-          className="mb-[20px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-elevated/60 p-[12px] sm:p-[16px]"
-          data-testid="mcp-recipes"
+          role="tabpanel"
+          aria-labelledby={`${modeTabPrefix}-tab-tools`}
+          hidden={activeMode !== 'tools'}
         >
-          <div className="mb-[8px] flex flex-wrap items-center gap-[6px]">
-            <RouteUiIcon
-              name="layers"
-              aria-hidden="true"
-              className="text-ink-primary"
-            />
-            <span className="text-[13px] font-semibold text-fg-primary">
-              {copy.recipesLabel}
-            </span>
-          </div>
-          <p className="mb-[10px]! text-[12px] leading-[1.5]! text-fg-secondary!">
-            {copy.recipesHint}
-          </p>
-          <div className="grid grid-cols-1 gap-[10px] lg:grid-cols-3">
-            {MCP_AGENT_RECIPES.map((recipe) => {
-              const isRecipeActive = activeRecipeId === recipe.id;
-              return (
+          {/* Preset Selector */}
+          <div className="mb-[20px]">
+            <div className="mb-[10px] text-[13px] font-semibold text-fg-primary">
+              {copy.presetsLabel} ({MCP_TOOL_PRESETS.length})
+            </div>
+            <div
+              role="group"
+              aria-label={copy.presetsLabel}
+              className="space-y-[14px]"
+              data-testid="mcp-tool-preset-groups"
+            >
+              {groupedPresets.map(({ group, presets }) => (
                 <div
-                  key={recipe.id}
-                  className={cn(
-                    'flex min-w-0 flex-col justify-between rounded-[10px] border-[1px] border-solid p-[10px] transition-colors',
-                    isRecipeActive
-                      ? 'border-ink-primary bg-brand-bg/40'
-                      : 'border-border-strong bg-surface'
-                  )}
+                  key={group.id}
+                  data-testid={`mcp-preset-group-${group.id}`}
                 >
-                  <div>
-                    <div className="text-[13px] font-semibold text-fg-primary">
-                      {recipe.title[locale]}
-                    </div>
-                    <p className="mt-[4px] mb-[10px]! text-[12px] leading-[1.45]! text-fg-secondary!">
-                      {recipe.description[locale]}
-                    </p>
+                  <div className="mb-[6px] text-[12px] font-semibold uppercase tracking-[0.04em] text-fg-secondary">
+                    {group.label[locale]} ({presets.length})
                   </div>
-                  <div className="flex flex-wrap items-center gap-[6px]">
-                    {recipe.steps.map((step, stepIndex) => {
-                      const isStepActive =
-                        isRecipeActive && activeRecipeStepIndex === stepIndex;
+                  <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-2 lg:grid-cols-3">
+                    {presets.map((preset) => {
+                      const isSelected = preset.id === selectedPreset.id;
                       return (
-                        <React.Fragment key={step.id}>
-                          {stepIndex > 0 ? (
-                            <RouteUiIcon
-                              name="arrowRight"
-                              aria-hidden="true"
-                              className="shrink-0 text-fg-secondary"
-                            />
-                          ) : null}
-                          <button
-                            type="button"
-                            aria-pressed={isStepActive}
-                            onClick={() =>
-                              handleLoadRecipeStep(recipe.id, stepIndex)
-                            }
-                            className={cn(
-                              'inline-flex min-h-[44px] w-full min-w-0 max-w-full flex-1 flex-col items-start justify-center rounded-[8px] border-[1px] border-solid px-[10px] py-[6px] text-left text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:w-auto sm:flex-initial',
-                              isStepActive
-                                ? 'border-ink-primary bg-ink-primary text-surface'
-                                : 'border-border-strong bg-elevated text-fg-primary hover:border-ink-primary/60'
-                            )}
-                          >
-                            <span className="max-w-full truncate font-semibold">
-                              {copy.recipeStepPrefix} {stepIndex + 1}:{' '}
-                              {step.label[locale]}
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => handleSelectPreset(preset.id)}
+                          className={cn(
+                            'flex min-h-[44px] w-full min-w-0 flex-col items-start justify-start rounded-[10px] border-[1px] border-solid p-[12px] text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
+                            isSelected
+                              ? 'border-ink-primary bg-brand-bg/70 text-fg-primary'
+                              : 'border-border-strong bg-elevated text-fg-primary hover:border-ink-primary/60 hover:bg-surface'
+                          )}
+                        >
+                          <span className="flex w-full items-center justify-between gap-[8px]">
+                            <span className="text-[13px] font-semibold text-fg-primary">
+                              {preset.label[locale]}
                             </span>
-                            <code
-                              className={cn(
-                                'break-all font-mono text-[10px]',
-                                isStepActive
-                                  ? 'text-surface/90'
-                                  : 'text-ink-primary'
-                              )}
-                            >
-                              {step.toolId}
-                            </code>
-                          </button>
-                        </React.Fragment>
+                            {preset.previewOnly ? (
+                              <span className="shrink-0 rounded-[4px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg px-[6px] py-[1px] text-[11px] font-semibold text-status-warn-fg">
+                                {copy.previewTag}
+                              </span>
+                            ) : null}
+                          </span>
+                          <code className="mt-[2px] break-all font-mono text-[11px] text-ink-primary">
+                            {preset.name}
+                          </code>
+                        </button>
                       );
                     })}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Arguments + Run Controls */}
-        <div className="mb-[20px] grid grid-cols-1 gap-[16px] lg:grid-cols-12">
-          <div className="lg:col-span-7">
-            <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
-              <label
-                htmlFor={argsInputId}
-                className="text-[13px] font-semibold text-fg-primary"
-              >
-                {copy.argsLabel}
-              </label>
-              <button
-                type="button"
-                onClick={handleResetArgs}
-                className="inline-flex min-h-[44px] items-center gap-[6px] rounded-[6px] px-[10px] text-[12px] font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:min-h-[32px]"
-              >
-                <RouteUiIcon name="arrowCounterclockwise" aria-hidden="true" />
-                <span>{copy.resetArgsButton}</span>
-              </button>
+              ))}
             </div>
-            <textarea
-              id={argsInputId}
-              value={argsText}
-              onChange={(event) => {
-                setArgsText(event.target.value);
-                if (argsError) setArgsError(null);
-              }}
-              maxLength={MCP_PLAYGROUND_MAX_ARGS_CHARS}
-              spellCheck={false}
-              rows={6}
-              aria-invalid={argsError ? true : undefined}
-              aria-describedby={argsError ? argsErrorId : undefined}
-              className={cn(
-                'w-full resize-y rounded-[10px] border-[1px] border-solid bg-elevated p-[12px] font-mono text-[13px] leading-[1.5] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
-                argsError ? 'border-status-bad-fg' : 'border-border-strong'
-              )}
-            />
-            {argsError ? (
-              <p
-                id={argsErrorId}
-                role="alert"
-                className="mt-[6px] mb-[0px]! text-[13px] font-medium text-status-bad-fg"
-              >
-                {argsError}
-              </p>
-            ) : (
-              <p className="mt-[6px] mb-[0px]! text-[12px] text-fg-secondary">
-                {copy.argsHint}
-              </p>
-            )}
+            <p className="mt-[10px] mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+              {selectedPreset.description[locale]}
+            </p>
+          </div>
 
-            <div className="mt-[12px] flex flex-wrap items-center gap-[8px]">
-              <Button
-                type="button"
-                variant="primary"
-                onClick={handleRunTool}
-                disabled={isRunning}
-                className="min-h-[44px] min-w-[140px]"
-              >
-                <RouteUiIcon name="playFill" aria-hidden="true" />
-                <span>{isRunning ? copy.runningButton : copy.runButton}</span>
-              </Button>
-              {isRunning ? (
+          {/* Multi-step Agent Recipes */}
+          <div
+            className="mb-[20px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-elevated/60 p-[12px] sm:p-[16px]"
+            data-testid="mcp-recipes"
+          >
+            <div className="mb-[8px] flex flex-wrap items-center gap-[6px]">
+              <RouteUiIcon
+                name="layers"
+                aria-hidden="true"
+                className="text-ink-primary"
+              />
+              <span className="text-[13px] font-semibold text-fg-primary">
+                {copy.recipesLabel}
+              </span>
+            </div>
+            <p className="mb-[10px]! text-[12px] leading-[1.5]! text-fg-secondary!">
+              {copy.recipesHint}
+            </p>
+            <div className="grid grid-cols-1 gap-[10px] lg:grid-cols-3">
+              {MCP_AGENT_RECIPES.map((recipe) => {
+                const isRecipeActive = activeRecipeId === recipe.id;
+                return (
+                  <div
+                    key={recipe.id}
+                    className={cn(
+                      'flex min-w-0 flex-col justify-between rounded-[10px] border-[1px] border-solid p-[10px] transition-colors',
+                      isRecipeActive
+                        ? 'border-ink-primary bg-brand-bg/40'
+                        : 'border-border-strong bg-surface'
+                    )}
+                  >
+                    <div>
+                      <div className="text-[13px] font-semibold text-fg-primary">
+                        {recipe.title[locale]}
+                      </div>
+                      <p className="mt-[4px] mb-[10px]! text-[12px] leading-[1.45]! text-fg-secondary!">
+                        {recipe.description[locale]}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-[6px]">
+                      {recipe.steps.map((step, stepIndex) => {
+                        const isStepActive =
+                          isRecipeActive && activeRecipeStepIndex === stepIndex;
+                        return (
+                          <React.Fragment key={step.id}>
+                            {stepIndex > 0 ? (
+                              <RouteUiIcon
+                                name="arrowRight"
+                                aria-hidden="true"
+                                className="shrink-0 text-fg-secondary"
+                              />
+                            ) : null}
+                            <button
+                              type="button"
+                              aria-pressed={isStepActive}
+                              onClick={() =>
+                                handleLoadRecipeStep(recipe.id, stepIndex)
+                              }
+                              className={cn(
+                                'inline-flex min-h-[44px] w-full min-w-0 max-w-full flex-1 flex-col items-start justify-center rounded-[8px] border-[1px] border-solid px-[10px] py-[6px] text-left text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:w-auto sm:flex-initial',
+                                isStepActive
+                                  ? 'border-ink-primary bg-ink-primary text-surface'
+                                  : 'border-border-strong bg-elevated text-fg-primary hover:border-ink-primary/60'
+                              )}
+                            >
+                              <span className="max-w-full truncate font-semibold">
+                                {copy.recipeStepPrefix} {stepIndex + 1}:{' '}
+                                {step.label[locale]}
+                              </span>
+                              <code
+                                className={cn(
+                                  'break-all font-mono text-[10px]',
+                                  isStepActive
+                                    ? 'text-surface/90'
+                                    : 'text-ink-primary'
+                                )}
+                              >
+                                {step.toolId}
+                              </code>
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Arguments + Run Controls */}
+          <div className="mb-[20px] grid grid-cols-1 gap-[16px] lg:grid-cols-12">
+            <div className="lg:col-span-7">
+              <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
+                <label
+                  htmlFor={argsInputId}
+                  className="text-[13px] font-semibold text-fg-primary"
+                >
+                  {copy.argsLabel}
+                </label>
+                <button
+                  type="button"
+                  onClick={handleResetArgs}
+                  className="inline-flex min-h-[44px] items-center gap-[6px] rounded-[6px] px-[10px] text-[12px] font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:min-h-[32px]"
+                >
+                  <RouteUiIcon
+                    name="arrowCounterclockwise"
+                    aria-hidden="true"
+                  />
+                  <span>{copy.resetArgsButton}</span>
+                </button>
+              </div>
+              <textarea
+                id={argsInputId}
+                value={argsText}
+                onChange={(event) => {
+                  setArgsText(event.target.value);
+                  if (argsError) setArgsError(null);
+                }}
+                maxLength={MCP_PLAYGROUND_MAX_ARGS_CHARS}
+                spellCheck={false}
+                rows={6}
+                aria-invalid={argsError ? true : undefined}
+                aria-describedby={argsError ? argsErrorId : undefined}
+                className={cn(
+                  'w-full resize-y rounded-[10px] border-[1px] border-solid bg-elevated p-[12px] font-mono text-[13px] leading-[1.5] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
+                  argsError ? 'border-status-bad-fg' : 'border-border-strong'
+                )}
+              />
+              {argsError ? (
+                <p
+                  id={argsErrorId}
+                  role="alert"
+                  className="mt-[6px] mb-[0px]! text-[13px] font-medium text-status-bad-fg"
+                >
+                  {argsError}
+                </p>
+              ) : (
+                <p className="mt-[6px] mb-[0px]! text-[12px] text-fg-secondary">
+                  {copy.argsHint}
+                </p>
+              )}
+
+              <div className="mt-[12px] flex flex-wrap items-center gap-[8px]">
                 <Button
                   type="button"
-                  variant="outline"
-                  onClick={handleCancel}
-                  className="min-h-[44px]"
+                  variant="primary"
+                  onClick={handleRunTool}
+                  disabled={isRunning}
+                  className="min-h-[44px] min-w-[140px]"
                 >
-                  <RouteUiIcon name="xCircle" aria-hidden="true" />
-                  <span>{copy.cancelButton}</span>
+                  <RouteUiIcon name="playFill" aria-hidden="true" />
+                  <span>{isRunning ? copy.runningButton : copy.runButton}</span>
                 </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() =>
-                  handleCopy('curl', curlSnippet, copy.copiedCurlAnnouncement)
-                }
-                aria-label={copy.copyCurlAriaLabel}
-                className="min-h-[44px]"
-              >
-                {copyState?.target === 'curl' && copyState.ok ? (
-                  <RouteUiIcon name="check2" aria-hidden="true" />
-                ) : (
-                  <RouteUiIcon name="clipboard" aria-hidden="true" />
-                )}
-                <span>
-                  {copyState?.target === 'curl'
-                    ? copyState.ok
-                      ? copy.copiedLabel
-                      : copy.copyFailedLabel
-                    : copy.copyCurlButton}
-                </span>
-              </Button>
-            </div>
-          </div>
-
-          {/* Live cURL Preview */}
-          <div className="min-w-0 lg:col-span-5">
-            <div className="mb-[6px] flex min-h-[44px] items-center text-[13px] font-semibold text-fg-primary sm:min-h-[32px]">
-              <span>cURL (Streamable HTTP)</span>
-            </div>
-            <pre
-              role="region"
-              aria-label={copy.copyCurlAriaLabel}
-              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
-              tabIndex={0}
-              className="m-0 max-h-[220px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] font-mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
-            >
-              <code>{curlSnippet}</code>
-            </pre>
-          </div>
-        </div>
-
-        {/* Response Viewer */}
-        <div className="border-t-[1px] border-solid border-border-subtle pt-[20px]">
-          <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[10px]">
-            <div className="flex flex-wrap items-center gap-[8px]">
-              <h3 className="m-0 text-[15px]! font-bold! text-fg-primary!">
-                {copy.responseHeading}
-              </h3>
-              {statusBadgeText ? (
-                <Badge variant={statusBadgeVariant}>{statusBadgeText}</Badge>
-              ) : null}
-              {response?.latencyMs !== null &&
-              response?.latencyMs !== undefined ? (
-                <Badge variant="default">
-                  {response.latencyMs} {copy.latencyUnitMs}
-                </Badge>
-              ) : null}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-[8px]">
-              <div
-                role="tablist"
-                aria-label={copy.outputTabsAriaLabel}
-                className="flex flex-nowrap overflow-x-auto border-b-[1px] border-solid border-border-subtle"
-              >
-                {outputTabIds.map((tabId) => {
-                  const isActive = outputTab === tabId;
-                  const label =
-                    tabId === 'json' ? copy.tabJson : copy.tabMarkdown;
-                  return (
-                    <button
-                      key={tabId}
-                      ref={(el) => {
-                        outputTabRefs.current[tabId] = el;
-                      }}
-                      id={`${outputTabPrefix}-tab-${tabId}`}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      tabIndex={isActive ? 0 : -1}
-                      onClick={() => setOutputTab(tabId)}
-                      onKeyDown={(event) =>
-                        handleTablistKeyDown(
-                          event,
-                          outputTabIds,
-                          tabId,
-                          setOutputTab,
-                          outputTabRefs
-                        )
-                      }
-                      className={cn(
-                        'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
-                        isActive
-                          ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
-                          : 'text-fg-secondary hover:text-fg-primary'
-                      )}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {response && activeOutputText ? (
+                {isRunning ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleCancel}
+                    className="min-h-[44px]"
+                  >
+                    <RouteUiIcon name="xCircle" aria-hidden="true" />
+                    <span>{copy.cancelButton}</span>
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() =>
-                    handleCopy(
-                      'output',
-                      activeOutputText,
-                      copy.copiedOutputAnnouncement
-                    )
+                    handleCopy('curl', curlSnippet, copy.copiedCurlAnnouncement)
                   }
-                  aria-label={copy.copyOutputAriaLabel}
+                  aria-label={copy.copyCurlAriaLabel}
                   className="min-h-[44px]"
                 >
-                  {copyState?.target === 'output' && copyState.ok ? (
+                  {copyState?.target === 'curl' && copyState.ok ? (
                     <RouteUiIcon name="check2" aria-hidden="true" />
                   ) : (
                     <RouteUiIcon name="clipboard" aria-hidden="true" />
                   )}
                   <span>
-                    {copyState?.target === 'output'
+                    {copyState?.target === 'curl'
                       ? copyState.ok
                         ? copy.copiedLabel
                         : copy.copyFailedLabel
-                      : copy.copyOutputButton}
+                      : copy.copyCurlButton}
                   </span>
                 </Button>
-              ) : null}
+              </div>
+            </div>
+
+            {/* Live cURL Preview */}
+            <div className="min-w-0 lg:col-span-5">
+              <div className="mb-[6px] flex min-h-[44px] items-center text-[13px] font-semibold text-fg-primary sm:min-h-[32px]">
+                <span>cURL (Streamable HTTP)</span>
+              </div>
+              <pre
+                role="region"
+                aria-label={copy.copyCurlAriaLabel}
+                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+                tabIndex={0}
+                className="m-0 max-h-[220px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] font-mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+              >
+                <code>{curlSnippet}</code>
+              </pre>
             </div>
           </div>
 
-          {response?.isToolNotFound ? (
-            <div
-              role="note"
-              className="mb-[12px] flex items-start gap-[10px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[12px] text-[13px] text-status-warn-fg"
-            >
-              <RouteUiIcon
-                name="exclamationTriangle"
-                aria-hidden="true"
-                className="mt-[2px] shrink-0"
-              />
-              <div>
-                <div className="font-semibold">{copy.toolNotFoundTitle}</div>
-                <p className="mt-[2px] mb-[0px]!">{copy.toolNotFoundBody}</p>
+          {/* Response Viewer */}
+          <div className="border-t-[1px] border-solid border-border-subtle pt-[20px]">
+            <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[10px]">
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <h3 className="m-0 text-[15px]! font-bold! text-fg-primary!">
+                  {copy.responseHeading}
+                </h3>
+                {statusBadgeText ? (
+                  <Badge variant={statusBadgeVariant}>{statusBadgeText}</Badge>
+                ) : null}
+                {response?.latencyMs !== null &&
+                response?.latencyMs !== undefined ? (
+                  <Badge variant="default">
+                    {response.latencyMs} {copy.latencyUnitMs}
+                  </Badge>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <div
+                  role="tablist"
+                  aria-label={copy.outputTabsAriaLabel}
+                  className="flex flex-nowrap overflow-x-auto border-b-[1px] border-solid border-border-subtle"
+                >
+                  {outputTabIds.map((tabId) => {
+                    const isActive = outputTab === tabId;
+                    const label =
+                      tabId === 'json' ? copy.tabJson : copy.tabMarkdown;
+                    return (
+                      <button
+                        key={tabId}
+                        ref={(el) => {
+                          outputTabRefs.current[tabId] = el;
+                        }}
+                        id={`${outputTabPrefix}-tab-${tabId}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        tabIndex={isActive ? 0 : -1}
+                        onClick={() => setOutputTab(tabId)}
+                        onKeyDown={(event) =>
+                          handleTablistKeyDown(
+                            event,
+                            outputTabIds,
+                            tabId,
+                            setOutputTab,
+                            outputTabRefs
+                          )
+                        }
+                        className={cn(
+                          'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                          isActive
+                            ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
+                            : 'text-fg-secondary hover:text-fg-primary'
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {response && activeOutputText ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      handleCopy(
+                        'output',
+                        activeOutputText,
+                        copy.copiedOutputAnnouncement
+                      )
+                    }
+                    aria-label={copy.copyOutputAriaLabel}
+                    className="min-h-[44px]"
+                  >
+                    {copyState?.target === 'output' && copyState.ok ? (
+                      <RouteUiIcon name="check2" aria-hidden="true" />
+                    ) : (
+                      <RouteUiIcon name="clipboard" aria-hidden="true" />
+                    )}
+                    <span>
+                      {copyState?.target === 'output'
+                        ? copyState.ok
+                          ? copy.copiedLabel
+                          : copy.copyFailedLabel
+                        : copy.copyOutputButton}
+                    </span>
+                  </Button>
+                ) : null}
               </div>
             </div>
-          ) : null}
 
-          {response?.truncated ? (
+            {response?.isToolNotFound ? (
+              <div
+                role="note"
+                className="mb-[12px] flex items-start gap-[10px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[12px] text-[13px] text-status-warn-fg"
+              >
+                <RouteUiIcon
+                  name="exclamationTriangle"
+                  aria-hidden="true"
+                  className="mt-[2px] shrink-0"
+                />
+                <div>
+                  <div className="font-semibold">{copy.toolNotFoundTitle}</div>
+                  <p className="mt-[2px] mb-[0px]!">{copy.toolNotFoundBody}</p>
+                </div>
+              </div>
+            ) : null}
+
+            {response?.truncated ? (
+              <div
+                role="note"
+                className="mb-[12px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[12px] text-[13px] font-medium text-status-warn-fg"
+              >
+                {copy.truncatedNotice}
+              </div>
+            ) : null}
+
             <div
-              role="note"
-              className="mb-[12px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[12px] text-[13px] font-medium text-status-warn-fg"
+              role="tabpanel"
+              aria-labelledby={`${outputTabPrefix}-tab-${outputTab}`}
+              tabIndex={response ? -1 : 0}
             >
-              {copy.truncatedNotice}
+              {response ? (
+                <pre
+                  role="region"
+                  aria-label={copy.responseHeading}
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+                  tabIndex={0}
+                  className={cn(
+                    'm-0 max-h-[460px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] font-mono text-[12px] leading-[1.55] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:text-[13px]',
+                    outputTab === 'markdown'
+                      ? 'whitespace-pre-wrap break-words text-fg-primary'
+                      : 'whitespace-pre text-ink-info'
+                  )}
+                >
+                  <code>{activeOutputText}</code>
+                </pre>
+              ) : (
+                <div className="rounded-[10px] border-[1px] border-dashed border-border-strong bg-elevated p-[24px] text-center">
+                  <div className="text-[14px] font-semibold text-fg-primary">
+                    {copy.emptyStateTitle}
+                  </div>
+                  <p className="mx-auto mt-[6px] mb-[0px]! max-w-[540px] text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {copy.emptyStateBody}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Prompts Panel (Dynamic prompts/list + prompts/get) */}
+        <div
+          role="tabpanel"
+          aria-labelledby={`${modeTabPrefix}-tab-prompts`}
+          hidden={activeMode !== 'prompts'}
+          data-testid="mcp-prompts-panel"
+        >
+          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[10px]">
+            <div className="text-[13px] font-semibold text-fg-primary">
+              {copy.promptsListLabel}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleLoadPromptsList}
+              disabled={promptsListLoading}
+              className="min-h-[44px]"
+            >
+              <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
+              <span>
+                {promptsListLoading
+                  ? copy.promptsLoadingButton
+                  : copy.promptsLoadButton}
+              </span>
+            </Button>
+          </div>
+
+          {promptsListError ? (
+            <div
+              role="alert"
+              className="mb-[14px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg p-[12px] text-[13px] text-status-bad-fg"
+            >
+              {promptsListError}
             </div>
           ) : null}
 
-          <div
-            role="tabpanel"
-            aria-labelledby={`${outputTabPrefix}-tab-${outputTab}`}
-            tabIndex={response ? -1 : 0}
-          >
-            {response ? (
+          {promptsList.length > 0 ? (
+            <div className="mb-[16px]">
+              <div
+                role="group"
+                aria-label={copy.promptsListLabel}
+                className="grid grid-cols-1 gap-[8px] sm:grid-cols-2 lg:grid-cols-3"
+              >
+                {promptsList.map((prompt) => {
+                  const isSelected = selectedPrompt?.name === prompt.name;
+                  return (
+                    <button
+                      key={prompt.name}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => handleSelectPrompt(prompt)}
+                      className={cn(
+                        'flex min-h-[44px] w-full min-w-0 flex-col items-start justify-start rounded-[10px] border-[1px] border-solid p-[12px] text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
+                        isSelected
+                          ? 'border-ink-primary bg-brand-bg/70 text-fg-primary'
+                          : 'border-border-strong bg-elevated text-fg-primary hover:border-ink-primary/60 hover:bg-surface'
+                      )}
+                    >
+                      <span className="text-[13px] font-semibold text-fg-primary">
+                        {prompt.title}
+                      </span>
+                      <code className="mt-[2px] break-all font-mono text-[11px] text-ink-primary">
+                        {prompt.name}
+                      </code>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedPrompt ? (
+                <div className="mt-[10px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated/60 p-[12px]">
+                  <p className="mb-[8px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {selectedPrompt.description}
+                  </p>
+                  {selectedPrompt.arguments.length > 0 ? (
+                    <div className="flex flex-wrap gap-[6px]">
+                      {selectedPrompt.arguments.map((arg) => (
+                        <Badge
+                          key={arg.name}
+                          variant={arg.required ? 'brand' : 'default'}
+                        >
+                          <code className="font-mono text-[11px]">
+                            {arg.name}
+                          </code>
+                          <span>
+                            (
+                            {arg.required
+                              ? copy.promptsRequiredBadge
+                              : copy.promptsOptionalBadge}
+                            )
+                          </span>
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="mb-[16px] rounded-[10px] border-[1px] border-dashed border-border-strong bg-elevated p-[20px] text-center">
+              <div className="text-[14px] font-semibold text-fg-primary">
+                {copy.promptsEmptyTitle}
+              </div>
+              <p className="mx-auto mt-[6px] mb-[0px]! max-w-[540px] text-[13px] leading-[1.5]! text-fg-secondary!">
+                {copy.promptsEmptyBody}
+              </p>
+            </div>
+          )}
+
+          <div className="mb-[20px] grid grid-cols-1 gap-[16px] lg:grid-cols-12">
+            <div className="min-w-0 lg:col-span-7">
+              <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
+                <label
+                  htmlFor={promptArgsInputId}
+                  className="text-[13px] font-semibold text-fg-primary"
+                >
+                  {copy.promptsArgsLabel}
+                </label>
+                {selectedPrompt ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPromptArgsText(
+                        JSON.stringify(
+                          buildDefaultPromptArgs(selectedPrompt, locale),
+                          null,
+                          2
+                        )
+                      );
+                      setPromptArgsError(null);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-[6px] rounded-[6px] px-[10px] text-[12px] font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:min-h-[32px]"
+                  >
+                    <RouteUiIcon
+                      name="arrowCounterclockwise"
+                      aria-hidden="true"
+                    />
+                    <span>{copy.resetArgsButton}</span>
+                  </button>
+                ) : null}
+              </div>
+              <textarea
+                id={promptArgsInputId}
+                value={promptArgsText}
+                onChange={(event) => {
+                  setPromptArgsText(event.target.value);
+                  if (promptArgsError) setPromptArgsError(null);
+                }}
+                maxLength={MCP_PLAYGROUND_MAX_ARGS_CHARS}
+                spellCheck={false}
+                rows={5}
+                aria-invalid={promptArgsError ? true : undefined}
+                aria-describedby={
+                  promptArgsError ? promptArgsErrorId : undefined
+                }
+                className={cn(
+                  'w-full resize-y rounded-[10px] border-[1px] border-solid bg-elevated p-[12px] font-mono text-[13px] leading-[1.5] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
+                  promptArgsError
+                    ? 'border-status-bad-fg'
+                    : 'border-border-strong'
+                )}
+              />
+              {promptArgsError ? (
+                <p
+                  id={promptArgsErrorId}
+                  role="alert"
+                  className="mt-[6px] mb-[0px]! text-[13px] font-medium text-status-bad-fg"
+                >
+                  {promptArgsError}
+                </p>
+              ) : (
+                <p className="mt-[6px] mb-[0px]! text-[12px] text-fg-secondary">
+                  {copy.promptsArgsHint}
+                </p>
+              )}
+
+              <div className="mt-[12px] flex flex-wrap items-center gap-[8px]">
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={handleRunPrompt}
+                  disabled={promptRunning || !selectedPrompt}
+                  className="min-h-[44px] min-w-[140px]"
+                >
+                  <RouteUiIcon name="playFill" aria-hidden="true" />
+                  <span>
+                    {promptRunning
+                      ? copy.promptsRunningButton
+                      : copy.promptsRunButton}
+                  </span>
+                </Button>
+                {promptRunning ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleCancelPromptRun}
+                    className="min-h-[44px]"
+                  >
+                    <RouteUiIcon name="xCircle" aria-hidden="true" />
+                    <span>{copy.cancelButton}</span>
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    handleCopy(
+                      'prompt-curl',
+                      promptCurlSnippet,
+                      copy.copiedCurlAnnouncement
+                    )
+                  }
+                  aria-label={copy.promptsCopyCurlAriaLabel}
+                  className="min-h-[44px]"
+                >
+                  {copyState?.target === 'prompt-curl' && copyState.ok ? (
+                    <RouteUiIcon name="check2" aria-hidden="true" />
+                  ) : (
+                    <RouteUiIcon name="clipboard" aria-hidden="true" />
+                  )}
+                  <span>
+                    {copyState?.target === 'prompt-curl'
+                      ? copyState.ok
+                        ? copy.copiedLabel
+                        : copy.copyFailedLabel
+                      : copy.copyCurlButton}
+                  </span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="min-w-0 lg:col-span-5">
+              <div className="mb-[6px] flex min-h-[44px] items-center text-[13px] font-semibold text-fg-primary sm:min-h-[32px]">
+                <span>cURL (prompts/get)</span>
+              </div>
               <pre
                 role="region"
-                aria-label={copy.responseHeading}
+                aria-label={copy.promptsCopyCurlAriaLabel}
                 // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
                 tabIndex={0}
-                className={cn(
-                  'm-0 max-h-[460px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] font-mono text-[12px] leading-[1.55] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:text-[13px]',
-                  outputTab === 'markdown'
-                    ? 'whitespace-pre-wrap break-words text-fg-primary'
-                    : 'whitespace-pre text-ink-info'
-                )}
+                className="m-0 max-h-[220px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] font-mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
               >
-                <code>{activeOutputText}</code>
+                <code>{promptCurlSnippet}</code>
               </pre>
-            ) : (
-              <div className="rounded-[10px] border-[1px] border-dashed border-border-strong bg-elevated p-[24px] text-center">
-                <div className="text-[14px] font-semibold text-fg-primary">
-                  {copy.emptyStateTitle}
-                </div>
-                <p className="mx-auto mt-[6px] mb-[0px]! max-w-[540px] text-[13px] leading-[1.5]! text-fg-secondary!">
-                  {copy.emptyStateBody}
-                </p>
+            </div>
+          </div>
+
+          <div className="border-t-[1px] border-solid border-border-subtle pt-[16px]">
+            <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[10px]">
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <h3 className="m-0 text-[15px]! font-bold! text-fg-primary!">
+                  {copy.responseHeading}
+                </h3>
+                {promptStatusText ? (
+                  <Badge variant={promptStatusVariant}>
+                    {promptStatusText}
+                  </Badge>
+                ) : null}
+                {promptResponse?.latencyMs !== null &&
+                promptResponse?.latencyMs !== undefined ? (
+                  <Badge variant="default">
+                    {promptResponse.latencyMs} {copy.latencyUnitMs}
+                  </Badge>
+                ) : null}
               </div>
-            )}
+
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <div
+                  role="tablist"
+                  aria-label={copy.outputTabsAriaLabel}
+                  className="flex flex-nowrap overflow-x-auto border-b-[1px] border-solid border-border-subtle"
+                >
+                  {outputTabIds.map((tabId) => {
+                    const isActive = promptOutputTab === tabId;
+                    const label =
+                      tabId === 'json' ? copy.tabJson : copy.tabMarkdown;
+                    return (
+                      <button
+                        key={tabId}
+                        ref={(el) => {
+                          promptOutputTabRefs.current[tabId] = el;
+                        }}
+                        id={`${promptOutputTabPrefix}-tab-${tabId}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        tabIndex={isActive ? 0 : -1}
+                        onClick={() => setPromptOutputTab(tabId)}
+                        onKeyDown={(event) =>
+                          handleTablistKeyDown(
+                            event,
+                            outputTabIds,
+                            tabId,
+                            setPromptOutputTab,
+                            promptOutputTabRefs
+                          )
+                        }
+                        className={cn(
+                          'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                          isActive
+                            ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
+                            : 'text-fg-secondary hover:text-fg-primary'
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {promptResponse && activePromptOutputText ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      handleCopy(
+                        'prompt-output',
+                        activePromptOutputText,
+                        copy.copiedOutputAnnouncement
+                      )
+                    }
+                    aria-label={copy.promptsCopyOutputAriaLabel}
+                    className="min-h-[44px]"
+                  >
+                    {copyState?.target === 'prompt-output' && copyState.ok ? (
+                      <RouteUiIcon name="check2" aria-hidden="true" />
+                    ) : (
+                      <RouteUiIcon name="clipboard" aria-hidden="true" />
+                    )}
+                    <span>
+                      {copyState?.target === 'prompt-output'
+                        ? copyState.ok
+                          ? copy.copiedLabel
+                          : copy.copyFailedLabel
+                        : copy.copyOutputButton}
+                    </span>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
+            {promptResponse?.truncated ? (
+              <div
+                role="note"
+                className="mb-[12px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[12px] text-[13px] font-medium text-status-warn-fg"
+              >
+                {copy.truncatedNotice}
+              </div>
+            ) : null}
+
+            <div
+              role="tabpanel"
+              aria-labelledby={`${promptOutputTabPrefix}-tab-${promptOutputTab}`}
+              tabIndex={promptResponse ? -1 : 0}
+            >
+              {promptResponse ? (
+                <pre
+                  role="region"
+                  aria-label={copy.responseHeading}
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+                  tabIndex={0}
+                  className={cn(
+                    'm-0 max-h-[460px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] font-mono text-[12px] leading-[1.55] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:text-[13px]',
+                    promptOutputTab === 'markdown'
+                      ? 'whitespace-pre-wrap break-words text-fg-primary'
+                      : 'whitespace-pre text-ink-info'
+                  )}
+                >
+                  <code>{activePromptOutputText}</code>
+                </pre>
+              ) : (
+                <div className="rounded-[10px] border-[1px] border-dashed border-border-strong bg-elevated p-[24px] text-center">
+                  <div className="text-[14px] font-semibold text-fg-primary">
+                    {copy.emptyStateTitle}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Resources Panel (Dynamic resources/list + templates + resources/read) */}
+        <div
+          role="tabpanel"
+          aria-labelledby={`${modeTabPrefix}-tab-resources`}
+          hidden={activeMode !== 'resources'}
+          data-testid="mcp-resources-panel"
+        >
+          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[10px]">
+            <div className="text-[13px] font-semibold text-fg-primary">
+              {copy.resourcesListLabel}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleLoadResourcesList}
+              disabled={resourcesListLoading}
+              className="min-h-[44px]"
+            >
+              <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
+              <span>
+                {resourcesListLoading
+                  ? copy.resourcesLoadingButton
+                  : copy.resourcesLoadButton}
+              </span>
+            </Button>
+          </div>
+
+          {resourcesListError ? (
+            <div
+              role="alert"
+              className="mb-[14px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg p-[12px] text-[13px] text-status-bad-fg"
+            >
+              {resourcesListError}
+            </div>
+          ) : null}
+
+          {resourcesList.length > 0 ? (
+            <div
+              role="group"
+              aria-label={copy.resourcesListLabel}
+              className="mb-[16px] grid grid-cols-1 gap-[8px] sm:grid-cols-2 lg:grid-cols-3"
+            >
+              {resourcesList.map((resource) => {
+                const isSelected = resourceUri.trim() === resource.uri;
+                return (
+                  <button
+                    key={resource.uri}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      setResourceUri(resource.uri);
+                      setResourceUriError(null);
+                      setResourceResponse(null);
+                    }}
+                    className={cn(
+                      'flex min-h-[44px] w-full min-w-0 flex-col items-start justify-start rounded-[10px] border-[1px] border-solid p-[12px] text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
+                      isSelected
+                        ? 'border-ink-primary bg-brand-bg/70 text-fg-primary'
+                        : 'border-border-strong bg-elevated text-fg-primary hover:border-ink-primary/60 hover:bg-surface'
+                    )}
+                  >
+                    <span className="flex w-full items-center justify-between gap-[6px]">
+                      <span className="text-[13px] font-semibold text-fg-primary">
+                        {resource.title}
+                      </span>
+                      <Badge variant="default">{resource.mimeType}</Badge>
+                    </span>
+                    <code className="mt-[2px] break-all font-mono text-[11px] text-ink-primary">
+                      {resource.uri}
+                    </code>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="mb-[16px] rounded-[10px] border-[1px] border-dashed border-border-strong bg-elevated p-[20px] text-center">
+              <div className="text-[14px] font-semibold text-fg-primary">
+                {copy.resourcesEmptyTitle}
+              </div>
+              <p className="mx-auto mt-[6px] mb-[0px]! max-w-[540px] text-[13px] leading-[1.5]! text-fg-secondary!">
+                {copy.resourcesEmptyBody}
+              </p>
+            </div>
+          )}
+
+          {resourceTemplates.length > 0 ? (
+            <div className="mb-[16px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-elevated/60 p-[12px]">
+              <div className="mb-[4px] text-[13px] font-semibold text-fg-primary">
+                {copy.resourcesTemplatesLabel}
+              </div>
+              <p className="mb-[10px]! text-[12px] leading-[1.5]! text-fg-secondary!">
+                {copy.resourcesTemplatesHint}
+              </p>
+              <div className="flex flex-wrap gap-[8px]">
+                {resourceTemplates.map((tpl) => (
+                  <button
+                    key={tpl.uriTemplate}
+                    type="button"
+                    onClick={() => {
+                      setResourceUri(tpl.uriTemplate);
+                      setResourceUriError(null);
+                    }}
+                    className="inline-flex min-h-[44px] max-w-full flex-col items-start justify-center rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[10px] py-[6px] text-left transition-colors hover:border-ink-primary/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                  >
+                    <span className="text-[12px] font-semibold text-fg-primary">
+                      {tpl.title}
+                    </span>
+                    <code className="break-all font-mono text-[10px] text-ink-primary">
+                      {tpl.uriTemplate}
+                    </code>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="mb-[20px] grid grid-cols-1 gap-[16px] lg:grid-cols-12">
+            <div className="min-w-0 lg:col-span-7">
+              <label
+                htmlFor={resourceUriInputId}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.resourcesUriLabel}
+              </label>
+              <input
+                id={resourceUriInputId}
+                type="text"
+                value={resourceUri}
+                onChange={(event) => {
+                  setResourceUri(event.target.value);
+                  if (resourceUriError) setResourceUriError(null);
+                }}
+                placeholder={copy.resourcesUriPlaceholder}
+                maxLength={MCP_RESOURCE_URI_MAX_LENGTH}
+                spellCheck={false}
+                aria-invalid={resourceUriError ? true : undefined}
+                aria-describedby={
+                  resourceUriError ? resourceUriErrorId : undefined
+                }
+                className={cn(
+                  'min-h-[44px] w-full rounded-[10px] border-[1px] border-solid bg-elevated px-[12px] font-mono text-[13px] text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary',
+                  resourceUriError
+                    ? 'border-status-bad-fg'
+                    : 'border-border-strong'
+                )}
+              />
+              {resourceUriError ? (
+                <p
+                  id={resourceUriErrorId}
+                  role="alert"
+                  className="mt-[6px] mb-[0px]! text-[13px] font-medium text-status-bad-fg"
+                >
+                  {resourceUriError}
+                </p>
+              ) : (
+                <p className="mt-[6px] mb-[0px]! text-[12px] text-fg-secondary">
+                  {copy.resourcesUriHint}
+                </p>
+              )}
+
+              <div className="mt-[12px] flex flex-wrap items-center gap-[8px]">
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={handleReadResource}
+                  disabled={resourceRunning}
+                  className="min-h-[44px] min-w-[140px]"
+                >
+                  <RouteUiIcon name="playFill" aria-hidden="true" />
+                  <span>
+                    {resourceRunning
+                      ? copy.resourcesRunningButton
+                      : copy.resourcesRunButton}
+                  </span>
+                </Button>
+                {resourceRunning ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleCancelResourceRun}
+                    className="min-h-[44px]"
+                  >
+                    <RouteUiIcon name="xCircle" aria-hidden="true" />
+                    <span>{copy.cancelButton}</span>
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    handleCopy(
+                      'resource-curl',
+                      resourceCurlSnippet,
+                      copy.copiedCurlAnnouncement
+                    )
+                  }
+                  aria-label={copy.resourcesCopyCurlAriaLabel}
+                  className="min-h-[44px]"
+                >
+                  {copyState?.target === 'resource-curl' && copyState.ok ? (
+                    <RouteUiIcon name="check2" aria-hidden="true" />
+                  ) : (
+                    <RouteUiIcon name="clipboard" aria-hidden="true" />
+                  )}
+                  <span>
+                    {copyState?.target === 'resource-curl'
+                      ? copyState.ok
+                        ? copy.copiedLabel
+                        : copy.copyFailedLabel
+                      : copy.copyCurlButton}
+                  </span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="min-w-0 lg:col-span-5">
+              <div className="mb-[6px] flex min-h-[44px] items-center text-[13px] font-semibold text-fg-primary sm:min-h-[32px]">
+                <span>cURL (resources/read)</span>
+              </div>
+              <pre
+                role="region"
+                aria-label={copy.resourcesCopyCurlAriaLabel}
+                // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+                tabIndex={0}
+                className="m-0 max-h-[180px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px] font-mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+              >
+                <code>{resourceCurlSnippet}</code>
+              </pre>
+            </div>
+          </div>
+
+          <div className="border-t-[1px] border-solid border-border-subtle pt-[16px]">
+            <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[10px]">
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <h3 className="m-0 text-[15px]! font-bold! text-fg-primary!">
+                  {copy.responseHeading}
+                </h3>
+                {resourceStatusText ? (
+                  <Badge variant={resourceStatusVariant}>
+                    {resourceStatusText}
+                  </Badge>
+                ) : null}
+                {resourceResponse?.latencyMs !== null &&
+                resourceResponse?.latencyMs !== undefined ? (
+                  <Badge variant="default">
+                    {resourceResponse.latencyMs} {copy.latencyUnitMs}
+                  </Badge>
+                ) : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <div
+                  role="tablist"
+                  aria-label={copy.outputTabsAriaLabel}
+                  className="flex flex-nowrap overflow-x-auto border-b-[1px] border-solid border-border-subtle"
+                >
+                  {outputTabIds.map((tabId) => {
+                    const isActive = resourceOutputTab === tabId;
+                    const label =
+                      tabId === 'json' ? copy.tabJson : copy.tabText;
+                    return (
+                      <button
+                        key={tabId}
+                        ref={(el) => {
+                          resourceOutputTabRefs.current[tabId] = el;
+                        }}
+                        id={`${resourceOutputTabPrefix}-tab-${tabId}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        tabIndex={isActive ? 0 : -1}
+                        onClick={() => setResourceOutputTab(tabId)}
+                        onKeyDown={(event) =>
+                          handleTablistKeyDown(
+                            event,
+                            outputTabIds,
+                            tabId,
+                            setResourceOutputTab,
+                            resourceOutputTabRefs
+                          )
+                        }
+                        className={cn(
+                          'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                          isActive
+                            ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
+                            : 'text-fg-secondary hover:text-fg-primary'
+                        )}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {resourceResponse && activeResourceOutputText ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      handleCopy(
+                        'resource-output',
+                        activeResourceOutputText,
+                        copy.copiedOutputAnnouncement
+                      )
+                    }
+                    aria-label={copy.resourcesCopyOutputAriaLabel}
+                    className="min-h-[44px]"
+                  >
+                    {copyState?.target === 'resource-output' && copyState.ok ? (
+                      <RouteUiIcon name="check2" aria-hidden="true" />
+                    ) : (
+                      <RouteUiIcon name="clipboard" aria-hidden="true" />
+                    )}
+                    <span>
+                      {copyState?.target === 'resource-output'
+                        ? copyState.ok
+                          ? copy.copiedLabel
+                          : copy.copyFailedLabel
+                        : copy.copyOutputButton}
+                    </span>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
+            {resourceResponse?.truncated ? (
+              <div
+                role="note"
+                className="mb-[12px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[12px] text-[13px] font-medium text-status-warn-fg"
+              >
+                {copy.truncatedNotice}
+              </div>
+            ) : null}
+
+            <div
+              role="tabpanel"
+              aria-labelledby={`${resourceOutputTabPrefix}-tab-${resourceOutputTab}`}
+              tabIndex={resourceResponse ? -1 : 0}
+            >
+              {resourceResponse ? (
+                <pre
+                  role="region"
+                  aria-label={copy.responseHeading}
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
+                  tabIndex={0}
+                  className={cn(
+                    'm-0 max-h-[460px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] font-mono text-[12px] leading-[1.55] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:text-[13px]',
+                    resourceOutputTab === 'markdown'
+                      ? 'whitespace-pre-wrap break-words text-fg-primary'
+                      : 'whitespace-pre text-ink-info'
+                  )}
+                >
+                  <code>{activeResourceOutputText}</code>
+                </pre>
+              ) : (
+                <div className="rounded-[10px] border-[1px] border-dashed border-border-strong bg-elevated p-[24px] text-center">
+                  <div className="text-[14px] font-semibold text-fg-primary">
+                    {copy.emptyStateTitle}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </Card>
@@ -922,13 +2200,14 @@ export default function McpPlaygroundClient({
                         role="tab"
                         aria-selected={isActive}
                         tabIndex={isActive ? 0 : -1}
-                        onClick={() => setDigestFormat(fmt)}
+                        onClick={() => handleDigestParamChange({ format: fmt })}
                         onKeyDown={(event) =>
                           handleTablistKeyDown(
                             event,
                             AI_DIGEST_INSPECTOR_FORMATS,
                             fmt,
-                            setDigestFormat,
+                            (nextFmt) =>
+                              handleDigestParamChange({ format: nextFmt }),
                             digestFormatTabRefs
                           )
                         }
@@ -958,12 +2237,39 @@ export default function McpPlaygroundClient({
                   aria-label={copy.digestLocaleAriaLabel}
                   value={digestLocale}
                   onChange={(event) =>
-                    setDigestLocale(event.target.value === 'en' ? 'en' : 'vi')
+                    handleDigestParamChange({
+                      locale: event.target.value === 'en' ? 'en' : 'vi',
+                    })
                   }
                   className="min-h-[44px] rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[10px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                 >
                   <option value="vi">vi</option>
                   <option value="en">en</option>
+                </select>
+              </div>
+
+              <div className="flex w-full min-w-0 flex-col gap-[4px] sm:w-auto">
+                <label
+                  htmlFor={digestCategoryId}
+                  className="text-[12px] font-semibold text-fg-secondary"
+                >
+                  {copy.digestCategoryLabel}
+                </label>
+                <select
+                  id={digestCategoryId}
+                  aria-label={copy.digestCategoryAriaLabel}
+                  value={digestCategory}
+                  onChange={(event) =>
+                    handleDigestParamChange({ category: event.target.value })
+                  }
+                  className="min-h-[44px] w-full max-w-full rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[10px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:w-auto"
+                >
+                  <option value="">{copy.digestCategoryAllLabel}</option>
+                  {AI_DIGEST_INSPECTOR_CATEGORIES.map((slug) => (
+                    <option key={slug} value={slug}>
+                      {slug}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -981,7 +2287,7 @@ export default function McpPlaygroundClient({
                   onChange={(event) => {
                     const next = Number.parseInt(event.target.value, 10);
                     if (Number.isInteger(next) && next >= 1 && next <= 20) {
-                      setDigestLimit(next);
+                      handleDigestParamChange({ limit: next });
                     }
                   }}
                   className="min-h-[44px] rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[10px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
@@ -1075,27 +2381,27 @@ export default function McpPlaygroundClient({
               {digestStatusText ? (
                 <Badge variant={digestStatusVariant}>{digestStatusText}</Badge>
               ) : null}
-              {digestResponse?.latencyMs !== null &&
-              digestResponse?.latencyMs !== undefined ? (
+              {activeDigestResponse?.latencyMs !== null &&
+              activeDigestResponse?.latencyMs !== undefined ? (
                 <Badge variant="default">
-                  {digestResponse.latencyMs} {copy.latencyUnitMs}
+                  {activeDigestResponse.latencyMs} {copy.latencyUnitMs}
                 </Badge>
               ) : null}
-              {digestResponse?.freshness ? (
+              {activeDigestResponse?.freshness ? (
                 <Badge variant="default">
-                  {copy.digestFreshnessLabel}: {digestResponse.freshness}
+                  {copy.digestFreshnessLabel}: {activeDigestResponse.freshness}
                 </Badge>
               ) : null}
             </div>
 
-            {digestResponse && digestResponse.output ? (
+            {activeDigestResponse && activeDigestResponse.output ? (
               <Button
                 type="button"
                 variant="outline"
                 onClick={() =>
                   handleCopy(
                     'digest-output',
-                    digestResponse.output,
+                    activeDigestResponse.output,
                     copy.digestCopiedOutputAnnouncement
                   )
                 }
@@ -1118,7 +2424,7 @@ export default function McpPlaygroundClient({
             ) : null}
           </div>
 
-          {digestResponse?.truncated ? (
+          {activeDigestResponse?.truncated ? (
             <div
               role="note"
               className="mb-[12px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg p-[12px] text-[13px] font-medium text-status-warn-fg"
@@ -1131,7 +2437,7 @@ export default function McpPlaygroundClient({
             role="tabpanel"
             aria-labelledby={`${digestFormatTabPrefix}-tab-${digestFormat}`}
           >
-            {digestResponse ? (
+            {activeDigestResponse ? (
               <pre
                 role="region"
                 aria-label={copy.digestTitle}
@@ -1139,12 +2445,12 @@ export default function McpPlaygroundClient({
                 tabIndex={0}
                 className={cn(
                   'm-0 max-h-[420px] w-full overflow-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px] font-mono text-[12px] leading-[1.55] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:text-[13px]',
-                  digestResponse.format === 'markdown'
+                  activeDigestResponse.format === 'markdown'
                     ? 'whitespace-pre-wrap break-words text-fg-primary'
                     : 'whitespace-pre text-ink-info'
                 )}
               >
-                <code>{digestResponse.output}</code>
+                <code>{activeDigestResponse.output}</code>
               </pre>
             ) : (
               <div className="rounded-[10px] border-[1px] border-dashed border-border-strong bg-elevated p-[20px] text-center">
