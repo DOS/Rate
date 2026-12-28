@@ -984,6 +984,7 @@ interface VersusMatchupSwitcherProps {
   readonly currentSlugA: string;
   readonly currentSlugB: string;
   readonly categorySlug: CanonicalCategorySlug;
+  readonly categoryLabel?: string;
   readonly catalogCandidates: MasterProduct[];
   readonly locale?: string;
   /** RATE_ITEM_MODEL on: variant slug to Item slug, for versus links. */
@@ -998,6 +999,7 @@ export default function VersusMatchupSwitcher({
   currentSlugA,
   currentSlugB,
   categorySlug,
+  categoryLabel,
   catalogCandidates,
   itemSlugBySlug,
   initialSelectedSlugA,
@@ -1170,6 +1172,11 @@ export default function VersusMatchupSwitcher({
     return null;
   }
 
+  const displayCategoryLabel =
+    typeof categoryLabel === 'string' && categoryLabel.trim()
+      ? categoryLabel.trim()
+      : categorySlug;
+
   return (
     <Card
       data-testid="versus-matchup-switcher"
@@ -1197,7 +1204,9 @@ export default function VersusMatchupSwitcher({
           </div>
           <span className="text-[13px] text-fg-secondary">
             {t('switcherPeerCount', { count: sameCategoryPeers.length })}{' '}
-            <code className="text-ink-info!">{categorySlug}</code>
+            <span className="font-medium text-ink-info!">
+              {displayCategoryLabel}
+            </span>
           </span>
         </div>
 

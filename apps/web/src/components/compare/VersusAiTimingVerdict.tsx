@@ -50,6 +50,7 @@ export const VERSUS_AI_TIMING_MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_SLUG_LEN = 200;
 const MAX_REASONS = 3;
 const MAX_REASON_LEN = 320;
+const FULL_OMNIBUS_WINDOW_DAYS = 30;
 const SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const CONFIDENCE_TIE_DELTA = 5;
 const PERCENTILE_TIE_DELTA = 1;
@@ -72,6 +73,20 @@ const VALID_BANDS: ReadonlySet<string> = new Set<VersusAiTimingConfidenceBand>([
   'low',
 ]);
 
+export type VersusAiTimingOmnibusStatus =
+  | 'omnibus_30d_certified'
+  | 'partial_window'
+  | 'blackout_gap'
+  | 'insufficient_history';
+
+const VALID_OMNIBUS_STATUSES: ReadonlySet<string> =
+  new Set<VersusAiTimingOmnibusStatus>([
+    'omnibus_30d_certified',
+    'partial_window',
+    'blackout_gap',
+    'insufficient_history',
+  ]);
+
 const VERDICT_RANK: Readonly<Record<VersusAiTimingVerdictKey, number>> = {
   buy_now: 4,
   good_price: 3,
@@ -87,6 +102,8 @@ export interface VersusAiTimingSignals {
   readonly lowestInStockPriceVnd: number | null;
   readonly inStockOfferCount: number;
   readonly trustedOfferCount: number;
+  readonly omnibusStatus?: VersusAiTimingOmnibusStatus | null;
+  readonly windowTruncated?: boolean;
 }
 
 export interface VersusAiTimingPayload {
@@ -140,7 +157,9 @@ export type VersusAiTimingComparisonReason =
   | 'both_avoid'
   | 'single_ready'
   | 'single_caution'
-  | 'insufficient';
+  | 'insufficient'
+  | 'load_error'
+  | 'partial_error';
 
 export interface VersusAiTimingComparison {
   readonly winner: 'A' | 'B' | 'tie' | 'none';
@@ -248,8 +267,8 @@ export function parseVersusAiTimingResponse(
   if (expectedSlug !== undefined) {
     const cleanExpected = sanitizeVersusTimingSlug(expectedSlug);
     if (
-      cleanExpected &&
-      parsedSlug &&
+      !cleanExpected ||
+      !parsedSlug ||
       parsedSlug.toLowerCase() !== cleanExpected.toLowerCase()
     ) {
       return { kind: 'invalid' };
@@ -257,14 +276,17 @@ export function parseVersusAiTimingResponse(
   }
 
   const rawCurrency = ownProp(data, 'currency');
-  const currency: 'VND' | 'PCT' =
-    typeof rawCurrency === 'string' &&
-    rawCurrency.trim().toUpperCase() === 'PCT'
-      ? 'PCT'
-      : 'VND';
-  if (currency === 'PCT') {
+  if (typeof rawCurrency !== 'string') {
+    return { kind: 'invalid' };
+  }
+  const normalizedCurrency = rawCurrency.trim().toUpperCase();
+  if (normalizedCurrency === 'PCT') {
     return { kind: 'skip_pct' };
   }
+  if (normalizedCurrency !== 'VND') {
+    return { kind: 'invalid' };
+  }
+  const currency = 'VND' as const;
 
   const rawVerdict = ownProp(data, 'verdict');
   if (typeof rawVerdict !== 'string' || !VALID_VERDICTS.has(rawVerdict)) {
@@ -334,11 +356,22 @@ export function parseVersusAiTimingResponse(
   const rawTrustedCount = signalsRecord
     ? finiteNumberOrNull(ownProp(signalsRecord, 'trustedOfferCount'))
     : null;
+  const rawOmnibusStatus = signalsRecord
+    ? ownProp(signalsRecord, 'omnibusStatus')
+    : undefined;
+  const omnibusStatus: VersusAiTimingOmnibusStatus | null =
+    typeof rawOmnibusStatus === 'string' &&
+    VALID_OMNIBUS_STATUSES.has(rawOmnibusStatus)
+      ? (rawOmnibusStatus as VersusAiTimingOmnibusStatus)
+      : null;
+  const windowTruncated = signalsRecord
+    ? ownProp(signalsRecord, 'windowTruncated') === true
+    : false;
 
   return {
     kind: 'ok',
     data: {
-      slug: parsedSlug || sanitizeVersusTimingSlug(expectedSlug ?? ''),
+      slug: parsedSlug,
       locale: resolveVersusAiTimingLocale(ownProp(data, 'locale')),
       currency,
       verdict,
@@ -371,9 +404,47 @@ export function parseVersusAiTimingResponse(
           rawTrustedCount !== null && rawTrustedCount > 0
             ? Math.floor(rawTrustedCount)
             : 0,
+        omnibusStatus,
+        windowTruncated,
       },
     },
   };
+}
+
+export function resolveVersusInsufficientDataNote(
+  data: Pick<VersusAiTimingPayload, 'reasons' | 'signals'>,
+  locale: VersusAiTimingLocale
+): string {
+  const copy = getVersusAiTimingCopy(locale);
+  const primaryReason =
+    safeIsArray(data.reasons) && data.reasons.length > 0
+      ? sanitizeInlineText(data.reasons[0], MAX_REASON_LEN)
+      : '';
+  if (primaryReason) {
+    return primaryReason;
+  }
+  if (data.signals.windowTruncated === true) {
+    return copy.insufficientDataWindowTruncated;
+  }
+  if (data.signals.omnibusStatus === 'blackout_gap') {
+    return copy.insufficientDataBlackoutGap;
+  }
+  if (
+    data.signals.omnibusStatus != null &&
+    (data.signals.lowestInStockPriceVnd === null ||
+      data.signals.inStockOfferCount <= 0)
+  ) {
+    return copy.insufficientDataNoInStock;
+  }
+  if (
+    data.signals.observedSpanDays > 0 &&
+    data.signals.observedSpanDays < FULL_OMNIBUS_WINDOW_DAYS
+  ) {
+    return formatVersusAiTimingTemplate(copy.insufficientDataObservedDays, {
+      days: formatNumber(data.signals.observedSpanDays, locale),
+    });
+  }
+  return copy.insufficientDataNote;
 }
 
 export function rankVersusTimingVerdict(
@@ -390,6 +461,28 @@ export function compareVersusTimingPair(params: {
   readonly locale: VersusAiTimingLocale;
 }): VersusAiTimingComparison {
   const copy = getVersusAiTimingCopy(params.locale);
+  const failedA = params.stateA.status === 'error';
+  const failedB = params.stateB.status === 'error';
+
+  if (failedA && failedB) {
+    return {
+      winner: 'none',
+      reason: 'load_error',
+      summary: copy.winnerLoadError,
+    };
+  }
+
+  if (failedA || failedB) {
+    const failedName = failedA ? params.itemA.name : params.itemB.name;
+    return {
+      winner: 'none',
+      reason: 'partial_error',
+      summary: formatVersusAiTimingTemplate(copy.winnerPartialError, {
+        failed: failedName,
+      }),
+    };
+  }
+
   const readyA =
     params.stateA.status === 'loaded' && !params.stateA.data.insufficientData
       ? params.stateA.data
@@ -903,6 +996,9 @@ export function VersusAiTimingVerdict({
       item: VersusAiTimingItemInput,
       data: VersusAiTimingPayload
     ) => {
+      if (data.insufficientData) {
+        return;
+      }
       const suggestedTarget = data.suggestedTargetPriceVnd;
       if (
         suggestedTarget === null ||
@@ -1202,8 +1298,11 @@ export function VersusAiTimingVerdict({
         </div>
 
         {data.insufficientData && (
-          <p className="m-[0px]! rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[10px] py-[8px] text-[12px]! leading-[1.45]! text-fg-secondary!">
-            {copy.insufficientDataNote}
+          <p
+            className="m-[0px]! rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[10px] py-[8px] text-[12px]! leading-[1.45]! text-fg-secondary!"
+            data-testid={`versus-ai-timing-insufficient-note-${side}`}
+          >
+            {resolveVersusInsufficientDataNote(data, resolvedLocale)}
           </p>
         )}
 
