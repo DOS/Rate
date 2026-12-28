@@ -1,4 +1,9 @@
 import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  isCanonicalCategorySlug,
+  type CanonicalCategorySlug,
+} from '@/lib/canonical-category-slugs';
+import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
@@ -25,7 +30,59 @@ export type McpToolPresetId =
   | 'get_price_history_summary'
   | 'verify_product_origin'
   | 'match_shopping_intent'
-  | 'advise_buy_or_wait';
+  | 'advise_buy_or_wait'
+  | 'get_22_store_offers_and_price_truth'
+  | 'compare_devices_by_use_case'
+  | 'calculate_effective_price'
+  | 'get_chain_branches'
+  | 'get_place_location_facets'
+  | 'get_item_relations'
+  | 'get_bank_type_facets'
+  | 'search_verified_businesses'
+  | 'get_business_profile'
+  | 'get_merchant_trust_profile'
+  | 'get_category_leaderboard'
+  | 'get_reviewer_profile'
+  | 'get_item_review_highlights';
+
+export type McpToolPresetGroupId =
+  'discovery' | 'deals' | 'trust' | 'ecosystem';
+
+export interface McpToolPresetGroup {
+  readonly id: McpToolPresetGroupId;
+  readonly label: Readonly<Record<McpPlaygroundLocale, string>>;
+}
+
+export type McpPlaygroundMode = 'tools' | 'prompts' | 'resources';
+
+export interface McpPromptArgumentSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly required: boolean;
+}
+
+export interface McpListedPrompt {
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly arguments: readonly McpPromptArgumentSpec[];
+}
+
+export interface McpListedResource {
+  readonly uri: string;
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly mimeType: string;
+}
+
+export interface McpListedResourceTemplate {
+  readonly uriTemplate: string;
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly mimeType: string;
+}
 
 export type McpAgentRecipeId =
   | 'genuine-deal-to-buy-or-wait'
@@ -63,6 +120,7 @@ export interface ParsedAiDigestResponse {
   readonly httpOk: boolean;
   readonly format: AiDigestInspectorFormat;
   readonly locale: McpPlaygroundLocale;
+  readonly category: CanonicalCategorySlug | null;
   readonly limit: number;
   readonly requestUrl: string;
   readonly freshness: string | null;
@@ -86,6 +144,7 @@ export type McpOutputTab = 'json' | 'markdown';
 export interface McpToolPreset {
   readonly id: McpToolPresetId;
   readonly name: McpToolPresetId;
+  readonly group: McpToolPresetGroupId;
   readonly label: Readonly<Record<McpPlaygroundLocale, string>>;
   readonly description: Readonly<Record<McpPlaygroundLocale, string>>;
   readonly defaultArgs: Readonly<Record<string, unknown>>;
@@ -160,6 +219,9 @@ export interface McpPlaygroundCopy {
   readonly digestFormatAriaLabel: string;
   readonly digestLocaleLabel: string;
   readonly digestLocaleAriaLabel: string;
+  readonly digestCategoryLabel: string;
+  readonly digestCategoryAriaLabel: string;
+  readonly digestCategoryAllLabel: string;
   readonly digestLimitLabel: string;
   readonly digestLimitAriaLabel: string;
   readonly digestRunButton: string;
@@ -176,6 +238,43 @@ export interface McpPlaygroundCopy {
   readonly digestCopiedCurlAnnouncement: string;
   readonly digestCopiedOutputAnnouncement: string;
   readonly digestTruncatedNotice: string;
+  readonly modeTabsAriaLabel: string;
+  readonly modeTabTools: string;
+  readonly modeTabPrompts: string;
+  readonly modeTabResources: string;
+  readonly promptsListLabel: string;
+  readonly promptsLoadButton: string;
+  readonly promptsLoadingButton: string;
+  readonly promptsEmptyTitle: string;
+  readonly promptsEmptyBody: string;
+  readonly promptsArgsLabel: string;
+  readonly promptsArgsHint: string;
+  readonly promptsRunButton: string;
+  readonly promptsRunningButton: string;
+  readonly promptsCopyCurlAriaLabel: string;
+  readonly promptsCopyOutputAriaLabel: string;
+  readonly promptsRequiredBadge: string;
+  readonly promptsOptionalBadge: string;
+  readonly promptsListError: string;
+  readonly promptsLoadedAnnouncement: string;
+  readonly resourcesListLabel: string;
+  readonly resourcesTemplatesLabel: string;
+  readonly resourcesTemplatesHint: string;
+  readonly resourcesLoadButton: string;
+  readonly resourcesLoadingButton: string;
+  readonly resourcesEmptyTitle: string;
+  readonly resourcesEmptyBody: string;
+  readonly resourcesUriLabel: string;
+  readonly resourcesUriPlaceholder: string;
+  readonly resourcesUriHint: string;
+  readonly resourcesUriInvalid: string;
+  readonly resourcesRunButton: string;
+  readonly resourcesRunningButton: string;
+  readonly resourcesCopyCurlAriaLabel: string;
+  readonly resourcesCopyOutputAriaLabel: string;
+  readonly resourcesListError: string;
+  readonly resourcesLoadedAnnouncement: string;
+  readonly tabText: string;
 }
 
 export type McpResponseErrorKind =
@@ -206,8 +305,56 @@ export interface McpJsonRpcRequest {
   };
 }
 
+export interface McpJsonRpcGenericRequest {
+  readonly jsonrpc: '2.0';
+  readonly id: number | string;
+  readonly method:
+    | 'tools/call'
+    | 'prompts/list'
+    | 'prompts/get'
+    | 'resources/list'
+    | 'resources/templates/list'
+    | 'resources/read';
+  readonly params: Record<string, unknown>;
+}
+
 export const MCP_PLAYGROUND_ENDPOINT = '/api/mcp';
 export const MCP_PLAYGROUND_CANONICAL_URL = MCP_CANONICAL_ENDPOINT_URL;
+export const MCP_PLAYGROUND_MODES: readonly McpPlaygroundMode[] = [
+  'tools',
+  'prompts',
+  'resources',
+];
+export const MCP_TOOL_PRESET_GROUPS: readonly McpToolPresetGroup[] = [
+  {
+    id: 'discovery',
+    label: {
+      vi: 'Khám phá & Xếp hạng',
+      en: 'Discovery & Rankings',
+    },
+  },
+  {
+    id: 'deals',
+    label: {
+      vi: 'Deal, Giá & Giỏ hàng',
+      en: 'Deals, Pricing & Cart',
+    },
+  },
+  {
+    id: 'trust',
+    label: {
+      vi: 'Uy tín, Đánh giá & Xuất xứ',
+      en: 'Trust, Reviews & Origin',
+    },
+  },
+  {
+    id: 'ecosystem',
+    label: {
+      vi: 'Địa điểm, Chuỗi & Doanh nghiệp',
+      en: 'Places, Chains & Businesses',
+    },
+  },
+];
 export const AI_DIGEST_INSPECTOR_PATH = '/api/v1/rate/ai-digest';
 export const AI_DIGEST_INSPECTOR_CANONICAL_ORIGIN = 'https://rate.vn';
 export const AI_DIGEST_INSPECTOR_DEFAULT_LIMIT = 5;
@@ -217,6 +364,10 @@ export const AI_DIGEST_INSPECTOR_FORMATS: readonly AiDigestInspectorFormat[] = [
   'json',
   'markdown',
 ];
+export const AI_DIGEST_INSPECTOR_CATEGORIES: readonly CanonicalCategorySlug[] =
+  ALL_CANONICAL_CATEGORY_SLUGS;
+export const MCP_RESOURCE_URI_MAX_LENGTH = 264;
+export const MCP_PROMPT_NAME_MAX_LENGTH = 64;
 export const MCP_PLAYGROUND_TIMEOUT_MS = 15_000;
 export const MCP_PLAYGROUND_MAX_RESPONSE_BYTES = 1_048_576;
 export const MCP_PLAYGROUND_MAX_ARGS_CHARS = 8_192;
@@ -229,7 +380,11 @@ export const MCP_PLAYGROUND_FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const SAFE_TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,63}$/;
-const SAFE_CATEGORY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SAFE_PROMPT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const MCP_RESOURCE_URI_SYNTAX_RE =
+  /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
+const MCP_RESOURCE_TEMPLATE_URI_RE =
+  /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/(?:[a-zA-Z0-9._-]|\{[a-zA-Z][a-zA-Z0-9_]*\})+)+$/;
 const PRINTABLE_ASCII_HEADER_RE = /^[\x20-\x7E]+$/;
 const TOOL_NOT_FOUND_TEXT_RE =
   /unknown tool|tool not found|not registered|unsupported tool|does not exist|method not found/i;
@@ -283,7 +438,7 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Phản hồi vượt quá giới hạn an toàn 1 MB nên đã được cắt gọn để bảo vệ trình duyệt.',
     toolNotFoundTitle: 'Công cụ này chưa được đăng ký trên máy chủ hiện tại',
     toolNotFoundBody:
-      'Máy chủ hiện tại chưa đăng ký công cụ này. Bạn có thể chọn một trong 8 công cụ mẫu đang hoạt động ngay bên trên.',
+      'Máy chủ hiện tại chưa đăng ký công cụ này. Bạn có thể chọn một trong 21 công cụ mẫu đang hoạt động ngay bên trên.',
     copiedLabel: 'Đã sao chép',
     copyFailedLabel: 'Không thể sao chép',
     copiedCurlAnnouncement: 'Đã sao chép lệnh cURL.',
@@ -306,6 +461,9 @@ export const MCP_PLAYGROUND_COPY: Readonly<
     digestFormatAriaLabel: 'Chọn định dạng phản hồi ai-digest',
     digestLocaleLabel: 'Ngôn ngữ dữ liệu',
     digestLocaleAriaLabel: 'Chọn ngôn ngữ cho ai-digest',
+    digestCategoryLabel: 'Danh mục',
+    digestCategoryAriaLabel: 'Lọc ai-digest theo 38 danh mục chuẩn',
+    digestCategoryAllLabel: 'Tất cả danh mục (38)',
     digestLimitLabel: 'Giới hạn mục',
     digestLimitAriaLabel: 'Chọn số lượng mục tối đa từ 1 đến 20',
     digestRunButton: 'Tải digest',
@@ -320,11 +478,57 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Chọn định dạng JSON hoặc Markdown, ngôn ngữ và giới hạn mục rồi bấm "Tải digest" để gọi trực tiếp /api/v1/rate/ai-digest.',
     digestFreshnessLabel: 'Độ tươi dữ liệu',
     digestInvalidQuery:
-      'Tham số ai-digest không hợp lệ. Chỉ chấp nhận format json/markdown, locale vi/en và limit từ 1 đến 20.',
+      'Tham số ai-digest không hợp lệ. Chỉ chấp nhận format json/markdown, locale vi/en, category chuẩn và limit từ 1 đến 20.',
     digestCopiedCurlAnnouncement: 'Đã sao chép lệnh cURL ai-digest.',
     digestCopiedOutputAnnouncement: 'Đã sao chép nội dung ai-digest.',
     digestTruncatedNotice:
       'Phản hồi ai-digest vượt quá giới hạn an toàn 1 MB nên đã được cắt gọn.',
+    modeTabsAriaLabel: 'Chọn chế độ thử nghiệm MCP',
+    modeTabTools: 'Công cụ (21)',
+    modeTabPrompts: 'Prompts (prompts/get)',
+    modeTabResources: 'Resources (resources/read)',
+    promptsListLabel: 'Danh sách Prompt từ máy chủ (prompts/list)',
+    promptsLoadButton: 'Tải danh sách prompt',
+    promptsLoadingButton: 'Đang tải...',
+    promptsEmptyTitle: 'Chưa tải danh sách prompt',
+    promptsEmptyBody:
+      'Bấm "Tải danh sách prompt" để truy vấn động các prompt hiện có từ /api/mcp (prompts/list).',
+    promptsArgsLabel: 'Tham số Prompt JSON (params.arguments)',
+    promptsArgsHint:
+      'Kiểm tra nhanh prompts/get với tham số JSON hợp lệ, giới hạn 15 giây và tối đa 1 MB.',
+    promptsRunButton: 'Chạy prompt',
+    promptsRunningButton: 'Đang gọi...',
+    promptsCopyCurlAriaLabel: 'Sao chép lệnh cURL prompts/get JSON-RPC 2.0',
+    promptsCopyOutputAriaLabel: 'Sao chép kết quả prompts/get',
+    promptsRequiredBadge: 'Bắt buộc',
+    promptsOptionalBadge: 'Tùy chọn',
+    promptsListError:
+      'Không thể tải danh sách prompt từ /api/mcp. Bạn vẫn có thể bấm thử lại.',
+    promptsLoadedAnnouncement: 'Đã tải danh sách prompt từ máy chủ.',
+    resourcesListLabel: 'Tài nguyên tĩnh (resources/list)',
+    resourcesTemplatesLabel: 'Mẫu tài nguyên động (resources/templates/list)',
+    resourcesTemplatesHint:
+      'Chọn một mẫu bên dưới để điền sẵn vào ô URI, sau đó thay các tham số {slug} rồi bấm Đọc tài nguyên.',
+    resourcesLoadButton: 'Tải danh sách tài nguyên',
+    resourcesLoadingButton: 'Đang tải...',
+    resourcesEmptyTitle: 'Chưa tải danh sách tài nguyên',
+    resourcesEmptyBody:
+      'Bấm "Tải danh sách tài nguyên" để truy vấn động resources/list và resources/templates/list từ /api/mcp.',
+    resourcesUriLabel: 'URI tài nguyên (params.uri)',
+    resourcesUriPlaceholder: 'rate://llms.txt',
+    resourcesUriHint:
+      'Chỉ chấp nhận URI bắt đầu bằng rate:// (tối đa 264 ký tự, không có ký tự điều khiển).',
+    resourcesUriInvalid:
+      'URI không hợp lệ. Vui lòng dùng URI rate:// hợp lệ (và thay thế mọi biến {slug} nếu chọn từ template).',
+    resourcesRunButton: 'Đọc tài nguyên',
+    resourcesRunningButton: 'Đang đọc...',
+    resourcesCopyCurlAriaLabel:
+      'Sao chép lệnh cURL resources/read JSON-RPC 2.0',
+    resourcesCopyOutputAriaLabel: 'Sao chép kết quả resources/read',
+    resourcesListError:
+      'Không thể tải danh sách tài nguyên từ /api/mcp. Bạn vẫn có thể nhập URI thủ công hoặc thử lại.',
+    resourcesLoadedAnnouncement: 'Đã tải danh sách tài nguyên từ máy chủ.',
+    tabText: 'Nội dung',
   },
   en: {
     badge: 'Interactive Sandbox',
@@ -372,7 +576,7 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'The response exceeded the 1 MB browser safety cap and was truncated.',
     toolNotFoundTitle: 'This tool is not registered on the current server yet',
     toolNotFoundBody:
-      'The current server has not registered this tool yet. Try one of the 8 live tool presets above.',
+      'The current server has not registered this tool yet. Try one of the 21 live tool presets above.',
     copiedLabel: 'Copied',
     copyFailedLabel: 'Copy failed',
     copiedCurlAnnouncement: 'Copied cURL command.',
@@ -395,6 +599,9 @@ export const MCP_PLAYGROUND_COPY: Readonly<
     digestFormatAriaLabel: 'Select ai-digest response format',
     digestLocaleLabel: 'Digest locale',
     digestLocaleAriaLabel: 'Select locale for ai-digest',
+    digestCategoryLabel: 'Category',
+    digestCategoryAriaLabel: 'Filter ai-digest by 38 canonical categories',
+    digestCategoryAllLabel: 'All categories (38)',
     digestLimitLabel: 'Item limit',
     digestLimitAriaLabel: 'Select maximum items between 1 and 20',
     digestRunButton: 'Fetch digest',
@@ -409,11 +616,57 @@ export const MCP_PLAYGROUND_COPY: Readonly<
       'Pick JSON or Markdown, locale, and item limit, then click "Fetch digest" to probe /api/v1/rate/ai-digest live.',
     digestFreshnessLabel: 'Data freshness',
     digestInvalidQuery:
-      'Invalid ai-digest query parameters. Expected format json/markdown, locale vi/en, and limit between 1 and 20.',
+      'Invalid ai-digest query parameters. Expected format json/markdown, locale vi/en, canonical category slug, and limit between 1 and 20.',
     digestCopiedCurlAnnouncement: 'Copied ai-digest cURL command.',
     digestCopiedOutputAnnouncement: 'Copied ai-digest response.',
     digestTruncatedNotice:
       'The ai-digest response exceeded the 1 MB browser safety cap and was truncated.',
+    modeTabsAriaLabel: 'Select MCP playground mode',
+    modeTabTools: 'Tools (21)',
+    modeTabPrompts: 'Prompts (prompts/get)',
+    modeTabResources: 'Resources (resources/read)',
+    promptsListLabel: 'Server prompts (prompts/list)',
+    promptsLoadButton: 'Load prompts',
+    promptsLoadingButton: 'Loading...',
+    promptsEmptyTitle: 'No prompt list loaded yet',
+    promptsEmptyBody:
+      'Click "Load prompts" to fetch available prompts dynamically from /api/mcp (prompts/list).',
+    promptsArgsLabel: 'Prompt JSON Arguments (params.arguments)',
+    promptsArgsHint:
+      'Test prompts/get live with valid JSON arguments, 15s timeout, and 1 MB safety cap.',
+    promptsRunButton: 'Run prompt',
+    promptsRunningButton: 'Running...',
+    promptsCopyCurlAriaLabel: 'Copy prompts/get JSON-RPC 2.0 cURL command',
+    promptsCopyOutputAriaLabel: 'Copy prompts/get response output',
+    promptsRequiredBadge: 'Required',
+    promptsOptionalBadge: 'Optional',
+    promptsListError:
+      'Could not load prompt list from /api/mcp. You can retry loading.',
+    promptsLoadedAnnouncement: 'Loaded prompt list from server.',
+    resourcesListLabel: 'Static resources (resources/list)',
+    resourcesTemplatesLabel:
+      'Dynamic resource templates (resources/templates/list)',
+    resourcesTemplatesHint:
+      'Pick a template below to prefill the URI input, replace any {slug} placeholder, then click Read resource.',
+    resourcesLoadButton: 'Load resources',
+    resourcesLoadingButton: 'Loading...',
+    resourcesEmptyTitle: 'No resource list loaded yet',
+    resourcesEmptyBody:
+      'Click "Load resources" to fetch resources/list and resources/templates/list dynamically from /api/mcp.',
+    resourcesUriLabel: 'Resource URI (params.uri)',
+    resourcesUriPlaceholder: 'rate://llms.txt',
+    resourcesUriHint:
+      'Accepts rate:// URIs only (max 264 chars, no control characters).',
+    resourcesUriInvalid:
+      'Invalid URI. Use a valid rate:// URI (and replace any {slug} placeholder from templates).',
+    resourcesRunButton: 'Read resource',
+    resourcesRunningButton: 'Reading...',
+    resourcesCopyCurlAriaLabel: 'Copy resources/read JSON-RPC 2.0 cURL command',
+    resourcesCopyOutputAriaLabel: 'Copy resources/read response output',
+    resourcesListError:
+      'Could not load resource list from /api/mcp. Enter a URI manually or retry.',
+    resourcesLoadedAnnouncement: 'Loaded resource list from server.',
+    tabText: 'Text',
   },
 };
 
@@ -421,6 +674,7 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
   {
     id: 'search_verified_catalog',
     name: 'search_verified_catalog',
+    group: 'discovery',
     label: {
       vi: 'Tìm danh mục xác thực',
       en: 'Search catalog',
@@ -438,6 +692,7 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
   {
     id: 'audit_listing_url',
     name: 'audit_listing_url',
+    group: 'trust',
     label: {
       vi: 'Kiểm tra URL niêm yết',
       en: 'Audit listing URL',
@@ -454,6 +709,7 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
   {
     id: 'get_genuine_deals',
     name: 'get_genuine_deals',
+    group: 'deals',
     label: {
       vi: 'Deal thật dưới trung vị',
       en: 'Genuine deals',
@@ -472,6 +728,7 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
   {
     id: 'optimize_combo_cart',
     name: 'optimize_combo_cart',
+    group: 'deals',
     label: {
       vi: 'Tối ưu giỏ hàng đa shop',
       en: 'Optimize combo cart',
@@ -491,6 +748,7 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
   {
     id: 'get_price_history_summary',
     name: 'get_price_history_summary',
+    group: 'deals',
     label: {
       vi: 'Lịch sử giá 30/90 ngày',
       en: 'Price history summary',
@@ -508,6 +766,7 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
   {
     id: 'verify_product_origin',
     name: 'verify_product_origin',
+    group: 'trust',
     label: {
       vi: 'Xác minh mã vạch & xuất xứ',
       en: 'Verify product origin',
@@ -524,6 +783,7 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
   {
     id: 'match_shopping_intent',
     name: 'match_shopping_intent',
+    group: 'discovery',
     label: {
       vi: 'Khớp nhu cầu mua sắm',
       en: 'Match shopping intent',
@@ -540,6 +800,7 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
   {
     id: 'advise_buy_or_wait',
     name: 'advise_buy_or_wait',
+    group: 'deals',
     label: {
       vi: 'Tư vấn mua hay chờ',
       en: 'Buy or wait advisor',
@@ -551,6 +812,240 @@ export const MCP_TOOL_PRESETS: readonly McpToolPreset[] = [
     defaultArgs: {
       slug: 'apple-iphone-16-pro-max-256gb',
       locale: 'vi',
+    },
+  },
+  {
+    id: 'get_category_leaderboard',
+    name: 'get_category_leaderboard',
+    group: 'discovery',
+    label: {
+      vi: 'Bảng xếp hạng danh mục',
+      en: 'Category leaderboard',
+    },
+    description: {
+      vi: 'Xếp hạng mục đã xuất bản trong 38 danh mục chuẩn theo điểm tổng hợp, người mua, chuyên gia hoặc từng tiêu chí (5 sao).',
+      en: 'Rank published items across 38 canonical categories by combined, buyer, expert, or criterion scores (5-star scale).',
+    },
+    defaultArgs: {
+      category: 'smartphones',
+      criterion: 'combined',
+      priceSegment: 'all',
+      limit: 5,
+      locale: 'vi',
+    },
+  },
+  {
+    id: 'compare_devices_by_use_case',
+    name: 'compare_devices_by_use_case',
+    group: 'discovery',
+    label: {
+      vi: 'So sánh theo nhu cầu',
+      en: 'Compare by use case',
+    },
+    description: {
+      vi: 'So sánh 2 đến 4 mã cùng danh mục theo thông số, giá sàn xác thực, đánh giá 5 sao và trọng số nhu cầu.',
+      en: 'Compare 2 to 4 same-category slugs across specs, floor prices, 5-star ratings, and weighted persona scores.',
+    },
+    defaultArgs: {
+      slugs: [
+        'apple-iphone-16-pro-max-256gb',
+        'samsung-galaxy-s25-ultra-256gb',
+      ],
+      persona: 'balanced',
+      locale: 'vi',
+    },
+  },
+  {
+    id: 'get_22_store_offers_and_price_truth',
+    name: 'get_22_store_offers_and_price_truth',
+    group: 'deals',
+    label: {
+      vi: 'Giá 22 sàn & giá thật',
+      en: '22-store offers & truth',
+    },
+    description: {
+      vi: 'Xem danh sách nơi bán còn hàng từ 22 sàn Việt Nam, giá sàn/trung vị, cờ giảm giá ảo và tóm tắt độ tin cậy.',
+      en: 'Inspect live in-stock listings across 22 Vietnamese stores, floor/median price truth, fake-sale flags, and review trust.',
+    },
+    defaultArgs: {
+      slug: 'apple-iphone-16-pro-max-256gb',
+      officialOnly: false,
+      limit: 5,
+      locale: 'vi',
+    },
+  },
+  {
+    id: 'calculate_effective_price',
+    name: 'calculate_effective_price',
+    group: 'deals',
+    label: {
+      vi: 'Tính giá thực trả & VN/A',
+      en: 'Effective price math',
+    },
+    description: {
+      vi: 'Ước tính tiền thực trả sau voucher, thu cũ đổi mới, trả góp và chênh lệch giữa hàng rẻ nhất với Chính hãng VN/A.',
+      en: 'Estimate net payable, trade-in delta, installments, and Official VN/A spread (reference estimate).',
+    },
+    defaultArgs: {
+      slug: 'apple-iphone-16-pro-max-256gb',
+      discountMode: 'fixed',
+      discountAmountVnd: 1000000,
+      installmentTerm: 'cash',
+      locale: 'vi',
+    },
+  },
+  {
+    id: 'get_merchant_trust_profile',
+    name: 'get_merchant_trust_profile',
+    group: 'trust',
+    label: {
+      vi: 'Hồ sơ uy tín cửa hàng',
+      en: 'Merchant trust profile',
+    },
+    description: {
+      vi: 'Kiểm tra điểm rủi ro DOSafe, dấu hiệu thao túng đánh giá AI và đánh giá 5 sao của một cửa hàng.',
+      en: 'Inspect DOSafe scam risk, AI review manipulation score, and 5-star store rating for a merchant.',
+    },
+    defaultArgs: {
+      slug: 'cellphones-official',
+      locale: 'vi',
+    },
+  },
+  {
+    id: 'get_item_review_highlights',
+    name: 'get_item_review_highlights',
+    group: 'trust',
+    label: {
+      vi: 'Điểm nổi bật đánh giá',
+      en: 'Review highlights',
+    },
+    description: {
+      vi: 'Tổng hợp ưu/nhược điểm bằng AI cùng trích đoạn đánh giá 5 sao độ tin cậy cao đã ẩn thông tin cá nhân.',
+      en: 'Retrieve AI-clustered pros/cons and PII-redacted high-trust 5-star review excerpts for an item.',
+    },
+    defaultArgs: {
+      slug: 'apple-iphone-16-pro-max-256gb',
+      limit: 5,
+      locale: 'vi',
+    },
+  },
+  {
+    id: 'get_reviewer_profile',
+    name: 'get_reviewer_profile',
+    group: 'trust',
+    label: {
+      vi: 'Hồ sơ người đánh giá',
+      en: 'Reviewer profile',
+    },
+    description: {
+      vi: 'Xem hạng thành viên, trust XP, cấp xác minh và đánh giá 5 sao gần đây của reviewer hoặc chuyên trang lab (Zero-PII).',
+      en: 'Fetch rank tier, trust XP, verification level, and recent 5-star reviews for a public reviewer or lab source.',
+    },
+    defaultArgs: {
+      slug: 'dxomark',
+    },
+  },
+  {
+    id: 'get_chain_branches',
+    name: 'get_chain_branches',
+    group: 'ecosystem',
+    label: {
+      vi: 'Chi nhánh chuỗi thương hiệu',
+      en: 'Chain branches',
+    },
+    description: {
+      vi: 'Liệt kê các chi nhánh đã xuất bản và số lượng theo tỉnh/quận của một chuỗi thương hiệu hoặc ngân hàng.',
+      en: 'List paginated published Place branches and province/district counts for a chain or bank slug.',
+    },
+    defaultArgs: {
+      slug: 'highlands-coffee',
+      province: 'ho-chi-minh',
+      sort: 'rating_desc',
+      limit: 10,
+      offset: 0,
+      locale: 'vi',
+    },
+  },
+  {
+    id: 'get_place_location_facets',
+    name: 'get_place_location_facets',
+    group: 'ecosystem',
+    label: {
+      vi: 'Thống kê địa điểm theo tỉnh',
+      en: 'Place location facets',
+    },
+    description: {
+      vi: 'Đếm số địa điểm đã xuất bản theo tỉnh/thành và quận/huyện cho 12 danh mục Place tại Việt Nam.',
+      en: 'Count published Vietnam listings by province and district for the 12 canonical Place categories.',
+    },
+    defaultArgs: {
+      category: 'cafes',
+      province: 'ho-chi-minh',
+    },
+  },
+  {
+    id: 'get_item_relations',
+    name: 'get_item_relations',
+    group: 'ecosystem',
+    label: {
+      vi: 'Đồ thị liên kết thực thể',
+      en: 'Item relations graph',
+    },
+    description: {
+      vi: 'Xem quan hệ đi và đến của một mục như chuỗi, chủ đầu tư, nhà thầu, đơn vị phát hành và thống kê 5 sao.',
+      en: 'Inspect outgoing and incoming entity relations (chain, developer, contractor, issuer) with 5-star aggregates.',
+    },
+    defaultArgs: {
+      slug: 'highlands-coffee',
+      locale: 'vi',
+    },
+  },
+  {
+    id: 'get_bank_type_facets',
+    name: 'get_bank_type_facets',
+    group: 'ecosystem',
+    label: {
+      vi: 'Phân loại ngân hàng VN',
+      en: 'Bank type facets',
+    },
+    description: {
+      vi: 'Tổng hợp số lượng ngân hàng tại Việt Nam theo nhóm nhà nước, cổ phần, nước ngoài và ngân hàng số.',
+      en: 'Aggregate published Vietnamese bank counts by bank_type classification (no parameters required).',
+    },
+    defaultArgs: {},
+  },
+  {
+    id: 'search_verified_businesses',
+    name: 'search_verified_businesses',
+    group: 'ecosystem',
+    label: {
+      vi: 'Tìm doanh nghiệp xác thực',
+      en: 'Search businesses',
+    },
+    description: {
+      vi: 'Tìm doanh nghiệp đã xác minh tên miền theo từ khóa, vai trò hoặc mã quốc gia ISO 2 ký tự (Zero-PII).',
+      en: 'Search domain-verified public business entities by keyword, role, or ISO alpha-2 country code.',
+    },
+    defaultArgs: {
+      query: 'FPT',
+      country: 'VN',
+      limit: 5,
+    },
+  },
+  {
+    id: 'get_business_profile',
+    name: 'get_business_profile',
+    group: 'ecosystem',
+    label: {
+      vi: 'Hồ sơ doanh nghiệp xác thực',
+      en: 'Business profile',
+    },
+    description: {
+      vi: 'Lấy hồ sơ công khai, vai trò, tên miền đã xác minh và danh sách mục đã duyệt của một doanh nghiệp theo slug.',
+      en: 'Fetch a domain-verified public business profile, roles, verified domains, and approved catalog listings.',
+    },
+    defaultArgs: {
+      slug: 'fpt-retail',
     },
   },
 ];
@@ -1449,13 +1944,56 @@ function formatJsonObjectAsMarkdown(
   return lines.join('\n').trim();
 }
 
+function normalizeMarkdownDashes(text: string): string {
+  return sanitizeLoneSurrogates(text).replace(/[\u2013\u2014]/g, '-');
+}
+
+function sanitizeMcpDisplayText(raw: unknown, maxLen = 400): string {
+  if (typeof raw !== 'string') return '';
+  return normalizeMarkdownDashes(raw)
+    .replace(HAS_CONTROL_CHAR_RE, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function extractTextFromPromptContent(content: unknown): string {
+  if (typeof content === 'string') {
+    return normalizeMarkdownDashes(content.trim());
+  }
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const item of content) {
+      const text = extractTextFromPromptContent(item);
+      if (text) parts.push(text);
+    }
+    return parts.join('\n\n');
+  }
+  if (isPlainRecord(content)) {
+    if (content.type === 'text' && typeof content.text === 'string') {
+      return normalizeMarkdownDashes(content.text.trim());
+    }
+    if (content.type === 'resource' && isPlainRecord(content.resource)) {
+      const uri =
+        typeof content.resource.uri === 'string'
+          ? sanitizeMcpDisplayText(content.resource.uri, 264)
+          : 'resource';
+      const text =
+        typeof content.resource.text === 'string'
+          ? normalizeMarkdownDashes(content.resource.text.trim())
+          : '';
+      return text ? `**${uri}**\n\n${text}` : `**${uri}**`;
+    }
+  }
+  return '';
+}
+
 export function extractMcpMarkdown(
   parsed: unknown,
   toolName = 'mcp_response',
   locale: McpPlaygroundLocale = 'vi'
 ): string {
   if (!parsed || typeof parsed !== 'object') {
-    return typeof parsed === 'string' ? parsed : '';
+    return typeof parsed === 'string' ? normalizeMarkdownDashes(parsed) : '';
   }
   const record = parsed as Record<string, unknown>;
 
@@ -1463,13 +2001,77 @@ export function extractMcpMarkdown(
     const err = record.error as Record<string, unknown>;
     const code = err.code !== undefined ? String(err.code) : 'unknown';
     const message =
-      typeof err.message === 'string' ? err.message : 'Unknown JSON-RPC error';
+      typeof err.message === 'string'
+        ? normalizeMarkdownDashes(err.message)
+        : 'Unknown JSON-RPC error';
     return `### JSON-RPC Error (${code})\n\n${message}`;
   }
 
   const result = record.result;
   if (result && typeof result === 'object') {
     const resObj = result as Record<string, unknown>;
+
+    // Handle prompts/get result shape: { description?, messages: [{ role, content }] }
+    if (Array.isArray(resObj.messages) && resObj.messages.length > 0) {
+      const sections: string[] = [
+        `### ${sanitizeMcpDisplayText(toolName, 128) || 'prompt'}`,
+      ];
+      if (
+        typeof resObj.description === 'string' &&
+        resObj.description.trim().length > 0
+      ) {
+        sections.push(normalizeMarkdownDashes(resObj.description.trim()));
+      }
+      for (const message of resObj.messages.slice(0, 20)) {
+        if (!isPlainRecord(message)) continue;
+        const role =
+          typeof message.role === 'string'
+            ? sanitizeMcpDisplayText(message.role, 32) || 'message'
+            : 'message';
+        const text = extractTextFromPromptContent(message.content);
+        if (text) {
+          sections.push(`#### ${role}\n\n${text}`);
+        }
+      }
+      if (sections.length > 1) {
+        return sections.join('\n\n');
+      }
+    }
+
+    // Handle resources/read result shape: { contents: [{ uri, mimeType?, text? }] }
+    if (Array.isArray(resObj.contents) && resObj.contents.length > 0) {
+      const blocks: string[] = [];
+      for (const entry of resObj.contents.slice(0, 10)) {
+        if (!isPlainRecord(entry)) continue;
+        const uri =
+          typeof entry.uri === 'string'
+            ? sanitizeMcpDisplayText(entry.uri, MCP_RESOURCE_URI_MAX_LENGTH)
+            : toolName;
+        const mimeType =
+          typeof entry.mimeType === 'string'
+            ? sanitizeMcpDisplayText(entry.mimeType, 64)
+            : 'text/plain';
+        const header = `### ${uri} (\`${mimeType}\`)`;
+        if (typeof entry.text === 'string' && entry.text.trim().length > 0) {
+          const text = normalizeMarkdownDashes(entry.text.trim());
+          if (mimeType.includes('json')) {
+            const parsedJson = parseSafeJson(text);
+            const body = parsedJson.ok
+              ? JSON.stringify(parsedJson.value, null, 2)
+              : text;
+            blocks.push(`${header}\n\n\`\`\`json\n${body}\n\`\`\``);
+          } else {
+            blocks.push(`${header}\n\n${text}`);
+          }
+        } else {
+          blocks.push(header);
+        }
+      }
+      if (blocks.length > 0) {
+        return blocks.join('\n\n');
+      }
+    }
+
     const content = resObj.content;
     if (Array.isArray(content) && content.length > 0) {
       const blocks: string[] = [];
@@ -1484,14 +2086,14 @@ export function extractMcpMarkdown(
           if (maybeJson.ok && isPlainRecord(maybeJson.value)) {
             const summaryMd = maybeJson.value.summary_markdown;
             if (typeof summaryMd === 'string' && summaryMd.trim().length > 0) {
-              blocks.push(summaryMd.trim().replace(/[\u2013\u2014]/g, '-'));
+              blocks.push(normalizeMarkdownDashes(summaryMd.trim()));
             } else {
               blocks.push(
                 formatJsonObjectAsMarkdown(maybeJson.value, toolName, locale)
               );
             }
           } else {
-            blocks.push(text);
+            blocks.push(normalizeMarkdownDashes(text));
           }
         }
       }
@@ -1722,26 +2324,333 @@ async function readBoundedText(
   return { text, byteLength, truncated: false };
 }
 
-export async function executeMcpPlaygroundCall(options: {
-  readonly toolName: string;
-  readonly args: Record<string, unknown>;
+function normalizeSafeRpcId(requestId: number | string = 1): number | string {
+  if (typeof requestId === 'number' && Number.isFinite(requestId)) {
+    return Math.trunc(requestId);
+  }
+  if (typeof requestId === 'string' && requestId.trim().length > 0) {
+    return requestId.trim().slice(0, 64);
+  }
+  return 1;
+}
+
+export function buildMcpPromptsListRequest(
+  requestId: number | string = 1
+): McpJsonRpcGenericRequest {
+  return {
+    jsonrpc: '2.0',
+    id: normalizeSafeRpcId(requestId),
+    method: 'prompts/list',
+    params: {},
+  };
+}
+
+export function buildMcpPromptGetRequest(
+  promptName: string,
+  rawArgs: unknown,
+  requestId: number | string = 1
+): McpJsonRpcGenericRequest {
+  const safeName =
+    typeof promptName === 'string' &&
+    SAFE_PROMPT_NAME_RE.test(promptName.trim())
+      ? promptName.trim()
+      : 'compare-products';
+  const safeArgs = isPlainRecord(rawArgs)
+    ? (stripUnsafeJsonKeys(rawArgs) as Record<string, unknown>)
+    : (Object.create(null) as Record<string, unknown>);
+  return {
+    jsonrpc: '2.0',
+    id: normalizeSafeRpcId(requestId),
+    method: 'prompts/get',
+    params: {
+      name: safeName,
+      arguments: safeArgs,
+    },
+  };
+}
+
+export function buildMcpResourcesListRequest(
+  requestId: number | string = 1
+): McpJsonRpcGenericRequest {
+  return {
+    jsonrpc: '2.0',
+    id: normalizeSafeRpcId(requestId),
+    method: 'resources/list',
+    params: {},
+  };
+}
+
+export function buildMcpResourceTemplatesListRequest(
+  requestId: number | string = 1
+): McpJsonRpcGenericRequest {
+  return {
+    jsonrpc: '2.0',
+    id: normalizeSafeRpcId(requestId),
+    method: 'resources/templates/list',
+    params: {},
+  };
+}
+
+export function validateMcpResourceUriInput(
+  rawUri: unknown,
+  locale: McpPlaygroundLocale
+):
+  | { readonly ok: true; readonly uri: string }
+  | { readonly ok: false; readonly message: string } {
+  const copy = MCP_PLAYGROUND_COPY[locale];
+  if (typeof rawUri !== 'string') {
+    return { ok: false, message: copy.resourcesUriInvalid };
+  }
+  const trimmed = rawUri.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MCP_RESOURCE_URI_MAX_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(trimmed) ||
+    HAS_LONE_SURROGATE_RE.test(trimmed) ||
+    trimmed.includes('..') ||
+    trimmed.includes('{') ||
+    trimmed.includes('}') ||
+    !MCP_RESOURCE_URI_SYNTAX_RE.test(trimmed)
+  ) {
+    return { ok: false, message: copy.resourcesUriInvalid };
+  }
+  return { ok: true, uri: trimmed };
+}
+
+export function buildMcpResourceReadRequest(
+  uri: string,
+  requestId: number | string = 1
+): McpJsonRpcGenericRequest {
+  const trimmed = typeof uri === 'string' ? uri.trim() : '';
+  const safeUri =
+    trimmed.length > 0 &&
+    trimmed.length <= MCP_RESOURCE_URI_MAX_LENGTH &&
+    !trimmed.includes('..') &&
+    MCP_RESOURCE_URI_SYNTAX_RE.test(trimmed)
+      ? trimmed
+      : 'rate://llms.txt';
+  return {
+    jsonrpc: '2.0',
+    id: normalizeSafeRpcId(requestId),
+    method: 'resources/read',
+    params: {
+      uri: safeUri,
+    },
+  };
+}
+
+function formatGenericMcpCurlSnippet(
+  payloadObject: McpJsonRpcGenericRequest | McpJsonRpcRequest,
+  endpointUrl: string = MCP_PLAYGROUND_CANONICAL_URL
+): string {
+  const safeEndpoint = sanitizeMcpEndpointUrl(endpointUrl);
+  const payload = JSON.stringify(payloadObject);
+  return [
+    `curl -sS -X POST '${escapeShellSingleQuoted(safeEndpoint)}' \\`,
+    "  -H 'Content-Type: application/json' \\",
+    "  -H 'Accept: application/json, text/event-stream' \\",
+    `  --data-raw '${escapeShellSingleQuoted(payload)}'`,
+  ].join('\n');
+}
+
+export function formatMcpPromptGetCurlSnippet(
+  promptName: string,
+  rawArgs: unknown,
+  endpointUrl: string = MCP_PLAYGROUND_CANONICAL_URL
+): string {
+  return formatGenericMcpCurlSnippet(
+    buildMcpPromptGetRequest(promptName, rawArgs, 1),
+    endpointUrl
+  );
+}
+
+export function formatMcpResourceReadCurlSnippet(
+  uri: string,
+  endpointUrl: string = MCP_PLAYGROUND_CANONICAL_URL
+): string {
+  return formatGenericMcpCurlSnippet(
+    buildMcpResourceReadRequest(uri, 1),
+    endpointUrl
+  );
+}
+
+export function parseMcpPromptsListResponse(
+  rawJson: string
+): readonly McpListedPrompt[] {
+  const parsed = parseSafeJson(rawJson);
+  if (!parsed.ok || !isPlainRecord(parsed.value)) return [];
+  const result = parsed.value.result;
+  if (!isPlainRecord(result) || !Array.isArray(result.prompts)) return [];
+  const prompts: McpListedPrompt[] = [];
+  for (const entry of result.prompts.slice(0, 50)) {
+    if (!isPlainRecord(entry)) continue;
+    const rawName = typeof entry.name === 'string' ? entry.name.trim() : '';
+    if (
+      !rawName ||
+      rawName.length > MCP_PROMPT_NAME_MAX_LENGTH ||
+      !SAFE_PROMPT_NAME_RE.test(rawName)
+    ) {
+      continue;
+    }
+    const title = sanitizeMcpDisplayText(entry.title, 160) || rawName;
+    const description = sanitizeMcpDisplayText(entry.description, 600);
+    const args: McpPromptArgumentSpec[] = [];
+    if (Array.isArray(entry.arguments)) {
+      for (const arg of entry.arguments.slice(0, 20)) {
+        if (!isPlainRecord(arg)) continue;
+        const argName = typeof arg.name === 'string' ? arg.name.trim() : '';
+        if (
+          !argName ||
+          argName.length > 64 ||
+          MCP_PLAYGROUND_FORBIDDEN_KEYS.has(argName) ||
+          !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(argName)
+        ) {
+          continue;
+        }
+        args.push({
+          name: argName,
+          description: sanitizeMcpDisplayText(arg.description, 400),
+          required: arg.required === true,
+        });
+      }
+    }
+    prompts.push({ name: rawName, title, description, arguments: args });
+  }
+  return prompts;
+}
+
+export function parseMcpResourcesListResponse(
+  rawJson: string
+): readonly McpListedResource[] {
+  const parsed = parseSafeJson(rawJson);
+  if (!parsed.ok || !isPlainRecord(parsed.value)) return [];
+  const result = parsed.value.result;
+  if (!isPlainRecord(result) || !Array.isArray(result.resources)) return [];
+  const resources: McpListedResource[] = [];
+  for (const entry of result.resources.slice(0, 50)) {
+    if (!isPlainRecord(entry)) continue;
+    const rawUri = typeof entry.uri === 'string' ? entry.uri.trim() : '';
+    if (
+      !rawUri ||
+      rawUri.length > MCP_RESOURCE_URI_MAX_LENGTH ||
+      rawUri.includes('..') ||
+      !MCP_RESOURCE_URI_SYNTAX_RE.test(rawUri)
+    ) {
+      continue;
+    }
+    const name = sanitizeMcpDisplayText(entry.name, 120) || rawUri;
+    const title = sanitizeMcpDisplayText(entry.title, 160) || name;
+    const description = sanitizeMcpDisplayText(entry.description, 600);
+    const mimeType = sanitizeMcpDisplayText(entry.mimeType, 64) || 'text/plain';
+    resources.push({ uri: rawUri, name, title, description, mimeType });
+  }
+  return resources;
+}
+
+export function parseMcpResourceTemplatesListResponse(
+  rawJson: string
+): readonly McpListedResourceTemplate[] {
+  const parsed = parseSafeJson(rawJson);
+  if (!parsed.ok || !isPlainRecord(parsed.value)) return [];
+  const result = parsed.value.result;
+  if (!isPlainRecord(result) || !Array.isArray(result.resourceTemplates)) {
+    return [];
+  }
+  const templates: McpListedResourceTemplate[] = [];
+  for (const entry of result.resourceTemplates.slice(0, 50)) {
+    if (!isPlainRecord(entry)) continue;
+    const rawTemplate =
+      typeof entry.uriTemplate === 'string' ? entry.uriTemplate.trim() : '';
+    if (
+      !rawTemplate ||
+      rawTemplate.length > MCP_RESOURCE_URI_MAX_LENGTH ||
+      HAS_CONTROL_CHAR_RE.test(rawTemplate) ||
+      HAS_LONE_SURROGATE_RE.test(rawTemplate) ||
+      rawTemplate.includes('..') ||
+      !MCP_RESOURCE_TEMPLATE_URI_RE.test(rawTemplate)
+    ) {
+      continue;
+    }
+    const name = sanitizeMcpDisplayText(entry.name, 120) || rawTemplate;
+    const title = sanitizeMcpDisplayText(entry.title, 160) || name;
+    const description = sanitizeMcpDisplayText(entry.description, 600);
+    const mimeType =
+      sanitizeMcpDisplayText(entry.mimeType, 64) || 'text/markdown';
+    templates.push({
+      uriTemplate: rawTemplate,
+      name,
+      title,
+      description,
+      mimeType,
+    });
+  }
+  return templates;
+}
+
+const DEFAULT_PROMPT_ARG_EXAMPLES: Readonly<Record<string, string>> = {
+  query_or_slugs:
+    'apple-iphone-16-pro-max-256gb, samsung-galaxy-s25-ultra-256gb',
+  use_case: 'balanced',
+  category: 'smartphones',
+  budget_vnd: '20000000',
+  merchant_query: 'cellphones-official',
+  slug: 'apple-iphone-16-pro-max-256gb',
+};
+
+export function buildDefaultPromptArgs(
+  prompt: McpListedPrompt,
+  locale: McpPlaygroundLocale
+): Record<string, string> {
+  const args: Record<string, string> = Object.create(null) as Record<
+    string,
+    string
+  >;
+  for (const spec of prompt.arguments) {
+    if (MCP_PLAYGROUND_FORBIDDEN_KEYS.has(spec.name)) continue;
+    if (spec.name === 'locale') {
+      setOwnProperty(args, 'locale', locale);
+      continue;
+    }
+    if (spec.name === 'goal') {
+      setOwnProperty(
+        args,
+        'goal',
+        locale === 'vi'
+          ? 'laptop 16GB RAM duoi 25 trieu cho sinh vien'
+          : 'lightweight laptop 16GB RAM under 25M VND'
+      );
+      continue;
+    }
+    const sample = Object.hasOwn(DEFAULT_PROMPT_ARG_EXAMPLES, spec.name)
+      ? DEFAULT_PROMPT_ARG_EXAMPLES[spec.name]!
+      : null;
+    if (sample !== null) {
+      setOwnProperty(args, spec.name, sample);
+    } else if (spec.required) {
+      setOwnProperty(args, spec.name, '');
+    }
+  }
+  return args;
+}
+
+export async function executeBoundedMcpRpcCall(options: {
+  readonly payload: McpJsonRpcRequest | McpJsonRpcGenericRequest;
+  readonly label: string;
   readonly locale: McpPlaygroundLocale;
   readonly endpoint?: string;
   readonly timeoutMs?: number;
   readonly maxBytes?: number;
-  readonly requestId?: number | string;
   readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
 }): Promise<ParsedMcpResponse> {
   const {
-    toolName,
-    args,
+    payload,
+    label,
     locale,
     endpoint = MCP_PLAYGROUND_ENDPOINT,
     timeoutMs = MCP_PLAYGROUND_TIMEOUT_MS,
     maxBytes = MCP_PLAYGROUND_MAX_RESPONSE_BYTES,
-    requestId = 1,
     signal,
     fetchImpl = fetch,
     now = () => performance.now(),
@@ -1787,9 +2696,7 @@ export async function executeMcpPlaygroundCall(options: {
 
   const start = now();
   try {
-    const body = JSON.stringify(
-      buildMcpJsonRpcRequest(toolName, args, requestId)
-    );
+    const body = JSON.stringify(payload);
     const response = await fetchImpl(endpoint, {
       method: 'POST',
       redirect: 'error',
@@ -1811,7 +2718,7 @@ export async function executeMcpPlaygroundCall(options: {
       truncated,
       byteLength,
       locale,
-      toolName,
+      toolName: label,
     });
   } catch (err) {
     const isAbort =
@@ -1884,6 +2791,199 @@ export async function executeMcpPlaygroundCall(options: {
   }
 }
 
+export async function executeMcpPlaygroundCall(options: {
+  readonly toolName: string;
+  readonly args: Record<string, unknown>;
+  readonly locale: McpPlaygroundLocale;
+  readonly endpoint?: string;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly requestId?: number | string;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+}): Promise<ParsedMcpResponse> {
+  return executeBoundedMcpRpcCall({
+    payload: buildMcpJsonRpcRequest(
+      options.toolName,
+      options.args,
+      options.requestId ?? 1
+    ),
+    label: options.toolName,
+    locale: options.locale,
+    endpoint: options.endpoint,
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+    fetchImpl: options.fetchImpl,
+    now: options.now,
+  });
+}
+
+export async function executeMcpPromptsListCall(options: {
+  readonly locale: McpPlaygroundLocale;
+  readonly endpoint?: string;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly requestId?: number | string;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+}): Promise<{
+  readonly response: ParsedMcpResponse;
+  readonly prompts: readonly McpListedPrompt[];
+}> {
+  const response = await executeBoundedMcpRpcCall({
+    payload: buildMcpPromptsListRequest(options.requestId ?? 1),
+    label: 'prompts/list',
+    locale: options.locale,
+    endpoint: options.endpoint,
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+    fetchImpl: options.fetchImpl,
+    now: options.now,
+  });
+  return {
+    response,
+    prompts: response.ok ? parseMcpPromptsListResponse(response.rawJson) : [],
+  };
+}
+
+export async function executeMcpPromptGetCall(options: {
+  readonly promptName: string;
+  readonly args: Record<string, unknown>;
+  readonly locale: McpPlaygroundLocale;
+  readonly endpoint?: string;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly requestId?: number | string;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+}): Promise<ParsedMcpResponse> {
+  return executeBoundedMcpRpcCall({
+    payload: buildMcpPromptGetRequest(
+      options.promptName,
+      options.args,
+      options.requestId ?? 1
+    ),
+    label: options.promptName,
+    locale: options.locale,
+    endpoint: options.endpoint,
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+    fetchImpl: options.fetchImpl,
+    now: options.now,
+  });
+}
+
+export async function executeMcpResourcesListCall(options: {
+  readonly locale: McpPlaygroundLocale;
+  readonly endpoint?: string;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly requestId?: number | string;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+}): Promise<{
+  readonly response: ParsedMcpResponse;
+  readonly resources: readonly McpListedResource[];
+}> {
+  const response = await executeBoundedMcpRpcCall({
+    payload: buildMcpResourcesListRequest(options.requestId ?? 1),
+    label: 'resources/list',
+    locale: options.locale,
+    endpoint: options.endpoint,
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+    fetchImpl: options.fetchImpl,
+    now: options.now,
+  });
+  return {
+    response,
+    resources: response.ok
+      ? parseMcpResourcesListResponse(response.rawJson)
+      : [],
+  };
+}
+
+export async function executeMcpResourceTemplatesListCall(options: {
+  readonly locale: McpPlaygroundLocale;
+  readonly endpoint?: string;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly requestId?: number | string;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+}): Promise<{
+  readonly response: ParsedMcpResponse;
+  readonly templates: readonly McpListedResourceTemplate[];
+}> {
+  const response = await executeBoundedMcpRpcCall({
+    payload: buildMcpResourceTemplatesListRequest(options.requestId ?? 1),
+    label: 'resources/templates/list',
+    locale: options.locale,
+    endpoint: options.endpoint,
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+    fetchImpl: options.fetchImpl,
+    now: options.now,
+  });
+  return {
+    response,
+    templates: response.ok
+      ? parseMcpResourceTemplatesListResponse(response.rawJson)
+      : [],
+  };
+}
+
+export async function executeMcpResourceReadCall(options: {
+  readonly uri: string;
+  readonly locale: McpPlaygroundLocale;
+  readonly endpoint?: string;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+  readonly requestId?: number | string;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+}): Promise<ParsedMcpResponse> {
+  const validated = validateMcpResourceUriInput(options.uri, options.locale);
+  if (!validated.ok) {
+    return {
+      ok: false,
+      statusCode: 0,
+      httpOk: false,
+      isToolError: false,
+      isToolNotFound: false,
+      latencyMs: null,
+      byteLength: 0,
+      truncated: false,
+      errorKind: 'invalid_json',
+      errorMessage: validated.message,
+      rawJson: JSON.stringify({ error: validated.message }, null, 2),
+      markdown: `### Error\n\n${validated.message}`,
+    };
+  }
+  return executeBoundedMcpRpcCall({
+    payload: buildMcpResourceReadRequest(validated.uri, options.requestId ?? 1),
+    label: validated.uri,
+    locale: options.locale,
+    endpoint: options.endpoint,
+    timeoutMs: options.timeoutMs,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+    fetchImpl: options.fetchImpl,
+    now: options.now,
+  });
+}
+
 export async function copyMcpTextSafe(
   text: string,
   clipboard?: { writeText?: (value: string) => Promise<void> } | null
@@ -1919,7 +3019,7 @@ export function buildAiDigestInspectorUrl(options: {
       readonly format: AiDigestInspectorFormat;
       readonly locale: McpPlaygroundLocale;
       readonly limit: number;
-      readonly category: string | null;
+      readonly category: CanonicalCategorySlug | null;
     }
   | { readonly ok: false; readonly error: string } {
   const rawFormat = options.format === undefined ? 'json' : options.format;
@@ -1945,7 +3045,7 @@ export function buildAiDigestInspectorUrl(options: {
     return { ok: false, error: 'INVALID_LIMIT' };
   }
 
-  let safeCategory: string | null = null;
+  let safeCategory: CanonicalCategorySlug | null = null;
   if (options.category !== undefined && options.category !== null) {
     if (typeof options.category !== 'string') {
       return { ok: false, error: 'INVALID_CATEGORY' };
@@ -1956,7 +3056,7 @@ export function buildAiDigestInspectorUrl(options: {
         HAS_CONTROL_CHAR_RE.test(trimmed) ||
         HAS_LONE_SURROGATE_RE.test(trimmed) ||
         MCP_PLAYGROUND_FORBIDDEN_KEYS.has(trimmed) ||
-        !SAFE_CATEGORY_SLUG_RE.test(trimmed)
+        !isCanonicalCategorySlug(trimmed)
       ) {
         return { ok: false, error: 'INVALID_CATEGORY' };
       }
@@ -2030,6 +3130,7 @@ export function parseAiDigestInspectorResponse(
   options: {
     readonly format: AiDigestInspectorFormat;
     readonly locale: McpPlaygroundLocale;
+    readonly category?: CanonicalCategorySlug | null;
     readonly limit: number;
     readonly requestUrl: string;
     readonly freshness?: string | null;
@@ -2038,6 +3139,7 @@ export function parseAiDigestInspectorResponse(
   }
 ): ParsedAiDigestResponse {
   const { format, locale, limit, requestUrl } = options;
+  const category = options.category ?? null;
   const copy = MCP_PLAYGROUND_COPY[locale];
   const safeStatus =
     Number.isFinite(statusCode) && statusCode >= 0 ? Math.trunc(statusCode) : 0;
@@ -2058,6 +3160,7 @@ export function parseAiDigestInspectorResponse(
       httpOk,
       format,
       locale,
+      category,
       limit,
       requestUrl,
       freshness,
@@ -2081,6 +3184,7 @@ export function parseAiDigestInspectorResponse(
       httpOk,
       format,
       locale,
+      category,
       limit,
       requestUrl,
       freshness,
@@ -2108,6 +3212,7 @@ export function parseAiDigestInspectorResponse(
         httpOk,
         format,
         locale,
+        category,
         limit,
         requestUrl,
         freshness,
@@ -2126,6 +3231,7 @@ export function parseAiDigestInspectorResponse(
         httpOk,
         format,
         locale,
+        category,
         limit,
         requestUrl,
         freshness,
@@ -2164,6 +3270,7 @@ export function parseAiDigestInspectorResponse(
     httpOk,
     format,
     locale,
+    category,
     limit,
     requestUrl,
     freshness,
@@ -2174,6 +3281,28 @@ export function parseAiDigestInspectorResponse(
     errorMessage: httpOk ? null : copy.statusError,
     output: cappedMarkdown,
   };
+}
+
+export function doesAiDigestResponseMatchParams(
+  response: ParsedAiDigestResponse | null,
+  params: {
+    readonly format: AiDigestInspectorFormat;
+    readonly locale: McpPlaygroundLocale;
+    readonly category?: string | null;
+    readonly limit: number;
+  }
+): boolean {
+  if (!response) return false;
+  const normalizedCategory =
+    typeof params.category === 'string' && params.category.trim().length > 0
+      ? params.category.trim().toLowerCase()
+      : null;
+  return (
+    response.format === params.format &&
+    response.locale === params.locale &&
+    (response.category ?? null) === normalizedCategory &&
+    response.limit === params.limit
+  );
 }
 
 export async function executeAiDigestInspectorCall(options: {
@@ -2205,6 +3334,7 @@ export async function executeAiDigestInspectorCall(options: {
       httpOk: false,
       format: options.format === 'markdown' ? 'markdown' : 'json',
       locale: fallbackLocale,
+      category: null,
       limit: AI_DIGEST_INSPECTOR_DEFAULT_LIMIT,
       requestUrl: AI_DIGEST_INSPECTOR_PATH,
       freshness: null,
@@ -2246,6 +3376,7 @@ export async function executeAiDigestInspectorCall(options: {
         httpOk: false,
         format: built.format,
         locale: built.locale,
+        category: built.category,
         limit: built.limit,
         requestUrl: built.url,
         freshness: null,
@@ -2292,6 +3423,7 @@ export async function executeAiDigestInspectorCall(options: {
     return parseAiDigestInspectorResponse(text, response.status, latencyMs, {
       format: built.format,
       locale: built.locale,
+      category: built.category,
       limit: built.limit,
       requestUrl: built.url,
       freshness,
@@ -2313,6 +3445,7 @@ export async function executeAiDigestInspectorCall(options: {
         httpOk: false,
         format: built.format,
         locale: built.locale,
+        category: built.category,
         limit: built.limit,
         requestUrl: built.url,
         freshness: null,
@@ -2335,6 +3468,7 @@ export async function executeAiDigestInspectorCall(options: {
         httpOk: false,
         format: built.format,
         locale: built.locale,
+        category: built.category,
         limit: built.limit,
         requestUrl: built.url,
         freshness: null,
@@ -2353,6 +3487,7 @@ export async function executeAiDigestInspectorCall(options: {
       httpOk: false,
       format: built.format,
       locale: built.locale,
+      category: built.category,
       limit: built.limit,
       requestUrl: built.url,
       freshness: null,
