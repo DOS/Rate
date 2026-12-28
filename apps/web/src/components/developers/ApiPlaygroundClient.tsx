@@ -3117,6 +3117,12 @@ export default function ApiPlaygroundClient({
   );
   const hasResponse = responseJson !== null;
   const isMarkdownResponse = responseMediaType === 'text/markdown';
+  const responsePayloadTitle = isMarkdownResponse
+    ? t('pgResponseMarkdownTitle')
+    : t('pgResponsePayloadTitle');
+  const responseMediaBadge = isMarkdownResponse
+    ? t('pgResponseMediaBadgeMarkdown')
+    : t('pgResponseMediaBadgeJson');
   const displayedResponse = responseJson ?? t('pgInitialResponseComment');
 
   const handleSelectPreset = (preset: ApiPresetEndpoint) => {
@@ -3153,11 +3159,14 @@ export default function ApiPlaygroundClient({
       setIsLoading,
       setAcceptedResponse: (nextState) => {
         setAcceptedResponse(nextState);
+        const nextIsMarkdown = nextState.responseMediaType === 'text/markdown';
         const announcement = formatPlaygroundResponseAnnouncement({
           statusCode: nextState.statusCode,
           latencyMs: nextState.latencyMs,
           locale,
-          responseTitle: t('pgResponsePayloadTitle'),
+          responseTitle: nextIsMarkdown
+            ? t('pgResponseMarkdownTitle')
+            : t('pgResponsePayloadTitle'),
           outcomeType: nextState.outcomeType,
           invalidPathMessage: t('pgErrPathPrefix'),
           connectErrorMessage: t('pgErrConnect'),
@@ -3665,9 +3674,23 @@ export default function ApiPlaygroundClient({
           <div className="lg:col-span-7">
             <div className="flex h-full flex-col rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px] text-fg-primary">
               <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[8px]">
-                <span className="text-[13px] font-semibold text-fg-secondary">
-                  {t('pgResponsePayloadTitle')}
-                </span>
+                <div className="flex flex-wrap items-center gap-[8px]">
+                  <span
+                    data-testid="api-response-title"
+                    className="text-[13px] font-semibold text-fg-secondary"
+                  >
+                    {responsePayloadTitle}
+                  </span>
+                  {hasResponse && (
+                    <Badge
+                      variant="secondary"
+                      data-testid="api-response-media-type"
+                      className="font-mono"
+                    >
+                      {responseMediaBadge}
+                    </Badge>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-[8px]">
                   {statusCode !== null && (
                     <Badge
