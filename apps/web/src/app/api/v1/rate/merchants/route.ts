@@ -23,6 +23,7 @@ import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   appendItem,
+  hasUnsafeOwnKey,
   isPlainRecord,
   normalizeZero,
   safeIsArray,
@@ -67,18 +68,6 @@ type ExtractedSearchParams =
   | { readonly kind: 'invalid_url' }
   | { readonly kind: 'error'; readonly error: unknown };
 
-function safeHasUnsafeOwnKey(value: object): boolean {
-  try {
-    return (
-      Object.hasOwn(value, '__proto__') ||
-      Object.hasOwn(value, 'constructor') ||
-      Object.hasOwn(value, 'prototype')
-    );
-  } catch {
-    return true;
-  }
-}
-
 function safeHasOwnToJson(value: object): boolean {
   try {
     return Object.hasOwn(value, 'toJSON');
@@ -88,15 +77,7 @@ function safeHasOwnToJson(value: object): boolean {
 }
 
 function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!isPlainRecord(value) || safeHasUnsafeOwnKey(value)) {
-    return false;
-  }
-  try {
-    Object.getOwnPropertyNames(value);
-    return true;
-  } catch {
-    return false;
-  }
+  return isPlainRecord(value) && !hasUnsafeOwnKey(value, UNSAFE_KEYS);
 }
 
 function isUnsafeKey(key: string): boolean {
@@ -200,7 +181,7 @@ function validateMerchantsEnvelope(
   try {
     if (
       Object.getPrototypeOf(input) !== Array.prototype ||
-      safeHasUnsafeOwnKey(input) ||
+      hasUnsafeOwnKey(input, UNSAFE_KEYS) ||
       safeHasOwnToJson(input)
     ) {
       return null;

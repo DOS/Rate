@@ -5,6 +5,7 @@ import {
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
   appendItem,
+  hasUnsafeOwnKey,
   isPlainRecord,
   safeIsArray,
   safeIsError,
@@ -80,14 +81,6 @@ type SafePropRead =
   | { readonly ok: false };
 
 type CheckShoppingIntentsInput = Parameters<typeof checkShoppingIntents>[0];
-
-function safeHasOwnProto(value: object): boolean {
-  try {
-    return Object.hasOwn(value, '__proto__');
-  } catch {
-    return true;
-  }
-}
 
 function readOwnPropSafe(
   record: Record<string, unknown>,
@@ -209,7 +202,7 @@ function resolveValidatedCors(request: NextRequest | undefined): {
   readonly originAllowed: boolean;
 } {
   const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
-  if (!isPlainRecord(cors) || safeHasOwnProto(cors)) {
+  if (!isPlainRecord(cors) || hasUnsafeOwnKey(cors)) {
     throw new Error('Invalid CORS policy response');
   }
   const headersProp = readOwnPropSafe(cors, 'headers');
@@ -219,7 +212,7 @@ function resolveValidatedCors(request: NextRequest | undefined): {
     !headersProp.ok ||
     !headersProp.present ||
     !isPlainRecord(headersProp.value) ||
-    safeHasOwnProto(headersProp.value) ||
+    hasUnsafeOwnKey(headersProp.value) ||
     !originProp.ok ||
     !originProp.present ||
     (originProp.value !== null && typeof originProp.value !== 'string') ||
@@ -276,7 +269,7 @@ function normalizeRateLimitCheck(
   defaultLimit: number,
   checkQuotaStoreFlag: boolean
 ): IntentMatchQuotaCheckResult | null {
-  if (!isPlainRecord(raw) || safeHasOwnProto(raw)) {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) {
     return null;
   }
   const allowedProp = readOwnPropSafe(raw, 'allowed');
@@ -332,7 +325,7 @@ function normalizeRateLimitCheck(
 function normalizeValidatedIntentCheckRequest(
   raw: unknown
 ): CheckShoppingIntentsInput | null {
-  if (!isPlainRecord(raw) || safeHasOwnProto(raw)) {
+  if (!isPlainRecord(raw) || hasUnsafeOwnKey(raw)) {
     return null;
   }
   const intentsProp = readOwnPropSafe(raw, 'intents');
@@ -340,7 +333,7 @@ function normalizeValidatedIntentCheckRequest(
     !intentsProp.ok ||
     !intentsProp.present ||
     !safeIsArray(intentsProp.value) ||
-    safeHasOwnProto(intentsProp.value)
+    hasUnsafeOwnKey(intentsProp.value)
   ) {
     return null;
   }
@@ -368,7 +361,7 @@ function normalizeValidatedIntentCheckRequest(
       !elemProp.ok ||
       !elemProp.present ||
       !isPlainRecord(elemProp.value) ||
-      safeHasOwnProto(elemProp.value)
+      hasUnsafeOwnKey(elemProp.value)
     ) {
       return null;
     }
@@ -377,7 +370,7 @@ function normalizeValidatedIntentCheckRequest(
       !criteriaProp.ok ||
       !criteriaProp.present ||
       !isPlainRecord(criteriaProp.value) ||
-      safeHasOwnProto(criteriaProp.value)
+      hasUnsafeOwnKey(criteriaProp.value)
     ) {
       return null;
     }
@@ -673,7 +666,7 @@ async function handleIntentCheckPost(
       request,
       MAX_INTENT_CHECK_BODY_BYTES
     );
-    if (!isPlainRecord(bodyRead) || safeHasOwnProto(bodyRead)) {
+    if (!isPlainRecord(bodyRead) || hasUnsafeOwnKey(bodyRead)) {
       return ensureFreshnessHeader(
         jsonApiError(
           500,
@@ -773,7 +766,7 @@ async function handleIntentCheckPost(
 
     const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
     const result = await checkShoppingIntents(validated);
-    if (!isPlainRecord(result) || safeHasOwnProto(result)) {
+    if (!isPlainRecord(result) || hasUnsafeOwnKey(result)) {
       return ensureFreshnessHeader(
         jsonApiError(
           500,

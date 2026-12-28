@@ -42,7 +42,7 @@ import {
   type AuthenticatedRateRequest,
   type RejectedRateRequest,
 } from './request-auth';
-import { isPlainRecord } from '@/lib/client-guards';
+import { hasUnsafeOwnKey, isPlainRecord } from '@/lib/client-guards';
 
 export type {
   ExpertClaimMethod,
@@ -607,12 +607,7 @@ export function identityLevelKey(level: number): ReviewerIdentityLevelKey {
 }
 
 function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!isPlainRecord(value)) return false;
-  try {
-    return !Object.hasOwn(value, '__proto__');
-  } catch {
-    return false;
-  }
+  return isPlainRecord(value) && !hasUnsafeOwnKey(value, UNSAFE_KEYS);
 }
 
 function isReadableErrorObject(
@@ -1260,11 +1255,13 @@ function safeIsResponse(value: unknown): value is Response {
   }
 }
 
+const PROTO_ONLY_KEYS: ReadonlySet<string> = new Set(['__proto__']);
+
 function buildSanitizedAuthFailureHeaders(
   headers?: Record<string, string>
 ): Record<string, string> {
   const safeHeaders: Record<string, string> = {};
-  if (isSafePlainRecord(headers)) {
+  if (isPlainRecord(headers) && !hasUnsafeOwnKey(headers, PROTO_ONLY_KEYS)) {
     try {
       for (const [key, value] of Object.entries(headers)) {
         const lower = key.toLowerCase();

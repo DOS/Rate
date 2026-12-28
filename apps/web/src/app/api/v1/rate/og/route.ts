@@ -88,6 +88,7 @@ import {
   HAS_LONE_SURROGATE_RE,
   UNSAFE_OBJECT_KEYS,
   appendItem,
+  hasUnsafeOwnKey,
   isPlainRecord,
   normalizeZero,
   safeIsArray,
@@ -670,16 +671,7 @@ type OgOwnPropRead =
   | { readonly ok: false };
 
 function isSafeOgPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (!isPlainRecord(value)) return false;
-  try {
-    if (Object.hasOwn(value, '__proto__')) {
-      return false;
-    }
-    Object.getOwnPropertyNames(value);
-    return true;
-  } catch {
-    return false;
-  }
+  return isPlainRecord(value) && !hasUnsafeOwnKey(value, UNSAFE_OBJECT_KEYS);
 }
 
 function tryReadOgOwnProp(record: unknown, key: string): OgOwnPropRead {
