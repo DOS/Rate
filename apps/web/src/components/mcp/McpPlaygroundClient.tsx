@@ -23,6 +23,7 @@ import {
   applyPromptArgCompletion,
   applyResourceTemplateCompletion,
   buildDefaultPromptArgs,
+  buildPromptCompletionContextArgs,
   computeResourceUriTransition,
   copyMcpTextSafe,
   doesAiDigestResponseMatchParams,
@@ -321,15 +322,36 @@ export default function McpPlaygroundClient({
     );
   }, [selectedPrompt, promptCompleteArgName]);
 
+  const promptCompletionContextArgs = useMemo(
+    () =>
+      buildPromptCompletionContextArgs(
+        promptArgsText,
+        activePromptCompleteArgName,
+        locale
+      ),
+    [promptArgsText, activePromptCompleteArgName, locale]
+  );
+
+  const promptCompletionContextEntries = useMemo(
+    () => Object.entries(promptCompletionContextArgs),
+    [promptCompletionContextArgs]
+  );
+
   const promptCompleteCurlSnippet = useMemo(() => {
     if (!selectedPrompt || !activePromptCompleteArgName) return '';
     return formatMcpCompleteCurlSnippet({
       ref: { type: 'ref/prompt', name: selectedPrompt.name },
       argumentName: activePromptCompleteArgName,
       value: promptCompleteQuery,
+      contextArgs: promptCompletionContextArgs,
       endpointUrl: MCP_PLAYGROUND_CANONICAL_URL,
     });
-  }, [selectedPrompt, activePromptCompleteArgName, promptCompleteQuery]);
+  }, [
+    selectedPrompt,
+    activePromptCompleteArgName,
+    promptCompleteQuery,
+    promptCompletionContextArgs,
+  ]);
 
   const resolvedResourceTemplate = useMemo(
     () =>
@@ -625,6 +647,7 @@ export default function McpPlaygroundClient({
         ref: { type: 'ref/prompt', name: selectedPrompt.name },
         argumentName: activePromptCompleteArgName,
         value: promptCompleteQuery,
+        contextArgs: promptCompletionContextArgs,
         locale,
         requestId: seq,
         signal: controller.signal,
@@ -686,10 +709,11 @@ export default function McpPlaygroundClient({
     setPromptRunning(false);
   };
 
-  const handleRunPrompt = async () => {
+  const executeRunPrompt = async (argsTextOverride?: string) => {
     const targetName = selectedPrompt?.name ?? selectedPromptName;
     if (!targetName) return;
-    const parsed = parseMcpArgumentsInput(promptArgsText, locale);
+    const rawArgs = argsTextOverride ?? promptArgsText;
+    const parsed = parseMcpArgumentsInput(rawArgs, locale);
     if (!parsed.ok) {
       setPromptArgsError(parsed.message);
       announce(parsed.message);
@@ -740,6 +764,31 @@ export default function McpPlaygroundClient({
         setPromptRunning(false);
       }
     }
+  };
+
+  const handleRunPrompt = () => {
+    void executeRunPrompt();
+  };
+
+  const handleApplyAndRunPromptSuggestion = (value: string) => {
+    if (!activePromptCompleteArgName || !selectedPrompt) return;
+    const updated = applyPromptArgCompletion(
+      promptArgsText,
+      activePromptCompleteArgName,
+      value,
+      locale
+    );
+    if (!updated.ok) {
+      setPromptArgsError(updated.message);
+      announce(updated.message);
+      return;
+    }
+    setPromptArgsText(updated.text);
+    setPromptArgsError(null);
+    announce(
+      `${copy.completionAppliedAndRunningAnnouncement}: ${activePromptCompleteArgName}=${value}`
+    );
+    void executeRunPrompt(updated.text);
   };
 
   const handleLoadResourcesList = async () => {
@@ -1861,8 +1910,31 @@ export default function McpPlaygroundClient({
                       className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[12px]"
                       data-testid="mcp-prompt-completions"
                     >
-                      <div className="mb-[8px] text-[12px] font-semibold text-fg-primary">
-                        {copy.completionSuggestionsLabel}
+                      <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+                        <div className="text-[12px] font-semibold text-fg-primary">
+                          {copy.completionSuggestionsLabel}
+                        </div>
+                        <div
+                          className="flex flex-wrap items-center gap-[6px]"
+                          data-testid="mcp-prompt-completion-context"
+                        >
+                          <span className="text-[11px] font-medium text-fg-secondary">
+                            {copy.completionContextLabel}:
+                          </span>
+                          {promptCompletionContextEntries.length > 0 ? (
+                            promptCompletionContextEntries.map(([key, val]) => (
+                              <Badge key={key} variant="default">
+                                <code className="break-all font-mono text-[11px]">
+                                  {key}={val}
+                                </code>
+                              </Badge>
+                            ))
+                          ) : (
+                            <span className="text-[11px] text-fg-secondary">
+                              {copy.completionContextEmpty}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="grid grid-cols-1 gap-[10px] lg:grid-cols-12">
                         <div className="min-w-0 lg:col-span-7">
@@ -1913,9 +1985,16 @@ export default function McpPlaygroundClient({
                                   setPromptCompleteQuery(event.target.value);
                                 }}
                                 onKeyDown={(event) => {
-                                  if (event.key === 'Enter') {
+                                  if (
+                                    event.key === 'Enter' &&
+                                    !event.nativeEvent.isComposing &&
+                                    !event.shiftKey
+                                  ) {
                                     event.preventDefault();
-                                    void handleRequestPromptCompletion();
+                                    event.stopPropagation();
+                                    if (!promptCompleteLoading) {
+                                      void handleRequestPromptCompletion();
+                                    }
                                   }
                                 }}
                                 placeholder={copy.completionQueryPlaceholder}
@@ -2016,16 +2095,39 @@ export default function McpPlaygroundClient({
                                     className="flex flex-wrap gap-[6px]"
                                   >
                                     {promptCompleteResult.values.map((val) => (
-                                      <button
+                                      <div
                                         key={val}
-                                        type="button"
-                                        onClick={() =>
-                                          handleApplyPromptSuggestion(val)
-                                        }
-                                        className="inline-flex min-h-[44px] items-center rounded-[8px] border-[1px] border-solid border-border-strong bg-surface px-[12px] py-[6px] font-mono text-[12px] text-fg-primary transition-colors hover:border-ink-primary/60 hover:bg-brand-bg/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                                        className="inline-flex max-w-full flex-wrap items-center gap-[4px] rounded-[10px] border-[1px] border-solid border-border-strong bg-surface p-[2px]"
                                       >
-                                        {val}
-                                      </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleApplyPromptSuggestion(val)
+                                          }
+                                          className="inline-flex min-h-[44px] min-w-0 items-center break-all rounded-[8px] px-[10px] py-[6px] font-mono text-[12px] text-fg-primary transition-colors hover:bg-brand-bg/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                                        >
+                                          {val}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={promptRunning}
+                                          onClick={() =>
+                                            handleApplyAndRunPromptSuggestion(
+                                              val
+                                            )
+                                          }
+                                          aria-label={`${copy.completionApplyAndRunAriaPrefix}: ${activePromptCompleteArgName}=${val}`}
+                                          className="inline-flex min-h-[44px] shrink-0 items-center gap-[4px] rounded-[8px] border-[1px] border-solid border-ink-primary/40 bg-brand-bg/40 px-[10px] py-[6px] text-[11px] font-semibold text-ink-primary transition-colors hover:bg-ink-primary hover:text-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary disabled:opacity-50"
+                                        >
+                                          <RouteUiIcon
+                                            name="playFill"
+                                            aria-hidden="true"
+                                          />
+                                          <span>
+                                            {copy.completionApplyAndRunButton}
+                                          </span>
+                                        </button>
+                                      </div>
                                     ))}
                                   </div>
                                   {promptCompleteResult.hasMore ? (
