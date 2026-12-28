@@ -477,6 +477,8 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
   });
 
   try {
+    let fakeNowMs = 1_000;
+    const recordedSleeps = [];
     const report = await runAgentContractProbe({
       dryRun: false,
       baseUrl: mock.origin,
@@ -485,6 +487,11 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
       maxRetries: 1,
       maxRetryAfterMs: 500,
       maxLatencyMs: 2_000,
+      nowImpl: () => fakeNowMs,
+      sleepImpl: async (ms) => {
+        recordedSleeps.push(ms);
+        fakeNowMs += ms;
+      },
     });
 
     assert.equal(report.mode, 'live');
@@ -495,7 +502,10 @@ test('live mock HTTP server verifies headers, pacing, 429 retry, and end-to-end 
     assert.equal(seenRequests[0].protocolVersion, '2025-06-18');
     assert.match(seenRequests[0].userAgent, /Rate-AI-Agent-Contract-Probe/);
     assert.equal(seenRequests.length, 20);
-    assert.equal(seenRequests[1].at - seenRequests[0].at >= 20, true);
+    // 18 inter-request pacing sleeps of 30ms + 1 retry-after sleep of 50ms.
+    assert.equal(recordedSleeps.length, 19);
+    assert.equal(recordedSleeps.filter((ms) => ms === 30).length, 18);
+    assert.equal(recordedSleeps.filter((ms) => ms === 50).length, 1);
   } finally {
     await mock.close();
   }

@@ -1333,8 +1333,8 @@ test('Wave 200 Codex high regressions: PII redaction, dotted prefix, compare ech
     }
   }
 
-  // 4c. (#6152) Trailing-separator and near-max-length dry-run business fixtures stay valid
-  const prefix78 = `${'a'.repeat(77)}.`;
+  // 4c. (#6152, updated for #6159 server parity) Trailing-hyphen preserves `-` while trailing `.` strips cleanly
+  const prefix78 = `${'a'.repeat(77)}-`;
   const fixtures78 = buildDryRunFixtures({ businessSpaceQuery: prefix78 });
   const slug78Values = JSON.parse(fixtures78.mcpCompletionResourceBusinessSlugSpace.body).result
     .completion.values;
@@ -1351,11 +1351,19 @@ test('Wave 200 Codex high regressions: PII redaction, dotted prefix, compare ech
     true
   );
 
-  const prefix80 = `${'a'.repeat(79)}.`;
+  const prefix80 = `${'a'.repeat(79)}-`;
   const fixtures80 = buildDryRunFixtures({ businessSpaceQuery: prefix80 });
   const slug80Values = JSON.parse(fixtures80.mcpCompletionResourceBusinessSlugSpace.body).result
     .completion.values;
   assert.deepEqual(slug80Values, []);
+
+  // Trailing non-slug `.` strips cleanly to match server normalizeBusinessSlugPrefixQuery.
+  const dotted77 = `${'a'.repeat(77)}.`;
+  const fixturesDotted77 = buildDryRunFixtures({ businessSpaceQuery: dotted77 });
+  const slugDotted77Values = JSON.parse(
+    fixturesDotted77.mcpCompletionResourceBusinessSlugSpace.body
+  ).result.completion.values;
+  assert.deepEqual(slugDotted77Values, ['a'.repeat(77)]);
 
   const vi78Fixtures = buildDryRunFixtures({ businessViQuery: 'a'.repeat(78) });
   const vi78Values = JSON.parse(vi78Fixtures.mcpCompletionResourceBusinessSlugVi.body).result
