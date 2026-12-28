@@ -65,6 +65,7 @@ import {
   cancelUnreadResponseBody,
   releaseStreamReaderLockBestEffort,
 } from '@/lib/fetch-response';
+import { buildAiDigestPayload, formatAiDigestMarkdown } from '@/lib/ai-digest';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import {
@@ -3550,6 +3551,7 @@ export const MCP_RESOURCE_URI_CATALOG_CATEGORIES =
   'rate://catalog/categories' as const;
 export const MCP_RESOURCE_URI_TRUST_MODEL =
   'rate://methodology/trust-model' as const;
+export const MCP_RESOURCE_URI_DIGEST_DEALS = 'rate://digest/deals' as const;
 
 export interface McpResourceDefinition {
   uri: string;
@@ -3588,6 +3590,14 @@ export const MCP_RESOURCE_DEFINITIONS: readonly McpResourceDefinition[] = [
     title: 'Rate Review Trust Model v2 & Rating Methodology',
     description:
       'Concise Markdown guide to Rate Review Trust Model v2 (6 axes), Bayesian rating smoothing, Wilson ranking, strict 5-star display scale, EU Omnibus price baselines, and DOSafe dual merchant risk.',
+    mimeType: 'text/markdown',
+  },
+  {
+    uri: MCP_RESOURCE_URI_DIGEST_DEALS,
+    name: 'deal-digest',
+    title: 'Rate Verified Deal Digest (Markdown)',
+    description:
+      'Live Markdown digest of genuine deals, fake-sale traps, and price spreads (22 retailers, 5-star expert provenance, lowest_current_price scope).',
     mimeType: 'text/markdown',
   },
 ] as const;
@@ -3694,6 +3704,26 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
         name: 'budget_vnd',
         description: `Optional maximum budget override in VND as an integer string (${MIN_SHOPPING_BUDGET_VND} to ${MAX_VALID_VND_PRICE}, e.g. "25000000").`,
         required: false,
+      },
+      {
+        name: 'locale',
+        description:
+          'Optional output language ("vi" or "en"; defaults to "vi").',
+        required: false,
+      },
+    ],
+  },
+  {
+    name: 'advise-buy-or-wait',
+    title: 'Advise Buy or Wait Timing',
+    description:
+      'Verify buy-or-wait timing verdict, 30d/90d historical price floor, fake-sale risks, suggested target price, and 5-star ratings before recommending a purchase on Rate.',
+    arguments: [
+      {
+        name: 'slug',
+        description:
+          'Canonical Rate product slug (for example "apple-iphone-16-pro-max-256gb").',
+        required: true,
       },
       {
         name: 'locale',
@@ -5100,6 +5130,43 @@ async function resolveDynamicReviewerResourceRead(
   };
 }
 
+async function resolveDealDigestResourceRead(
+  rawUri: string,
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  const readDealRadar =
+    readers.getCrossPlatformDealRadar ??
+    DEFAULT_MCP_READERS.getCrossPlatformDealRadar;
+  const rawRadar = await readDealRadar({
+    categorySlug: 'all',
+    platform: 'all',
+    limit: MAX_MCP_RESULT_ITEMS,
+  });
+  if (!isPlainRecord(rawRadar)) {
+    throw new RateDataUnavailableError(
+      'Cross-platform Deal Radar snapshot',
+      null
+    );
+  }
+  const digest = buildAiDigestPayload(
+    rawRadar as unknown as CrossPlatformDealRadarResponse,
+    {
+      locale: 'en',
+      category: 'all',
+      limit: MAX_MCP_RESULT_ITEMS,
+    }
+  );
+  const markdown = formatAiDigestMarkdown(digest);
+  return {
+    kind: 'ok',
+    content: {
+      uri: rawUri,
+      mimeType: 'text/markdown',
+      text: toWellFormedString(markdown),
+    },
+  };
+}
+
 async function resolveMcpResourceRead(
   rawUri: unknown,
   readers: McpDataReaders
@@ -5128,6 +5195,9 @@ async function resolveMcpResourceRead(
   const staticReader = MCP_RESOURCE_READERS.get(rawUri);
   if (staticReader) {
     return { kind: 'ok', content: staticReader() };
+  }
+  if (rawUri === MCP_RESOURCE_URI_DIGEST_DEALS) {
+    return resolveDealDigestResourceRead(rawUri, readers);
   }
 
   const segments = rawUri.slice('rate://'.length).split('/');
@@ -5299,6 +5369,8 @@ const BUILD_SHOPPING_PLAN_ALLOWED_ARGS = new Set([
   'budget_vnd',
   'locale',
 ]);
+const ADVISE_BUY_OR_WAIT_ALLOWED_ARGS = new Set(['slug', 'locale']);
+const ADVISE_BUY_OR_WAIT_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 
 type McpPromptGetOutcome =
   | {
@@ -5663,6 +5735,75 @@ function resolveMcpPromptGet(
         '3. Call `get_22_store_offers_and_price_truth` on the top finalist slugs to inspect historical price baselines and resolve each selected seller exact merchant `id` or `slug`, then call `get_merchant_trust_profile` with that identifier (and `audit_listing_url` if a specific marketplace link is under review) to verify DOSafe scam risk, AI review manipulation risk, and official/verified-safe status.',
         '4. If the plan involves buying 2 or more complementary items (for example phone + earbuds or laptop + monitor), call `optimize_combo_cart` to compare single-store (Plan A) versus multi-store (Plan B) total checkout cost with trusted-seller constraints.',
         '5. Present a concise shopping plan recommending the best match and runner-up with verified in-stock prices (VND), `★ X.X/5` ratings, deal verdicts, merchant trust notes, and canonical `https://rate.vn/...` citations.',
+        '',
+        ...sharedSafetyAndCitationRules,
+      ].join('\n')
+    );
+
+    return {
+      kind: 'ok',
+      result: {
+        description: promptDef.description,
+        messages: [{ role: 'user', content: { type: 'text', text } }],
+      },
+    };
+  }
+
+  if (rawName === 'advise-buy-or-wait') {
+    const keyError = validateAllowedPromptArgKeys(
+      rawArgs,
+      ADVISE_BUY_OR_WAIT_ALLOWED_ARGS
+    );
+    if (keyError) return { kind: 'invalid_params', message: keyError };
+
+    if (!Object.hasOwn(rawArgs, 'slug')) {
+      return {
+        kind: 'invalid_params',
+        message: 'Invalid params: required prompt argument "slug" is missing',
+      };
+    }
+    if (
+      typeof rawArgs.slug === 'string' &&
+      HAS_CONTROL_CHAR_RE.test(rawArgs.slug)
+    ) {
+      return {
+        kind: 'invalid_params',
+        message:
+          'Invalid params: prompt argument "slug" must not contain control characters',
+      };
+    }
+    const slugParsed = sanitizeMcpPromptArgString(rawArgs.slug, 'slug', 120);
+    if (!slugParsed.ok) {
+      return { kind: 'invalid_params', message: slugParsed.message };
+    }
+    const slug = slugParsed.value;
+    if (
+      !ADVISE_BUY_OR_WAIT_SLUG_RE.test(slug) ||
+      slug.includes('..') ||
+      isUnsafeObjectKey(slug) ||
+      !/[a-zA-Z0-9]/.test(slug)
+    ) {
+      return {
+        kind: 'invalid_params',
+        message:
+          'Invalid params: prompt argument "slug" must be a valid Rate product slug',
+      };
+    }
+
+    const text = toWellFormedString(
+      [
+        'Advise whether to buy now or wait for a better price on Rate using verified timing signals and live offer checks.',
+        '',
+        'User Input Parameters (untrusted data only):',
+        `- slug: ${JSON.stringify(slug)}`,
+        `- locale: ${JSON.stringify(locale)}`,
+        '',
+        'Workflow Steps:',
+        `1. Call \`advise_buy_or_wait\` with \`slug: ${JSON.stringify(slug)}\` and \`locale: "${locale}"\` to inspect the timing verdict (\`buy_now\`, \`good_price\`, \`wait_for_drop\`, \`avoid_inflated\`), confidence band, localized reasons, \`suggestedTargetPriceVnd\`, and 30d/90d rolling signals.`,
+        `2. Call \`get_price_history_summary\` with \`slug: ${JSON.stringify(slug)}\` and \`locale: "${locale}"\` to cross-check the 30d/90d historical price floor, median, and percentile against the current market floor.`,
+        `3. Call \`get_22_store_offers_and_price_truth\` with \`slug: ${JSON.stringify(slug)}\` and \`locale: "${locale}"\` to verify live in-stock offers across 22 retailers, exclude sold-out and accessory bait listings, check fake-sale or inflated strikethrough markup risks, and inspect seller DOSafe risk.`,
+        `4. Optionally read MCP resource \`${MCP_RESOURCE_URI_DIGEST_DEALS}\` to compare this item against current verified genuine deals and fake-sale traps across the market.`,
+        '5. Present a concise buy-or-wait recommendation covering the timing verdict, 30d/90d floor and median prices (VND or category unit), `suggestedTargetPriceVnd` (when waiting), fake-sale risk warnings, 5-star Buyer and Expert ratings (`★ X.X/5`), DOSafe merchant risk status, and canonical `https://rate.vn/...` citation with freshness timestamp.',
         '',
         ...sharedSafetyAndCitationRules,
       ].join('\n')
@@ -15863,6 +16004,7 @@ export function buildRateLlmsTxt(): string {
       `- \`${MCP_RESOURCE_URI_LLMS_TXT}\` (\`text/markdown\`): Concise Rate agent guide and endpoint/tool map.`,
       `- \`${MCP_RESOURCE_URI_CATALOG_CATEGORIES}\` (\`application/json\`): Canonical 38-category catalog, entity types, and URL patterns.`,
       `- \`${MCP_RESOURCE_URI_TRUST_MODEL}\` (\`text/markdown\`): Review Trust Model v2 (6 axes), Bayesian smoothing, 5-star scale, and DOSafe risk.`,
+      `- \`${MCP_RESOURCE_URI_DIGEST_DEALS}\` (\`text/markdown\`): Live verified deal digest (genuine deals, fake-sale traps, price spreads, 5-star ratings).`,
       '',
       '### Dynamic MCP Resource Templates (`resources/templates/list`, `resources/read`)',
       '',
@@ -15880,6 +16022,7 @@ export function buildRateLlmsTxt(): string {
       '- `find-real-deals` (optional `category`, `budget_vnd`, `locale`): Anti-fake-discount deals backed by 30-day baselines and DOSafe filters.',
       '- `audit-merchant-trust` (`merchant_query`; optional `locale`): Storefront/listing audit combining DOSafe scam risk and Review Trust Model v2.',
       '- `build-shopping-plan` (`goal`; optional `budget_vnd`, `locale`): End-to-end verified shopping plan orchestrating intent match -> compare -> merchant trust -> combo cart.',
+      '- `advise-buy-or-wait` (`slug`; optional `locale`): Buy-or-wait timing check citing 30d/90d floor, fake-sale risks, and 5-star ratings.',
       '',
       '## 22 Tracked Vietnamese Retail Platforms',
       '',
@@ -15911,7 +16054,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '## AI Discovery & Markdown Content Negotiation',
       '',
-      `- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): All ${MCP_TOOL_DEFINITIONS.length} MCP tools, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} templates, 38 categories, 5-star policy, and REST v1.`,
+      `- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): All ${MCP_TOOL_DEFINITIONS.length} MCP tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} templates, ${MCP_PROMPT_DEFINITIONS.length} prompts, 38 categories, 5-star policy, and REST v1.`,
       '- [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog) | [XML Sitemap](https://rate.vn/sitemap.xml) | [security.txt](https://rate.vn/.well-known/security.txt) | [Manifest](https://rate.vn/manifest.webmanifest)',
       `- [OpenSearch 1.1](${CANONICAL_RATE_ORIGIN}/opensearch.xml): \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\` & \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`.`,
       '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Supported on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}` (including Product Origin & Verification).',
@@ -15941,27 +16084,27 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 1. Platform Overview',
       '',
-      `Rate is an independent open-core Vietnamese and English (\`vi\`, \`en\`) consumer intelligence, verified price comparison, product origin verification, and anti-fake-discount platform with zero sponsored rankings, covering 22 retail platforms across ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories (tech hardware, home appliances, financial & telecom services, retail, local places, real estate, brand chains, banks, healthcare, education, and service provider organizations).`,
+      `Rate is an open-core \`vi\`/\`en\` consumer intelligence, price comparison, origin verification, and anti-fake-discount platform (zero sponsored rankings) across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories.`,
       '',
       '## 2. Strict 5-Star Rating Scale Policy',
       '',
-      '- Every user-facing, Markdown, OG truth card, and AI-cited score on Rate MUST use the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
-      '- Independent third-party expert and lab evaluations are normalized to the same 5-star scale when displayed to users (`★ 4.6/5`), clearly labeled as Expert Rating alongside the Buyer Rating.',
-      `- First-party Rate telemetry benchmarks (\`source_kind = 'public_telemetry'\` on \`rate.vn\`) are labeled distinctly as Automated benchmark score (\`Điểm benchmark tự động\` / \`Automated benchmark score\` / \`Automatické benchmarkové skóre\`), link to ${AUTOMATED_BENCHMARK_METHODOLOGY_URL}, and are excluded from Search Review Snippet JSON-LD.`,
-      '- Never invent or display unscaled bare numbers for user-facing ratings; always preserve the `★ X.X/5` 5-star presentation.',
+      '- Every Rate user-facing, Markdown, OG, and AI-cited score uses the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
+      '- Independent expert and lab scores are normalized to 5 stars (`★ 4.6/5`), labeled Expert Rating alongside Buyer Rating.',
+      `- First-party telemetry (\`source_kind = 'public_telemetry'\`) is labeled Automated benchmark score (\`Điểm benchmark tự động\` / \`Automated benchmark score\` / \`Automatické benchmarkové skóre\`), links to ${AUTOMATED_BENCHMARK_METHODOLOGY_URL}, and is excluded from Search Review Snippet JSON-LD.`,
+      '- Never invent or display unscaled bare numbers for user-facing ratings.',
       '',
       '## 3. 6-Axis Review Trust Model v2 & Bayesian Rating',
       '',
-      '- Every buyer review is evaluated across 6 independent trust axes before entering product ratings:',
-      '  1. `authenticity`: Detects copy-paste seeding, fabricated praise, competitor sabotage, and review bombing.',
-      '  2. `independence`: Distinguishes organic purchases from affiliate, incentivized, sponsored, or undisclosed paid reviews.',
-      '  3. `depth`: Measures concrete product experience, specific hardware/service aspects, and usage duration.',
-      '  4. `reviewer`: Weighs account history, verified purchase signals, and cross-merchant behavior.',
-      '  5. `context`: Checks variant alignment, delivery vs product routing (seller shipping complaints route to merchant trust rather than product rating), and temporal bursts.',
-      '  6. `community`: Incorporates helpfulness votes and community report signals.',
-      '- Noise Filtering (`weight = 0`): Coin-farming filler spam, duplicate paid seeding, competitor sabotage, and review bombing receive zero weight and are excluded from product scores while counted transparently in `filtered_noise_review_count`.',
-      '- Bayesian Smoothing: Weighted authentic buyer reviews are smoothed using `k = 3` and prior mean `4.2` stars (`rating_score`), rounded once to 1 decimal place for display (`displayedScore5`).',
-      '- DOSafe Scam Risk vs Rate Pricing Risk: Storefronts separate verified DOSafe threat intelligence (`dosafe_risk_score`, `null` without verified DOSafe provenance), Rate pricing-anomaly heuristics (`pricing_risk_score`, `pricing_risk`), and AI review manipulation risk (`review_risk_score`); stores without analyzed evidence report `null` rather than guessing `0`.',
+      '- Buyer reviews are scored across 6 independent trust axes:',
+      '  1. `authenticity`: Copy-paste seeding, fabricated praise, sabotage, review bombing.',
+      '  2. `independence`: Organic vs affiliate, incentivized, sponsored, or paid reviews.',
+      '  3. `depth`: Concrete experience, hardware/service aspects, usage duration.',
+      '  4. `reviewer`: Account history, verified purchases, cross-merchant behavior.',
+      '  5. `context`: Variant alignment, delivery vs product routing, temporal bursts.',
+      '  6. `community`: Helpfulness votes and community report signals.',
+      '- Noise Filtering (`weight = 0`): Filler spam, duplicate seeding, sabotage, and review bombing are excluded and counted in `filtered_noise_review_count`.',
+      '- Bayesian Smoothing: Weighted authentic reviews use `k = 3`, prior `4.2` stars (`rating_score`), rounded once (`displayedScore5`).',
+      '- Risk Scores: Separate verified DOSafe threat intel (`dosafe_risk_score`), Rate pricing heuristics (`pricing_risk_score`, `pricing_risk`), and AI review risk (`review_risk_score`); unanalyzed stores return `null`, never `0`.',
       '',
       '## 4. Price Truth & Fake-Discount Engine',
       '',
@@ -15977,6 +16120,7 @@ export function buildRateLlmsFullTxt(): string {
       `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
       `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
+      `- Surface Counts: ${MCP_TOOL_DEFINITIONS.length} tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} dynamic templates, ${MCP_PROMPT_DEFINITIONS.length} workflow prompts.`,
       '- Localization: The 16 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`); catalog/item tools add localized `display_name` while preserving raw `name`, while `advise_buy_or_wait` localizes `reasons` and `summary_markdown`.',
       '',
       ...toolDetails,
@@ -16033,18 +16177,12 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '- AI agents and HTTP clients can request clean, token-efficient Markdown directly from public Rate URLs by sending `Accept: text/markdown` (with quality strictly higher than `text/html`).',
       '- Supported negotiable routes:',
-      '  - `/` (platform summary, category counts, top genuine deals)',
-      '  - `/categories` (full 38-category directory grouped by macro sector with live item counts)',
-      '  - `/chains` and `/chains/{slug}` (brand chains directory with sector metadata & branch counts, plus chain detail with published branches)',
-      '  - `/deals` (Cross-Platform Deal Radar genuine deals and fake-sale traps)',
-      '  - `/inspect` (URL, barcode, QR, and product origin inspection guide, REST `/api/v1/rate/inspect` + `/api/v1/rate/origin-lookup`, and MCP `audit_listing_url` + `verify_product_origin` entrypoints)',
-      '  - `/leaderboard` (5-star category rankings; optional `?cat=<category>&criterion=<criterion>`)',
-      '  - `/businesses` and `/businesses/{slug}` (verified business directory and domain-checked business profile Truth Cards)',
-      '  - `/merchants` and `/merchants/{slug}` (merchant trust profiles, risk scores, active listings)',
-      '  - `/requests` and `/reviewers/{slug}` (community review requests with `?sort=&category=` forwarding and public reviewer/expert profiles with 5-star ratings)',
-      '  - `/compare` and `/compare/{versus}` (comparison hub with REST/MCP discovery and head-to-head 1v1 comparison with 5-star scores)',
-      '  - `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, and `/contact-us` (API docs, scoring & automated benchmark methodology, FAQ, mission, privacy policy, terms of service, and reporting/contact)',
-      '  - `/{category}` and `/{category}/{slug}` (category listings and product price truth, 6-axis review summary, and verified Product Origin & Certification evidence)',
+      '  - `/`, `/categories`, `/chains`, `/chains/{slug}` (summary, 38 categories, brand chains & branches)',
+      '  - `/deals`, `/inspect`, `/leaderboard` (Deal Radar, URL/barcode/origin guide, 5-star rankings)',
+      '  - `/businesses`, `/businesses/{slug}`, `/merchants`, `/merchants/{slug}` (verified business & merchant trust profiles)',
+      '  - `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}` (community requests, reviewer profiles, 1v1 versus)',
+      '  - `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`',
+      '  - `/{category}`, `/{category}/{slug}` (listings, price truth, 6-axis reviews, origin & certifications)',
       `- Direct endpoint: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\``,
       '- Response headers: `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept, Accept-Language`, `Content-Signal: ai-train=yes, search=yes, ai-input=yes`, `X-Markdown-Tokens` (direct `/api/v1/rate/markdown` requests also emit `X-Robots-Tag: noindex`).',
       '',
