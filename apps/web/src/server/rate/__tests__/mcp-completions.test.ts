@@ -491,13 +491,16 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
       'lg-oled-c4-55',
     ]);
 
-    // 2. rate://merchant/{id}
+    // 2. rate://merchant/{id} (never returns marketplace platform names)
     const merch = await callComplete({
       ref: { type: 'ref/resource', uri: 'rate://merchant/{id}' },
       argument: { name: 'id', value: 'sh' },
     });
-    assert.ok(merch.json.result?.completion.values.includes('shopee'));
-    assert.ok(merch.json.result?.completion.values.includes('shopdunk'));
+    assert.deepEqual(merch.json.result?.completion, {
+      values: [],
+      total: 0,
+      hasMore: false,
+    });
 
     // 3. rate://business/{slug} (empty, hyphenated prefix, and exact slug)
     const biz = await callComplete(
@@ -948,5 +951,322 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     );
     assert.equal(second.status, 429);
     assert.ok(second.headers.get('Retry-After'));
+  });
+
+  it('restricts rate://versus/{slugA}-vs-{slugB} completions to compatible retail category and excludes sibling, same-item variants, and ambiguous -vs- slugs (DOS/Rate#6081)', async () => {
+    const mixedCatalog: Array<Record<string, unknown>> = [
+      {
+        id: 'mp-ip16pm-256',
+        item_id: 'item-ip16pm',
+        item_slug: 'apple-iphone-16-pro-max',
+        slug: 'apple-iphone-16-pro-max-256gb',
+        brand: 'Apple',
+        name: 'Apple iPhone 16 Pro Max 256GB',
+        model: 'iPhone 16 Pro Max',
+        model_key: 'apple:iphone-16-pro-max:256gb',
+        metadata: { category_slug: 'smartphones' },
+      },
+      {
+        id: 'mp-ip16pm-512',
+        item_id: 'item-ip16pm',
+        item_slug: 'apple-iphone-16-pro-max',
+        slug: 'apple-iphone-16-pro-max-512gb',
+        brand: 'Apple',
+        name: 'Apple iPhone 16 Pro Max 512GB',
+        model: 'iPhone 16 Pro Max',
+        model_key: 'apple:iphone-16-pro-max:512gb',
+        metadata: { category_slug: 'smartphones' },
+      },
+      {
+        id: 'mp-ip16pm-1tb',
+        slug: 'apple-iphone-16-pro-max-1tb',
+        brand: 'Apple',
+        name: 'Apple iPhone 16 Pro Max 1TB',
+        model: 'iPhone 16 Pro Max',
+        model_key: 'apple:iphone-16-pro-max:1024gb',
+        specifications: { category_slug: 'smartphones' },
+      },
+      {
+        id: 'mp-ip16pm-alias',
+        item_slug: 'apple-iphone-16-pro-max',
+        slug: 'iphone-16-pro-max-vna',
+        brand: 'Apple',
+        name: 'iPhone 16 Pro Max VN/A',
+        model: 'iPhone 16 Pro Max',
+        metadata: { category_slug: 'smartphones' },
+      },
+      {
+        id: 'mp-s25u',
+        item_id: 'item-s25u',
+        item_slug: 'samsung-galaxy-s25-ultra',
+        slug: 'samsung-galaxy-s25-ultra-256gb',
+        brand: 'Samsung',
+        name: 'Samsung Galaxy S25 Ultra 256GB',
+        model: 'Galaxy S25 Ultra',
+        model_key: 'samsung:galaxy-s25-ultra:256gb',
+        metadata: { category_slug: 'smartphones' },
+      },
+      {
+        id: 'mp-ambiguous-mid',
+        item_id: 'item-amb-1',
+        slug: 'phone-a-vs-b',
+        brand: 'Demo',
+        name: 'Phone A vs B',
+        model: 'Phone A vs B',
+        metadata: { category_slug: 'smartphones' },
+      },
+      {
+        id: 'mp-ambiguous-end',
+        item_id: 'item-amb-2',
+        slug: 'phone-edition-vs',
+        brand: 'Demo',
+        name: 'Phone Edition VS',
+        model: 'Phone Edition VS',
+        metadata: { category_slug: 'smartphones' },
+      },
+      {
+        id: 'mp-macbook',
+        item_id: 'item-macbook-m4',
+        slug: 'apple-macbook-air-m4-16gb',
+        brand: 'Apple',
+        name: 'Apple MacBook Air M4 16GB',
+        model: 'MacBook Air M4',
+        model_key: 'apple:macbook-air-m4:16gb',
+        metadata: { category_slug: 'laptops' },
+      },
+      {
+        id: 'mp-ipad',
+        item_id: 'item-ipad-pro',
+        slug: 'apple-ipad-pro-m4-256gb',
+        brand: 'Apple',
+        name: 'Apple iPad Pro M4 256GB',
+        model: 'iPad Pro M4',
+        model_key: 'apple:ipad-pro-m4:256gb',
+        metadata: { category_slug: 'tablets' },
+      },
+      {
+        id: 'mp-savings',
+        item_id: 'item-vcb-sav',
+        slug: 'vietcombank-savings-12m',
+        brand: 'Vietcombank',
+        name: 'Vietcombank Savings 12M',
+        model: 'Savings 12M',
+        metadata: { category_slug: 'bank-savings' },
+      },
+      {
+        id: 'mp-untagged',
+        item_id: 'item-untagged',
+        slug: 'mystery-untagged-item',
+        brand: 'Unknown',
+        name: 'Mystery Item',
+        model: 'Mystery',
+      },
+      {
+        id: 'mp-restaurant',
+        item_id: 'item-pho',
+        slug: 'pho-thin-lo-duc',
+        brand: 'Pho Thin',
+        name: 'Pho Thin Lo Duc',
+        model: 'Lo Duc',
+        metadata: { category_slug: 'restaurants' },
+      },
+    ];
+
+    const seenCategoryParams: Array<string | undefined> = [];
+    const mixedReader: Partial<McpDataReaders> = {
+      getCachedMasterProducts: async (params) => {
+        seenCategoryParams.push(params?.categorySlug);
+        const needle = params?.search?.trim().toLowerCase() ?? '';
+        // Deliberately ignore categorySlug on return to verify defense-in-depth filtering.
+        return mixedCatalog.filter((item) => {
+          if (!needle) return true;
+          const haystack =
+            `${String(item.brand)} ${String(item.name)} ${String(item.model)} ${String(item.model_key ?? '')}`.toLowerCase();
+          return haystack.includes(needle);
+        }) as unknown as MasterProduct[];
+      },
+    };
+
+    // Sibling slugA resolved without context.arguments.category -> restricts strictly to smartphones.
+    const versusB = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://versus/{slugA}-vs-{slugB}' },
+        argument: { name: 'slugB', value: '' },
+        context: {
+          arguments: { slugA: 'apple-iphone-16-pro-max-256gb' },
+        },
+      },
+      { readers: mixedReader }
+    );
+    assert.equal(versusB.status, 200);
+    assert.deepEqual(versusB.json.result?.completion, {
+      values: ['samsung-galaxy-s25-ultra-256gb'],
+      total: 1,
+      hasMore: false,
+    });
+    assert.ok(seenCategoryParams.includes('smartphones'));
+
+    // Also works when sibling is slugB and we complete slugA.
+    const versusA = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://versus/{slugA}-vs-{slugB}' },
+        argument: { name: 'slugA', value: 'apple-i' },
+        context: {
+          arguments: { slugB: 'samsung-galaxy-s25-ultra-256gb' },
+        },
+      },
+      { readers: mixedReader }
+    );
+    assert.deepEqual(versusA.json.result?.completion.values, [
+      'apple-iphone-16-pro-max-256gb',
+      'apple-iphone-16-pro-max-512gb',
+      'apple-iphone-16-pro-max-1tb',
+    ]);
+
+    // Conflicting context category fails closed.
+    const conflictingCat = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://versus/{slugA}-vs-{slugB}' },
+        argument: { name: 'slugB', value: '' },
+        context: {
+          arguments: {
+            category: 'laptops',
+            slugA: 'apple-iphone-16-pro-max-256gb',
+          },
+        },
+      },
+      { readers: mixedReader }
+    );
+    assert.deepEqual(conflictingCat.json.result?.completion, {
+      values: [],
+      total: 0,
+      hasMore: false,
+    });
+
+    // Non-retail sibling (bank-savings, restaurants) fails closed.
+    for (const badSibling of ['vietcombank-savings-12m', 'pho-thin-lo-duc']) {
+      const res = await callComplete(
+        {
+          ref: {
+            type: 'ref/resource',
+            uri: 'rate://versus/{slugA}-vs-{slugB}',
+          },
+          argument: { name: 'slugB', value: '' },
+          context: { arguments: { slugA: badSibling } },
+        },
+        { readers: mixedReader }
+      );
+      assert.deepEqual(res.json.result?.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+
+    // Untagged sibling (no explicit category_slug) fails closed instead of defaulting to smartphones.
+    const untaggedRes = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://versus/{slugA}-vs-{slugB}' },
+        argument: { name: 'slugB', value: '' },
+        context: { arguments: { slugA: 'mystery-untagged-item' } },
+      },
+      { readers: mixedReader }
+    );
+    assert.deepEqual(untaggedRes.json.result?.completion, {
+      values: [],
+      total: 0,
+      hasMore: false,
+    });
+
+    // Unresolvable sibling or ambiguous sibling slug fails closed.
+    for (const missingOrBad of [
+      'non-existent-phone',
+      'phone-a-vs-b',
+      'phone-edition-vs',
+      '__proto__',
+    ]) {
+      const res = await callComplete(
+        {
+          ref: {
+            type: 'ref/resource',
+            uri: 'rate://versus/{slugA}-vs-{slugB}',
+          },
+          argument: { name: 'slugB', value: '' },
+          context: { arguments: { slugA: missingOrBad } },
+        },
+        { readers: mixedReader }
+      );
+      assert.deepEqual(res.json.result?.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+
+    // Non-retail or invalid context category without sibling fails closed.
+    for (const badCat of ['bank-savings', 'restaurants', 'chains', 'unknown']) {
+      const res = await callComplete(
+        {
+          ref: {
+            type: 'ref/resource',
+            uri: 'rate://versus/{slugA}-vs-{slugB}',
+          },
+          argument: { name: 'slugA', value: '' },
+          context: { arguments: { category: badCat } },
+        },
+        { readers: mixedReader }
+      );
+      assert.deepEqual(res.json.result?.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+
+    // Shared deadline stops candidate read if sibling lookup consumes the budget.
+    let callCount = 0;
+    const timeoutOutcome = await resolveMcpCompletion(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://versus/{slugA}-vs-{slugB}' },
+        argument: { name: 'slugB', value: '' },
+        context: { arguments: { slugA: 'apple-iphone-16-pro-max-256gb' } },
+      },
+      {
+        timeoutMs: 30,
+        getCachedMasterProducts: () => {
+          callCount += 1;
+          return new Promise<MasterProduct[]>((resolve) => {
+            const t = setTimeout(
+              () => resolve([mixedCatalog[0] as unknown as MasterProduct]),
+              100
+            );
+            t.unref();
+          });
+        },
+      }
+    );
+    assert.equal(timeoutOutcome.kind, 'ok');
+    assert.equal(callCount, 1);
+    if (timeoutOutcome.kind === 'ok') {
+      assert.deepEqual(timeoutOutcome.result.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
+
+    // rate://merchant/{id} never returns marketplace platform names for any query.
+    for (const query of ['', 'sh', 'shopee', 'cell', 'tiki']) {
+      const merchRes = await callComplete({
+        ref: { type: 'ref/resource', uri: 'rate://merchant/{id}' },
+        argument: { name: 'id', value: query },
+      });
+      assert.equal(merchRes.status, 200);
+      assert.deepEqual(merchRes.json.result?.completion, {
+        values: [],
+        total: 0,
+        hasMore: false,
+      });
+    }
   });
 });

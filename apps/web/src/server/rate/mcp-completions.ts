@@ -12,8 +12,11 @@ import {
   isCanonicalCategorySlug,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
+  isServiceCategorySlug,
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain';
+import { isParseableVersusPair } from '@/lib/item-compare';
+import { splitModelKey } from '@repo/shared-data';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-api';
 import type { MasterProduct, MasterProductFilterParams } from '@/lib/rate-api';
 import { SUPPORTED_PLATFORM_SLUGS } from './api-handler';
@@ -605,6 +608,306 @@ async function readLiveProductSlugs(
   return { slugs: [], truncated: false };
 }
 
+function isComparableRetailCategorySlug(
+  value: unknown
+): value is CanonicalCategorySlug {
+  return (
+    isCanonicalCategorySlug(value) &&
+    !isPlaceCategorySlug(value) &&
+    !isOrganizationCategorySlug(value) &&
+    !isServiceCategorySlug(value)
+  );
+}
+
+function isSafeVersusCandidateSlug(
+  slug: string,
+  siblingSlugLower?: string
+): boolean {
+  const lower = slug.toLowerCase();
+  if (lower.includes('-vs-') || lower.endsWith('-vs')) {
+    return false;
+  }
+  if (siblingSlugLower) {
+    if (lower === siblingSlugLower) return false;
+    if (
+      !isParseableVersusPair(siblingSlugLower, lower) ||
+      !isParseableVersusPair(lower, siblingSlugLower)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractRowCategorySlug(
+  row: Record<string, unknown>
+): CanonicalCategorySlug | null {
+  const rawMeta = Object.hasOwn(row, 'metadata') ? row.metadata : undefined;
+  if (isPlainRecord(rawMeta) && Object.hasOwn(rawMeta, 'category_slug')) {
+    const metaCat = rawMeta.category_slug;
+    if (typeof metaCat === 'string') {
+      const norm = metaCat.trim().toLowerCase();
+      if (isCanonicalCategorySlug(norm)) return norm;
+    }
+  }
+  const rawSpecs = Object.hasOwn(row, 'specifications')
+    ? row.specifications
+    : undefined;
+  if (isPlainRecord(rawSpecs) && Object.hasOwn(rawSpecs, 'category_slug')) {
+    const specCat = rawSpecs.category_slug;
+    if (typeof specCat === 'string') {
+      const norm = specCat.trim().toLowerCase();
+      if (isCanonicalCategorySlug(norm)) return norm;
+    }
+  }
+  if (Object.hasOwn(row, 'category_slug')) {
+    const topSnake = row.category_slug;
+    if (typeof topSnake === 'string') {
+      const norm = topSnake.trim().toLowerCase();
+      if (isCanonicalCategorySlug(norm)) return norm;
+    }
+  }
+  if (Object.hasOwn(row, 'categorySlug')) {
+    const topCamel = row.categorySlug;
+    if (typeof topCamel === 'string') {
+      const norm = topCamel.trim().toLowerCase();
+      if (isCanonicalCategorySlug(norm)) return norm;
+    }
+  }
+  return null;
+}
+
+interface ProductItemIdentity {
+  id: string | null;
+  itemId: string | null;
+  itemSlug: string | null;
+  itemKey: string | null;
+}
+
+function extractProductItemIdentity(
+  row: Record<string, unknown>
+): ProductItemIdentity {
+  const rawId = Object.hasOwn(row, 'id') ? row.id : undefined;
+  const id =
+    typeof rawId === 'string' && rawId.trim().length > 0
+      ? rawId.trim().toLowerCase()
+      : null;
+
+  const rawItemId = Object.hasOwn(row, 'item_id') ? row.item_id : undefined;
+  const itemId =
+    typeof rawItemId === 'string' && rawItemId.trim().length > 0
+      ? rawItemId.trim().toLowerCase()
+      : null;
+
+  const rawItemSlug = Object.hasOwn(row, 'item_slug')
+    ? row.item_slug
+    : undefined;
+  const itemSlug =
+    typeof rawItemSlug === 'string' && rawItemSlug.trim().length > 0
+      ? rawItemSlug.trim().toLowerCase()
+      : null;
+
+  const rawModelKey = Object.hasOwn(row, 'model_key')
+    ? row.model_key
+    : undefined;
+  let itemKey: string | null = null;
+  if (typeof rawModelKey === 'string' && rawModelKey.trim().length > 0) {
+    const parsed = splitModelKey(rawModelKey.trim().toLowerCase());
+    itemKey = parsed ? parsed.itemKey : null;
+  }
+
+  return { id, itemId, itemSlug, itemKey };
+}
+
+function isSameItemVariant(
+  sibling: ProductItemIdentity,
+  candidate: ProductItemIdentity
+): boolean {
+  if (sibling.id && candidate.id && sibling.id === candidate.id) {
+    return true;
+  }
+  if (
+    sibling.itemId &&
+    candidate.itemId &&
+    sibling.itemId === candidate.itemId
+  ) {
+    return true;
+  }
+  if (
+    sibling.itemSlug &&
+    candidate.itemSlug &&
+    sibling.itemSlug === candidate.itemSlug
+  ) {
+    return true;
+  }
+  if (
+    sibling.itemKey &&
+    candidate.itemKey &&
+    sibling.itemKey === candidate.itemKey
+  ) {
+    return true;
+  }
+  return false;
+}
+
+interface ResolvedVersusSibling {
+  slug: string;
+  categorySlug: CanonicalCategorySlug;
+  identity: ProductItemIdentity;
+}
+
+async function resolveVersusSibling(
+  fn: (params?: MasterProductFilterParams) => Promise<MasterProduct[]>,
+  siblingSlug: string,
+  contextCategory: CanonicalCategorySlug | undefined,
+  deadlineMs: number
+): Promise<ResolvedVersusSibling | null> {
+  const searchQueries = buildProductSearchQueries(
+    siblingSlug,
+    contextCategory !== undefined
+  );
+  for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) return null;
+    const search = searchQueries[qIdx];
+    const params: MasterProductFilterParams = {
+      ...(contextCategory ? { categorySlug: contextCategory } : {}),
+      ...(search ? { search } : {}),
+      limit: COMPLETION_PRODUCT_READER_LIMIT,
+    };
+    const rows = await withTimeout(() => fn(params), remainingMs);
+    if (rows === null || !safeIsArray(rows)) return null;
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!isPlainRecord(row) || !Object.hasOwn(row, 'slug')) continue;
+      const clean = sanitizeLiveCatalogSlug(row.slug);
+      if (!clean || clean !== siblingSlug) continue;
+      const categorySlug = extractRowCategorySlug(row);
+      if (!categorySlug || !isComparableRetailCategorySlug(categorySlug)) {
+        return null;
+      }
+      if (contextCategory !== undefined && categorySlug !== contextCategory) {
+        return null;
+      }
+      return {
+        slug: clean,
+        categorySlug,
+        identity: extractProductItemIdentity(row),
+      };
+    }
+
+    if (rows.length >= COMPLETION_PRODUCT_READER_LIMIT) {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function resolveVersusCompletion(
+  rawValue: string,
+  argumentName: string,
+  contextArgs: Record<string, string> | undefined,
+  readers: McpCompletionReaders | undefined
+): Promise<McpCompletionPayload> {
+  const fn = readers?.getCachedMasterProducts;
+  if (typeof fn !== 'function') return emptyCompletionPayload();
+
+  const rawContextCategory = extractContextString(contextArgs, 'category');
+  let contextCategory: CanonicalCategorySlug | undefined;
+  if (rawContextCategory !== null) {
+    const lowerCat = rawContextCategory.toLowerCase();
+    if (!isComparableRetailCategorySlug(lowerCat)) {
+      return emptyCompletionPayload();
+    }
+    contextCategory = lowerCat;
+  }
+
+  const otherArgName = argumentName === 'slugA' ? 'slugB' : 'slugA';
+  const rawOtherSlug = extractContextString(contextArgs, otherArgName);
+  const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
+  const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
+
+  let sibling: ResolvedVersusSibling | undefined;
+  if (rawOtherSlug !== null) {
+    const cleanOther = sanitizeLiveCatalogSlug(rawOtherSlug);
+    if (!cleanOther || !isSafeVersusCandidateSlug(cleanOther)) {
+      return emptyCompletionPayload();
+    }
+    const resolved = await resolveVersusSibling(
+      fn,
+      cleanOther,
+      contextCategory,
+      deadlineMs
+    );
+    if (!resolved) {
+      return emptyCompletionPayload();
+    }
+    sibling = resolved;
+  }
+
+  const targetCategory = sibling?.categorySlug ?? contextCategory;
+  const prefixLower = rawValue.trim().toLowerCase();
+  const searchQueries = buildProductSearchQueries(
+    rawValue,
+    targetCategory !== undefined
+  );
+  const excluded = sibling ? new Set<string>([sibling.slug]) : undefined;
+
+  for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) break;
+    const search = searchQueries[qIdx];
+    const params: MasterProductFilterParams = {
+      ...(targetCategory ? { categorySlug: targetCategory } : {}),
+      ...(search ? { search } : {}),
+      limit: COMPLETION_PRODUCT_READER_LIMIT,
+    };
+    const rows = await withTimeout(() => fn(params), remainingMs);
+    if (rows === null || !safeIsArray(rows)) break;
+    const truncated = rows.length >= COMPLETION_PRODUCT_READER_LIMIT;
+    const slugs: string[] = [];
+    let hasPrefixMatch = false;
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!isPlainRecord(row) || !Object.hasOwn(row, 'slug')) continue;
+      const clean = sanitizeLiveCatalogSlug(row.slug);
+      if (!clean) continue;
+      if (!isSafeVersusCandidateSlug(clean, sibling?.slug)) continue;
+      const rowCategory = extractRowCategorySlug(row);
+      if (!rowCategory || !isComparableRetailCategorySlug(rowCategory)) {
+        continue;
+      }
+      if (targetCategory !== undefined && rowCategory !== targetCategory) {
+        continue;
+      }
+      if (
+        sibling &&
+        isSameItemVariant(sibling.identity, extractProductItemIdentity(row))
+      ) {
+        continue;
+      }
+      slugs.push(clean);
+      if (prefixLower.length === 0 || clean.startsWith(prefixLower)) {
+        hasPrefixMatch = true;
+      }
+    }
+
+    if (hasPrefixMatch || truncated || qIdx === searchQueries.length - 1) {
+      return buildCompletionPayload(
+        slugs,
+        rawValue,
+        'prefix',
+        excluded,
+        truncated
+      );
+    }
+  }
+
+  return emptyCompletionPayload();
+}
+
 async function readLiveChainAndBankSlugs(
   readers: McpCompletionReaders | undefined,
   prefix: string
@@ -994,9 +1297,11 @@ export async function resolveMcpCompletion(
   }
 
   if (ref.uri === 'rate://merchant/{id}') {
+    // No bounded merchant-list reader exists on McpCompletionReaders; return
+    // empty instead of marketplace platform names (matching rate://reviewers/{slug}).
     return {
       kind: 'ok',
-      result: buildCompletionPayload(MCP_TRACKED_PLATFORM_LIST, argument.value),
+      result: emptyCompletionPayload(),
     };
   }
 
@@ -1015,23 +1320,13 @@ export async function resolveMcpCompletion(
   }
 
   if (ref.uri === 'rate://versus/{slugA}-vs-{slugB}') {
-    const otherArgName = argument.name === 'slugA' ? 'slugB' : 'slugA';
-    const otherSlug = extractContextString(contextArgs, otherArgName);
-    const excluded = otherSlug
-      ? new Set<string>([otherSlug.toLowerCase()])
-      : undefined;
-    const read = await readLiveProductSlugs(readers, {
-      prefix: argument.value,
-      categorySlug: resolveContextCategory(contextArgs),
-    });
     return {
       kind: 'ok',
-      result: buildCompletionPayload(
-        read.slugs,
+      result: await resolveVersusCompletion(
         argument.value,
-        'prefix',
-        excluded,
-        read.truncated
+        argument.name,
+        contextArgs,
+        readers
       ),
     };
   }
