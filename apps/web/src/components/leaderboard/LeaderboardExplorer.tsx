@@ -3748,6 +3748,7 @@ export default function LeaderboardExplorer({
                       currency={aiDealHuntState.currency}
                       locale={locale}
                       compact
+                      className="border-[1px] border-solid border-ink-primary/40"
                       testId="leaderboard-ai-deal-hunt-btn"
                     />
                   )}
