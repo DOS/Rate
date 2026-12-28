@@ -3379,6 +3379,7 @@ const BIDI_OR_FORMAT_GLOBAL_RE = /[\p{Cf}\uFEFF]+/gu;
 const HAS_LONE_SURROGATE_RE =
   /(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
 const BUSINESS_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const UNICODE_DASH_FOLD_GLOBAL_RE = /[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMBEDDED_UUID_RE =
   /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -3426,7 +3427,8 @@ function classifyPiiOrInternalId(token) {
   if (typeof token !== 'string') return null;
   const normalized = token.normalize('NFKC');
   if (normalized.includes('@')) return 'email';
-  if (UUID_RE.test(normalized) || EMBEDDED_UUID_RE.test(normalized)) return 'uuid';
+  const uuidCandidate = normalized.replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+  if (UUID_RE.test(uuidCandidate) || EMBEDDED_UUID_RE.test(uuidCandidate)) return 'uuid';
   if (IMEI_OR_SERIAL_DIGITS_RE.test(normalized)) return 'imei_or_serial';
   if (PHONE_LIKE_DIGITS_RE.test(normalized)) return 'phone';
   if (LONG_NUMERIC_ID_RE.test(normalized)) return 'numeric_id';
@@ -3450,7 +3452,7 @@ export function redactProbeText(value, maxLength = 200) {
     .normalize('NFKC')
     .replace(CONTROL_CHAR_GLOBAL_RE, ' ')
     .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
-    .replace(UNICODE_DASH_GLOBAL_RE, '-')
+    .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-')
     .replace(EMBEDDED_UUID_GLOBAL_RE, '[REDACTED:uuid]')
     .replace(EMAIL_IN_TEXT_GLOBAL_RE, '[REDACTED:email]')
     .replace(DIGIT_RUN_GLOBAL_RE, (match) => {
@@ -3514,6 +3516,8 @@ export function foldVietnameseCompletionText(raw) {
 
 const BUSINESS_LEADING_SEP_RE = /[\s\-_.]/;
 const BUSINESS_TRAILING_NON_SLUG_SEP_RE = /[\s._]/;
+const BUSINESS_SEPARATOR_ONLY_RE = /^[\s\-_.]+$/;
+const COMBINING_MARK_ONLY_RE = /^\p{M}+$/u;
 
 export function normalizeBusinessSlugPrefix(raw) {
   const folded = foldVietnameseCompletionText(raw).trim();
@@ -3539,7 +3543,7 @@ function normalizeForIdentifierScan(value) {
     ? value
         .normalize('NFKC')
         .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
-        .replace(UNICODE_DASH_GLOBAL_RE, '-')
+        .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-')
     : '';
 }
 
@@ -3936,7 +3940,11 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
     if (requireNonEmpty && values.length === 0) {
       slugErrors.push('empty business slug completion values');
     }
-    if (trimmedQuery.length > 0 && normalizedPrefix.length === 0 && values.length > 0) {
+    const isSeparatorOnlyQuery = BUSINESS_SEPARATOR_ONLY_RE.test(trimmedQuery.normalize('NFKC'));
+    const isCombiningMarkOnlyQuery =
+      COMBINING_MARK_ONLY_RE.test(trimmedQuery) ||
+      (trimmedQuery.length > 0 && normalizedPrefix.length === 0 && !isSeparatorOnlyQuery);
+    if (isCombiningMarkOnlyQuery && values.length > 0) {
       slugErrors.push('combining-mark-only query must not return business slugs');
     }
 
@@ -5161,7 +5169,9 @@ export function buildDryRunFixtures({
     const trimmed = typeof query === 'string' ? query.trim() : '';
     const prefix = assertSafeBusinessQueryOverride(trimmed);
     if (!prefix) {
-      return trimmed.length > 0 ? [] : [defaultSlug];
+      return trimmed.length > 0 && !BUSINESS_SEPARATOR_ONLY_RE.test(trimmed.normalize('NFKC'))
+        ? []
+        : [defaultSlug];
     }
     if (prefix === defaultPrefix) {
       return [defaultSlug];

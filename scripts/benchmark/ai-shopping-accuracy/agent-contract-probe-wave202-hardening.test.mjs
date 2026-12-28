@@ -769,6 +769,205 @@ test('evaluateMcpCompletionComplete rejects non-string argumentValue before pref
   }
 });
 
+test('Unicode dash variants (U+2010..U+2015, U+2212) in UUIDs are detected, rejected, and redacted', async () => {
+  const dashVariants = [
+    ['U+2010', '\u2010'],
+    ['U+2011', '\u2011'],
+    ['U+2012', '\u2012'],
+    ['U+2013', '\u2013'],
+    ['U+2014', '\u2014'],
+    ['U+2015', '\u2015'],
+    ['U+2212', '\u2212'],
+  ];
+
+  for (const [label, dash] of dashVariants) {
+    const dashedUuid = `12345678${dash}1234${dash}4234${dash}8234${dash}1234567890ab`;
+    const prefixedDashedUuid = `id${dashedUuid}`;
+
+    for (const candidate of [dashedUuid, prefixedDashedUuid]) {
+      await assert.rejects(
+        () => runAgentContractProbe({ dryRun: true, businessSpaceQuery: candidate }),
+        /sensitive identifier rejected \(uuid\)/,
+        `businessSpaceQuery should reject ${label} UUID`
+      );
+      await assert.rejects(
+        () => runAgentContractProbe({ dryRun: true, businessViQuery: candidate }),
+        /sensitive identifier rejected \(uuid\)/,
+        `businessViQuery should reject ${label} UUID`
+      );
+
+      const slugRes = evaluateMcpBusinessSlugCompletion(
+        {
+          jsonrpc: '2.0',
+          id: `biz-dash-uuid-${label}`,
+          result: {
+            completion: {
+              values: [candidate],
+              total: 1,
+              hasMore: false,
+            },
+          },
+        },
+        {
+          httpStatus: 200,
+          latencyMs: 5,
+          expectedId: `biz-dash-uuid-${label}`,
+          argumentValue: '',
+        }
+      );
+      assert.equal(slugRes.pass, false, `business slug completion must fail for ${label}`);
+      assert.equal(slugRes.details.redactedValueCount, 1);
+      assert.equal(slugRes.details.values[0], '[REDACTED:uuid]');
+      assertNoLeakedSecretsOrControlChars(JSON.stringify(slugRes), `slugRes(${label})`);
+      assert.equal(JSON.stringify(slugRes).includes(dashedUuid), false);
+
+      const redacted = redactProbeText(`err=${candidate} ok`, 200);
+      assertNoLeakedSecretsOrControlChars(redacted, `redactProbeText(${label})`);
+      assert.equal(redacted, candidate === dashedUuid ? 'err=[REDACTED:uuid] ok' : 'err=id[REDACTED:uuid] ok');
+    }
+  }
+});
+
+test('separator-only business queries match unfiltered parity while combining-mark-only queries require empty results', async () => {
+  const separatorQueries = ['...', '---', '...---___', '  . _ -  ', '\u2026', '\uff0e\uff0e', '\uff0d\uff0d'];
+  for (const query of separatorQueries) {
+    assert.equal(normalizeBusinessSlugPrefix(query), '');
+
+    const nonEmptyRes = evaluateMcpBusinessSlugCompletion(
+      {
+        jsonrpc: '2.0',
+        id: 'biz-sep-1',
+        result: {
+          completion: {
+            values: ['fpt-retail', 'cong-ty-mau'],
+            total: 2,
+            hasMore: false,
+          },
+        },
+      },
+      {
+        httpStatus: 200,
+        latencyMs: 5,
+        expectedId: 'biz-sep-1',
+        argumentValue: query,
+        requireNonEmpty: true,
+      }
+    );
+    assert.equal(
+      nonEmptyRes.pass,
+      true,
+      `separator-only query ${JSON.stringify(query)} should allow valid unfiltered responses`
+    );
+
+    const emptyRes = evaluateMcpBusinessSlugCompletion(
+      {
+        jsonrpc: '2.0',
+        id: 'biz-sep-2',
+        result: {
+          completion: {
+            values: [],
+            total: 0,
+            hasMore: false,
+          },
+        },
+      },
+      {
+        httpStatus: 200,
+        latencyMs: 5,
+        expectedId: 'biz-sep-2',
+        argumentValue: query,
+        requireNonEmpty: false,
+      }
+    );
+    assert.equal(emptyRes.pass, true);
+
+    const spaceDryRun = await runAgentContractProbe({
+      dryRun: true,
+      includeWave200ViProbes: true,
+      businessSpaceQuery: query,
+    });
+    assert.equal(
+      spaceDryRun.summary.allPassed,
+      true,
+      `dry-run businessSpaceQuery ${JSON.stringify(query)} should align with unfiltered parity`
+    );
+
+    const viDryRun = await runAgentContractProbe({
+      dryRun: true,
+      includeWave200ViProbes: true,
+      businessViQuery: query,
+    });
+    assert.equal(
+      viDryRun.summary.allPassed,
+      true,
+      `dry-run businessViQuery ${JSON.stringify(query)} should align with unfiltered parity`
+    );
+  }
+
+  const combiningQueries = ['\u0301\u0302', '\u0301', '  \u0301\u0302  ', '\u0301 \u0302', '..\u0301..', '\u0488'];
+  for (const query of combiningQueries) {
+    const nonEmptyRes = evaluateMcpBusinessSlugCompletion(
+      {
+        jsonrpc: '2.0',
+        id: 'biz-comb-1',
+        result: {
+          completion: {
+            values: ['fpt-retail'],
+            total: 1,
+            hasMore: false,
+          },
+        },
+      },
+      {
+        httpStatus: 200,
+        latencyMs: 5,
+        expectedId: 'biz-comb-1',
+        argumentValue: query,
+        requireNonEmpty: false,
+      }
+    );
+    assert.equal(
+      nonEmptyRes.pass,
+      false,
+      `combining-mark query ${JSON.stringify(query)} must fail when returning slugs`
+    );
+    const valuesCheck = nonEmptyRes.checks.find((c) => c.id === 'business_slugs_valid');
+    assert.equal(valuesCheck?.pass, false);
+    assert.match(valuesCheck?.message ?? '', /combining-mark-only query must not return business slugs/);
+
+    const emptyRes = evaluateMcpBusinessSlugCompletion(
+      {
+        jsonrpc: '2.0',
+        id: 'biz-comb-2',
+        result: {
+          completion: {
+            values: [],
+            total: 0,
+            hasMore: false,
+          },
+        },
+      },
+      {
+        httpStatus: 200,
+        latencyMs: 5,
+        expectedId: 'biz-comb-2',
+        argumentValue: query,
+        requireNonEmpty: false,
+      }
+    );
+    assert.equal(emptyRes.pass, true);
+  }
+
+  const combFixtures = buildDryRunFixtures({
+    businessSpaceQuery: '\u0301\u0302',
+    businessViQuery: '\u0301\u0302',
+  });
+  const combSpaceBody = JSON.parse(combFixtures.mcpCompletionResourceBusinessSlugSpace.body);
+  const combViBody = JSON.parse(combFixtures.mcpCompletionResourceBusinessSlugVi.body);
+  assert.deepEqual(combSpaceBody.result.completion.values, []);
+  assert.deepEqual(combViBody.result.completion.values, []);
+});
+
 test('static Wave 202 hardening guards hold on probe and test sources', () => {
   const probeSrc = fs.readFileSync(PROBE_SOURCE_PATH, 'utf8');
   const testSrc = fs.readFileSync(TEST_SOURCE_PATH, 'utf8');
