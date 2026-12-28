@@ -89,6 +89,12 @@ import {
   SMART_TARGET_STEP_PCT,
   stepSmartTargetPriceVnd,
 } from './buy-or-wait-handoff.js';
+import {
+  createAiDealDigestRequestTracker,
+  fetchAiDealDigest,
+  renderAiDealDigestStripHtml,
+  shouldFetchAiDealDigest,
+} from './ai-deal-digest-view.js';
 import { verdictTexts } from '../verdict-display.js';
 
 const MAX_STANDINGS_ITEMS = 20;
@@ -950,6 +956,49 @@ function clearBuyOrWaitSlot(): void {
   }
 }
 
+const aiDealDigestTracker = createAiDealDigestRequestTracker();
+
+function clearAiDealDigestSlot(): void {
+  aiDealDigestTracker.cancel();
+  const slot = safeGetElementById('ai-deal-digest-slot');
+  if (slot) {
+    slot.innerHTML = '';
+  }
+}
+
+async function fetchAndRenderAiDealDigest(params: {
+  settings: ExtensionSettings;
+  categorySlug: CanonicalCategorySlug;
+  generationAtStart: number;
+}): Promise<void> {
+  const slot = safeGetElementById('ai-deal-digest-slot');
+  if (!slot) return;
+  const handle = aiDealDigestTracker.start();
+  slot.innerHTML = '';
+
+  const uiLocale = t('langCode');
+  const digest = await fetchAiDealDigest({
+    apiBaseUrl: params.settings.apiBaseUrl,
+    category: params.categorySlug,
+    locale: uiLocale,
+    signal: handle.signal,
+  });
+  if (
+    !digest ||
+    !handle.isCurrent() ||
+    params.generationAtStart !== panelLoadGeneration
+  ) {
+    return;
+  }
+
+  const html = renderAiDealDigestStripHtml(digest, {
+    categorySlug: params.categorySlug,
+    locale: uiLocale,
+  });
+  if (!html) return;
+  slot.innerHTML = html;
+}
+
 function syncBuyOrWaitPinButtonInSlot(): void {
   const slot = safeGetElementById('buy-or-wait-slot');
   if (!slot || !currentBuyOrWaitAdvice) return;
@@ -1543,6 +1592,7 @@ function renderPanelContent(
 
   if (!signal) {
     clearBuyOrWaitSlot();
+    clearAiDealDigestSlot();
     root.innerHTML = `
       <div class="card">
         <div class="card-title">${escapeHtml(t('noProductTitle'))}</div>
@@ -1581,6 +1631,7 @@ function renderPanelContent(
   // here; it renders an error card (DOS/Rate#1300).
   if (!lookup || isLookupWithoutProduct(lookup)) {
     clearBuyOrWaitSlot();
+    clearAiDealDigestSlot();
     const rawLookupAssessment = safeGetOwn(lookup, 'priceAssessment');
     const accessory = Boolean(
       lookup &&
@@ -2378,6 +2429,20 @@ function renderPanelContent(
   } else {
     clearBuyOrWaitSlot();
   }
+  const digestCategorySlug = shouldFetchAiDealDigest({
+    entityType,
+    categorySlug,
+    currency: lookupCurrency,
+  });
+  if (digestCategorySlug) {
+    void fetchAndRenderAiDealDigest({
+      settings,
+      categorySlug: digestCategorySlug,
+      generationAtStart: panelLoadGeneration,
+    });
+  } else {
+    clearAiDealDigestSlot();
+  }
 
   if (!isNonRetail && merchant && merchantHasValidId) {
     const toggleBtn = root.querySelector<HTMLButtonElement>(
@@ -2974,6 +3039,7 @@ function renderLookupError(
   currentRenderedSignal = null;
   currentRenderedLookup = null;
   clearBuyOrWaitSlot();
+  clearAiDealDigestSlot();
   currentRenderedView = {
     kind: 'error',
     status: safeStatus,
@@ -3000,6 +3066,7 @@ function renderQuickQueryLoading(root: HTMLElement, query: string): void {
   currentRenderedSignal = null;
   currentRenderedLookup = null;
   clearBuyOrWaitSlot();
+  clearAiDealDigestSlot();
   currentRenderedView = {
     kind: 'loading',
     query: cleanQuery,
