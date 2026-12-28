@@ -499,9 +499,7 @@ function parseDealItem(
 
   const rawSavingsPct = safeFiniteNumber(safeGetOwn(raw, 'savingsVsMedianPct'));
   const savingsVsMedianPct =
-    rawSavingsPct !== null
-      ? Math.max(0, Math.min(100, Math.abs(rawSavingsPct)))
-      : 0;
+    rawSavingsPct !== null ? Math.max(0, Math.min(100, rawSavingsPct)) : 0;
   const rawClaimedPct = safeFiniteNumber(safeGetOwn(raw, 'claimedDiscountPct'));
   const claimedDiscountPct =
     rawClaimedPct !== null
@@ -790,15 +788,25 @@ export async function fetchAiDealDigest(
   );
   if (!cleanCategory) return null;
 
+  const rawFetchFn = safeGetOwn(options, 'fetchFn');
   const fetchFn =
-    options.fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+    typeof rawFetchFn === 'function'
+      ? (rawFetchFn as typeof fetch)
+      : typeof fetch === 'function'
+        ? fetch
+        : null;
   if (typeof fetchFn !== 'function') return null;
 
-  const externalSignal = options.signal;
+  const rawExternalSignal = safeGetOwn(options, 'signal');
+  const externalSignal =
+    rawExternalSignal instanceof AbortSignal ? rawExternalSignal : undefined;
   if (externalSignal?.aborted) return null;
 
-  const safeBaseUrl = normalizeAllowedApiBaseUrl(options.apiBaseUrl);
-  const locale = resolveAiDealDigestLocale(options.locale);
+  const rawApiBaseUrl = safeGetOwn(options, 'apiBaseUrl');
+  const safeBaseUrl = normalizeAllowedApiBaseUrl(
+    typeof rawApiBaseUrl === 'string' ? rawApiBaseUrl : null
+  );
+  const locale = resolveAiDealDigestLocale(safeGetOwn(options, 'locale'));
   const rawLimit = safeGetOwn(options, 'limit');
   const limit =
     typeof rawLimit === 'number' &&
@@ -807,17 +815,19 @@ export async function fetchAiDealDigest(
     rawLimit <= 20
       ? rawLimit
       : AI_DEAL_DIGEST_FETCH_LIMIT;
+  const rawTimeoutMs = safeGetOwn(options, 'timeoutMs');
   const timeoutMs =
-    typeof options.timeoutMs === 'number' &&
-    Number.isSafeInteger(options.timeoutMs) &&
-    options.timeoutMs > 0
-      ? options.timeoutMs
+    typeof rawTimeoutMs === 'number' &&
+    Number.isSafeInteger(rawTimeoutMs) &&
+    rawTimeoutMs > 0
+      ? rawTimeoutMs
       : AI_DEAL_DIGEST_TIMEOUT_MS;
+  const rawMaxBytes = safeGetOwn(options, 'maxBytes');
   const maxBytes =
-    typeof options.maxBytes === 'number' &&
-    Number.isSafeInteger(options.maxBytes) &&
-    options.maxBytes > 0
-      ? options.maxBytes
+    typeof rawMaxBytes === 'number' &&
+    Number.isSafeInteger(rawMaxBytes) &&
+    rawMaxBytes > 0
+      ? rawMaxBytes
       : AI_DEAL_DIGEST_MAX_RESPONSE_BYTES;
 
   const { signal: timeoutSignal, cleanup: cleanupTimeout } =

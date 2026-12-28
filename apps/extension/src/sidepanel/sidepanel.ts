@@ -2431,7 +2431,7 @@ function renderPanelContent(
   }
   const digestCategorySlug = shouldFetchAiDealDigest({
     entityType,
-    categorySlug,
+    categorySlug: rawCategorySlugVal,
     currency: lookupCurrency,
   });
   if (digestCategorySlug) {

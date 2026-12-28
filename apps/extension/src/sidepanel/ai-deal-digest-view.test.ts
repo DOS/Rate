@@ -276,6 +276,7 @@ function testStrictParser(): void {
         makeDealItem({
           id: 'valid-one',
           productName: 'Valid \u2014 Phone 9/10\u0000\uD800',
+          savingsVsMedianPct: -12.5,
           expertRatingStars5: 8.5,
         }),
       ],
@@ -292,6 +293,7 @@ function testStrictParser(): void {
   assert.equal(filtered.genuineDeals.length, 1);
   assert.equal(filtered.genuineDeals[0]?.id, 'valid-one');
   assert.equal(filtered.genuineDeals[0]?.productName, 'Valid - Phone 9');
+  assert.equal(filtered.genuineDeals[0]?.savingsVsMedianPct, 0);
   assert.equal(filtered.genuineDeals[0]?.expertRatingStars5, null);
   assert.equal(filtered.genuineDeals[0]?.ratingStars5, null);
   assert.equal(filtered.fakeSaleTraps.length, 1);
@@ -577,6 +579,7 @@ function testSourceHygieneAndWiring(): void {
   assert.ok(sidepanelSrc.includes("from './ai-deal-digest-view.js'"));
   assert.ok(sidepanelSrc.includes('createAiDealDigestRequestTracker()'));
   assert.ok(sidepanelSrc.includes('clearAiDealDigestSlot()'));
+  assert.ok(sidepanelSrc.includes('categorySlug: rawCategorySlugVal'));
 }
 
 async function main(): Promise<void> {
