@@ -74,11 +74,15 @@ function fakeProduct(
   } as unknown as FakeProduct;
 }
 
-function fakeBusiness(slug: string): PublicBusinessProfile {
+function fakeBusiness(
+  slug: string,
+  meta?: { name?: string; primary_domain?: string }
+): PublicBusinessProfile {
   return {
     id: `biz-${slug}`,
     slug,
-    displayName: slug,
+    name: meta?.name ?? slug,
+    primary_domain: meta?.primary_domain ?? `${slug}.vn`,
   } as unknown as PublicBusinessProfile;
 }
 
@@ -436,15 +440,35 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
             !params?.categorySlug || item.categorySlug === params.categorySlug
         );
       },
-      listPublicBusinesses: async () => ({
-        businesses: [
-          fakeBusiness('fpt-retail'),
-          fakeBusiness('cellphones'),
+      listPublicBusinesses: async (options) => {
+        const all = [
+          fakeBusiness('fpt-retail', {
+            name: 'FPT Retail',
+            primary_domain: 'fptshop.com.vn',
+          }),
+          fakeBusiness('cellphones', {
+            name: 'CellphoneS',
+            primary_domain: 'cellphones.com.vn',
+          }),
+          fakeBusiness('example-com-vn', {
+            name: 'Cong ty TNHH Mau',
+            primary_domain: 'example.com.vn',
+          }),
           fakeBusiness('invalid@email.com'),
           fakeBusiness('__proto__'),
-        ],
-        total: 4,
-      }),
+        ];
+        const needle = options?.q?.trim().toLowerCase() ?? '';
+        const matched = all.filter((biz) => {
+          if (!needle) return true;
+          const haystack =
+            `${biz.slug} ${biz.name} ${biz.primary_domain ?? ''}`.toLowerCase();
+          return haystack.includes(needle);
+        });
+        return {
+          businesses: matched,
+          total: matched.length,
+        };
+      },
     };
 
     // 1. rate://product/{category}/{slug}
@@ -475,7 +499,7 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     assert.ok(merch.json.result?.completion.values.includes('shopee'));
     assert.ok(merch.json.result?.completion.values.includes('shopdunk'));
 
-    // 3. rate://business/{slug}
+    // 3. rate://business/{slug} (empty, hyphenated prefix, and exact slug)
     const biz = await callComplete(
       {
         ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
@@ -486,6 +510,29 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     assert.deepEqual(biz.json.result?.completion.values, [
       'fpt-retail',
       'cellphones',
+      'example-com-vn',
+    ]);
+
+    const bizHyphenPrefix = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'example-c' },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(bizHyphenPrefix.json.result?.completion.values, [
+      'example-com-vn',
+    ]);
+
+    const bizExact = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://business/{slug}' },
+        argument: { name: 'slug', value: 'example-com-vn' },
+      },
+      { readers: templateReaders }
+    );
+    assert.deepEqual(bizExact.json.result?.completion.values, [
+      'example-com-vn',
     ]);
 
     // 4. rate://versus/{slugA}-vs-{slugB}
@@ -650,7 +697,7 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     assert.equal(metaRes.status, 200);
     assert.deepEqual(metaRes.json.result?.completion.values, ['vi', 'en']);
 
-    // Supports longer compare-products query_or_slugs lists (> 160 chars, <= 512 chars).
+    // Supports longer compare-products query_or_slugs lists (> 160 chars, <= 200 chars to match prompts/get).
     const longPrev = `${'a'.repeat(70)}, ${'b'.repeat(70)}`;
     const longCompareRes = await callComplete(
       {

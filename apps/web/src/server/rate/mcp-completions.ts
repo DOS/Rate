@@ -27,7 +27,8 @@ export const MAX_MCP_COMPLETION_VALUES = 100;
 export const MAX_MCP_COMPLETION_REF_LENGTH = 160;
 export const MAX_MCP_COMPLETION_ARG_NAME_LENGTH = 64;
 export const MAX_MCP_COMPLETION_VALUE_LENGTH = 160;
-export const MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH = 512;
+// Matches compare-products query_or_slugs limit in mcp.ts prompts/get (200).
+export const MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH = 200;
 export const MAX_MCP_COMPLETION_CONTEXT_ARGS = 16;
 export const MAX_MCP_COMPLETION_CANDIDATE_SLUG_LENGTH = 120;
 export const COMPLETION_READER_TIMEOUT_MS = 1_500;
@@ -565,6 +566,7 @@ async function readLiveProductSlugs(
   const fn = readers?.getCachedMasterProducts;
   if (typeof fn !== 'function') return { slugs: [], truncated: false };
   const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
+  const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
   const prefixLower = options.prefix.trim().toLowerCase();
   const searchQueries = buildProductSearchQueries(
     options.prefix,
@@ -572,14 +574,17 @@ async function readLiveProductSlugs(
   );
 
   for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) break;
     const search = searchQueries[qIdx];
     const params: MasterProductFilterParams = {
       ...(options.categorySlug ? { categorySlug: options.categorySlug } : {}),
       ...(search ? { search } : {}),
       limit: COMPLETION_PRODUCT_READER_LIMIT,
     };
-    const rows = await withTimeout(() => fn(params), timeoutMs);
-    if (!safeIsArray(rows)) continue;
+    const rows = await withTimeout(() => fn(params), remainingMs);
+    // Stop immediately on reader error or timeout instead of burning extra reads.
+    if (rows === null || !safeIsArray(rows)) break;
     const truncated = rows.length >= COMPLETION_PRODUCT_READER_LIMIT;
     const slugs: string[] = [];
     let hasPrefixMatch = false;
@@ -621,36 +626,62 @@ async function readLiveBusinessSlugs(
   const fn = readers?.listPublicBusinesses;
   if (typeof fn !== 'function') return { slugs: [], truncated: false };
   const timeoutMs = readers?.timeoutMs ?? COMPLETION_READER_TIMEOUT_MS;
-  const q = prefix
-    .trim()
+  const deadlineMs = Date.now() + Math.min(Math.max(timeoutMs, 1), 5_000);
+  const rawLower = prefix.trim().toLowerCase();
+  const spaceQuery = rawLower
     .replace(/[-_.]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const options: ListPublicBusinessesOptions = {
-    ...(q.length > 0 ? { q } : {}),
-    limit: COMPLETION_BUSINESS_READER_LIMIT,
-  };
-  const result = await withTimeout(() => fn(options), timeoutMs);
-  if (!isPlainRecord(result) || !Object.hasOwn(result, 'businesses')) {
-    return { slugs: [], truncated: false };
+  // listPublicBusinesses matches slug, primary_domain, and name with hyphens
+  // intact, so try the raw prefix first and only fall back to space-separated.
+  const searchQueries: Array<string | undefined> = !rawLower
+    ? [undefined]
+    : spaceQuery && spaceQuery !== rawLower
+      ? [rawLower, spaceQuery]
+      : [rawLower];
+
+  for (let qIdx = 0; qIdx < searchQueries.length; qIdx += 1) {
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) break;
+    const q = searchQueries[qIdx];
+    const options: ListPublicBusinessesOptions = {
+      ...(q ? { q } : {}),
+      limit: COMPLETION_BUSINESS_READER_LIMIT,
+    };
+    const result = await withTimeout(() => fn(options), remainingMs);
+    if (
+      result === null ||
+      !isPlainRecord(result) ||
+      !Object.hasOwn(result, 'businesses')
+    ) {
+      break;
+    }
+    const businesses = result.businesses;
+    if (!safeIsArray(businesses)) break;
+    const reportedTotal =
+      typeof result.total === 'number' && Number.isFinite(result.total)
+        ? result.total
+        : null;
+    const truncated =
+      businesses.length >= COMPLETION_BUSINESS_READER_LIMIT ||
+      (reportedTotal !== null && reportedTotal > businesses.length);
+    const slugs: string[] = [];
+    let hasPrefixMatch = false;
+    for (let i = 0; i < businesses.length; i += 1) {
+      const biz = businesses[i];
+      if (!isPlainRecord(biz) || !Object.hasOwn(biz, 'slug')) continue;
+      const clean = sanitizeLiveBusinessSlug(biz.slug);
+      if (!clean) continue;
+      slugs.push(clean);
+      if (rawLower.length === 0 || clean.startsWith(rawLower)) {
+        hasPrefixMatch = true;
+      }
+    }
+    if (hasPrefixMatch || truncated || qIdx === searchQueries.length - 1) {
+      return { slugs, truncated };
+    }
   }
-  const businesses = result.businesses;
-  if (!safeIsArray(businesses)) return { slugs: [], truncated: false };
-  const reportedTotal =
-    typeof result.total === 'number' && Number.isFinite(result.total)
-      ? result.total
-      : null;
-  const truncated =
-    businesses.length >= COMPLETION_BUSINESS_READER_LIMIT ||
-    (reportedTotal !== null && reportedTotal > businesses.length);
-  const slugs: string[] = [];
-  for (let i = 0; i < businesses.length; i += 1) {
-    const biz = businesses[i];
-    if (!isPlainRecord(biz) || !Object.hasOwn(biz, 'slug')) continue;
-    const clean = sanitizeLiveBusinessSlug(biz.slug);
-    if (clean) slugs.push(clean);
-  }
-  return { slugs, truncated };
+  return { slugs: [], truncated: false };
 }
 
 async function completeCompareQueryOrSlugs(
