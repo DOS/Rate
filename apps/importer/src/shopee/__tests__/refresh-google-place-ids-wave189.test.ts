@@ -459,6 +459,31 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
         'hdr Bearer [REDACTED] ok'
       );
       assert.equal(redactSecrets('hdr Bearer \\"sample-value\\\\'), 'hdr Bearer [REDACTED]');
+      // DOS/Rate#5944: single-pass combined scanner prevents inner KV prefixes inside quoted or
+      // JSON-escaped Bearer/Basic tokens from breaking enclosing quotes and leaking tails
+      const quotedTail = makeOpaque('real_', 'secret_', 'tail_', '999');
+      const escapedTail = makeOpaque('tail_', 'secret_', '999');
+      const bearerQuotedWithKv = redactSecrets(`Bearer "foo api_key=bar\\" ${quotedTail}"`);
+      assert.equal(bearerQuotedWithKv, 'Bearer [REDACTED]');
+      assert.equal(bearerQuotedWithKv.includes(quotedTail), false);
+      const bearerEscapedWithKv = redactSecrets(
+        `Bearer \\"foo api_key=bar\\\\\\" ${escapedTail}\\"`
+      );
+      assert.equal(bearerEscapedWithKv, 'Bearer [REDACTED]');
+      assert.equal(bearerEscapedWithKv.includes(escapedTail), false);
+      // DOS/Rate#5944: whitespace-padded Bearer/Basic tokens (>16 chars) redact completely
+      const paddedToken = makeOpaque('my_', 'real_', 'secret_', 'token');
+      const paddedAuthOut = redactSecrets(`Authorization: Bearer           ${paddedToken}`);
+      assert.equal(paddedAuthOut, 'Authorization: [REDACTED]');
+      assert.equal(paddedAuthOut.includes(paddedToken), false);
+      const paddedKvOut = redactSecrets(`api_key=Basic            ${paddedToken}`);
+      assert.equal(paddedKvOut, 'api_key=[REDACTED]');
+      assert.equal(paddedKvOut.includes(paddedToken), false);
+      const paddedEmptyHeaderOut = redactSecrets(
+        `Authorization: Bearer           X-Api-Key: ${paddedToken}`
+      );
+      assert.equal(paddedEmptyHeaderOut, 'Authorization: Bearer           X-Api-Key: [REDACTED]');
+      assert.equal(paddedEmptyHeaderOut.includes(paddedToken), false);
       // Periodic 16-candidate KMP scan over 256 KiB stays strictly linear (< 200 ms)
       const periodicCandidates = Array.from({ length: 16 }, (_, i) => `${'ab'.repeat(20)}${i}`);
       const kmpStart = performance.now();

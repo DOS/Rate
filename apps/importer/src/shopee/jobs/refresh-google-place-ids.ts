@@ -841,29 +841,62 @@ function scanSecretValueEnd(input: string, start: number, unquotedStopChars: str
   return i;
 }
 
-const KEY_VALUE_SECRET_PREFIX_RE =
-  /\b(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]\s*/gi;
+const AUTH_OR_KV_PREFIX_RE =
+  /\b(?:(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]\s*|(Bearer|Basic)\s+)/gi;
 
-const KEY_VALUE_SECRET_PREFIX_ANCHORED_RE =
-  /^(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]/i;
+const KEY_VALUE_SECRET_PREFIX_STICKY_RE =
+  /(?:authorization|x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]{0,64}key|supabase_[a-z_]{0,64}key|password)(?:\\["']|["'])?\s*[:=]/iy;
 
-const AUTH_SCHEME_PREFIX_RE = /^(?:bearer|basic)\s+/i;
-const BEARER_BASIC_PREFIX_RE = /\b(Bearer|Basic)\s+/gi;
+const AUTH_SCHEME_PREFIX_STICKY_RE = /(?:bearer|basic)\s+/iy;
 
 function startsWithSecretHeaderKey(input: string, index: number): boolean {
   if (index >= input.length) return false;
   const ch = input[index]!;
   if (ch === '"' || ch === "'" || ch === '\\') return false;
-  return KEY_VALUE_SECRET_PREFIX_ANCHORED_RE.test(input.slice(index, index + 112));
+  KEY_VALUE_SECRET_PREFIX_STICKY_RE.lastIndex = index;
+  return KEY_VALUE_SECRET_PREFIX_STICKY_RE.test(input);
 }
 
-function redactKeyValueSecrets(input: string): string {
-  KEY_VALUE_SECRET_PREFIX_RE.lastIndex = 0;
+function matchAuthSchemePrefixEnd(input: string, index: number): number {
+  if (index >= input.length) return -1;
+  AUTH_SCHEME_PREFIX_STICKY_RE.lastIndex = index;
+  const match = AUTH_SCHEME_PREFIX_STICKY_RE.exec(input);
+  return match ? index + match[0].length : -1;
+}
+
+/**
+ * Single-pass O(n) redactor for both credential key-value pairs and standalone
+ * `Bearer`/`Basic` tokens. Matching whichever prefix starts first prevents inner
+ * key-value tokens inside quoted or JSON-escaped `Bearer`/`Basic` values from
+ * corrupting enclosing quotes, while scanning the full whitespace run after
+ * `Bearer`/`Basic` without any length cap and preserving empty/multiline header
+ * boundaries via `startsWithSecretHeaderKey`.
+ */
+function redactAuthAndKeyValueSecrets(input: string): string {
+  AUTH_OR_KV_PREFIX_RE.lastIndex = 0;
   let out = '';
   let cursor = 0;
   let matched = false;
   let m: RegExpExecArray | null;
-  while ((m = KEY_VALUE_SECRET_PREFIX_RE.exec(input)) !== null) {
+  while ((m = AUTH_OR_KV_PREFIX_RE.exec(input)) !== null) {
+    const standaloneScheme = m[1];
+    if (standaloneScheme !== undefined) {
+      const valueStart = m.index + m[0].length;
+      if (startsWithSecretHeaderKey(input, valueStart)) {
+        continue;
+      }
+      const valueEnd = scanSecretValueEnd(input, valueStart, '"`\',;)}');
+      if (valueEnd <= valueStart) {
+        continue;
+      }
+      matched = true;
+      out += input.slice(cursor, m.index);
+      out += `${standaloneScheme} [REDACTED]`;
+      cursor = valueEnd;
+      AUTH_OR_KV_PREFIX_RE.lastIndex = valueEnd;
+      continue;
+    }
+
     const prefixEnd = m.index + m[0].length;
     if (startsWithSecretHeaderKey(input, prefixEnd)) {
       // Empty header (e.g. "Authorization:\r\nX-Api-Key: secret" normalized to spaces):
@@ -871,10 +904,10 @@ function redactKeyValueSecrets(input: string): string {
       continue;
     }
     let valueStart = prefixEnd;
-    const schemeMatch = AUTH_SCHEME_PREFIX_RE.exec(input.slice(prefixEnd, prefixEnd + 16));
-    if (schemeMatch) {
-      const afterScheme = prefixEnd + schemeMatch[0].length;
+    const afterScheme = matchAuthSchemePrefixEnd(input, prefixEnd);
+    if (afterScheme !== -1) {
       if (startsWithSecretHeaderKey(input, afterScheme)) {
+        AUTH_OR_KV_PREFIX_RE.lastIndex = afterScheme;
         continue;
       }
       if (scanSecretValueEnd(input, afterScheme, ',;}"\'') > afterScheme) {
@@ -889,32 +922,7 @@ function redactKeyValueSecrets(input: string): string {
     out += input.slice(cursor, prefixEnd);
     out += '[REDACTED]';
     cursor = valueEnd;
-    KEY_VALUE_SECRET_PREFIX_RE.lastIndex = valueEnd;
-  }
-  if (!matched) return input;
-  return `${out}${input.slice(cursor)}`;
-}
-
-function redactBearerBasicSecrets(input: string): string {
-  BEARER_BASIC_PREFIX_RE.lastIndex = 0;
-  let out = '';
-  let cursor = 0;
-  let matched = false;
-  let m: RegExpExecArray | null;
-  while ((m = BEARER_BASIC_PREFIX_RE.exec(input)) !== null) {
-    const valueStart = m.index + m[0].length;
-    if (startsWithSecretHeaderKey(input, valueStart)) {
-      continue;
-    }
-    const valueEnd = scanSecretValueEnd(input, valueStart, '"`\',;)}');
-    if (valueEnd <= valueStart) {
-      continue;
-    }
-    matched = true;
-    out += input.slice(cursor, m.index);
-    out += `${m[1]!} [REDACTED]`;
-    cursor = valueEnd;
-    BEARER_BASIC_PREFIX_RE.lastIndex = valueEnd;
+    AUTH_OR_KV_PREFIX_RE.lastIndex = valueEnd;
   }
   if (!matched) return input;
   return `${out}${input.slice(cursor)}`;
@@ -1013,7 +1021,7 @@ function redactSecretPatterns(
     ).text;
   }
 
-  const redacted = redactBearerBasicSecrets(redactKeyValueSecrets(out))
+  const redacted = redactAuthAndKeyValueSecrets(out)
     .replace(
       /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
       '[REDACTED]'
