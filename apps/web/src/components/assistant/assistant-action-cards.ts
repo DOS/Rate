@@ -13,6 +13,8 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
+import { reviewRiskScoreOrNull } from '@/lib/merchant-risk-score';
+import { resolveMarketplaceAverageRating5 } from '@/lib/rating-score-resolvers';
 import { parseVerifiedObservedAtIso } from './assistant-citation-freshness';
 
 export type AssistantActionLocale = 'vi' | 'en';
@@ -352,15 +354,31 @@ function readBuyerRating5(record: Record<string, unknown>): number | null {
     'buyer_rating',
     'rating_score',
     'user_rating_weighted',
-    'avg_rating',
-    'average_rating',
     'user_rating',
     'rating_5',
     'rating',
   ]) {
     const num = parseSafeDecimalNumber(readSafeOwnProp(record, key));
     if (num !== null && num > 0 && num <= 5) {
-      return Math.round(num * 100) / 100;
+      return num;
+    }
+  }
+  const avgRaw =
+    readSafeOwnProp(record, 'average_rating') ??
+    readSafeOwnProp(record, 'avg_rating');
+  const avgNum = parseSafeDecimalNumber(avgRaw);
+  if (avgNum !== null) {
+    const safeAvg = resolveMarketplaceAverageRating5({
+      average_rating: avgNum,
+      total_reviews: readSafeOwnProp(record, 'total_reviews') as
+        number | string | null | undefined,
+      authentic_review_count: readSafeOwnProp(
+        record,
+        'authentic_review_count'
+      ) as number | string | null | undefined,
+    });
+    if (safeAvg > 0 && safeAvg <= 5) {
+      return safeAvg;
     }
   }
   return null;
@@ -391,11 +409,12 @@ function readExpertScore10(record: Record<string, unknown>): number | null {
   ]) {
     const num = parseSafeDecimalNumber(readSafeOwnProp(record, key));
     if (num !== null && num > 0 && num <= 10) {
-      return Math.round(num * 100) / 100;
+      return num;
     }
   }
   // Client-safe mirror of `scaleCompareExpertRating5` in `rate-domain.ts`
-  // (avoids pulling the monolith into 'use client' bundles).
+  // (avoids pulling the monolith into 'use client' bundles). Preserve raw
+  // precision so `ExpertStarRating` performs the single final rounding.
   const rawExpert = parseSafeDecimalNumber(
     readSafeOwnProp(record, 'expert_rating')
   );
@@ -407,7 +426,7 @@ function readExpertScore10(record: Record<string, unknown>): number | null {
           ? rawExpert
           : rawExpert * 2;
     if (Number.isFinite(scaled10) && scaled10 > 0 && scaled10 <= 10) {
-      return Math.round(scaled10 * 100) / 100;
+      return scaled10;
     }
   }
   return null;
@@ -778,25 +797,43 @@ function resolveMerchantRisk(
 
   // Public `/api/v1/rate/inspect` payloads pass through `withPublicReviewRisk`,
   // which strips internal `dosafe_risk_known` and emits `dosafe_risk_score: null`
-  // when unknown. Honor any valid non-null numeric score unless an unserialized
-  // record explicitly sets `dosafe_risk_known: false`.
+  // when unknown. Evaluate the worst-known risk across BOTH DOSafe and
+  // evidence-backed review risk so e.g. DOSafe 5 + review risk 90 never
+  // renders as a green "Trusted" badge.
   const dosafeKnown = readSafeOwnProp(merchantProfile, 'dosafe_risk_known');
-  const rawRisk =
+  const rawDosafe =
     dosafeKnown !== false
       ? parseSafeDecimalNumber(
           readSafeOwnProp(merchantProfile, 'dosafe_risk_score')
         )
       : null;
-  const riskScore =
-    rawRisk !== null && rawRisk >= 0 && rawRisk <= 100
-      ? Math.round(rawRisk)
+  const dosafeRisk =
+    rawDosafe !== null && rawDosafe >= 0 && rawDosafe <= 100
+      ? Math.round(rawDosafe)
       : null;
 
-  if (riskScore !== null) {
-    if (riskScore >= 60) {
+  const rawBreakdown = readSafeOwnProp(
+    merchantProfile,
+    'review_risk_breakdown'
+  );
+  const reviewRisk = reviewRiskScoreOrNull({
+    review_risk_score: readSafeOwnProp(merchantProfile, 'review_risk_score') as
+      number | string | null | undefined,
+    review_risk_breakdown: isPlainRecord(rawBreakdown)
+      ? { total_reviews: readSafeOwnProp(rawBreakdown, 'total_reviews') }
+      : null,
+  });
+
+  const knownRisks: number[] = [];
+  if (dosafeRisk !== null) knownRisks.push(dosafeRisk);
+  if (reviewRisk !== null) knownRisks.push(reviewRisk);
+
+  if (knownRisks.length > 0) {
+    const worstRisk = Math.max(...knownRisks);
+    if (worstRisk >= 60) {
       return { trustScore, tone: 'bad', label: copy.urlAuditHighRiskLabel };
     }
-    if (riskScore >= 30) {
+    if (worstRisk >= 30) {
       return { trustScore, tone: 'warn', label: copy.urlAuditCautionLabel };
     }
     return { trustScore, tone: 'good', label: copy.urlAuditTrustedLabel };
@@ -871,20 +908,29 @@ export function parseInspectMiniAuditPayload(
 
   // Keep the inspected listing's observed price strictly separate from the
   // catalog market floor so an unpriced/sold-out URL never inherits another
-  // retailer's price (matching `buildExtensionPriceAssessment`).
+  // retailer's price (even when the server's `resolveInspectObservedPrices`
+  // falls back to `masterMinPrice` inside `priceVerdict.observedPrice`).
+  const offerPrice = offer
+    ? readBoundedPrice(offer, ['price_current', 'price'], currency)
+    : null;
+  const verdictObserved = priceVerdict
+    ? readBoundedPrice(priceVerdict, ['observedPrice'], currency)
+    : null;
+  const masterMin = master
+    ? readBoundedPrice(master, ['min_price'], currency)
+    : null;
   const observedPrice =
-    (priceVerdict
-      ? readBoundedPrice(priceVerdict, ['observedPrice'], currency)
-      : null) ??
-    (offer
-      ? readBoundedPrice(offer, ['price_current', 'price'], currency)
-      : null);
+    offerPrice !== null
+      ? (verdictObserved ?? offerPrice)
+      : verdictObserved !== null &&
+          (masterMin === null || verdictObserved !== masterMin)
+        ? verdictObserved
+        : null;
 
   const marketMinPrice =
     (priceVerdict
       ? readBoundedPrice(priceVerdict, ['marketMinPrice'], currency)
-      : null) ??
-    (master ? readBoundedPrice(master, ['min_price'], currency) : null);
+      : null) ?? masterMin;
 
   const marketMedianPrice = priceVerdict
     ? readBoundedPrice(priceVerdict, ['marketMedianPrice'], currency)
@@ -933,9 +979,17 @@ export function parseInspectMiniAuditPayload(
 
   let productHref: string | null = null;
   if (master) {
+    const rawMeta = readSafeOwnProp(master, 'metadata');
+    const rawSpecs = readSafeOwnProp(master, 'specifications');
     const rawCat =
       readSafeOwnProp(master, 'category_slug') ??
-      readSafeOwnProp(master, 'categorySlug');
+      readSafeOwnProp(master, 'categorySlug') ??
+      (isPlainRecord(rawMeta)
+        ? readSafeOwnProp(rawMeta, 'category_slug')
+        : undefined) ??
+      (isPlainRecord(rawSpecs)
+        ? readSafeOwnProp(rawSpecs, 'category_slug')
+        : undefined);
     const slug = normalizeCatalogSlug(readSafeOwnProp(master, 'slug'));
     const cat =
       typeof rawCat === 'string' && isCanonicalTrayCategorySlug(rawCat)

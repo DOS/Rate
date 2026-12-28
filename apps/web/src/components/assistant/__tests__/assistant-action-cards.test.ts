@@ -259,6 +259,7 @@ describe('assistant-action-cards pure validators and copy', () => {
             slug: 'iphone-16-pro',
             category_slug: 'smartphones',
             avg_rating: 4.7,
+            total_reviews: 1450,
             review_count: 1450,
             expert_score_10: 8.8,
             min_price: 25_490_000,
@@ -372,6 +373,92 @@ describe('assistant-action-cards pure validators and copy', () => {
     assert.equal(masterShaped.observedPrice, null);
     assert.equal(masterShaped.marketMinPrice, 5_990_000);
 
+    // Combined merchant risk: low DOSafe (5) + high review risk (90) with
+    // review evidence MUST resolve to worst-known risk ('bad'), never 'good'.
+    const combinedRisky = parseInspectMiniAuditPayload(
+      {
+        ok: true,
+        data: {
+          merchantProfile: {
+            name: 'Fake Review Shop',
+            trust_score: 88,
+            dosafe_risk_score: 5,
+            review_risk_score: 90,
+            review_risk_breakdown: { total_reviews: 120 },
+          },
+          priceVerdict: { verdict: 'fair_market_price' },
+        },
+      },
+      targetUrl,
+      'en'
+    );
+    assert.ok(combinedRisky);
+    assert.equal(combinedRisky.merchantRiskTone, 'bad');
+
+    // Unpriced listing must NOT leak server-fallback master.min_price via
+    // priceVerdict.observedPrice when no matched offer carries a price.
+    const serverFallbackPrice = parseInspectMiniAuditPayload(
+      {
+        ok: true,
+        data: {
+          masterProduct: {
+            display_name: 'Sony WH-1000XM5',
+            slug: 'sony-wh-1000xm5',
+            metadata: { category_slug: 'earbuds' },
+            min_price: 6_490_000,
+            average_rating: 5,
+            total_reviews: 0,
+          },
+          matchedOffer: null,
+          priceVerdict: {
+            verdict: 'insufficient_data',
+            observedPrice: 6_490_000,
+          },
+        },
+      },
+      targetUrl,
+      'vi'
+    );
+    assert.ok(serverFallbackPrice);
+    assert.equal(serverFallbackPrice.observedPrice, null);
+    assert.equal(serverFallbackPrice.marketMinPrice, 6_490_000);
+    assert.equal(serverFallbackPrice.productHref, '/earbuds/sony-wh-1000xm5');
+    // Zero reviews MUST suppress average_rating: 5
+    assert.equal(serverFallbackPrice.buyerRating5, null);
+
+    // Filtered-out reviews (authentic_review_count: 0) MUST suppress average_rating: 5
+    const filteredOut = parseInspectMiniAuditPayload(
+      {
+        ok: true,
+        data: {
+          masterProduct: {
+            display_name: 'Filtered Item',
+            slug: 'filtered-item',
+            category_slug: 'smartphones',
+            average_rating: 5,
+            total_reviews: 40,
+            authentic_review_count: 0,
+          },
+          priceVerdict: { verdict: 'insufficient_data' },
+        },
+      },
+      targetUrl,
+      'en'
+    );
+    assert.ok(filteredOut);
+    assert.equal(filteredOut.buyerRating5, null);
+
+    // Preserve raw rating precision for single final rounding in StarRating/ExpertStarRating
+    const rawPrecision = extractAssistantActionCardData({
+      slug: 'precision-phone',
+      categorySlug: 'smartphones',
+      buyerRating: 4.446,
+      expertScore10: 8.886,
+    });
+    assert.ok(rawPrecision);
+    assert.equal(rawPrecision.buyerRating5, 4.446);
+    assert.equal(rawPrecision.expertScore10, 8.886);
+
     // High DOSafe risk overrides trust tone to bad
     const risky = parseInspectMiniAuditPayload(
       {
@@ -458,6 +545,57 @@ describe('assistant-action-cards pure validators and copy', () => {
     assert.equal(meta[1]?.expertScore10, 9.2);
     assert.equal(meta[1]?.expertScoreOrigin, 'automated_benchmark');
     assert.equal(meta[1]?.lowestPrice, 25_490_000);
+
+    // Bait prices MUST be dropped when projecting upstream citations
+    const baitMeta = extractAssistantCitationMetadata({
+      citations: [
+        {
+          canonical_citation_url: 'https://rate.vn/smartphones/bait-phone',
+          is_bait_price: true,
+          verified_min_price_vnd: 99_000,
+          observed_at: '2026-12-28T01:00:00Z',
+        },
+      ],
+    });
+    assert.equal(baitMeta[0]?.lowestPrice, undefined);
+
+    // Variant-pinned slug@variant parses before metadata probe
+    const pinnedMeta = extractAssistantCitationMetadata({
+      citations: [
+        {
+          slug: 'iphone-16-pro@512gb',
+          category_slug: 'smartphones',
+          verified_min_price_vnd: 29_990_000,
+          observed_at: '2026-12-28T01:00:00Z',
+        },
+      ],
+    });
+    assert.equal(pinnedMeta.length, 1);
+    assert.equal(pinnedMeta[0]?.slug, 'iphone-16-pro');
+    assert.equal(pinnedMeta[0]?.variantKey, '512gb');
+    assert.equal(pinnedMeta[0]?.lowestPrice, 29_990_000);
+
+    // Freshness pairing: stale entry must NOT overwrite fresher price/deal badge
+    const freshnessPaired = extractAssistantCitationMetadata({
+      citations: [
+        {
+          canonical_citation_url: 'https://rate.vn/smartphones/paired-phone',
+          verified_min_price_vnd: 24_990_000,
+          deal_badge: 'best_market_deal',
+          observed_at: '2026-12-28T02:00:00Z',
+        },
+        {
+          canonical_citation_url: 'https://rate.vn/smartphones/paired-phone',
+          verified_min_price_vnd: 19_990_000,
+          deal_badge: 'inflated_fake_sale',
+          observed_at: '2026-12-28T01:00:00Z',
+        },
+      ],
+    });
+    assert.equal(freshnessPaired.length, 1);
+    assert.equal(freshnessPaired[0]?.observed_at, '2026-12-28T02:00:00.000Z');
+    assert.equal(freshnessPaired[0]?.lowestPrice, 24_990_000);
+    assert.equal(freshnessPaired[0]?.dealBadge, 'best_market_deal');
   });
 });
 
