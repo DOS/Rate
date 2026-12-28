@@ -53,7 +53,10 @@ import {
   SMART_TARGET_HIT_BADGE_COLOR,
   SMART_TARGET_HIT_BADGE_TEXT,
 } from '../sidepanel/buy-or-wait-handoff.js';
-import { resolveLookupBestPriceVnd } from '../sidepanel/panel-view.js';
+import {
+  resolveLookupBestPriceVnd,
+  resolvePinEligibleProductSlug,
+} from '../sidepanel/panel-view.js';
 
 const MAX_QUICK_QUERY_LENGTH = 500;
 const MAX_VARIANT_LENGTH = 200;
@@ -1315,8 +1318,11 @@ function mutatePersistedHitMap(
 }
 
 function readLookupSlugLower(lookup: unknown): string {
-  const master = safeGetOwn(lookup, 'masterProduct');
-  const slug = sanitizeCompareSlug(safeGetOwn(master, 'slug'));
+  if (!isPlainRecord(lookup)) return '';
+  const eligible = resolvePinEligibleProductSlug(
+    lookup as unknown as ExtensionLookupData
+  );
+  const slug = sanitizeCompareSlug(eligible);
   return slug ? slug.toLowerCase() : '';
 }
 
@@ -1463,8 +1469,8 @@ async function updateActionBadge(
       if (activeHitSlugLower) {
         await mutatePersistedHitMap((map) => map.delete(tabId));
         if (!canContinue()) return;
-        await setActionTitleSafely(tabId, getDefaultActionTitle());
       }
+      await setActionTitleSafely(tabId, getDefaultActionTitle());
       if (!canContinue()) return;
       await chrome.action.setBadgeText({ text: badge.text, tabId });
       if (badge.color && canContinue()) {

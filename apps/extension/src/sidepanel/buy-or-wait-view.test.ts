@@ -2035,6 +2035,97 @@ async function testServiceWorkerSmartTargetBadge(): Promise<void> {
     await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
     assert.equal(badgeTextByTab.has(15), false);
     assert.equal('lookup_tab_15' in sessionStore, false);
+
+    // Unchosen variant (item set + selectedVariant null) MUST NEVER receive HIT via
+    // RATE_SMART_TARGET_STATUS, storage.onChanged, or RATE_SIDEPANEL_FETCH_FULL.
+    const prevFetch3 = (globalThis as Record<string, unknown>).fetch;
+    try {
+      tabUrlById.set(16, 'https://shopee.vn/iphone-16-pro-i.1.2');
+      sessionStore.tab_16 = {
+        signal: {
+          platform: 'shopee',
+          canonicalUrl: 'https://shopee.vn/iphone-16-pro-i.1.2',
+          price: 27_000_000,
+        },
+        updatedAt: Date.now(),
+        source: 'page',
+      };
+      sessionStore.lookup_tab_16 = {
+        matchStatus: 'exact_listing',
+        item: { id: 'item-1', name: 'iPhone 16 Pro' },
+        selectedVariant: null,
+        masterProduct: { slug: 'iphone-16-pro-256gb', min_price: 27_000_000 },
+        priceAssessment: {
+          verdict: 'inflated_fake_sale',
+          observedPrice: 27_000_000,
+        },
+      };
+      localStore.pinnedAlerts = [
+        { slug: 'iphone-16-pro-256gb', targetPriceVnd: 29_000_000 },
+      ];
+      delete sessionStore.lookup_tab_7;
+      delete sessionStore.tab_7;
+      badgeTextByTab.delete(16);
+      const ambigStatusResp = await sendMsg(
+        {
+          type: 'RATE_SMART_TARGET_STATUS',
+          slug: 'iphone-16-pro-256gb',
+          reached: true,
+        },
+        trustedSender
+      );
+      assert.equal(ambigStatusResp.ok, true);
+      assert.equal(ambigStatusResp.applied, false);
+      assert.equal(badgeTextByTab.has(16), false);
+
+      storageChangedFn!(
+        {
+          pinnedAlerts: {
+            newValue: [
+              { slug: 'iphone-16-pro-256gb', targetPriceVnd: 29_000_000 },
+            ],
+          },
+        },
+        'local'
+      );
+      await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+      assert.equal(badgeTextByTab.has(16), false);
+
+      (globalThis as Record<string, unknown>).fetch = async () =>
+        new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              matchStatus: 'exact_listing',
+              item: { id: 'item-1', name: 'iPhone 16 Pro' },
+              selectedVariant: null,
+              masterProduct: {
+                id: '11111111-1111-4111-8111-111111111111',
+                slug: 'iphone-16-pro-256gb',
+                min_price: 27_000_000,
+              },
+              priceAssessment: {
+                verdict: 'inflated_fake_sale',
+                observedPrice: 27_000_000,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      activeTabId = 16;
+      await sendMsg(
+        { type: 'RATE_SIDEPANEL_FETCH_FULL', selectedVariant: null },
+        trustedSender
+      );
+      assert.equal(badgeTextByTab.get(16), t('badgeFakeSale'));
+      assert.equal(titleByTab.get(16), t('actionTitle'));
+    } finally {
+      if (prevFetch3 === undefined) {
+        delete (globalThis as Record<string, unknown>).fetch;
+      } else {
+        (globalThis as Record<string, unknown>).fetch = prevFetch3;
+      }
+    }
   } finally {
     if (prevChrome === undefined) delete g.chrome;
     else g.chrome = prevChrome;
