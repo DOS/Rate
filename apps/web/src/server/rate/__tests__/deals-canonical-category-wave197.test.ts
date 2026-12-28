@@ -736,6 +736,7 @@ function makeCategoryHonoringClient(options: {
     brand: 'Apple',
     model: 'iPad Pro M4',
     category_id: CAT_TABLETS,
+    status: 'published',
     default_variant_id: MASTER_TABLET_128,
     min_price: 22_000_000,
     max_price: 29_000_000,

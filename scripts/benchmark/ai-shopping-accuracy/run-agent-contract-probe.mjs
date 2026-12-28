@@ -70,6 +70,12 @@ export const BASELINE_MCP_RESOURCE_TEMPLATES = Object.freeze([
   'rate://reviewers/{slug}',
 ]);
 export const COMPLETION_DIGEST_URI_TEMPLATE = 'rate://digest/deals/{category}';
+export const WAVE198_MCP_RESOURCE_TEMPLATE_COUNT = 8;
+export const WAVE198_MCP_RESOURCE_TEMPLATES = Object.freeze([
+  ...BASELINE_MCP_RESOURCE_TEMPLATES,
+  COMPLETION_DIGEST_URI_TEMPLATE,
+]);
+export const EXPECTED_AGENT_COMPLETION_METHOD = 'completion/complete';
 export const COMPLETION_PRODUCT_URI_TEMPLATE = 'rate://product/{category}/{slug}';
 export const COMPLETION_VERSUS_URI_TEMPLATE = 'rate://versus/{slugA}-vs-{slugB}';
 export const COMPLETION_PROMPT_BUILD_PLAN = 'build-shopping-plan';
@@ -523,12 +529,44 @@ function extractSafeHeaders(headersLike) {
   return safe;
 }
 
+function safeFormatValue(value) {
+  if (typeof value === 'string') return value;
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return String(value);
+  }
+  if (typeof value === 'symbol') {
+    return value.description ? `Symbol(${value.description})` : 'Symbol()';
+  }
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized !== undefined) return serialized;
+  } catch {
+    // Circular or unserializable object; fall through to tag representation.
+  }
+  return Object.prototype.toString.call(value);
+}
+
+function isValidTemplateUri(value) {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    value === value.trim() &&
+    !CONTROL_CHAR_RE.test(value)
+  );
+}
+
 function makeCheck(id, pass, message, sample = null) {
   return {
     id,
     pass: Boolean(pass),
-    message: String(message ?? '').replace(UNICODE_DASH_RE, '-'),
-    sample: sample === null || sample === undefined ? null : String(sample).slice(0, 200),
+    message: safeFormatValue(message ?? '').replace(UNICODE_DASH_RE, '-'),
+    sample: sample === null || sample === undefined ? null : safeFormatValue(sample).slice(0, 200),
   };
 }
 
@@ -1138,11 +1176,23 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     items
       .filter((item) => isPlainObject(item) && typeof item.canonicalUrl === 'string')
       .map((item) => item.canonicalUrl);
+  const extractItemCategoryEntries = (items) =>
+    items
+      .filter((item) => isPlainObject(item))
+      .map((item) => ({
+        productSlug: typeof item.productSlug === 'string' ? item.productSlug : null,
+        categorySlug: typeof item.categorySlug === 'string' ? item.categorySlug : null,
+        canonicalUrl: typeof item.canonicalUrl === 'string' ? item.canonicalUrl : null,
+      }))
+      .filter((entry) => entry.productSlug || entry.canonicalUrl);
   const itemCanonicalUrlsBySection = {
     genuineDeals: data ? extractSectionUrls(genuineDeals) : [],
     fakeSaleTraps: data ? extractSectionUrls(fakeSaleTraps) : [],
     priceSpreadLeaders: data ? extractSectionUrls(priceSpreadLeaders) : [],
   };
+  const itemCategoryEntries = data
+    ? extractItemCategoryEntries([...genuineDeals, ...fakeSaleTraps, ...priceSpreadLeaders])
+    : [];
 
   return {
     id: options.probeId ?? 'ai_digest_json',
@@ -1169,6 +1219,7 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
         ...itemCanonicalUrlsBySection.fakeSaleTraps,
         ...itemCanonicalUrlsBySection.priceSpreadLeaders,
       ],
+      itemCategoryEntries,
       crossCategoryLeaks,
     },
     pass: checks.every((c) => c.pass),
@@ -2397,19 +2448,58 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
   );
 
   const templates = isJsonRpcOk ? parsed.result.resourceTemplates : [];
-  const templateUris = templates
-    .filter((t) => isPlainObject(t) && typeof t.uriTemplate === 'string')
-    .map((t) => t.uriTemplate);
-  const templateSet = new Set(templateUris);
+  const templateUris = [];
+  const malformedTemplateIndexes = [];
+  const duplicateTemplateUris = [];
+  const templateSet = new Set();
+
+  templates.forEach((t, index) => {
+    if (!isPlainObject(t) || !isValidTemplateUri(t.uriTemplate)) {
+      malformedTemplateIndexes.push(index);
+      return;
+    }
+    const uri = t.uriTemplate;
+    templateUris.push(uri);
+    if (templateSet.has(uri)) {
+      duplicateTemplateUris.push(uri);
+    } else {
+      templateSet.add(uri);
+    }
+  });
+
+  const templatesWellFormed =
+    isJsonRpcOk &&
+    malformedTemplateIndexes.length === 0 &&
+    duplicateTemplateUris.length === 0 &&
+    templateUris.length === templates.length;
+
+  checks.push(
+    makeCheck(
+      'templates_valid_and_unique',
+      templatesWellFormed,
+      !isJsonRpcOk
+        ? 'Invalid JSON-RPC 2.0 resources/templates/list envelope.'
+        : malformedTemplateIndexes.length > 0
+          ? `Found ${malformedTemplateIndexes.length} malformed resource template entr(y/ies) without a valid uriTemplate.`
+          : duplicateTemplateUris.length > 0
+            ? `Found duplicate uriTemplate entr(y/ies): ${duplicateTemplateUris.join(', ')}.`
+            : `All ${templateUris.length} resource templates have valid unique uriTemplate strings.`,
+      !isJsonRpcOk
+        ? 'invalid_envelope'
+        : malformedTemplateIndexes.length > 0
+          ? `malformed_index:${malformedTemplateIndexes[0]}`
+          : duplicateTemplateUris[0] ?? `${templateUris.length}`
+    )
+  );
 
   checks.push(
     makeCheck(
       'template_count_min',
-      templates.length >= minTemplateCount,
-      templates.length >= minTemplateCount
-        ? `MCP exposes ${templates.length} resource templates (>= ${minTemplateCount}).`
-        : `Expected at least ${minTemplateCount} MCP resource templates, got ${templates.length}.`,
-      String(templates.length)
+      templateSet.size >= minTemplateCount,
+      templateSet.size >= minTemplateCount
+        ? `MCP exposes ${templateSet.size} unique valid resource templates (>= ${minTemplateCount}).`
+        : `Expected at least ${minTemplateCount} unique valid MCP resource templates, got ${templateSet.size} (raw=${templates.length}).`,
+      String(templateSet.size)
     )
   );
 
@@ -2470,6 +2560,12 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     checks,
     details: {
       templateCount: templates.length,
+      validTemplateCount: templateUris.length,
+      uniqueTemplateCount: templateSet.size,
+      malformedTemplateCount: malformedTemplateIndexes.length,
+      malformedTemplateIndexes,
+      duplicateTemplateUris,
+      templatesWellFormed,
       minTemplateCount,
       templateUris,
       missingTemplates,
@@ -2726,6 +2822,104 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
   };
 }
 
+const RESERVED_NON_PRODUCT_SEGMENTS = new Set([
+  '.well-known',
+  'api',
+  'businesses',
+  'categories',
+  'chains',
+  'deals',
+  'developers',
+  'mcp',
+  'merchants',
+  'reviewers',
+  'versus',
+]);
+
+function normalizeKnownProductCategories(input) {
+  const map = new Map();
+  if (!input) return map;
+
+  const addEntry = (rawSlug, rawCategory) => {
+    if (typeof rawSlug !== 'string') return;
+    const slugLower = rawSlug.trim().toLowerCase();
+    if (!slugLower || !SLUG_RE.test(slugLower)) return;
+    const rawValues =
+      rawCategory instanceof Set || Array.isArray(rawCategory)
+        ? rawCategory
+        : [rawCategory];
+    for (const val of rawValues) {
+      if (typeof val !== 'string') continue;
+      const catLower = val.trim().toLowerCase();
+      if (!catLower || !CATEGORY_SLUG_RE.test(catLower)) continue;
+      if (!map.has(slugLower)) {
+        map.set(slugLower, new Set());
+      }
+      map.get(slugLower).add(catLower);
+    }
+  };
+
+  if (input instanceof Map) {
+    for (const [slug, cat] of input.entries()) {
+      addEntry(slug, cat);
+    }
+  } else if (isPlainObject(input)) {
+    for (const key of Object.keys(input)) {
+      if (Object.hasOwn(input, key)) {
+        addEntry(key, input[key]);
+      }
+    }
+  }
+
+  return map;
+}
+
+function extractCanonicalCategoryFromUrl(rawUrl) {
+  if (!isCanonicalRateUrl(rawUrl)) return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  if (segments.length !== 2) return null;
+  const catLower = segments[0].toLowerCase();
+  const slugLower = segments[1].toLowerCase();
+  if (
+    RESERVED_NON_PRODUCT_SEGMENTS.has(catLower) ||
+    !CATEGORY_SLUG_RE.test(catLower) ||
+    !SLUG_RE.test(slugLower)
+  ) {
+    return null;
+  }
+  return { categorySlug: catLower, slug: slugLower };
+}
+
+function recordKnownProductCategory(targetMap, rawSlug, categorySlug) {
+  if (typeof rawSlug !== 'string') return;
+  const slugLower = rawSlug.trim().toLowerCase();
+  if (!slugLower || !SLUG_RE.test(slugLower)) return;
+  if (!targetMap.has(slugLower)) {
+    targetMap.set(slugLower, new Set());
+  }
+  targetMap.get(slugLower).add(categorySlug);
+}
+
+function collectCanonicalProductCategories(entries, targetMap = new Map()) {
+  if (!Array.isArray(entries)) return targetMap;
+  for (const entry of entries) {
+    const rawUrl = typeof entry === 'string' ? entry : isPlainObject(entry) ? entry.canonicalUrl : null;
+    const urlEvidence = extractCanonicalCategoryFromUrl(rawUrl);
+    if (!urlEvidence) continue;
+    recordKnownProductCategory(targetMap, urlEvidence.slug, urlEvidence.categorySlug);
+    if (isPlainObject(entry) && typeof entry.productSlug === 'string') {
+      recordKnownProductCategory(targetMap, entry.productSlug, urlEvidence.categorySlug);
+    }
+  }
+  return targetMap;
+}
+
 /**
  * Evaluates MCP `completion/complete` for prompt context (`context.arguments.locale`)
  * and multi-placeholder resource templates (`rate://product/{category}/{slug}` and
@@ -2746,6 +2940,11 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
     contextArguments = {},
     valueKind = 'slug',
     expectedLocale = null,
+    expectedCategory = null,
+    knownProductCategories = null,
+    categoryMemberSlugs = null,
+    strictCategoryMembership = true,
+    requireCategoryOverlap = false,
     excludeValues = [],
     forbidSubstring = null,
     requireNonEmpty = true,
@@ -2797,10 +2996,11 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
   const completionErrors = [];
   const excludeSet = new Set(
     (Array.isArray(excludeValues) ? excludeValues : [])
-      .map((entry) => String(entry ?? '').trim().toLowerCase())
+      .map((entry) => (typeof entry === 'string' ? entry.trim().toLowerCase() : ''))
       .filter(Boolean)
   );
-  const queryLower = String(argumentValue ?? '').trim().toLowerCase();
+  const queryLower = typeof argumentValue === 'string' ? argumentValue.trim().toLowerCase() : '';
+  const forbidSubStr = typeof forbidSubstring === 'string' ? forbidSubstring : null;
 
   if (!isJsonRpcOk) {
     completionErrors.push('invalid completion envelope');
@@ -2817,7 +3017,7 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
 
     for (const v of values) {
       if (typeof v !== 'string' || !v.trim() || CONTROL_CHAR_RE.test(v)) {
-        invalidEntry = invalidEntry ?? String(v);
+        invalidEntry = invalidEntry ?? safeFormatValue(v);
         continue;
       }
       if (valueKind === 'slug' && (v.length > 120 || !SLUG_RE.test(v))) {
@@ -2832,7 +3032,7 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
       if (excludeSet.has(lower)) {
         excludedHit = excludedHit ?? v;
       }
-      if (forbidSubstring && lower.includes(String(forbidSubstring).toLowerCase())) {
+      if (forbidSubStr && lower.includes(forbidSubStr.toLowerCase())) {
         forbiddenSubHit = forbiddenSubHit ?? v;
       }
       if (valueKind === 'slug' && queryLower !== '' && !lower.startsWith(queryLower)) {
@@ -2890,6 +3090,101 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
     )
   );
 
+  const expectedCatLower =
+    typeof expectedCategory === 'string' && expectedCategory.trim()
+      ? expectedCategory.trim().toLowerCase()
+      : null;
+  const hasCategoryEvidence =
+    expectedCatLower !== null &&
+    (knownProductCategories !== null || categoryMemberSlugs !== null);
+  const categoryMemberMatches = [];
+  const crossCategoryMismatches = [];
+  const unverifiedCategorySlugs = [];
+
+  if (hasCategoryEvidence) {
+    const knownMap = normalizeKnownProductCategories(knownProductCategories);
+    const hasMemberAllowlist = categoryMemberSlugs !== null;
+    const memberSet = hasMemberAllowlist
+      ? new Set(
+          Array.from(categoryMemberSlugs, (entry) =>
+            typeof entry === 'string' ? entry.trim().toLowerCase() : ''
+          ).filter(Boolean)
+        )
+      : null;
+    const categoryErrors = [];
+
+    if (!isJsonRpcOk) {
+      categoryErrors.push('invalid completion envelope');
+    } else {
+      for (const v of values) {
+        if (typeof v !== 'string') continue;
+        const lower = v.trim().toLowerCase();
+        if (!lower) continue;
+
+        const knownCats = knownMap.get(lower);
+        if (knownCats && knownCats.size > 0) {
+          const conflictingCats = [...knownCats].filter((cat) => cat !== expectedCatLower);
+          if (conflictingCats.length > 0) {
+            crossCategoryMismatches.push(`${v} (${conflictingCats.join(',')})`);
+            continue;
+          }
+          if (knownCats.has(expectedCatLower)) {
+            categoryMemberMatches.push(v);
+            continue;
+          }
+        }
+
+        if (memberSet !== null) {
+          if (memberSet.has(lower)) {
+            categoryMemberMatches.push(v);
+          } else if (strictCategoryMembership) {
+            crossCategoryMismatches.push(`${v} (not in ${expectedCatLower})`);
+          } else {
+            unverifiedCategorySlugs.push(v);
+          }
+        } else {
+          unverifiedCategorySlugs.push(v);
+        }
+      }
+
+      if (crossCategoryMismatches.length > 0) {
+        categoryErrors.push(
+          `cross-category or non-member slug(s) for "${expectedCatLower}": ${crossCategoryMismatches.join(', ')}`
+        );
+      } else if (
+        !strictCategoryMembership &&
+        requireCategoryOverlap &&
+        memberSet !== null &&
+        memberSet.size > 0 &&
+        values.length > 0 &&
+        categoryMemberMatches.length === 0
+      ) {
+        categoryErrors.push(
+          `none of the returned slugs matched verified "${expectedCatLower}" category evidence`
+        );
+      }
+    }
+
+    const categoryMembershipStatus =
+      categoryErrors.length > 0
+        ? 'failed'
+        : categoryMemberMatches.length > 0
+          ? 'verified'
+          : 'inconclusive';
+    checks.push(
+      makeCheck(
+        'category_membership_valid',
+        categoryErrors.length === 0,
+        categoryErrors.length === 0
+          ? categoryMembershipStatus === 'verified'
+            ? `Category membership check passed for "${expectedCatLower}" (${categoryMemberMatches.length} confirmed, ${unverifiedCategorySlugs.length} unverified, 0 cross-category).`
+            : `No cross-category conflict detected for "${expectedCatLower}" (0 confirmed, ${unverifiedCategorySlugs.length} unverified; inconclusive without matching catalog evidence).`
+          : `Category membership check failed: ${categoryErrors.join('; ')}.`,
+        crossCategoryMismatches[0] ?? `${categoryMemberMatches.length}/${values.length}`
+      )
+    );
+  }
+
   const hygiene = inspectTextHygiene(rawText);
   checks.push(
     makeCheck(
@@ -2940,6 +3235,19 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
       argumentValue,
       contextArguments,
       expectedLocale,
+      expectedCategory: expectedCatLower,
+      categoryMembershipEvaluated: hasCategoryEvidence,
+      categoryMembershipStatus: !hasCategoryEvidence
+        ? 'not_evaluated'
+        : crossCategoryMismatches.length > 0 ||
+            checks.find((c) => c.id === 'category_membership_valid')?.pass === false
+          ? 'failed'
+          : categoryMemberMatches.length > 0
+            ? 'verified'
+            : 'inconclusive',
+      categoryMemberMatchCount: categoryMemberMatches.length,
+      crossCategoryMismatches,
+      unverifiedCategorySlugs,
       valueCount: values.length,
       total: completion?.total ?? null,
       hasMore: completion?.hasMore ?? null,
@@ -2960,6 +3268,9 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
     latencyMs = 0,
     headers = {},
     requiredSkills = REQUIRED_AGENT_CARD_SKILLS,
+    expectedCompletionMethod = EXPECTED_AGENT_COMPLETION_METHOD,
+    minResourceTemplateCount = WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+    expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -3030,6 +3341,53 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
       readonlyExtensionsOk
         ? `All ${extensions.length} agent-card extensions declare params.readOnly=true.`
         : 'One or more agent-card extensions missing params.readOnly=true.'
+    )
+  );
+
+  const expectedMcpExtensionUri = `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`;
+  const mcpExtension = extensions.find(
+    (ext) => isPlainObject(ext) && ext.uri === expectedMcpExtensionUri
+  );
+  const mcpParams =
+    isPlainObject(mcpExtension) && isPlainObject(mcpExtension.params)
+      ? mcpExtension.params
+      : null;
+  const mcpCompletionsErrors = [];
+  if (!mcpExtension) {
+    mcpCompletionsErrors.push('missing MCP extension entry');
+  } else if (!mcpParams) {
+    mcpCompletionsErrors.push('missing MCP extension params');
+  } else {
+    if (mcpParams.completions !== true) {
+      mcpCompletionsErrors.push(`expected completions=true, got ${String(mcpParams.completions)}`);
+    }
+    if (mcpParams.completionMethod !== expectedCompletionMethod) {
+      mcpCompletionsErrors.push(
+        `expected completionMethod="${expectedCompletionMethod}", got ${JSON.stringify(mcpParams.completionMethod)}`
+      );
+    }
+    if (
+      !Number.isInteger(mcpParams.resourceTemplateCount) ||
+      mcpParams.resourceTemplateCount < minResourceTemplateCount
+    ) {
+      mcpCompletionsErrors.push(
+        `expected resourceTemplateCount>=${minResourceTemplateCount}, got ${String(mcpParams.resourceTemplateCount)}`
+      );
+    }
+    if (mcpParams.digestDealCategories !== expectedDigestDealCategories) {
+      mcpCompletionsErrors.push(
+        `expected digestDealCategories=${expectedDigestDealCategories}, got ${String(mcpParams.digestDealCategories)}`
+      );
+    }
+  }
+  checks.push(
+    makeCheck(
+      'mcp_completions_discovery',
+      mcpCompletionsErrors.length === 0,
+      mcpCompletionsErrors.length === 0
+        ? `MCP extension advertises completions=true, ${expectedCompletionMethod}, ${mcpParams.resourceTemplateCount} resource templates, and ${expectedDigestDealCategories} Deal Radar categories.`
+        : `agent-card.json MCP completions discovery invalid: ${mcpCompletionsErrors.join('; ')}.`,
+      mcpCompletionsErrors[0] ?? `${mcpParams.resourceTemplateCount}/${mcpParams.digestDealCategories}`
     )
   );
 
@@ -3114,6 +3472,11 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
       skillIds,
       missingSkills,
       extensionCount: extensions.length,
+      mcpExtensionFound: Boolean(mcpExtension),
+      completionsDiscoveryValid: mcpCompletionsErrors.length === 0,
+      completionMethod: mcpParams ? (mcpParams.completionMethod ?? null) : null,
+      resourceTemplateCount: mcpParams ? (mcpParams.resourceTemplateCount ?? null) : null,
+      digestDealCategories: mcpParams ? (mcpParams.digestDealCategories ?? null) : null,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -3142,12 +3505,18 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
+    expectedCompletionMethod = EXPECTED_AGENT_COMPLETION_METHOD,
+    expectedMaxCompletionValues = MAX_MCP_COMPLETION_VALUES,
+    expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
+    minResourceTemplateCount = WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+    requiredDigestTemplate = COMPLETION_DIGEST_URI_TEMPLATE,
     requiredTools = REQUIRED_MCP_TOOLS,
     requiredResources = REQUIRED_MCP_RESOURCES,
     requiredPrompts = REQUIRED_MCP_PROMPTS,
     mcpToolsDetails = null,
     mcpResourcesDetails = null,
     mcpPromptsDetails = null,
+    mcpResourceTemplatesDetails = null,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -3261,6 +3630,133 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     )
   );
 
+  const completionsErrors = [];
+  if (!isPlainObject(parsed)) {
+    completionsErrors.push('invalid server-card.json object');
+  } else {
+    if (!isPlainObject(parsed.capabilities) || !isPlainObject(parsed.capabilities.completions)) {
+      completionsErrors.push('capabilities.completions must be a plain object');
+    }
+    if (!isPlainObject(parsed.completions)) {
+      completionsErrors.push('completions metadata must be a plain object');
+    } else {
+      if (parsed.completions.method !== expectedCompletionMethod) {
+        completionsErrors.push(
+          `expected completions.method="${expectedCompletionMethod}", got ${JSON.stringify(parsed.completions.method)}`
+        );
+      }
+      if (parsed.completions.maxValues !== expectedMaxCompletionValues) {
+        completionsErrors.push(
+          `expected completions.maxValues=${expectedMaxCompletionValues}, got ${String(parsed.completions.maxValues)}`
+        );
+      }
+      if (parsed.completions.digestDealCategories !== expectedDigestDealCategories) {
+        completionsErrors.push(
+          `expected completions.digestDealCategories=${expectedDigestDealCategories}, got ${String(parsed.completions.digestDealCategories)}`
+        );
+      }
+    }
+  }
+  checks.push(
+    makeCheck(
+      'completions_capability_valid',
+      completionsErrors.length === 0,
+      completionsErrors.length === 0
+        ? `server-card.json advertises capabilities.completions with ${expectedCompletionMethod}, maxValues=${expectedMaxCompletionValues}, and digestDealCategories=${expectedDigestDealCategories}.`
+        : `server-card.json completions capability invalid: ${completionsErrors.join('; ')}.`,
+      completionsErrors[0] ?? `${expectedCompletionMethod}/${expectedMaxCompletionValues}/${expectedDigestDealCategories}`
+    )
+  );
+
+  const cardResourceTemplates =
+    isPlainObject(parsed) && Array.isArray(parsed.resourceTemplates)
+      ? parsed.resourceTemplates
+      : [];
+  const cardTemplateUris = cardResourceTemplates
+    .filter((t) => isPlainObject(t) && isValidTemplateUri(t.uriTemplate))
+    .map((t) => t.uriTemplate);
+  const templateParityEvaluated = Array.isArray(mcpResourceTemplatesDetails?.templateUris);
+  const liveTemplateUris = templateParityEvaluated ? mcpResourceTemplatesDetails.templateUris : [];
+  const liveTemplateCount = templateParityEvaluated
+    ? typeof mcpResourceTemplatesDetails.templateCount === 'number' &&
+      Number.isInteger(mcpResourceTemplatesDetails.templateCount) &&
+      mcpResourceTemplatesDetails.templateCount >= 0
+      ? mcpResourceTemplatesDetails.templateCount
+      : liveTemplateUris.length
+    : null;
+  const liveHasInvalidUri =
+    templateParityEvaluated && liveTemplateUris.some((uri) => !isValidTemplateUri(uri));
+  const liveHasDuplicates =
+    templateParityEvaluated &&
+    (new Set(liveTemplateUris).size !== liveTemplateUris.length ||
+      (Array.isArray(mcpResourceTemplatesDetails.duplicateTemplateUris) &&
+        mcpResourceTemplatesDetails.duplicateTemplateUris.length > 0));
+  const liveMalformedCount =
+    templateParityEvaluated &&
+    typeof mcpResourceTemplatesDetails.malformedTemplateCount === 'number' &&
+    Number.isInteger(mcpResourceTemplatesDetails.malformedTemplateCount) &&
+    mcpResourceTemplatesDetails.malformedTemplateCount > 0
+      ? mcpResourceTemplatesDetails.malformedTemplateCount
+      : 0;
+  const liveCountMismatch =
+    templateParityEvaluated && liveTemplateCount !== liveTemplateUris.length;
+  const liveTemplatesErrors = [];
+  if (templateParityEvaluated) {
+    if (liveMalformedCount > 0 || liveHasInvalidUri || liveCountMismatch) {
+      liveTemplatesErrors.push(
+        `live resources/templates/list contains malformed or invalid uriTemplate entries (count=${liveTemplateCount}, valid=${liveTemplateUris.length})`
+      );
+    }
+    if (liveHasDuplicates) {
+      liveTemplatesErrors.push(
+        'live resources/templates/list contains duplicate uriTemplate entries'
+      );
+    }
+    if (
+      liveTemplatesErrors.length === 0 &&
+      mcpResourceTemplatesDetails.templatesWellFormed === false
+    ) {
+      liveTemplatesErrors.push('live resources/templates/list failed well-formedness validation');
+    }
+  }
+  const templateParityErrors = [];
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.resourceTemplates)) {
+    templateParityErrors.push('missing resourceTemplates array');
+  } else {
+    if (cardTemplateUris.length !== cardResourceTemplates.length) {
+      templateParityErrors.push('one or more resourceTemplates missing valid uriTemplate');
+    }
+    if (new Set(cardTemplateUris).size !== cardTemplateUris.length) {
+      templateParityErrors.push('duplicate uriTemplate entries in resourceTemplates');
+    }
+    if (cardTemplateUris.length < minResourceTemplateCount) {
+      templateParityErrors.push(
+        `expected at least ${minResourceTemplateCount} resource templates, got ${cardTemplateUris.length}`
+      );
+    }
+    if (requiredDigestTemplate && !cardTemplateUris.includes(requiredDigestTemplate)) {
+      templateParityErrors.push(`missing required template ${requiredDigestTemplate}`);
+    }
+    templateParityErrors.push(...liveTemplatesErrors);
+    if (templateParityEvaluated && !sameStringSet(cardTemplateUris, liveTemplateUris)) {
+      templateParityErrors.push(
+        `drift vs live resources/templates/list (card=${cardTemplateUris.length}, mcp=${liveTemplateUris.length})`
+      );
+    }
+  }
+  checks.push(
+    makeCheck(
+      'resource_templates_parity',
+      templateParityErrors.length === 0,
+      templateParityErrors.length === 0
+        ? templateParityEvaluated
+          ? `server-card.json exposes ${cardTemplateUris.length} resource templates matching live MCP resources/templates/list.`
+          : `server-card.json exposes ${cardTemplateUris.length} resource templates including ${requiredDigestTemplate}.`
+        : `server-card.json resourceTemplates check failed: ${templateParityErrors.join('; ')}.`,
+      templateParityErrors[0] ?? String(cardTemplateUris.length)
+    )
+  );
+
   const links = isPlainObject(parsed?.links) ? parsed.links : {};
   const urlsToCheck = isPlainObject(parsed)
     ? [
@@ -3301,6 +3797,15 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     }
     if (!sameStringSet(promptNames, mcpPromptsDetails.promptNames)) {
       parityMismatches.push(`prompts(card=${promptNames.length}, mcp=${mcpPromptsDetails.promptNames.length})`);
+    }
+    if (templateParityEvaluated) {
+      if (liveTemplatesErrors.length > 0) {
+        parityMismatches.push(`resourceTemplates(${liveTemplatesErrors.join('; ')})`);
+      } else if (!sameStringSet(cardTemplateUris, liveTemplateUris)) {
+        parityMismatches.push(
+          `resourceTemplates(card=${cardTemplateUris.length}, mcp=${liveTemplateUris.length})`
+        );
+      }
     }
     checks.push(
       makeCheck(
@@ -3361,6 +3866,11 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       toolCount: tools.length,
       resourceCount: resources.length,
       promptCount: prompts.length,
+      completionsCapabilityValid: completionsErrors.length === 0,
+      resourceTemplateCount: cardTemplateUris.length,
+      resourceTemplateUris: cardTemplateUris,
+      resourceTemplatesParityEvaluated: templateParityEvaluated,
+      resourceTemplatesParityPassed: templateParityEvaluated && templateParityErrors.length === 0,
       parityEvaluated,
       parityPassed: parityEvaluated && parityMismatches.length === 0,
       parityMismatches,
@@ -3398,6 +3908,11 @@ export function buildDryRunFixtures({
   }));
 
   const catSlug = category === 'all' ? 'smartphones' : category;
+  const primaryItemSlug = catSlug === 'smartphones' ? slug : `${catSlug}-sample-item`;
+  const primaryTrapSlug =
+    catSlug === 'smartphones' ? 'samsung-galaxy-s25-ultra-256gb' : `${catSlug}-trap-item`;
+  const primarySpreadSlug =
+    catSlug === 'smartphones' ? 'google-pixel-9-pro-256gb' : `${catSlug}-spread-item`;
   const digestPayload = {
     ok: true,
     data: {
@@ -3428,13 +3943,13 @@ export function buildDryRunFixtures({
       ],
       genuineDeals: [
         {
-          id: `deal-${slug}`,
+          id: `deal-${primaryItemSlug}`,
           verdict: 'genuine_all_time_low',
-          productSlug: slug,
+          productSlug: primaryItemSlug,
           productName: 'Apple iPhone 16 256GB',
           brand: 'Apple',
           categorySlug: catSlug,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${slug}`,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${primaryItemSlug}`,
           platform: 'fptshop',
           merchantName: 'FPT Shop',
           isOfficialMall: true,
@@ -3457,13 +3972,13 @@ export function buildDryRunFixtures({
       ],
       fakeSaleTraps: [
         {
-          id: 'trap-galaxy-s25-ultra',
+          id: `trap-${primaryTrapSlug}`,
           verdict: 'inflated_fake_sale',
-          productSlug: 'samsung-galaxy-s25-ultra-256gb',
+          productSlug: primaryTrapSlug,
           productName: 'Samsung Galaxy S25 Ultra 256GB',
           brand: 'Samsung',
           categorySlug: catSlug,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/samsung-galaxy-s25-ultra-256gb`,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${primaryTrapSlug}`,
           platform: 'shopee',
           merchantName: 'Example Store',
           isOfficialMall: false,
@@ -3486,12 +4001,12 @@ export function buildDryRunFixtures({
       ],
       priceSpreadLeaders: [
         {
-          id: 'spread-pixel-9-pro',
-          productSlug: 'google-pixel-9-pro-256gb',
+          id: `spread-${primarySpreadSlug}`,
+          productSlug: primarySpreadSlug,
           productName: 'Google Pixel 9 Pro 256GB',
           brand: 'Google',
           categorySlug: catSlug,
-          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/google-pixel-9-pro-256gb`,
+          canonicalUrl: `${CANONICAL_RATE_ORIGIN}/${catSlug}/${primarySpreadSlug}`,
           currency: 'VND',
           platformCount: 4,
           offerCount: 8,
@@ -3538,7 +4053,7 @@ export function buildDryRunFixtures({
       ? '| Product | Merchant | Price | vs Median | Expert Rating | Verdict |'
       : '| Sản phẩm | Cửa hàng | Giá | So với trung vị | Chuyên gia | Kết luận |',
     '| --- | --- | --- | --- | --- | --- |',
-    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${slug}) | FPT Shop (fptshop) | ${isEn ? '21,990,000 VND' : '21.990.000 ₫'} | ${isEn ? '-6.39%' : '-6,39%'} | ${isEn ? '★ 4.3' : '★ 4,3'} | ${isEn ? 'Lowest current price' : 'Giá thấp nhất hiện tại'} |`,
+    `| [Apple iPhone 16 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${primaryItemSlug}) | FPT Shop (fptshop) | ${isEn ? '21,990,000 VND' : '21.990.000 ₫'} | ${isEn ? '-6.39%' : '-6,39%'} | ${isEn ? '★ 4.3' : '★ 4,3'} | ${isEn ? 'Lowest current price' : 'Giá thấp nhất hiện tại'} |`,
     '',
     isEn ? '## Fake-Sale Traps' : '## Cảnh báo giảm giá ảo',
     '',
@@ -3546,7 +4061,7 @@ export function buildDryRunFixtures({
       ? '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |'
       : '| Sản phẩm | Cửa hàng | Giá bán | Giá gốc | Ghi giảm | Giá gốc so với trung vị | Chuyên gia |',
     '| --- | --- | --- | --- | --- | --- | --- |',
-    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/samsung-galaxy-s25-ultra-256gb) | Example Store (shopee) | ${isEn ? '29,990,000 VND' : '29.990.000 ₫'} | ${isEn ? '39,990,000 VND' : '39.990.000 ₫'} | ${isEn ? '-25.01%' : '-25,01%'} | ${isEn ? '+31.16%' : '+31,16%'} | ${isEn ? '★ 4.5' : '★ 4,5'} |`,
+    `| [Samsung Galaxy S25 Ultra 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${primaryTrapSlug}) | Example Store (shopee) | ${isEn ? '29,990,000 VND' : '29.990.000 ₫'} | ${isEn ? '39,990,000 VND' : '39.990.000 ₫'} | ${isEn ? '-25.01%' : '-25,01%'} | ${isEn ? '+31.16%' : '+31,16%'} | ${isEn ? '★ 4.5' : '★ 4,5'} |`,
     '',
     isEn ? '## Cross-Platform Price Spreads' : '## Chênh lệch giá giữa các sàn',
     '',
@@ -3554,7 +4069,7 @@ export function buildDryRunFixtures({
       ? '| Product | Lowest | Highest | Spread | Platforms |'
       : '| Sản phẩm | Thấp nhất | Cao nhất | Chênh lệch | Số sàn |',
     '| --- | --- | --- | --- | --- |',
-    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/google-pixel-9-pro-256gb) | ${isEn ? '22,990,000 VND (cellphones)' : '22.990.000 ₫ (cellphones)'} | ${isEn ? '27,990,000 VND (nguyenkim)' : '27.990.000 ₫ (nguyenkim)'} | ${isEn ? '21.75%' : '21,75%'} | 4 |`,
+    `| [Google Pixel 9 Pro 256GB](${CANONICAL_RATE_ORIGIN}/${catSlug}/${primarySpreadSlug}) | ${isEn ? '22,990,000 VND (cellphones)' : '22.990.000 ₫ (cellphones)'} | ${isEn ? '27,990,000 VND (nguyenkim)' : '27.990.000 ₫ (nguyenkim)'} | ${isEn ? '21.75%' : '21,75%'} | 4 |`,
     '',
     isEn ? '## Category Counts' : '## Số lượng theo danh mục',
     '',
@@ -3653,7 +4168,7 @@ export function buildDryRunFixtures({
     },
   ];
 
-  const resourceTemplates = BASELINE_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
+  const resourceTemplates = WAVE198_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
     uriTemplate,
     name: `template-${idx + 1}`,
     title: `Rate Template ${idx + 1}`,
@@ -3832,7 +4347,13 @@ export function buildDryRunFixtures({
       extensions: [
         {
           uri: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
-          params: { readOnly: true },
+          params: {
+            readOnly: true,
+            completions: true,
+            completionMethod: EXPECTED_AGENT_COMPLETION_METHOD,
+            resourceTemplateCount: WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+            digestDealCategories: EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
+          },
         },
         {
           uri: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
@@ -3880,8 +4401,20 @@ export function buildDryRunFixtures({
       legacyMcpJson: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       apiCatalog: `${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
     },
+    capabilities: {
+      tools: { listChanged: false },
+      resources: { subscribe: false, listChanged: false },
+      prompts: { listChanged: false },
+      completions: {},
+    },
+    completions: {
+      method: EXPECTED_AGENT_COMPLETION_METHOD,
+      maxValues: MAX_MCP_COMPLETION_VALUES,
+      digestDealCategories: EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
+    },
     tools: tools.map((t) => ({ ...t, readOnly: true })),
     resources,
+    resourceTemplates,
     prompts,
   };
 
@@ -4217,7 +4750,7 @@ export function buildDryRunFixtures({
 }
 
 function buildErrorProbeRecord({ id, label, method, requestPath, error, latencyMs = null }) {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : safeFormatValue(error);
   const safeLatency =
     typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0
       ? roundMs(latencyMs)
@@ -4369,6 +4902,10 @@ export async function runAgentContractProbe(options = {}) {
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
     minResourceTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+    knownProductCategories: callerKnownProductCategories = null,
+    categoryMemberSlugs: callerCategoryMemberSlugs = null,
+    strictCategoryMembership = undefined,
+    requireCategoryOverlap = false,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
     delayMs = DEFAULT_DELAY_MS,
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -4649,19 +5186,20 @@ export async function runAgentContractProbe(options = {}) {
   }
 
   // 7. MCP resources/templates/list (>= 7 templates, merge-order independent)
+  let mcpResourceTemplatesDetails = null;
   try {
     const res = dryRun
       ? fixtures.mcpResourceTemplatesList
       : await postMcp('probe-resource-templates-list-1', 'resources/templates/list', {});
-    probes.push(
-      evaluateMcpResourceTemplatesList(res.body, {
-        httpStatus: res.httpStatus,
-        latencyMs: res.latencyMs,
-        headers: res.headers,
-        minTemplateCount: minResourceTemplateCount,
-        maxLatencyMs,
-      })
-    );
+    const probe = evaluateMcpResourceTemplatesList(res.body, {
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      minTemplateCount: minResourceTemplateCount,
+      maxLatencyMs,
+    });
+    mcpResourceTemplatesDetails = probe.details;
+    probes.push(probe);
   } catch (error) {
     probes.push(
       buildErrorProbeRecord({
@@ -4797,6 +5335,10 @@ export async function runAgentContractProbe(options = {}) {
   }
 
   // 8d. MCP completion/complete (rate://product/{category}/{slug} with context category)
+  // Deferred evaluation runs right after buy-or-wait so category membership can be
+  // checked against independently resolved canonical URLs without extra HTTP calls.
+  const productCompletionProbeIndex = probes.length;
+  let pendingProductCompletion = null;
   try {
     const expectedId = dryRun
       ? 'dry-run-completion-resource-product-slug'
@@ -4809,23 +5351,8 @@ export async function runAgentContractProbe(options = {}) {
           argument: { name: 'slug', value: '' },
           context: { arguments: contextArguments },
         });
-    probes.push(
-      evaluateMcpContextCompletion(res.body, {
-        probeId: 'mcp_completion_resource_product_slug',
-        probeLabel: `MCP completion/complete (${COMPLETION_PRODUCT_URI_TEMPLATE})`,
-        httpStatus: res.httpStatus,
-        latencyMs: res.latencyMs,
-        headers: res.headers,
-        expectedId,
-        refType: 'ref/resource',
-        refLabel: COMPLETION_PRODUCT_URI_TEMPLATE,
-        argumentName: 'slug',
-        argumentValue: '',
-        contextArguments,
-        valueKind: 'slug',
-        maxLatencyMs,
-      })
-    );
+    pendingProductCompletion = { res, expectedId, contextArguments };
+    probes.push(null);
   } catch (error) {
     probes.push(
       buildErrorProbeRecord({
@@ -5055,6 +5582,7 @@ export async function runAgentContractProbe(options = {}) {
   }
 
   // 13. REST buy-or-wait
+  let buyOrWaitDetails = null;
   try {
     const res = dryRun
       ? fixtures.buyOrWait
@@ -5068,17 +5596,17 @@ export async function runAgentContractProbe(options = {}) {
           state: paceState,
           delayMs,
         });
-    probes.push(
-      evaluateBuyOrWait(res.body, {
-        httpStatus: res.httpStatus,
-        latencyMs: res.latencyMs,
-        headers: res.headers,
-        expectedSlug: slug,
-        expectedLocale: locale,
-        maxLatencyMs,
-        requestPath: buyOrWaitPath,
-      })
-    );
+    const probe = evaluateBuyOrWait(res.body, {
+      httpStatus: res.httpStatus,
+      latencyMs: res.latencyMs,
+      headers: res.headers,
+      expectedSlug: slug,
+      expectedLocale: locale,
+      maxLatencyMs,
+      requestPath: buyOrWaitPath,
+    });
+    buyOrWaitDetails = probe.details;
+    probes.push(probe);
   } catch (error) {
     probes.push(
       buildErrorProbeRecord({
@@ -5089,6 +5617,74 @@ export async function runAgentContractProbe(options = {}) {
         error,
       })
     );
+  }
+
+  // Finalize deferred 8d product completion probe using independently resolved category evidence
+  if (pendingProductCompletion !== null) {
+    try {
+      const resolvedCategoryMap = normalizeKnownProductCategories(callerKnownProductCategories);
+      collectCanonicalProductCategories(
+        jsonProbeDetails?.itemCategoryEntries ?? jsonProbeDetails?.itemCanonicalUrls,
+        resolvedCategoryMap
+      );
+      collectCanonicalProductCategories(
+        filteredJsonDetails?.itemCategoryEntries ?? filteredJsonDetails?.itemCanonicalUrls,
+        resolvedCategoryMap
+      );
+      if (buyOrWaitDetails?.canonicalUrl) {
+        collectCanonicalProductCategories(
+          [{ productSlug: buyOrWaitDetails.slug, canonicalUrl: buyOrWaitDetails.canonicalUrl }],
+          resolvedCategoryMap
+        );
+      }
+
+      const filteredCategoryLower = filteredCategory.toLowerCase();
+      const resolvedMemberSlugs = new Set(
+        callerCategoryMemberSlugs
+          ? Array.from(callerCategoryMemberSlugs, (entry) =>
+              typeof entry === 'string' ? entry.trim().toLowerCase() : ''
+            ).filter(Boolean)
+          : []
+      );
+      for (const [knownSlug, knownCats] of resolvedCategoryMap.entries()) {
+        if (knownCats.has(filteredCategoryLower)) {
+          resolvedMemberSlugs.add(knownSlug);
+        }
+      }
+
+      probes[productCompletionProbeIndex] = evaluateMcpContextCompletion(
+        pendingProductCompletion.res.body,
+        {
+          probeId: 'mcp_completion_resource_product_slug',
+          probeLabel: `MCP completion/complete (${COMPLETION_PRODUCT_URI_TEMPLATE})`,
+          httpStatus: pendingProductCompletion.res.httpStatus,
+          latencyMs: pendingProductCompletion.res.latencyMs,
+          headers: pendingProductCompletion.res.headers,
+          expectedId: pendingProductCompletion.expectedId,
+          refType: 'ref/resource',
+          refLabel: COMPLETION_PRODUCT_URI_TEMPLATE,
+          argumentName: 'slug',
+          argumentValue: '',
+          contextArguments: pendingProductCompletion.contextArguments,
+          valueKind: 'slug',
+          expectedCategory: filteredCategory,
+          knownProductCategories: resolvedCategoryMap,
+          categoryMemberSlugs: resolvedMemberSlugs,
+          strictCategoryMembership:
+            strictCategoryMembership ?? (callerCategoryMemberSlugs !== null),
+          requireCategoryOverlap,
+          maxLatencyMs,
+        }
+      );
+    } catch (error) {
+      probes[productCompletionProbeIndex] = buildErrorProbeRecord({
+        id: 'mcp_completion_resource_product_slug',
+        label: `MCP completion/complete (${COMPLETION_PRODUCT_URI_TEMPLATE})`,
+        method: 'POST',
+        requestPath: mcpPath,
+        error,
+      });
+    }
   }
 
   // 14. Discovery /.well-known/agent-card.json
@@ -5150,9 +5746,12 @@ export async function runAgentContractProbe(options = {}) {
       mcpToolsDetails,
       mcpResourcesDetails,
       mcpPromptsDetails,
+      mcpResourceTemplatesDetails,
       maxLatencyMs,
     });
-    serverCardParityPassed = Boolean(probe.details.parityPassed);
+    serverCardParityPassed =
+      Boolean(probe.details.parityPassed) &&
+      Boolean(probe.details.resourceTemplatesParityPassed);
     probes.push(probe);
   } catch (error) {
     probes.push(
