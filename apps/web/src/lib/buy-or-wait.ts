@@ -34,6 +34,8 @@ import {
   type OmnibusReferenceOfferInput,
 } from '@/lib/omnibus-price-audit';
 import {
+  isOfferCurrent,
+  isOfferNonNew,
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
@@ -77,6 +79,8 @@ export interface BuyOrWaitMerchantInput {
 
 export interface BuyOrWaitOfferInput {
   readonly id?: string | null;
+  readonly title?: string | null;
+  readonly platform?: string | null;
   readonly price_current: unknown;
   readonly price_original?: unknown;
   readonly currency?: string | null;
@@ -315,6 +319,8 @@ interface CleanedOffer {
   readonly priceOriginal: number | null;
   readonly availability: OfferAvailability;
   readonly unavailable: boolean;
+  readonly stale: boolean;
+  readonly nonNew: boolean;
   readonly isOfficial: boolean;
   readonly riskScore: number | null;
   readonly baitWarning: boolean;
@@ -326,9 +332,32 @@ function normalizeAvailability(raw: unknown): OfferAvailability {
   return 'in_stock';
 }
 
+function resolveNewestOfferObservedIso(raw: Record<string, unknown>): {
+  readonly iso: string | null;
+  readonly ms: number | null;
+} {
+  let latestMs: number | null = null;
+  const candidates = [
+    ownProp(raw, 'price_observed_at'),
+    ownProp(raw, 'observed_at'),
+    ownProp(raw, 'last_crawled_at'),
+  ];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const ms = parseTimestampMs(candidates[i]);
+    if (ms !== null && (latestMs === null || ms > latestMs)) {
+      latestMs = ms;
+    }
+  }
+  return {
+    iso: latestMs !== null ? new Date(latestMs).toISOString() : null,
+    ms: latestMs,
+  };
+}
+
 function cleanOffers(
   rawOffers: unknown,
-  currency: 'VND' | 'PCT'
+  currency: 'VND' | 'PCT',
+  referenceNowMs: number
 ): CleanedOffer[] {
   const items = readDenseOwnArray(rawOffers);
   const out: CleanedOffer[] = [];
@@ -348,6 +377,20 @@ function cleanOffers(
       rawOrig !== null && rawOrig > priceCurrent ? rawOrig : null;
     const availability = normalizeAvailability(ownProp(raw, 'availability'));
     const unavailable = isOfferUnavailable({ availability });
+    const nonNew = isOfferNonNew(raw);
+    const platform = cleanText(ownProp(raw, 'platform'), 64) || null;
+    const { iso: observedIso, ms: observedMs } =
+      resolveNewestOfferObservedIso(raw);
+    const stale =
+      !unavailable &&
+      !isOfferCurrent(
+        {
+          availability,
+          platform,
+          observed_at: observedIso,
+        },
+        referenceNowMs
+      );
     const merchant = ownProp(raw, 'merchant');
     const isOfficial =
       ownProp(raw, 'is_official') === true ||
@@ -358,10 +401,6 @@ function cleanOffers(
     const baitWarning =
       isPlainRecord(merchant) &&
       ownProp(merchant, 'bait_price_warning') === true;
-    const observedMs =
-      parseTimestampMs(ownProp(raw, 'price_observed_at')) ??
-      parseTimestampMs(ownProp(raw, 'observed_at')) ??
-      parseTimestampMs(ownProp(raw, 'last_crawled_at'));
     const id = cleanText(ownProp(raw, 'id'), 256);
 
     appendItem(out, {
@@ -370,6 +409,8 @@ function cleanOffers(
       priceOriginal,
       availability,
       unavailable,
+      stale,
+      nonNew,
       isOfficial,
       riskScore,
       baitWarning,
@@ -764,10 +805,19 @@ export function evaluateBuyOrWait(
       : undefined;
   const rawRefMs = ownProp(safeInput, 'referenceTimestampMs');
   const explicitRefMs = parseTimestampMs(rawRefMs);
+  const freshnessNowMs = explicitRefMs ?? Date.now();
 
-  const cleanedOffers = cleanOffers(ownProp(safeInput, 'offers'), currency);
-  const inStockRaw = cleanedOffers.filter((o) => !o.unavailable);
-  const outOfStockOfferCount = cleanedOffers.length - inStockRaw.length;
+  const cleanedOffers = cleanOffers(
+    ownProp(safeInput, 'offers'),
+    currency,
+    freshnessNowMs
+  );
+  const inStockRaw = cleanedOffers.filter(
+    (o) => !o.unavailable && !o.stale && !o.nonNew
+  );
+  const outOfStockOfferCount = cleanedOffers.filter(
+    (o) => o.unavailable
+  ).length;
 
   const nonBaitFlagged = inStockRaw.filter((o) => !o.baitWarning);
   const baitIdsInStock = implausiblyLowOfferIds(
@@ -811,6 +861,7 @@ export function evaluateBuyOrWait(
       unavailableOfferIds.add(o.id);
       if (norm) unavailableOfferIds.add(norm);
     } else if (
+      o.nonNew ||
       o.baitWarning ||
       baitIdsInStock.has(o.id) ||
       (norm && baitIdsInStock.has(norm))
@@ -823,8 +874,10 @@ export function evaluateBuyOrWait(
   const referenceOffers: OmnibusReferenceOfferInput[] = [];
   for (let i = 0; i < cleanedOffers.length; i += 1) {
     const o = cleanedOffers[i]!;
+    if (o.stale) continue;
     const norm = o.id ? normalizeOfferId(o.id) : '';
     const isBait =
+      o.nonNew ||
       o.baitWarning ||
       (o.id !== '' &&
         (implausibleOfferIds.has(o.id) ||

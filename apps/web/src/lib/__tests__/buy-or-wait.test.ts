@@ -390,4 +390,124 @@ describe('buy-or-wait pure engine (DOS/Rate#5953)', () => {
     assert.equal(truncatedResult.confidence, enResult.confidence - 10);
     assert.equal(truncatedResult.signals.windowTruncated, true);
   });
+
+  it('excludes stale offers exceeding platform freshness threshold from buyable price and stock', () => {
+    const points = makeDailyPoints([
+      [60, 22_000_000],
+      [45, 22_000_000],
+      [31, 22_000_000],
+      [20, 22_000_000],
+      [10, 22_000_000],
+      [5, 22_000_000],
+      [0, 22_000_000],
+    ]);
+    const mixed = evaluateBuyOrWait({
+      slug: 'stale-low-offer',
+      locale: 'en',
+      offers: [
+        {
+          id: 'stale-offer',
+          platform: 'shopee',
+          price_current: 18_500_000,
+          availability: 'in_stock',
+          observed_at: daysAgoIso(25),
+          merchant: { is_official: true, risk_score: 10 },
+        },
+        {
+          id: 'fresh-offer',
+          platform: 'cellphones',
+          price_current: 22_000_000,
+          availability: 'in_stock',
+          observed_at: daysAgoIso(0),
+          merchant: { is_official: true, risk_score: 10 },
+        },
+      ],
+      historyPoints: points,
+      reviewSummary: VERIFIED_REVIEWS,
+      referenceTimestampMs: ANCHOR_MS,
+    });
+    assert.equal(mixed.signals.lowestInStockPriceVnd, 22_000_000);
+    assert.equal(mixed.signals.stockCount, 1);
+    assert.notEqual(mixed.verdict, 'buy_now');
+
+    const allStale = evaluateBuyOrWait({
+      slug: 'all-stale-offers',
+      locale: 'en',
+      offers: [
+        {
+          id: 'stale-only',
+          platform: 'shopee',
+          price_current: 19_000_000,
+          availability: 'in_stock',
+          observed_at: daysAgoIso(30),
+        },
+      ],
+      historyPoints: points,
+      referenceTimestampMs: ANCHOR_MS,
+    });
+    assert.equal(allStale.signals.lowestInStockPriceVnd, null);
+    assert.equal(allStale.signals.stockCount, 0);
+    assert.equal(allStale.insufficientData, true);
+    assert.equal(allStale.verdict, 'wait_for_drop');
+    assert.equal(allStale.suggestedTargetPriceVnd, null);
+    assertReasonsHygiene(allStale);
+  });
+
+  it('excludes non-new (used/refurbished/activated) listings and their history points', () => {
+    const points = [
+      ...makeDailyPoints(
+        [
+          [60, 22_000_000],
+          [45, 22_000_000],
+          [31, 22_000_000],
+          [20, 22_000_000],
+          [10, 22_000_000],
+          [5, 22_000_000],
+          [0, 22_000_000],
+        ],
+        'new-offer'
+      ),
+      ...makeDailyPoints(
+        [
+          [30, 17_500_000],
+          [15, 17_500_000],
+          [0, 17_500_000],
+        ],
+        'used-offer'
+      ),
+    ];
+    const result = evaluateBuyOrWait({
+      slug: 'used-listing-mix',
+      locale: 'en',
+      offers: [
+        {
+          id: 'used-offer',
+          title: 'iPhone 16 256GB Like New 99% (Used)',
+          platform: 'shopee',
+          price_current: 17_500_000,
+          availability: 'in_stock',
+          observed_at: daysAgoIso(0),
+          merchant: { is_official: false, risk_score: 20 },
+        },
+        {
+          id: 'new-offer',
+          title: 'iPhone 16 256GB Chính Hãng VN/A',
+          platform: 'cellphones',
+          price_current: 22_000_000,
+          availability: 'in_stock',
+          observed_at: daysAgoIso(0),
+          merchant: { is_official: true, risk_score: 10 },
+        },
+      ],
+      historyPoints: points,
+      reviewSummary: VERIFIED_REVIEWS,
+      referenceTimestampMs: ANCHOR_MS,
+    });
+
+    assert.equal(result.signals.lowestInStockPriceVnd, 22_000_000);
+    assert.equal(result.signals.stockCount, 1);
+    assert.equal(result.signals.priorFloorPriceVnd, 22_000_000);
+    assert.notEqual(result.verdict, 'buy_now');
+    assertReasonsHygiene(result);
+  });
 });
