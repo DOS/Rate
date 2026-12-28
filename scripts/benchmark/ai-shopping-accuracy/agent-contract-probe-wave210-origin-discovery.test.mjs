@@ -206,6 +206,25 @@ test('evaluateOriginLookup validates matched, unmatched, freshness, headers, rat
     headers: fixture.headers,
   });
   assert.equal(checkById(wrongGtinRes, 'schema_valid')?.pass, false);
+
+  // Valid 84-prefixed UPC-A and 0x-prefixed hex32 attestation hashes must not trigger phone PII false positives.
+  const upc84 = '842776100009';
+  const upc84Fixture = buildDryRunFixtures({ originGtin: upc84 }).originLookup;
+  const upc84Payload = JSON.parse(upc84Fixture.body);
+  upc84Payload.data.match.attestation = {
+    attestationUid: '0x123456789012345678901234567890abcdef1234567890abcdef1234567890ab',
+    schemaUid: '0x098765432109876543210987654321abcdef0987654321abcdef0987654321ab',
+    evidenceBundleHash: '0x1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff',
+    txHash: '0x8427761000091234567890abcdef1234567890abcdef1234567890abcdef1234',
+  };
+  const upc84Res = evaluateOriginLookup(JSON.stringify(upc84Payload), {
+    httpStatus: 200,
+    latencyMs: 12,
+    headers: upc84Fixture.headers,
+    expectedGtin: upc84,
+  });
+  assert.equal(upc84Res.pass, true, JSON.stringify(upc84Res.checks));
+  assert.equal(checkById(upc84Res, 'pii_redaction')?.pass, true);
 });
 
 test('evaluateOriginLookupImeiNegative enforces 400 fail-closed, no-store, and zero IMEI echo', () => {
@@ -247,6 +266,27 @@ test('evaluateOriginLookupImeiNegative enforces 400 fail-closed, no-store, and z
   assert.equal(echoedRes.pass, false);
   assert.equal(checkById(echoedRes, 'no_imei_echo')?.pass, false);
   assert.equal(JSON.stringify(echoedRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  for (const field of ['code', 'reason']) {
+    const fieldEcho = JSON.stringify({
+      ok: false,
+      code: field === 'code' ? `ERR_${DEFAULT_ORIGIN_LOOKUP_IMEI}` : 'IMEI_NOT_ALLOWED',
+      reason: field === 'reason' ? `bad_${DEFAULT_ORIGIN_LOOKUP_IMEI}` : 'imei_rejected',
+      error: 'Rejected.',
+    });
+    const fieldEchoRes = evaluateOriginLookupImeiNegative(fieldEcho, {
+      httpStatus: 400,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(fieldEchoRes.pass, false);
+    assert.equal(checkById(fieldEchoRes, 'no_imei_echo')?.pass, false);
+    assert.equal(
+      JSON.stringify(fieldEchoRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI),
+      false,
+      `IMEI leaked into report details.${field}`
+    );
+  }
 
   const wrongCodeRes = evaluateOriginLookupImeiNegative(
     JSON.stringify({ ok: false, code: 'INVALID_GTIN', reason: 'invalid_checksum', error: 'bad' }),
@@ -665,6 +705,49 @@ test('runAgentContractProbe live mode calls all 8 Wave 210 endpoints and permits
     true
   );
   assert.equal(JSON.stringify(report).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  // Explicit --origin-evidence-uid must NOT silently accept 404 in live mode.
+  const explicitUid = `0x${'ab'.repeat(32)}`;
+  const explicitFetchImpl = async (url, init = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === `/api/v1/rate/origin-evidence/${explicitUid}.json`) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'EVIDENCE_NOT_FOUND',
+          error: 'Attestation evidence not found.',
+        }),
+        {
+          status: 404,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'public, s-maxage=60, stale-while-revalidate=120',
+            'x-content-type-options': 'nosniff',
+            'x-rate-data-freshness': 'unknown',
+          },
+        }
+      );
+    }
+    return fetchImpl(url, init);
+  };
+  const explicitReport = await runAgentContractProbe({
+    dryRun: false,
+    includeWave210OriginDiscoveryProbes: true,
+    originEvidenceUid: explicitUid,
+    delayMs: 0,
+    fetchImpl: explicitFetchImpl,
+    sleepImpl,
+    nowImpl,
+  });
+  assert.equal(explicitReport.summary.allPassed, false);
+  assert.equal(
+    explicitReport.probes.find((p) => p.id === 'origin_evidence')?.pass,
+    false
+  );
+  assert.equal(
+    explicitReport.probes.find((p) => p.id === 'origin_evidence')?.details.notFoundFallback,
+    false
+  );
 });
 
 test('runAgentContractProbe rejects invalid origin override options', async () => {

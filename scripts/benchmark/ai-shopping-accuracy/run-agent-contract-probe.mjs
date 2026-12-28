@@ -2588,6 +2588,7 @@ function buildWave205RestCommonChecks({
   safeHeaders,
   rawPayload,
   parsed,
+  piiScanValue = parsed,
   requireTimestampFreshness,
 }) {
   const checks = [];
@@ -2634,8 +2635,8 @@ function buildWave205RestCommonChecks({
   );
 
   let piiIssues;
-  if (parsed !== null && parsed !== undefined) {
-    piiIssues = findPublicPayloadPiiIssues(parsed);
+  if (piiScanValue !== null && piiScanValue !== undefined) {
+    piiIssues = findPublicPayloadPiiIssues(piiScanValue);
   } else if (rawPayload.error) {
     piiIssues = ['$:unscannable_payload=[REDACTED:unscannable_payload]'];
   } else {
@@ -6847,6 +6848,41 @@ function sanitizeSafeHeadersForEvidence(headers) {
   return safeHeaders;
 }
 
+const WAVE210_GTIN_EXEMPT_KEYS = new Set(['gtin', 'identifierValue', 'normalizedValue']);
+const WAVE210_HEX32_EXEMPT_KEYS = new Set([
+  'attestationUid',
+  'schemaUid',
+  'evidenceBundleHash',
+  'txHash',
+]);
+
+function sanitizeOriginLookupForPiiScan(value, expectedGtin, keyName = null, depth = 0, seen = new WeakSet()) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (keyName !== null && WAVE210_GTIN_EXEMPT_KEYS.has(keyName) && value === expectedGtin) {
+      return null;
+    }
+    if (keyName !== null && WAVE210_HEX32_EXEMPT_KEYS.has(keyName) && WAVE210_HEX32_RE.test(value)) {
+      return null;
+    }
+    return value;
+  }
+  if (typeof value !== 'object' || depth > 12) return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeOriginLookupForPiiScan(item, expectedGtin, keyName, depth + 1, seen));
+  }
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const key of Object.keys(value)) {
+      out[key] = sanitizeOriginLookupForPiiScan(value[key], expectedGtin, key, depth + 1, seen);
+    }
+    return out;
+  }
+  return value;
+}
+
 /**
  * Evaluates GET /api/v1/rate/origin-lookup?code=<gtin> against Wave 210 contract invariants.
  */
@@ -6864,6 +6900,10 @@ export function evaluateOriginLookup(rawBody, options = {}) {
   const safeHeaders = extractSafeHeaders(headers);
   const rawPayload = serializeRawPayloadForHygiene(rawBody);
   const parsed = parseJsonBodyForRestProbe(rawBody);
+  const piiScanValue =
+    parsed !== null && parsed !== undefined
+      ? sanitizeOriginLookupForPiiScan(parsed, expectedGtin)
+      : parsed;
   const { checks, freshnessResult } = buildWave205RestCommonChecks({
     probeLabel: 'REST origin-lookup',
     httpStatus,
@@ -6872,6 +6912,7 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     safeHeaders,
     rawPayload,
     parsed,
+    piiScanValue,
     requireTimestampFreshness,
   });
 
@@ -7128,8 +7169,14 @@ export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
     safeHeaders,
     checks,
     details: {
-      code: isPlainObject(parsed) && typeof parsed.code === 'string' ? parsed.code : null,
-      reason: isPlainObject(parsed) && typeof parsed.reason === 'string' ? parsed.reason : null,
+      code:
+        isPlainObject(parsed) && typeof parsed.code === 'string'
+          ? redactProbeText(parsed.code, 48)
+          : null,
+      reason:
+        isPlainObject(parsed) && typeof parsed.reason === 'string'
+          ? redactProbeText(parsed.reason, 48)
+          : null,
       echoedImei: echoesImei,
     },
     pass: checks.every((c) => c.pass),
@@ -7418,7 +7465,10 @@ export function evaluateOriginEvidenceBadUidNegative(rawBody, options = {}) {
     safeHeaders,
     checks,
     details: {
-      code: isPlainObject(parsed) && typeof parsed.code === 'string' ? parsed.code : null,
+      code:
+        isPlainObject(parsed) && typeof parsed.code === 'string'
+          ? redactProbeText(parsed.code, 48)
+          : null,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -11204,7 +11254,7 @@ export async function runAgentContractProbe(options = {}) {
             latencyMs: res.latencyMs,
             headers: res.headers,
             uid: safeOriginEvidenceUid,
-            allowNotFound: !dryRun,
+            allowNotFound: !dryRun && safeOriginEvidenceUid === DEFAULT_ORIGIN_EVIDENCE_UID,
             maxLatencyMs,
             requestPath: reportPath,
           }),
