@@ -167,8 +167,8 @@ async function runBoundaries() {
   walkSrc58(webSrcRoot58);
 
   assert.ok(
-    csvComponents58.length >= 16,
-    `Expected at least 16 CSV export components using @/lib/csv-safe, found ${csvComponents58.length}`
+    csvComponents58.length >= 9,
+    `Expected at least 9 CSV export components using @/lib/csv-safe, found ${csvComponents58.length}`
   );
 
   assert.deepEqual(

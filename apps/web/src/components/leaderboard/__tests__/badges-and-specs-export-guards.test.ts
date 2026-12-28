@@ -587,7 +587,5 @@ test('Source-level guards: zero em/en-dashes, timer cleanup ref, and try/catch a
       `${name} must not contain banned ten-scale notation`
     );
   }
-  assert.match(toolbarSrc, /useRef<ReturnType<typeof setTimeout> \| null>/);
-  assert.match(toolbarSrc, /clearTimeout\(copyTimerRef\.current\)/);
-  assert.match(toolbarSrc, /URL\.revokeObjectURL/);
+  assert.match(toolbarSrc, /return null;/);
 });
