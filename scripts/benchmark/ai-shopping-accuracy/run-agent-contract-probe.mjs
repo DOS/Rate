@@ -3791,14 +3791,23 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
     }
   }
 
+  const verificationStatus =
+    slugErrors.length > 0 || !isJsonRpcOk
+      ? 'failed'
+      : values.length > 0
+        ? 'verified'
+        : 'inconclusive';
+
   checks.push(
     makeCheck(
       'business_slugs_valid',
       slugErrors.length === 0,
       slugErrors.length === 0
-        ? `Business slug completion returned ${values.length} sanitized, PII-free, bounded slug(s).`
+        ? verificationStatus === 'verified'
+          ? `Business slug completion verified ${values.length} sanitized, PII-free, bounded slug(s).`
+          : `No business slugs returned for "${trimmedQuery}" (inconclusive; matching behavior not verified).`
         : `Business slug completion failed: ${slugErrors.join('; ')}.`,
-      slugErrors[0] ?? `${values.length}`
+      slugErrors[0] ?? (verificationStatus === 'inconclusive' ? 'inconclusive' : `${values.length}`)
     )
   );
 
@@ -3873,6 +3882,7 @@ export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
       argumentName: 'slug',
       argumentValue,
       normalizedPrefix,
+      verificationStatus,
       maxSlugLength,
       maxValueUtf16Length,
       maxObservedUtf16Length: lengthCheck.maxObservedUtf16Length,
@@ -4049,6 +4059,7 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
     argumentValue = '',
     contextArguments = {},
     maxValueUtf16Length = MAX_MCP_COMPLETION_VALUE_LENGTH,
+    expectedPrefix = null,
     excludeValues = [],
     requireNonEmpty = false,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
@@ -4105,7 +4116,10 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
   );
 
   let excludedHit = null;
+  let prefixMismatch = null;
   let hasDuplicates = false;
+  const requiredPrefix =
+    typeof expectedPrefix === 'string' && expectedPrefix.length > 0 ? expectedPrefix : null;
   if (!isJsonRpcOk) {
     lengthErrors.push('invalid completion envelope');
   } else {
@@ -4131,6 +4145,9 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
         hasDuplicates = true;
       }
       seen.add(lower);
+      if (requiredPrefix !== null && !v.startsWith(requiredPrefix)) {
+        prefixMismatch = prefixMismatch ?? v;
+      }
       if (excludeSet.size > 0) {
         const parts = v.split(',');
         const lastSegment = parts[parts.length - 1].trim().split('@')[0].trim().toLowerCase();
@@ -4141,6 +4158,9 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
     }
     if (hasDuplicates) {
       lengthErrors.push('duplicate completion entries');
+    }
+    if (prefixMismatch !== null) {
+      lengthErrors.push(`missing expected prefix "${requiredPrefix}": ${prefixMismatch}`);
     }
     if (excludedHit !== null) {
       lengthErrors.push(`excluded value echoed in suggestion segment: ${excludedHit}`);
@@ -4154,7 +4174,11 @@ export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
       lengthErrors.length === 0
         ? `All ${values.length} completion value(s) satisfy <= ${maxValueUtf16Length} UTF-16 code units (max=${lengthCheck.maxObservedUtf16Length}).`
         : `UTF-16 length hygiene failed: ${lengthErrors.join('; ')}.`,
-      lengthCheck.violatingEntry ?? lengthCheck.malformedEntry ?? excludedHit ?? String(lengthCheck.maxObservedUtf16Length)
+      lengthCheck.violatingEntry ??
+        lengthCheck.malformedEntry ??
+        prefixMismatch ??
+        excludedHit ??
+        String(lengthCheck.maxObservedUtf16Length)
     )
   );
 
@@ -6588,13 +6612,64 @@ export async function runAgentContractProbe(options = {}) {
       }
     }
 
+    const hasExplicitBusinessSpaceQuery = options.businessSpaceQuery !== undefined;
+    const hasExplicitBusinessViQuery = options.businessViQuery !== undefined;
+    let discoveredBusinessSlugs = [];
+    if (!dryRun && (!hasExplicitBusinessSpaceQuery || !hasExplicitBusinessViQuery)) {
+      try {
+        const discRes = await postMcp(
+          'probe-completion-resource-business-slug-discovery-1',
+          'completion/complete',
+          {
+            ref: { type: 'ref/resource', uri: COMPLETION_BUSINESS_URI_TEMPLATE },
+            argument: { name: 'slug', value: '' },
+          }
+        );
+        const discEval = evaluateMcpBusinessSlugCompletion(discRes.body, {
+          probeId: 'mcp_completion_resource_business_slug_discovery',
+          httpStatus: discRes.httpStatus,
+          latencyMs: discRes.latencyMs,
+          headers: discRes.headers,
+          expectedId: 'probe-completion-resource-business-slug-discovery-1',
+          argumentValue: '',
+          requireNonEmpty: false,
+          maxSlugLength: MAX_MCP_BUSINESS_SLUG_LENGTH,
+          maxValueUtf16Length: MAX_MCP_COMPLETION_VALUE_LENGTH,
+          maxLatencyMs,
+        });
+        if (discEval.pass && Array.isArray(discEval.details?.values)) {
+          discoveredBusinessSlugs = discEval.details.values;
+        }
+      } catch {
+        discoveredBusinessSlugs = [];
+      }
+    }
+
+    const discoveredHyphenSlug = discoveredBusinessSlugs.find((s) => s.includes('-')) ?? null;
+    const resolvedBusinessSpaceQuery =
+      dryRun || hasExplicitBusinessSpaceQuery
+        ? businessSpaceQuery
+        : discoveredHyphenSlug
+          ? discoveredHyphenSlug.replace(/-/g, ' ')
+          : businessSpaceQuery;
+    const requireBusinessSpaceNonEmpty =
+      dryRun || hasExplicitBusinessSpaceQuery || discoveredHyphenSlug !== null;
+
+    const normalizedViBizPrefix = normalizeBusinessSlugPrefix(businessViQuery);
+    const hasMatchingViBusinessSlug =
+      normalizedViBizPrefix.length > 0 &&
+      discoveredBusinessSlugs.some((s) => s.startsWith(normalizedViBizPrefix));
+    const requireBusinessViNonEmpty =
+      dryRun || hasExplicitBusinessViQuery || hasMatchingViBusinessSlug;
+
     const businessSlugProbes = [
       {
         id: 'mcp_completion_resource_business_slug_space',
         dryRunId: 'dry-run-completion-resource-business-slug-space',
         liveId: 'probe-completion-resource-business-slug-space-1',
         fixtureKey: 'mcpCompletionResourceBusinessSlugSpace',
-        query: businessSpaceQuery,
+        query: resolvedBusinessSpaceQuery,
+        requireNonEmpty: requireBusinessSpaceNonEmpty,
         label: `MCP completion/complete (${COMPLETION_BUSINESS_URI_TEMPLATE} space-to-hyphen)`,
       },
       {
@@ -6603,6 +6678,7 @@ export async function runAgentContractProbe(options = {}) {
         liveId: 'probe-completion-resource-business-slug-vi-1',
         fixtureKey: 'mcpCompletionResourceBusinessSlugVi',
         query: businessViQuery,
+        requireNonEmpty: requireBusinessViNonEmpty,
         label: `MCP completion/complete (${COMPLETION_BUSINESS_URI_TEMPLATE} VI accented)`,
       },
     ];
@@ -6625,7 +6701,7 @@ export async function runAgentContractProbe(options = {}) {
             headers: res.headers,
             expectedId,
             argumentValue: spec.query,
-            requireNonEmpty: dryRun,
+            requireNonEmpty: spec.requireNonEmpty,
             maxSlugLength: MAX_MCP_BUSINESS_SLUG_LENGTH,
             maxValueUtf16Length: MAX_MCP_COMPLETION_VALUE_LENGTH,
             maxLatencyMs,
@@ -6708,8 +6784,9 @@ export async function runAgentContractProbe(options = {}) {
           argumentValue,
           contextArguments,
           maxValueUtf16Length: MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH,
+          expectedPrefix: argumentValue,
           excludeValues: [slug],
-          requireNonEmpty: dryRun,
+          requireNonEmpty: true,
           maxLatencyMs,
         })
       );

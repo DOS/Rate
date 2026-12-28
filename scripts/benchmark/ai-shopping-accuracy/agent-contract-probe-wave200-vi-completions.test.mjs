@@ -114,10 +114,21 @@ function respondWave200McpFixture(rawBody, fixtures, res, seenCompletionParams) 
     } else if (params?.ref?.uri === COMPLETION_PRODUCT_URI_TEMPLATE) {
       fixture = fixtures.mcpCompletionResourceProductSlug;
     } else if (params?.ref?.uri === COMPLETION_BUSINESS_URI_TEMPLATE) {
-      fixture =
-        params?.argument?.value === WAVE200_DEFAULT_BUSINESS_SPACE_QUERY
-          ? fixtures.mcpCompletionResourceBusinessSlugSpace
-          : fixtures.mcpCompletionResourceBusinessSlugVi;
+      const bizVal = params?.argument?.value ?? '';
+      if (bizVal === '') {
+        fixture =
+          fixtures.mcpCompletionResourceBusinessSlugDiscovery ?? {
+            httpStatus: 200,
+            latencyMs: 8.5,
+            headers: fixtures.mcpCompletionResourceBusinessSlugSpace.headers,
+            body: JSON.stringify(makeCompletionEnvelope(id, ['fpt-retail', 'cong-ty-mau'])),
+          };
+      } else {
+        fixture =
+          bizVal === WAVE200_DEFAULT_BUSINESS_SPACE_QUERY
+            ? fixtures.mcpCompletionResourceBusinessSlugSpace
+            : fixtures.mcpCompletionResourceBusinessSlugVi;
+      }
     } else if (params?.ref?.uri === COMPLETION_VERSUS_URI_TEMPLATE) {
       fixture =
         params?.context?.arguments?.category === WAVE200_VI_NON_RETAIL_VERSUS_CATEGORY
@@ -322,15 +333,21 @@ test('evaluateMcpBusinessSlugCompletion enforces space-to-hyphen, VI folding, PI
   assert.equal(trailingHyphenBad.pass, false);
   assert.equal(trailingHyphenBad.checks.find((c) => c.id === 'business_slugs_valid').pass, false);
 
-  // Empty response passes when requireNonEmpty=false (live safe), fails when true
-  assert.equal(
-    evaluateMcpBusinessSlugCompletion(makeCompletionEnvelope('biz-empty-ok', []), {
+  // Empty response is inconclusive (not verified) when requireNonEmpty=false, fails when true
+  const emptyInconclusive = evaluateMcpBusinessSlugCompletion(
+    makeCompletionEnvelope('biz-empty-ok', []),
+    {
       expectedId: 'biz-empty-ok',
       argumentValue: 'công ty',
       requireNonEmpty: false,
       latencyMs: 5,
-    }).pass,
-    true
+    }
+  );
+  assert.equal(emptyInconclusive.pass, true);
+  assert.equal(emptyInconclusive.details.verificationStatus, 'inconclusive');
+  assert.match(
+    emptyInconclusive.checks.find((c) => c.id === 'business_slugs_valid').message,
+    /inconclusive/i
   );
   assert.equal(
     evaluateMcpBusinessSlugCompletion(makeCompletionEnvelope('biz-empty-fail', []), {
@@ -489,6 +506,33 @@ test('evaluateMcpCompletionLengthHygiene enforces UTF-16 code-unit limits (160 s
     assert.equal(res.pass, false, `Expected entry "${bad}" to fail`);
     assert.equal(res.checks.find((c) => c.id === 'utf16_length_hygiene').pass, false);
   }
+
+  // Empty response fails when requireNonEmpty=true, and bare slugs fail expectedPrefix
+  assert.equal(
+    evaluateMcpCompletionLengthHygiene(makeCompletionEnvelope('cmp-empty', []), {
+      expectedId: 'cmp-empty',
+      maxValueUtf16Length: MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH,
+      expectedPrefix: `${DEFAULT_SLUG}, `,
+      requireNonEmpty: true,
+      latencyMs: 5,
+    }).pass,
+    false
+  );
+  const missingPrefix = evaluateMcpCompletionLengthHygiene(
+    makeCompletionEnvelope('cmp-noprefix', ['samsung-galaxy-s25-ultra-256gb']),
+    {
+      expectedId: 'cmp-noprefix',
+      maxValueUtf16Length: MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH,
+      expectedPrefix: `${DEFAULT_SLUG}, `,
+      requireNonEmpty: true,
+      latencyMs: 5,
+    }
+  );
+  assert.equal(missingPrefix.pass, false);
+  assert.match(
+    missingPrefix.checks.find((c) => c.id === 'utf16_length_hygiene').message,
+    /missing expected prefix/i
+  );
 });
 
 test('runAgentContractProbe dry-run keeps 19 default probes and runs 26 probes with includeWave200ViProbes=true', async () => {
@@ -637,6 +681,74 @@ test('live mock run with includeWave200ViProbes sends exact Wave 200 payloads an
       badReport.probes.find((p) => p.id === 'mcp_completion_resource_business_slug_vi').pass,
       false
     );
+
+    // Server returning real hyphenated slug for '' but [] for spaced query MUST fail (not silently pass)
+    const spaceMismatchFixtures = buildDryRunFixtures();
+    spaceMismatchFixtures.mcpCompletionResourceBusinessSlugDiscovery = {
+      httpStatus: 200,
+      latencyMs: 8.1,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(makeCompletionEnvelope('disc', ['fpt-retail'])),
+    };
+    spaceMismatchFixtures.mcpCompletionResourceBusinessSlugSpace = {
+      httpStatus: 200,
+      latencyMs: 8.1,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(makeCompletionEnvelope('sp', [])),
+    };
+    fixtures.mcpCompletionResourceBusinessSlugDiscovery =
+      spaceMismatchFixtures.mcpCompletionResourceBusinessSlugDiscovery;
+    fixtures.mcpCompletionResourceBusinessSlugSpace =
+      spaceMismatchFixtures.mcpCompletionResourceBusinessSlugSpace;
+    const spaceFailReport = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: mock.origin,
+      allowLocalhost: true,
+      delayMs: 0,
+      includeWave200ViProbes: true,
+    });
+    assert.equal(
+      spaceFailReport.probes.find((p) => p.id === 'mcp_completion_resource_business_slug_space')
+        .pass,
+      false
+    );
+
+    // Server returning [] across business discovery and queries marks probes inconclusive (not verified)
+    fixtures.mcpCompletionResourceBusinessSlugDiscovery = {
+      httpStatus: 200,
+      latencyMs: 8.1,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(makeCompletionEnvelope('disc-empty', [])),
+    };
+    fixtures.mcpCompletionResourceBusinessSlugSpace = {
+      httpStatus: 200,
+      latencyMs: 8.1,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(makeCompletionEnvelope('sp-empty', [])),
+    };
+    fixtures.mcpCompletionResourceBusinessSlugVi = {
+      httpStatus: 200,
+      latencyMs: 8.1,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(makeCompletionEnvelope('vi-empty', [])),
+    };
+    const inconclusiveReport = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: mock.origin,
+      allowLocalhost: true,
+      delayMs: 0,
+      includeWave200ViProbes: true,
+    });
+    const spaceInconclusive = inconclusiveReport.probes.find(
+      (p) => p.id === 'mcp_completion_resource_business_slug_space'
+    );
+    const viInconclusive = inconclusiveReport.probes.find(
+      (p) => p.id === 'mcp_completion_resource_business_slug_vi'
+    );
+    assert.equal(spaceInconclusive.details.verificationStatus, 'inconclusive');
+    assert.equal(viInconclusive.details.verificationStatus, 'inconclusive');
+    assert.notEqual(spaceInconclusive.details.verificationStatus, 'verified');
+    assert.notEqual(viInconclusive.details.verificationStatus, 'verified');
   } finally {
     await mock.close();
   }
