@@ -25,11 +25,15 @@ import {
   assertSafeOutputPath,
   enforceGroundTruthFreshness,
   evaluateGroundTruthFreshness,
+  executeSafeMcpToolCall,
+  prefetchMcpContextForCase,
   resolveProviderEnv,
   runHeadToHeadBenchmark,
   runHeadToHeadDryRun,
+  safeFormatErrorValue,
   validateBenchmarkDataset,
 } from './run-head-to-head.mjs';
+import { RateMcpProbeClient } from './run-rate-mcp-probe.mjs';
 import {
   BENCHMARK_METRIC_KEYS,
   aggregateHeadToHead,
@@ -1670,4 +1674,159 @@ test('regression guards: retailer citation paths, dataset/URL/round validation, 
   assert.ok(tenHtml.includes('7 trên 10'));
   assert.ok(tenHtml.includes('10 trên 10'));
   assert.equal(/\b\d+(?:[.,]\d+)?\s*\/\s*10\b|thang\s*10\b/i.test(tenHtml), false);
+});
+
+test('safeFormatErrorValue handles primitives, circular objects, BigInt, throwing toJSON, and unformattable tags', () => {
+  assert.equal(safeFormatErrorValue('invalid_payload'), 'invalid_payload');
+  assert.equal(safeFormatErrorValue(null), 'null');
+  assert.equal(safeFormatErrorValue(undefined), 'undefined');
+  assert.equal(safeFormatErrorValue(42), '42');
+  assert.equal(safeFormatErrorValue(false), 'false');
+  assert.equal(safeFormatErrorValue(12345678901234567890n), '12345678901234567890');
+  assert.equal(safeFormatErrorValue(Symbol('rpc')), 'Symbol(rpc)');
+  assert.equal(safeFormatErrorValue(Symbol()), 'Symbol()');
+  assert.equal(safeFormatErrorValue({ code: -32603, message: 'boom' }), '{"code":-32603,"message":"boom"}');
+  assert.equal(safeFormatErrorValue(() => {}), '[object Function]');
+
+  const circular = { code: -32000 };
+  circular.self = circular;
+  assert.equal(safeFormatErrorValue(circular), '[object Object]');
+
+  const throwingToJson = {
+    toJSON() {
+      throw new Error('toJSON exploded');
+    },
+  };
+  assert.equal(safeFormatErrorValue(throwingToJson), '[object Object]');
+
+  const unformattable = {
+    toJSON() {
+      throw new Error('toJSON exploded');
+    },
+    get [Symbol.toStringTag]() {
+      throw new Error('toStringTag exploded');
+    },
+  };
+  assert.equal(safeFormatErrorValue(unformattable), '[unformattable]');
+});
+
+test('MCP error paths preserve original error messages for circular rpcError, BigInt, and throwing toJSON', async () => {
+  const circularErr = { code: -32001 };
+  circularErr.self = circularErr;
+  const bigIntErr = { code: -32002, id: 99n };
+  const throwingToJsonErr = {
+    toJSON() {
+      throw new Error('toJSON boom');
+    },
+  };
+
+  for (const [label, rpcError, expectedDetail] of [
+    ['circular', circularErr, '[object Object]'],
+    ['BigInt', bigIntErr, '[object Object]'],
+    ['throwing toJSON', throwingToJsonErr, '[object Object]'],
+  ]) {
+    const mcpState = {
+      toolCallCount: 0,
+      rpcLatencyMs: 0,
+      bayesianRating5: null,
+      inStockOfferCount: null,
+      toolTrace: [],
+    };
+    const stubClient = {
+      async callTool() {
+        return {
+          httpStatus: 502,
+          latencyMs: 12,
+          rpcError,
+          data: null,
+          isError: true,
+        };
+      },
+    };
+    await assert.rejects(
+      () => executeSafeMcpToolCall(stubClient, 'search_verified_catalog', { query: 'test' }, mcpState),
+      (err) => {
+        assert.equal(err instanceof Error, true, `expected Error for ${label}`);
+        assert.equal(
+          err.message,
+          `MCP tool "search_verified_catalog" transport/RPC failure (HTTP 502): ${expectedDetail}`
+        );
+        return true;
+      }
+    );
+  }
+
+  // Exercise primary and fallback search_verified_catalog failure formatting in prefetchMcpContextForCase.
+  for (const [label, callSequence, expectedPrefix] of [
+    [
+      'primary circular failure',
+      [circularErr],
+      `MCP search_verified_catalog failed on "${FIXTURE_CASES[0].id}": [object Object]`,
+    ],
+    [
+      'fallback throwing toJSON failure',
+      [
+        { ok: true, items: [] },
+        throwingToJsonErr,
+      ],
+      `MCP fallback search_verified_catalog failed on "${FIXTURE_CASES[0].id}": [object Object]`,
+    ],
+  ]) {
+    let idx = 0;
+    const stubClient = {
+      async callTool() {
+        const data = callSequence[idx++];
+        const isFailure = data === circularErr || data === throwingToJsonErr;
+        if (isFailure) data.ok = false;
+        return {
+          httpStatus: 200,
+          latencyMs: 5,
+          rpcError: null,
+          data,
+          isError: isFailure,
+        };
+      },
+    };
+    await assert.rejects(
+      () => prefetchMcpContextForCase(stubClient, FIXTURE_CASES[0]),
+      (err) => {
+        assert.equal(err instanceof Error, true, `expected Error for ${label}`);
+        assert.equal(err.message, expectedPrefix);
+        return true;
+      }
+    );
+  }
+
+  // Exercise MCP initialize failure formatting in runHeadToHeadBenchmark.
+  const originalRpc = RateMcpProbeClient.prototype.rpc;
+  try {
+    for (const [label, rpcError] of [
+      ['circular', circularErr],
+      ['BigInt', bigIntErr],
+      ['throwing toJSON', throwingToJsonErr],
+    ]) {
+      RateMcpProbeClient.prototype.rpc = async () => ({
+        httpStatus: 503,
+        rpcError,
+        result: null,
+      });
+      await assert.rejects(
+        () =>
+          runHeadToHeadBenchmark({
+            dataset: { cases: [{ ...FIXTURE_CASES[0], groundTruth: { ...FIXTURE_CASES[0].groundTruth, capturedAt: new Date().toISOString() } }] },
+            provider: 'openai',
+            mcpMode: 'prefetch',
+            mcpDelayMs: 0,
+            env: { OPENAI_API_KEY: 'test-ephemeral-key' },
+          }),
+        (err) => {
+          assert.equal(err instanceof Error, true, `expected Error for initialize ${label}`);
+          assert.equal(err.message, 'MCP initialize failed (HTTP 503): [object Object]');
+          return true;
+        }
+      );
+    }
+  } finally {
+    RateMcpProbeClient.prototype.rpc = originalRpc;
+  }
 });

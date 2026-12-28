@@ -1118,7 +1118,34 @@ async function postJsonWithTimeout(
   throw new Error(`LLM request exhausted retries for ${hostLabel}`);
 }
 
-async function executeSafeMcpToolCall(mcpClient, toolName, rawArgs, mcpState) {
+export function safeFormatErrorValue(value) {
+  if (typeof value === 'string') return value;
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return String(value);
+  }
+  if (typeof value === 'symbol') {
+    return value.description ? `Symbol(${value.description})` : 'Symbol()';
+  }
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized !== undefined) return serialized;
+  } catch {
+    // Circular or unserializable object; fall through to tag representation.
+  }
+  try {
+    return Object.prototype.toString.call(value);
+  } catch {
+    return '[unformattable]';
+  }
+}
+
+export async function executeSafeMcpToolCall(mcpClient, toolName, rawArgs, mcpState) {
   if (!ALLOWED_MCP_TOOL_NAMES.has(toolName)) {
     return {
       ok: false,
@@ -1148,7 +1175,7 @@ async function executeSafeMcpToolCall(mcpClient, toolName, rawArgs, mcpState) {
 
   if (transportFailed) {
     throw new Error(
-      `MCP tool "${toolName}" transport/RPC failure (HTTP ${callRes.httpStatus}): ${JSON.stringify(callRes.rpcError || 'invalid_or_missing_mcp_payload')}`
+      `MCP tool "${toolName}" transport/RPC failure (HTTP ${callRes.httpStatus}): ${safeFormatErrorValue(callRes.rpcError || 'invalid_or_missing_mcp_payload')}`
     );
   }
 
@@ -1590,7 +1617,7 @@ function buildFallbackModelQuery(benchmarkCase) {
   return tokens.join(' ').trim();
 }
 
-async function prefetchMcpContextForCase(mcpClient, benchmarkCase) {
+export async function prefetchMcpContextForCase(mcpClient, benchmarkCase) {
   const mcpState = {
     toolCallCount: 0,
     rpcLatencyMs: 0,
@@ -1616,7 +1643,7 @@ async function prefetchMcpContextForCase(mcpClient, benchmarkCase) {
     mcpState.toolTrace[mcpState.toolTrace.length - 1]?.isError
   ) {
     throw new Error(
-      `MCP search_verified_catalog failed on "${benchmarkCase.id}": ${JSON.stringify(searchPayload)}`
+      `MCP search_verified_catalog failed on "${benchmarkCase.id}": ${safeFormatErrorValue(searchPayload)}`
     );
   }
 
@@ -1641,7 +1668,7 @@ async function prefetchMcpContextForCase(mcpClient, benchmarkCase) {
         mcpState.toolTrace[mcpState.toolTrace.length - 1]?.isError
       ) {
         throw new Error(
-          `MCP fallback search_verified_catalog failed on "${benchmarkCase.id}": ${JSON.stringify(searchPayload)}`
+          `MCP fallback search_verified_catalog failed on "${benchmarkCase.id}": ${safeFormatErrorValue(searchPayload)}`
         );
       }
       items = Array.isArray(searchPayload?.items) ? searchPayload.items : [];
@@ -1899,7 +1926,7 @@ export async function runHeadToHeadBenchmark({
   });
   if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
     throw new Error(
-      `MCP initialize failed (HTTP ${initRes.httpStatus}): ${JSON.stringify(initRes.rpcError)}`
+      `MCP initialize failed (HTTP ${initRes.httpStatus}): ${safeFormatErrorValue(initRes.rpcError)}`
     );
   }
 
