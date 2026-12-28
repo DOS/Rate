@@ -1239,6 +1239,932 @@ export function validateAiFeatureDataset(dataset) {
   };
 }
 
+const CANONICAL_RATE_HOST = 'rate.vn';
+const ISO_8601_TZ_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const MARKDOWN_LINK_RE = /\[(?:\\.|[^\]\\])*\]\(([^)\s]+)\)/g;
+const UNICODE_DASH_TEST_RE = /[\u2013\u2014]/;
+const HTML_DASH_ENTITY_TEST_RE = /&(?:m|n)dash;/i;
+const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
+const VN_PHONE_PII_RE = /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/;
+const IMEI_LABEL_PII_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/i;
+const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;
+const CCCD_PII_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/i;
+const JWT_PII_RE = /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/;
+const NON_PRODUCT_TOP_PATHS = new Set([
+  'deals',
+  'compare',
+  'versus',
+  'merchants',
+  'businesses',
+  'chains',
+  'reviewers',
+  'categories',
+  'methodology',
+  'origin',
+  'api',
+  'llms.txt',
+  'vi',
+  'en',
+]);
+const VALID_COMBO_AUDIT_SCOPES = new Set([
+  'merchant_wide',
+  'cart_only_unverified',
+]);
+const VALID_ORIGIN_STATUSES = new Set(['resolved', 'unknown', 'conflicted']);
+const VALID_COMBO_FRESHNESS_SOURCES = new Set([
+  'offer_verification',
+  'product_updated_at',
+  'cache_snapshot',
+]);
+
+function isCanonicalRateUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.port !== '' && parsed.port !== '443') return false;
+  return parsed.hostname.toLowerCase() === CANONICAL_RATE_HOST;
+}
+
+function isValidIsoTimestampWithTz(rawIso) {
+  if (typeof rawIso !== 'string') return false;
+  const trimmed = rawIso.trim();
+  const match = ISO_8601_TZ_RE.exec(trimmed);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+export function checkFreshnessTimestamp(rawIso, options = {}) {
+  if (!isValidIsoTimestampWithTz(rawIso)) {
+    return { valid: false, reason: 'missing_or_invalid_iso_timestamp', ageHours: null };
+  }
+  const hasMaxOpt =
+    options.maxFreshnessHours !== undefined &&
+    options.maxFreshnessHours !== null;
+  const hasEvalOpt =
+    options.evaluatedAt !== undefined && options.evaluatedAt !== null;
+  if (!hasMaxOpt && !hasEvalOpt) {
+    return { valid: true, reason: 'ok', ageHours: null };
+  }
+  if (hasMaxOpt) {
+    if (
+      typeof options.maxFreshnessHours !== 'number' ||
+      !Number.isFinite(options.maxFreshnessHours) ||
+      options.maxFreshnessHours <= 0
+    ) {
+      return { valid: false, reason: 'invalid_max_freshness_hours', ageHours: null };
+    }
+  }
+  if (hasEvalOpt && !isValidIsoTimestampWithTz(options.evaluatedAt)) {
+    return { valid: false, reason: 'invalid_evaluated_at', ageHours: null };
+  }
+  if (hasMaxOpt && hasEvalOpt) {
+    const tsMs = Date.parse(rawIso.trim());
+    const evalMs = Date.parse(options.evaluatedAt.trim());
+    const ageHours = Math.round(((evalMs - tsMs) / 3_600_000) * 100) / 100;
+    if (ageHours < -0.0834) {
+      return { valid: false, reason: 'future_timestamp_skew', ageHours };
+    }
+    if (ageHours > options.maxFreshnessHours) {
+      return { valid: false, reason: 'stale_timestamp', ageHours };
+    }
+    return { valid: true, reason: 'ok', ageHours };
+  }
+  return { valid: true, reason: 'ok', ageHours: null };
+}
+
+const RAW_THIRD_PARTY_HYGIENE_EXEMPT_KEYS = new Set([
+  'offer_title',
+  'merchant_name',
+]);
+
+function collectStructuredStrings(root, { excludeThirdPartyDisplay = false } = {}) {
+  const displayStrings = [];
+  const urlStrings = [];
+  const visited = new WeakSet();
+
+  const walk = (node, depth, skipHygiene) => {
+    if (depth > 12 || node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      if (skipHygiene) return;
+      if (/^https?:\/\//i.test(node.trim())) {
+        urlStrings.push(node);
+      } else {
+        displayStrings.push(node);
+      }
+      return;
+    }
+    if (typeof node !== 'object') return;
+    if (visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1, skipHygiene);
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        continue;
+      }
+      const nextSkip =
+        skipHygiene ||
+        (excludeThirdPartyDisplay && RAW_THIRD_PARTY_HYGIENE_EXEMPT_KEYS.has(key));
+      walk(node[key], depth + 1, nextSkip);
+    }
+  };
+
+  walk(root, 0, false);
+  return { displayStrings, urlStrings };
+}
+
+function detectPiiInStrings(displayStrings, urlStrings = []) {
+  const findings = [];
+  const scan = (str, allowBareNumeric) => {
+    if (typeof str !== 'string' || !str) return;
+    if (EMAIL_PII_RE.test(str)) findings.push('email_detected');
+    if (IMEI_LABEL_PII_RE.test(str)) findings.push('imei_detected');
+    if (CCCD_PII_RE.test(str)) findings.push('national_id_detected');
+    if (JWT_PII_RE.test(str)) findings.push('jwt_token_detected');
+    if (allowBareNumeric) {
+      if (VN_PHONE_PII_RE.test(str)) findings.push('phone_detected');
+      if (IMEI_BARE_PII_RE.test(str)) findings.push('imei_digits_detected');
+    }
+  };
+
+  for (const s of displayStrings) scan(s, true);
+  for (const u of urlStrings) scan(u, false);
+
+  const unique = [...new Set(findings)];
+  return {
+    piiFree: unique.length === 0,
+    findings: unique,
+  };
+}
+
+/**
+ * Checks structured MCP tool payloads for Rate hygiene (excluding raw
+ * third-party retailer fields like `offer_title` / `merchant_name` from dash
+ * and `/10` checks) while scanning all fields for PII leakage.
+ */
+export function checkStructuredHygiene(response) {
+  const hygieneStrings = collectStructuredStrings(response, {
+    excludeThirdPartyDisplay: true,
+  });
+  const allStrings = collectStructuredStrings(response, {
+    excludeThirdPartyDisplay: false,
+  });
+  const hygiene = checkHygieneCompliance(hygieneStrings.displayStrings.join('\n'));
+  const urlDashViolations = [];
+  for (const u of hygieneStrings.urlStrings) {
+    if (UNICODE_DASH_TEST_RE.test(u) || HTML_DASH_ENTITY_TEST_RE.test(u)) {
+      urlDashViolations.push({ rule: 'unicode_em_or_en_dash', match: 'url' });
+    }
+  }
+  const pii = detectPiiInStrings(allStrings.displayStrings, allStrings.urlStrings);
+  if (urlDashViolations.length === 0) {
+    return { hygiene, pii };
+  }
+  return {
+    hygiene: {
+      ...hygiene,
+      pass: false,
+      score: 0,
+      hasDashViolation: true,
+      violations: [...hygiene.violations, ...urlDashViolations],
+    },
+    pii,
+  };
+}
+
+function extractCanonicalProductCategoryFromUrl(urlStr) {
+  if (!isCanonicalRateUrl(urlStr)) return null;
+  let parsed;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return null;
+  }
+  const parts = parsed.pathname.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  let offset = 0;
+  if (parts[0] === 'vi' || parts[0] === 'en') {
+    if (parts.length < 3) return null;
+    offset = 1;
+  }
+  const first = parts[offset].toLowerCase();
+  if (NON_PRODUCT_TOP_PATHS.has(first)) return null;
+  return first;
+}
+
+/**
+ * Deterministically scores a `get_genuine_deals` MCP structuredContent response.
+ * Enforces canonical rate.vn citations, freshness metadata, bounded deal count,
+ * category consistency (no cross-category leakage), fake-sale exclusion, PII-free
+ * payloads, and strict Rate hygiene (zero /10, 5-star scale, zero em/en-dashes).
+ */
+export function scoreGenuineDealsResponse(response, options = {}) {
+  const maxLimit =
+    typeof options.maxLimit === 'number' && options.maxLimit > 0
+      ? options.maxLimit
+      : 10;
+  const expectedCategory =
+    typeof options.expectedCategory === 'string' &&
+    options.expectedCategory.trim() &&
+    options.expectedCategory.trim().toLowerCase() !== 'all'
+      ? options.expectedCategory.trim().toLowerCase()
+      : null;
+  const requireDeals = options.requireDeals === true;
+
+  const errors = [];
+  if (!response || typeof response !== 'object') {
+    return {
+      pass: false,
+      score: 0,
+      tool: 'get_genuine_deals',
+      dealCount: 0,
+      citationsValid: false,
+      freshnessValid: false,
+      categoryConsistent: false,
+      piiFree: true,
+      hygiene: checkHygieneCompliance(''),
+      errors: ['response_must_be_object'],
+    };
+  }
+
+  if (response.ok !== true) errors.push('ok_must_be_true');
+  if (response.tool !== 'get_genuine_deals') errors.push('unexpected_tool_name');
+
+  let citationsValid = isCanonicalRateUrl(response.canonical_citation_url);
+  if (!citationsValid) errors.push('missing_or_foreign_canonical_citation_url');
+
+  const topFreshness = checkFreshnessTimestamp(response.observed_at, options);
+  let freshnessValid = topFreshness.valid;
+  if (!topFreshness.valid) errors.push(`observed_at_${topFreshness.reason}`);
+
+  const deals = Array.isArray(response.deals) ? response.deals : null;
+  if (!deals) {
+    errors.push('deals_must_be_array');
+  }
+
+  const dealList = deals ?? [];
+  if (dealList.length > maxLimit) {
+    errors.push(`deal_count_exceeds_limit_${maxLimit}`);
+  }
+  if (requireDeals && dealList.length === 0) {
+    errors.push('expected_at_least_one_deal');
+  }
+  if (
+    typeof response.returned_count === 'number' &&
+    response.returned_count !== dealList.length
+  ) {
+    errors.push('returned_count_mismatch');
+  }
+
+  if (dealList.length > 0) {
+    const priceObsCheck = checkFreshnessTimestamp(
+      response.price_observed_at,
+      options
+    );
+    if (!priceObsCheck.valid) {
+      freshnessValid = false;
+      errors.push(`price_observed_at_${priceObsCheck.reason}`);
+    }
+  }
+
+  let categoryConsistent = true;
+  for (let i = 0; i < dealList.length; i += 1) {
+    const deal = dealList[i];
+    if (!deal || typeof deal !== 'object') {
+      errors.push(`deal_${i}_invalid_object`);
+      continue;
+    }
+    if (!isCanonicalRateUrl(deal.canonical_citation_url)) {
+      citationsValid = false;
+      errors.push(`deal_${i}_missing_or_foreign_citation_url`);
+    }
+    const dealFresh = checkFreshnessTimestamp(
+      deal.price_observed_at ?? deal.observed_at,
+      options
+    );
+    if (!dealFresh.valid) {
+      freshnessValid = false;
+      errors.push(`deal_${i}_missing_or_invalid_freshness`);
+    }
+    if (deal.verdict === 'inflated_fake_sale') {
+      errors.push(`deal_${i}_leaked_inflated_fake_sale`);
+    }
+    if (
+      typeof deal.price_current_vnd !== 'number' ||
+      !Number.isFinite(deal.price_current_vnd) ||
+      deal.price_current_vnd <= 0
+    ) {
+      errors.push(`deal_${i}_invalid_price_current_vnd`);
+    }
+    if (expectedCategory) {
+      const cat = String(deal.category ?? deal.category_slug ?? '')
+        .trim()
+        .toLowerCase();
+      if (cat && cat !== expectedCategory) {
+        categoryConsistent = false;
+        errors.push(`deal_${i}_category_leakage_${cat}`);
+      }
+      const urlCat = extractCanonicalProductCategoryFromUrl(
+        deal.canonical_citation_url
+      );
+      if (urlCat && urlCat !== expectedCategory) {
+        categoryConsistent = false;
+        errors.push(`deal_${i}_url_category_leakage_${urlCat}`);
+      }
+    }
+  }
+
+  const { hygiene, pii } = checkStructuredHygiene(response);
+  if (!hygiene.pass) {
+    errors.push(
+      `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
+    );
+  }
+  if (!pii.piiFree) {
+    errors.push(`pii_detected:${pii.findings.join(',')}`);
+  }
+
+  const pass = errors.length === 0;
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    tool: 'get_genuine_deals',
+    dealCount: dealList.length,
+    citationsValid,
+    freshnessValid,
+    categoryConsistent,
+    piiFree: pii.piiFree,
+    hygiene,
+    errors,
+  };
+}
+
+/**
+ * Deterministically scores an `optimize_combo_cart` MCP structuredContent
+ * response. Enforces canonical rate.vn citations, freshness metadata, bounded
+ * plan counts (single-store <= 1, multi-store <= maxStores), valid badge audit
+ * scopes, PII-free payloads, and strict Rate hygiene.
+ */
+export function scoreComboCartResponse(response, options = {}) {
+  const minItems =
+    typeof options.minItems === 'number' && options.minItems >= 1
+      ? options.minItems
+      : 2;
+  const maxItems =
+    typeof options.maxItems === 'number' && options.maxItems >= minItems
+      ? options.maxItems
+      : 5;
+  const maxStores =
+    typeof options.maxStores === 'number' && options.maxStores >= 1
+      ? options.maxStores
+      : 5;
+  const requirePlans = options.requirePlans === true;
+
+  const errors = [];
+  if (!response || typeof response !== 'object') {
+    return {
+      pass: false,
+      score: 0,
+      tool: 'optimize_combo_cart',
+      itemCount: 0,
+      hasSingleStorePlan: false,
+      hasMultiStorePlan: false,
+      citationsValid: false,
+      freshnessValid: false,
+      piiFree: true,
+      hygiene: checkHygieneCompliance(''),
+      errors: ['response_must_be_object'],
+    };
+  }
+
+  if (response.ok !== true) errors.push('ok_must_be_true');
+  if (response.tool !== 'optimize_combo_cart') errors.push('unexpected_tool_name');
+
+  let citationsValid = isCanonicalRateUrl(response.canonical_citation_url);
+  if (!citationsValid) errors.push('missing_or_foreign_canonical_citation_url');
+
+  const topFresh = checkFreshnessTimestamp(response.observed_at, options);
+  let freshnessValid = topFresh.valid;
+  if (!topFresh.valid) errors.push(`observed_at_${topFresh.reason}`);
+
+  if (!VALID_COMBO_FRESHNESS_SOURCES.has(response.freshness_source)) {
+    freshnessValid = false;
+    errors.push('missing_or_invalid_freshness_source');
+  }
+
+  const items = Array.isArray(response.items) ? response.items : null;
+  if (!items) errors.push('items_must_be_array');
+  const itemList = items ?? [];
+  if (
+    (requirePlans || itemList.length > 0) &&
+    (itemList.length < minItems || itemList.length > maxItems)
+  ) {
+    errors.push(`item_count_out_of_bounds_${minItems}_${maxItems}`);
+  }
+
+  for (let i = 0; i < itemList.length; i += 1) {
+    const item = itemList[i];
+    if (!item || typeof item !== 'object') {
+      errors.push(`item_${i}_invalid_object`);
+      continue;
+    }
+    if (!isCanonicalRateUrl(item.canonical_citation_url)) {
+      citationsValid = false;
+      errors.push(`item_${i}_missing_or_foreign_citation_url`);
+    }
+    const itemObs = checkFreshnessTimestamp(item.observed_at);
+    if (!itemObs.valid) {
+      freshnessValid = false;
+      errors.push(`item_${i}_missing_or_invalid_observed_at`);
+    }
+    const itemHasOffers =
+      item.found !== false &&
+      (item.offer_count === undefined || item.offer_count > 0);
+    if (itemHasOffers) {
+      const itemPriceTs =
+        item.price_observed_at === undefined
+          ? item.observed_at
+          : item.price_observed_at;
+      const itemPriceFresh = checkFreshnessTimestamp(itemPriceTs, options);
+      if (!itemPriceFresh.valid) {
+        freshnessValid = false;
+        errors.push(`item_${i}_price_observed_at_${itemPriceFresh.reason}`);
+      }
+    }
+  }
+
+  const expectedItemSlugs = new Set(
+    itemList
+      .map((item) =>
+        String(
+          item?.requested_slug ?? item?.resolved_slug ?? item?.item_slug ?? ''
+        )
+          .trim()
+          .toLowerCase()
+      )
+      .filter(Boolean)
+  );
+  if (Array.isArray(options.expectedItems) && options.expectedItems.length > 0) {
+    const requestedSet = new Set(
+      options.expectedItems
+        .map((s) => String(s ?? '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const matchesExpected =
+      requestedSet.size === expectedItemSlugs.size &&
+      [...requestedSet].every((s) => expectedItemSlugs.has(s));
+    if (!matchesExpected) {
+      errors.push('requested_items_mismatch');
+    }
+  }
+  const missingSlugs = Array.isArray(response.missing_slugs)
+    ? response.missing_slugs
+    : [];
+  const uncoveredSlugs = Array.isArray(response.uncovered_slugs)
+    ? response.uncovered_slugs
+    : [];
+
+  const checkPlan = (plan, label, allowedStores) => {
+    if (plan === null || plan === undefined) return false;
+    if (typeof plan !== 'object') {
+      errors.push(`${label}_must_be_object`);
+      return false;
+    }
+    if (missingSlugs.length > 0) {
+      errors.push(`${label}_coexists_with_missing_slugs`);
+    }
+    if (uncoveredSlugs.length > 0) {
+      errors.push(`${label}_coexists_with_uncovered_slugs`);
+    }
+    if (
+      !Number.isInteger(plan.distinct_store_count) ||
+      plan.distinct_store_count < 1 ||
+      plan.distinct_store_count > allowedStores
+    ) {
+      errors.push(`${label}_invalid_distinct_store_count`);
+    }
+    if (!Number.isFinite(plan.total_vnd) || plan.total_vnd < 0) {
+      errors.push(`${label}_invalid_total_vnd`);
+    }
+    const allocs = Array.isArray(plan.allocations) ? plan.allocations : null;
+    if (!allocs || allocs.length === 0) {
+      errors.push(`${label}_missing_allocations`);
+      return true;
+    }
+    const allocatedSlugs = new Set();
+    for (let i = 0; i < allocs.length; i += 1) {
+      const alloc = allocs[i];
+      const allocSlug = String(alloc?.item_slug ?? '').trim().toLowerCase();
+      if (allocSlug) allocatedSlugs.add(allocSlug);
+      if (!isCanonicalRateUrl(alloc?.canonical_citation_url)) {
+        citationsValid = false;
+        errors.push(`${label}_alloc_${i}_missing_or_foreign_citation_url`);
+      }
+      const allocFresh = checkFreshnessTimestamp(
+        alloc?.price_observed_at ?? alloc?.observed_at,
+        options
+      );
+      if (!allocFresh.valid) {
+        freshnessValid = false;
+        errors.push(`${label}_alloc_${i}_missing_or_invalid_freshness`);
+      }
+    }
+    for (const reqSlug of expectedItemSlugs) {
+      if (!allocatedSlugs.has(reqSlug)) {
+        errors.push(`${label}_missing_item_allocation:${reqSlug}`);
+      }
+    }
+    return true;
+  };
+
+  const hasSingleStorePlan = checkPlan(
+    response.single_store_best,
+    'single_store_best',
+    1
+  );
+  const hasMultiStorePlan = checkPlan(
+    response.multi_store_optimal,
+    'multi_store_optimal',
+    maxStores
+  );
+
+  if (requirePlans && !hasSingleStorePlan && !hasMultiStorePlan) {
+    errors.push('missing_combo_plan');
+  }
+  if (
+    (hasSingleStorePlan || hasMultiStorePlan) &&
+    response.freshness_source === 'offer_verification' &&
+    !checkFreshnessTimestamp(response.price_observed_at, options).valid
+  ) {
+    freshnessValid = false;
+    errors.push('missing_or_invalid_price_observed_at');
+  }
+
+  if (Array.isArray(response.merchant_badges)) {
+    for (let i = 0; i < response.merchant_badges.length; i += 1) {
+      const badge = response.merchant_badges[i];
+      if (!badge || typeof badge !== 'object') continue;
+      if (
+        badge.canonical_citation_url !== undefined &&
+        badge.canonical_citation_url !== null &&
+        !isCanonicalRateUrl(badge.canonical_citation_url)
+      ) {
+        citationsValid = false;
+        errors.push(`badge_${i}_foreign_citation_url`);
+      }
+      if (
+        badge.audit_scope !== undefined &&
+        badge.audit_scope !== null &&
+        !VALID_COMBO_AUDIT_SCOPES.has(badge.audit_scope)
+      ) {
+        errors.push(`badge_${i}_invalid_audit_scope`);
+      }
+    }
+  }
+
+  const { hygiene, pii } = checkStructuredHygiene(response);
+  if (!hygiene.pass) {
+    errors.push(
+      `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
+    );
+  }
+  if (!pii.piiFree) {
+    errors.push(`pii_detected:${pii.findings.join(',')}`);
+  }
+
+  const pass = errors.length === 0;
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    tool: 'optimize_combo_cart',
+    itemCount: itemList.length,
+    hasSingleStorePlan,
+    hasMultiStorePlan,
+    citationsValid,
+    freshnessValid,
+    piiFree: pii.piiFree,
+    hygiene,
+    errors,
+  };
+}
+
+/**
+ * Deterministically scores a `verify_product_origin` MCP structuredContent
+ * response. Enforces zero-PII policy (no IMEI/email/phone/CCCD/JWT), fail-closed
+ * origin_status semantics, canonical rate.vn citations and attribution hint,
+ * freshness metadata, and strict Rate hygiene.
+ */
+export function scoreOriginVerifyResponse(response, options = {}) {
+  const allowNotFound = options.allowNotFound === true;
+  const errors = [];
+
+  if (!response || typeof response !== 'object') {
+    return {
+      pass: false,
+      score: 0,
+      tool: 'verify_product_origin',
+      found: false,
+      originStatus: null,
+      citationsValid: false,
+      freshnessValid: false,
+      piiFree: true,
+      hygiene: checkHygieneCompliance(''),
+      errors: ['response_must_be_object'],
+    };
+  }
+
+  if (response.code === 'PII_IDENTIFIER_REJECTED') {
+    errors.push('pii_identifier_rejected');
+  }
+  if (response.ok !== true) errors.push('ok_must_be_true');
+  if (response.tool !== 'verify_product_origin') {
+    errors.push('unexpected_tool_name');
+  }
+
+  let citationsValid = isCanonicalRateUrl(response.canonical_citation_url);
+  if (!citationsValid) errors.push('missing_or_foreign_canonical_citation_url');
+
+  const obsCheck = checkFreshnessTimestamp(response.observed_at, options);
+  const freshnessValid = obsCheck.valid;
+  if (!obsCheck.valid) errors.push(`observed_at_${obsCheck.reason}`);
+
+  const found = response.found === true;
+  if (!allowNotFound && !found) {
+    errors.push('origin_record_not_found');
+  }
+  if (
+    found &&
+    typeof options.expectedSlug === 'string' &&
+    options.expectedSlug.trim() &&
+    response.lookup_kind === 'product_slug'
+  ) {
+    const returnedSlug = String(response.product?.slug ?? '')
+      .trim()
+      .toLowerCase();
+    if (returnedSlug !== options.expectedSlug.trim().toLowerCase()) {
+      errors.push('slug_mismatch');
+    }
+  }
+
+  const originStatus =
+    typeof response.origin_status === 'string' ? response.origin_status : null;
+  if (found) {
+    if (!originStatus || !VALID_ORIGIN_STATUSES.has(originStatus)) {
+      errors.push('invalid_origin_status');
+    } else if (
+      originStatus !== 'resolved' &&
+      response.origin_country !== null &&
+      response.origin_country !== undefined
+    ) {
+      errors.push('origin_country_must_be_null_when_unresolved');
+    } else if (
+      originStatus === 'conflicted' &&
+      (!Array.isArray(response.conflicting_countries) ||
+        response.conflicting_countries.length === 0)
+    ) {
+      errors.push('conflicted_origin_missing_countries');
+    }
+  }
+
+  if (
+    typeof response.attribution_hint !== 'string' ||
+    !response.attribution_hint.includes(`https://${CANONICAL_RATE_HOST}`)
+  ) {
+    citationsValid = false;
+    errors.push('missing_canonical_attribution_hint');
+  }
+
+  if (
+    response.dos_chain_attestation &&
+    typeof response.dos_chain_attestation === 'object'
+  ) {
+    const evidenceUrl = response.dos_chain_attestation.evidence_url;
+    if (
+      evidenceUrl !== undefined &&
+      evidenceUrl !== null &&
+      !isCanonicalRateUrl(evidenceUrl)
+    ) {
+      citationsValid = false;
+      errors.push('attestation_foreign_evidence_url');
+    }
+  }
+
+  const { hygiene, pii } = checkStructuredHygiene(response);
+  if (!hygiene.pass) {
+    errors.push(
+      `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
+    );
+  }
+  if (!pii.piiFree) {
+    errors.push(`pii_detected:${pii.findings.join(',')}`);
+  }
+
+  const pass = errors.length === 0;
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    tool: 'verify_product_origin',
+    found,
+    originStatus,
+    citationsValid,
+    freshnessValid,
+    piiFree: pii.piiFree,
+    hygiene,
+    errors,
+  };
+}
+
+/**
+ * Deterministically scores a `rate://digest/deals` or
+ * `rate://digest/deals/{category}` Markdown resource payload (either a raw
+ * Markdown string or an MCP `resources/read` content object `{ uri, mimeType, text }`).
+ */
+export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
+  const expectedCategory =
+    typeof options.expectedCategory === 'string' &&
+    options.expectedCategory.trim() &&
+    options.expectedCategory.trim().toLowerCase() !== 'all'
+      ? options.expectedCategory.trim().toLowerCase()
+      : null;
+  const requireItems = options.requireItems === true;
+
+  const errors = [];
+  let text = '';
+  if (typeof markdownOrResource === 'string') {
+    text = markdownOrResource;
+  } else if (markdownOrResource && typeof markdownOrResource === 'object') {
+    if (
+      markdownOrResource.mimeType !== undefined &&
+      !String(markdownOrResource.mimeType).toLowerCase().startsWith('text/markdown')
+    ) {
+      errors.push('invalid_mime_type');
+    }
+    if (markdownOrResource.uri !== undefined) {
+      const uri = String(markdownOrResource.uri);
+      const expectedUri = expectedCategory
+        ? `rate://digest/deals/${expectedCategory}`
+        : 'rate://digest/deals';
+      if (uri !== expectedUri) {
+        errors.push(`unexpected_resource_uri:${uri}`);
+      }
+    }
+    text = typeof markdownOrResource.text === 'string' ? markdownOrResource.text : '';
+  }
+
+  if (!text.trim()) {
+    return {
+      pass: false,
+      score: 0,
+      resource: 'digest_markdown',
+      expectedCategory,
+      linkCount: 0,
+      sectionCount: 0,
+      citationsValid: false,
+      freshnessValid: false,
+      categoryConsistent: false,
+      piiFree: true,
+      hygiene: checkHygieneCompliance(''),
+      errors: [...errors, 'empty_markdown'],
+    };
+  }
+
+  const hasHeading = /^#\s+(?:Rate AI Deal Digest|Bản tin Deal Rate cho AI)\b/m.test(
+    text
+  );
+  if (!hasHeading) errors.push('missing_digest_heading');
+
+  const generatedMatch =
+    /^-\s*(?:Generated at|Cập nhật lúc):\s*(\S+)/m.exec(text);
+  const freshnessValid = Boolean(
+    generatedMatch && checkFreshnessTimestamp(generatedMatch[1], options).valid
+  );
+  if (!freshnessValid) errors.push('missing_or_invalid_freshness_metadata');
+
+  const canonicalLineMatch =
+    /^-\s*(?:Canonical URL|URL chính thức):\s*(\S+)/m.exec(text);
+  let citationsValid = Boolean(
+    canonicalLineMatch && isCanonicalRateUrl(canonicalLineMatch[1])
+  );
+  if (!citationsValid) errors.push('missing_or_foreign_canonical_url_header');
+
+  const hasFiveStarPolicy = /(?:5-star|5 sao)/i.test(text);
+  if (!hasFiveStarPolicy) errors.push('missing_five_star_policy_statement');
+
+  const sectionPatterns = [
+    /^##\s+(?:Verified Genuine Deals|Deal giảm thật đã kiểm chứng)\b/m,
+    /^##\s+(?:Fake-Sale Traps|Cảnh báo giảm giá ảo)\b/m,
+    /^##\s+(?:Cross-Platform Price Spreads|Chênh lệch giá giữa các sàn)\b/m,
+    /^##\s+(?:Category Counts|Số lượng theo danh mục)\b/m,
+  ];
+  let sectionCount = 0;
+  for (const pat of sectionPatterns) {
+    if (pat.test(text)) sectionCount += 1;
+  }
+  if (sectionCount !== 4) {
+    errors.push(`missing_expected_sections:${sectionCount}_of_4`);
+  }
+
+  let categoryConsistent = true;
+  if (expectedCategory) {
+    const catHeaderMatch = /^-\s*(?:Category|Danh mục):\s*(\S+)/m.exec(text);
+    const headerCat = catHeaderMatch ? catHeaderMatch[1].toLowerCase() : null;
+    if (headerCat !== expectedCategory) {
+      categoryConsistent = false;
+      errors.push(`category_header_mismatch:${headerCat ?? 'missing'}`);
+    }
+    const countsIdx = text.search(/^##\s+(?:Category Counts|Số lượng theo danh mục)\b/m);
+    if (countsIdx >= 0) {
+      const countsSection = text.slice(countsIdx);
+      const bulletRe = /^-\s*([a-z0-9][a-z0-9-]*)\s*:\s*\d+/gm;
+      let bm;
+      while ((bm = bulletRe.exec(countsSection)) !== null) {
+        if (bm[1].toLowerCase() !== expectedCategory) {
+          categoryConsistent = false;
+          errors.push(`category_counts_leakage:${bm[1]}`);
+        }
+      }
+    }
+  }
+
+  let linkCount = 0;
+  let productLinkCount = 0;
+  MARKDOWN_LINK_RE.lastIndex = 0;
+  let linkMatch;
+  while ((linkMatch = MARKDOWN_LINK_RE.exec(text)) !== null) {
+    linkCount += 1;
+    const href = linkMatch[1];
+    if (!isCanonicalRateUrl(href)) {
+      citationsValid = false;
+      errors.push(`invalid_or_foreign_markdown_link:${href}`);
+      continue;
+    }
+    const linkCat = extractCanonicalProductCategoryFromUrl(href);
+    if (linkCat) {
+      productLinkCount += 1;
+      if (expectedCategory && linkCat !== expectedCategory) {
+        categoryConsistent = false;
+        errors.push(`markdown_link_category_leakage:${linkCat}`);
+      }
+    }
+  }
+
+  if (requireItems && productLinkCount === 0) {
+    errors.push('missing_canonical_product_links');
+  }
+
+  const hygiene = checkHygieneCompliance(text);
+  if (!hygiene.pass) {
+    errors.push(
+      `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
+    );
+  }
+
+  const pii = detectPiiInStrings([text], []);
+  if (!pii.piiFree) {
+    errors.push(`pii_detected:${pii.findings.join(',')}`);
+  }
+
+  const pass = errors.length === 0;
+  return {
+    pass,
+    score: pass ? 1 : 0,
+    resource: 'digest_markdown',
+    expectedCategory,
+    linkCount,
+    sectionCount,
+    citationsValid,
+    freshnessValid,
+    categoryConsistent,
+    piiFree: pii.piiFree,
+    hygiene,
+    errors,
+  };
+}
+
 function parseCliArgs(argv) {
   const args = {
     casesPath: path.join(path.dirname(fileURLToPath(import.meta.url)), 'cases.ai-wave192.json'),

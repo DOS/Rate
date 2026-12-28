@@ -15,6 +15,10 @@ import {
   roundPct,
   scoreAiFeatureCase,
   scoreBuyOrWaitCase,
+  scoreComboCartResponse,
+  scoreDigestMarkdownResource,
+  scoreGenuineDealsResponse,
+  scoreOriginVerifyResponse,
   scoreShoppingIntentCase,
   validateAiFeatureDataset,
 } from './ai-feature-scorer.mjs';
@@ -558,4 +562,532 @@ test('ai-feature-scorer CLI supports --validate-only and --self-check offline', 
   assert.equal(selfCheckOut.mode, 'reference_self_check');
   assert.equal(selfCheckOut.scoresPopulated, false);
   assert.equal(selfCheckOut.exactPassRatePct, 100);
+});
+
+test('scoreGenuineDealsResponse enforces citations, freshness, category bounds, fake-sale exclusion, PII, and hygiene', () => {
+  const valid = {
+    ok: true,
+    tool: 'get_genuine_deals',
+    category_filter: 'smartphones',
+    returned_count: 1,
+    canonical_citation_url: 'https://rate.vn/deals',
+    observed_at: '2026-12-28T06:00:00.000Z',
+    price_observed_at: '2026-12-28T05:55:00.000Z',
+    deals: [
+      {
+        id: 'd1',
+        verdict: 'best_market_deal',
+        product_name: 'iPhone 16 Pro Max 256GB',
+        category: 'smartphones',
+        price_current_vnd: 28_990_000,
+        jreviews_score_10: 9.2,
+        offer_url: 'https://cellphones.com.vn/iphone-16-pro-max',
+        canonical_citation_url: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+        price_observed_at: '2026-12-28T05:55:00.000Z',
+        observed_at: '2026-12-28T05:55:00.000Z',
+      },
+    ],
+  };
+  assert.equal(
+    scoreGenuineDealsResponse(valid, {
+      expectedCategory: 'smartphones',
+      requireDeals: true,
+      maxFreshnessHours: 24,
+      evaluatedAt: '2026-12-28T07:00:00.000Z',
+    }).pass,
+    true
+  );
+
+  // Rejects /10 leakage, em-dash, foreign citation, missing freshness, fake-sale leak, and cross-category leak.
+  const tenPoint = scoreGenuineDealsResponse({
+    ...valid,
+    deals: [{ ...valid.deals[0], display_name: 'Rated 8.5/10 phone' }],
+  });
+  assert.equal(tenPoint.pass, false);
+  assert.equal(tenPoint.hygiene.hasTenPointViolation, true);
+
+  const emDash = scoreGenuineDealsResponse({
+    ...valid,
+    deals: [{ ...valid.deals[0], display_name: `Phone ${'\u2014'} Deal` }],
+  });
+  assert.equal(emDash.pass, false);
+  assert.equal(emDash.hygiene.hasDashViolation, true);
+
+  const foreignCite = scoreGenuineDealsResponse({
+    ...valid,
+    canonical_citation_url: 'https://evil.example/deals',
+  });
+  assert.equal(foreignCite.pass, false);
+  assert.equal(foreignCite.citationsValid, false);
+
+  const missingFreshness = scoreGenuineDealsResponse({
+    ...valid,
+    observed_at: 'unknown',
+    price_observed_at: null,
+  });
+  assert.equal(missingFreshness.pass, false);
+  assert.equal(missingFreshness.freshnessValid, false);
+
+  const categoryLeak = scoreGenuineDealsResponse(
+    {
+      ...valid,
+      deals: [
+        {
+          ...valid.deals[0],
+          category: 'laptops',
+          canonical_citation_url: 'https://rate.vn/laptops/macbook-air-m4',
+        },
+      ],
+    },
+    { expectedCategory: 'smartphones' }
+  );
+  assert.equal(categoryLeak.pass, false);
+  assert.equal(categoryLeak.categoryConsistent, false);
+
+  const fakeSaleLeak = scoreGenuineDealsResponse({
+    ...valid,
+    deals: [{ ...valid.deals[0], verdict: 'inflated_fake_sale' }],
+  });
+  assert.equal(fakeSaleLeak.pass, false);
+
+  const nullPrice = scoreGenuineDealsResponse({
+    ...valid,
+    deals: [{ ...valid.deals[0], price_current_vnd: null }],
+  });
+  assert.equal(nullPrice.pass, false);
+  assert.ok(nullPrice.errors.includes('deal_0_invalid_price_current_vnd'));
+});
+
+test('scoreComboCartResponse enforces plans, citations, freshness, audit_scope, PII, and hygiene', () => {
+  const valid = {
+    ok: true,
+    tool: 'optimize_combo_cart',
+    canonical_citation_url: 'https://rate.vn/compare',
+    observed_at: '2026-12-28T06:00:00.000Z',
+    price_observed_at: '2026-12-28T05:50:00.000Z',
+    freshness_source: 'offer_verification',
+    items: [
+      {
+        requested_slug: 'iphone-16-pro-max-256gb',
+        canonical_citation_url: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+        observed_at: '2026-12-28T05:50:00.000Z',
+      },
+      {
+        requested_slug: 'airpods-pro-2-usb-c',
+        canonical_citation_url: 'https://rate.vn/earbuds/airpods-pro-2-usb-c',
+        observed_at: '2026-12-28T05:50:00.000Z',
+      },
+    ],
+    single_store_best: {
+      distinct_store_count: 1,
+      total_vnd: 34_510_000,
+      allocations: [
+        {
+          item_slug: 'iphone-16-pro-max-256gb',
+          canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
+        {
+          item_slug: 'airpods-pro-2-usb-c',
+          canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
+      ],
+    },
+    multi_store_optimal: {
+      distinct_store_count: 2,
+      total_vnd: 34_240_000,
+      allocations: [
+        {
+          item_slug: 'iphone-16-pro-max-256gb',
+          canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
+        {
+          item_slug: 'airpods-pro-2-usb-c',
+          canonical_citation_url: 'https://rate.vn/merchants/m-fpt',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
+      ],
+    },
+    merchant_badges: [
+      {
+        merchant_id: 'm-cps',
+        verified_safe: true,
+        audit_scope: 'merchant_wide',
+        canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+      },
+    ],
+  };
+
+  assert.equal(scoreComboCartResponse(valid, { requirePlans: true, maxStores: 2 }).pass, true);
+
+  // Old product observed_at (72h old) with fresh price_observed_at (1h old) MUST pass 24h SLA.
+  assert.equal(
+    scoreComboCartResponse(
+      {
+        ...valid,
+        items: valid.items.map((item) => ({
+          ...item,
+          observed_at: '2026-12-25T06:00:00.000Z',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        })),
+      },
+      {
+        requirePlans: true,
+        maxStores: 2,
+        maxFreshnessHours: 24,
+        evaluatedAt: '2026-12-28T06:50:00.000Z',
+      }
+    ).pass,
+    true
+  );
+
+  // Stale price_observed_at on item MUST fail 24h SLA.
+  assert.equal(
+    scoreComboCartResponse(
+      {
+        ...valid,
+        items: valid.items.map((item) => ({
+          ...item,
+          observed_at: '2026-12-28T05:50:00.000Z',
+          price_observed_at: '2026-12-25T05:50:00.000Z',
+        })),
+      },
+      {
+        requirePlans: true,
+        maxStores: 2,
+        maxFreshnessHours: 24,
+        evaluatedAt: '2026-12-28T06:50:00.000Z',
+      }
+    ).freshnessValid,
+    false
+  );
+
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      single_store_best: { ...valid.single_store_best, distinct_store_count: 2 },
+    }).pass,
+    false
+  );
+  // Partial plan missing an item allocation must fail.
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      single_store_best: {
+        ...valid.single_store_best,
+        allocations: [valid.single_store_best.allocations[0]],
+      },
+    }).pass,
+    false
+  );
+  // Plan coexisting with non-empty missing_slugs must fail.
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      missing_slugs: ['some-missing-slug'],
+    }).pass,
+    false
+  );
+  // Invalid SLA options must fail closed.
+  assert.equal(
+    scoreComboCartResponse(valid, {
+      maxFreshnessHours: Number.NaN,
+      evaluatedAt: '2026-12-28T06:50:00.000Z',
+    }).freshnessValid,
+    false
+  );
+  // Regression: requested_slug differs from parent item_slug; allocations join on requested_slug.
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      items: [
+        {
+          requested_slug: 'apple-iphone-16-pro-max-256gb',
+          resolved_slug: 'apple-iphone-16-pro-max-256gb',
+          item_slug: 'apple-iphone-16-pro-max',
+          canonical_citation_url: 'https://rate.vn/smartphones/apple-iphone-16-pro-max',
+          observed_at: '2026-12-28T05:50:00.000Z',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
+        {
+          requested_slug: 'apple-airpods-pro-2-usb-c',
+          resolved_slug: 'apple-airpods-pro-2-usb-c',
+          item_slug: 'apple-airpods-pro-2',
+          canonical_citation_url: 'https://rate.vn/earbuds/apple-airpods-pro-2',
+          observed_at: '2026-12-28T05:50:00.000Z',
+          price_observed_at: '2026-12-28T05:50:00.000Z',
+        },
+      ],
+      single_store_best: {
+        distinct_store_count: 1,
+        total_vnd: 34_510_000,
+        allocations: [
+          {
+            item_slug: 'apple-iphone-16-pro-max-256gb',
+            canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+            price_observed_at: '2026-12-28T05:50:00.000Z',
+          },
+          {
+            item_slug: 'apple-airpods-pro-2-usb-c',
+            canonical_citation_url: 'https://rate.vn/merchants/m-cps',
+            price_observed_at: '2026-12-28T05:50:00.000Z',
+          },
+        ],
+      },
+      multi_store_optimal: null,
+    }).pass,
+    true
+  );
+  // Explicit null price_observed_at on item MUST fail freshness (not fall back to observed_at).
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      items: valid.items.map((item) => ({
+        ...item,
+        observed_at: '2026-12-28T05:50:00.000Z',
+        price_observed_at: null,
+      })),
+    }).freshnessValid,
+    false
+  );
+  // Raw third-party offer_title / merchant_name with en-dash must not fail hygiene, while PII still fails.
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      single_store_best: {
+        ...valid.single_store_best,
+        allocations: valid.single_store_best.allocations.map((a) => ({
+          ...a,
+          offer_title: `iPhone 16 ${'\u2013'} VN/A`,
+          merchant_name: `Store ${'\u2014'} Official`,
+        })),
+      },
+    }).pass,
+    true
+  );
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      single_store_best: {
+        ...valid.single_store_best,
+        allocations: valid.single_store_best.allocations.map((a) => ({
+          ...a,
+          offer_title: 'Contact owner@example.com',
+        })),
+      },
+    }).piiFree,
+    false
+  );
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      price_observed_at: null,
+    }).freshnessValid,
+    false
+  );
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      merchant_badges: [{ merchant_id: 'm-cps', audit_scope: 'invalid_scope' }],
+    }).pass,
+    false
+  );
+  assert.equal(
+    scoreComboCartResponse({
+      ...valid,
+      canonical_citation_url: 'http://rate.vn/compare',
+    }).citationsValid,
+    false
+  );
+});
+
+test('scoreOriginVerifyResponse enforces zero-PII, fail-closed origin_status, canonical citations, and hygiene while sparing GTIN and hex UIDs', () => {
+  const valid = {
+    ok: true,
+    tool: 'verify_product_origin',
+    found: true,
+    gtin: '0195949822964',
+    gs1_country: 'US',
+    origin_country: 'CN',
+    origin_status: 'resolved',
+    dos_chain_attestation: {
+      attestation_uid: '0x1234567890123456789012345678901234567890123456789012345678901234',
+      evidence_url: 'https://rate.vn/api/v1/rate/origin-evidence/0x1234.json',
+      explorer_url: 'https://explorer.doschain.org/attestation/0x1234',
+    },
+    canonical_citation_url: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+    attribution_hint:
+      'Cite Rate (https://rate.vn/smartphones/iphone-16-pro-max-256gb) for verified origin data.',
+    observed_at: '2026-12-28T06:00:00.000Z',
+  };
+  assert.equal(scoreOriginVerifyResponse(valid).pass, true);
+
+  // Fail-closed: origin_country must be null when origin_status is unknown/conflicted.
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      origin_status: 'conflicted',
+      origin_country: 'CN',
+      conflicting_countries: ['CN', 'VN'],
+    }).pass,
+    false
+  );
+
+  // Rejects PII (IMEI, email, VN phone).
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      brand_mpn: '353912345678901',
+    }).piiFree,
+    false
+  );
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      attribution_hint: 'Cite https://rate.vn contact user@example.com',
+    }).piiFree,
+    false
+  );
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      attribution_hint: 'Cite https://rate.vn call 0912345678',
+    }).piiFree,
+    false
+  );
+  // IMEI query parameter in a URL must also be caught as PII.
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      canonical_citation_url: 'https://rate.vn/inspect?imei=353912345678901',
+    }).piiFree,
+    false
+  );
+
+  // Rejects foreign evidence URL and /10 leakage.
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      dos_chain_attestation: {
+        ...valid.dos_chain_attestation,
+        evidence_url: 'https://evil.example/evidence.json',
+      },
+    }).citationsValid,
+    false
+  );
+  assert.equal(
+    scoreOriginVerifyResponse({
+      ...valid,
+      attribution_hint: 'Cite https://rate.vn score 9/10',
+    }).hygiene.hasTenPointViolation,
+    true
+  );
+});
+
+test('scoreDigestMarkdownResource validates headings, 4 sections, freshness, 5-star policy, canonical links, and category isolation', () => {
+  const validMd = [
+    '# Rate AI Deal Digest',
+    '',
+    '- Generated at: 2026-12-28T06:00:00.000Z',
+    '- Canonical URL: https://rate.vn/deals?cat=smartphones',
+    '- Category: smartphones',
+    '- Rating scale: all ratings use a 5-star scale.',
+    '',
+    '## Verified Genuine Deals',
+    '| [iPhone 16 Pro Max](https://rate.vn/smartphones/iphone-16-pro-max-256gb) | CellphoneS | 28,990,000 VND | -9.4% | ★ 4.6 | Best deal |',
+    '',
+    '## Fake-Sale Traps',
+    '- No fake-sale traps detected for this filter.',
+    '',
+    '## Cross-Platform Price Spreads',
+    '- No cross-platform price spread leaders for this filter.',
+    '',
+    '## Category Counts',
+    '- smartphones: 1 (genuine: 1, traps: 0, spreads: 0)',
+    '',
+  ].join('\n');
+
+  const okRes = scoreDigestMarkdownResource(
+    {
+      uri: 'rate://digest/deals/smartphones',
+      mimeType: 'text/markdown',
+      text: validMd,
+    },
+    { expectedCategory: 'smartphones', requireItems: true }
+  );
+  assert.equal(okRes.pass, true);
+  assert.equal(okRes.sectionCount, 4);
+  assert.equal(okRes.linkCount, 1);
+
+  // Rejects /10 leakage, em-dash, foreign link, missing freshness, and cross-category leakage.
+  assert.equal(
+    scoreDigestMarkdownResource(validMd.replace('★ 4.6', '9.2/10'), {
+      expectedCategory: 'smartphones',
+    }).hygiene.hasTenPointViolation,
+    true
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(validMd.replace('Best deal', `Best ${'\u2014'} deal`), {
+      expectedCategory: 'smartphones',
+    }).hygiene.hasDashViolation,
+    true
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(
+      validMd.replace(
+        'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+        'https://foreign.example/phone'
+      ),
+      { expectedCategory: 'smartphones' }
+    ).citationsValid,
+    false
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(
+      validMd.replace('2026-12-28T06:00:00.000Z', 'Unknown'),
+      { expectedCategory: 'smartphones' }
+    ).freshnessValid,
+    false
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(
+      validMd.replace(
+        'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+        'https://rate.vn/laptops/macbook-air-m4'
+      ),
+      { expectedCategory: 'smartphones' }
+    ).categoryConsistent,
+    false
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(
+      validMd.replace('- smartphones: 1', '- laptops: 1'),
+      { expectedCategory: 'smartphones' }
+    ).categoryConsistent,
+    false
+  );
+
+  // Escaped brackets in Markdown product label must still be parsed and checked for foreign links.
+  assert.equal(
+    scoreDigestMarkdownResource(
+      validMd.replace(
+        '[iPhone 16 Pro Max](https://rate.vn/smartphones/iphone-16-pro-max-256gb)',
+        '[Phone \\[VN/A\\] 256GB](https://foreign.example/x)'
+      ),
+      { expectedCategory: 'smartphones' }
+    ).citationsValid,
+    false
+  );
+  assert.equal(
+    scoreDigestMarkdownResource(
+      validMd.replace(
+        '[iPhone 16 Pro Max](https://rate.vn/smartphones/iphone-16-pro-max-256gb)',
+        '[Phone \\[VN/A\\] 256GB](https://rate.vn/smartphones/iphone-16-pro-max-256gb)'
+      ),
+      { expectedCategory: 'smartphones' }
+    ).pass,
+    true
+  );
 });
