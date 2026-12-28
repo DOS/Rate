@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { PublicBusinessProfile } from '@/lib/business-directory';
 import type { MasterProduct } from '@/lib/rate-api';
-import { resolveMcpCompletion } from '../mcp-completions';
+import {
+  COMPLETION_READER_TIMEOUT_MS,
+  resolveMcpCompletion,
+} from '../mcp-completions';
 
 function fakeProduct(
   slug: string,
@@ -486,4 +489,94 @@ describe('DOS/Rate#6217 monotonic timer for mcp-completions query deadlines', ()
       nearExpiryClocks.restore();
     }
   });
+});
+
+describe('DOS/Rate#6247 createCompletionDeadline guards non-finite and non-positive timeoutMs', () => {
+  const invalidTimeouts: Array<{ label: string; value: number }> = [
+    { label: 'NaN', value: Number.NaN },
+    { label: 'Infinity', value: Number.POSITIVE_INFINITY },
+    { label: '-Infinity', value: Number.NEGATIVE_INFINITY },
+    { label: '0', value: 0 },
+    { label: 'negative', value: -250 },
+  ];
+
+  for (const { label, value } of invalidTimeouts) {
+    it(`falls back to COMPLETION_READER_TIMEOUT_MS for ${label} timeoutMs and enforces the shared deadline`, async () => {
+      const clocks = stubClocks({});
+      const timeoutSpy = spySetTimeoutDelays();
+      const calls: Array<string | undefined> = [];
+
+      try {
+        const outcome = await resolveMcpCompletion(
+          {
+            ref: {
+              type: 'ref/resource',
+              uri: 'rate://product/{category}/{slug}',
+            },
+            argument: { name: 'slug', value: 'galaxy-s24-ultra' },
+            context: { arguments: { category: 'smartphones' } },
+          },
+          {
+            timeoutMs: value,
+            getCachedMasterProducts: async (params) => {
+              calls.push(params?.search);
+              if (calls.length === 1) {
+                clocks.advancePerfMs(100);
+                return [];
+              }
+              return [fakeProduct('galaxy-s24-ultra')];
+            },
+          }
+        );
+
+        assert.equal(outcome.kind, 'ok');
+        assert.deepEqual(outcome.result.completion.values, [
+          'galaxy-s24-ultra',
+        ]);
+        assert.equal(calls.length, 2);
+        assert.deepEqual(timeoutSpy.delays.slice(0, 2), [
+          COMPLETION_READER_TIMEOUT_MS,
+          COMPLETION_READER_TIMEOUT_MS - 100,
+        ]);
+      } finally {
+        timeoutSpy.restore();
+        clocks.restore();
+      }
+    });
+
+    it(`stops fallback queries after COMPLETION_READER_TIMEOUT_MS elapses for ${label} timeoutMs`, async () => {
+      const clocks = stubClocks({});
+      const timeoutSpy = spySetTimeoutDelays();
+      const calls: Array<string | undefined> = [];
+
+      try {
+        const outcome = await resolveMcpCompletion(
+          {
+            ref: {
+              type: 'ref/resource',
+              uri: 'rate://product/{category}/{slug}',
+            },
+            argument: { name: 'slug', value: 'galaxy-s24-ultra' },
+            context: { arguments: { category: 'smartphones' } },
+          },
+          {
+            timeoutMs: value,
+            getCachedMasterProducts: async (params) => {
+              calls.push(params?.search);
+              clocks.advancePerfMs(COMPLETION_READER_TIMEOUT_MS);
+              return [];
+            },
+          }
+        );
+
+        assert.equal(outcome.kind, 'ok');
+        assert.deepEqual(outcome.result.completion.values, []);
+        assert.equal(calls.length, 1);
+        assert.equal(timeoutSpy.delays[0], COMPLETION_READER_TIMEOUT_MS);
+      } finally {
+        timeoutSpy.restore();
+        clocks.restore();
+      }
+    });
+  }
 });

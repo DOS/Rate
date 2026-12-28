@@ -28,6 +28,7 @@ import {
   recordPublicApiCallMetric,
   resolveNewestFreshnessIso,
   safeExtractComboCartFreshness,
+  safeExtractCreatedRecordsFreshness,
   safeExtractRecordsFreshness,
   safeFilterPlausibleCurrentOffers,
   setTelemetryMetricSinkForTests,
@@ -1807,6 +1808,183 @@ describe('Full offersByMasterId Map freshness scanning (DOS/Rate#6228)', () => {
         ])
       ),
       offerIso
+    );
+  });
+});
+
+describe('Created/edited/seller-reply freshness scanning (DOS/Rate#6244)', () => {
+  test('prefers seller_reply_at when newer than created_at, edited_at, and updated_at', () => {
+    const createdIso = '2026-10-01T00:00:00.000Z';
+    const editedIso = '2026-11-01T00:00:00.000Z';
+    const updatedIso = '2026-11-15T00:00:00.000Z';
+    const replyIso = '2026-12-28T15:30:45.000Z';
+
+    assert.equal(
+      safeExtractCreatedRecordsFreshness([
+        {
+          created_at: createdIso,
+          edited_at: editedIso,
+          updated_at: updatedIso,
+          seller_reply_at: replyIso,
+        },
+      ]),
+      replyIso
+    );
+
+    assert.equal(
+      safeExtractCreatedRecordsFreshness({
+        created_at: createdIso,
+        edited_at: editedIso,
+        seller_reply_at: replyIso,
+      }),
+      replyIso
+    );
+  });
+
+  test('scans beyond 500 records and 1,024 timestamp candidates without truncation', () => {
+    const olderIso = '2026-10-01T00:00:00.000Z';
+    const newestReplyIso = '2026-12-28T19:00:00.000Z';
+    const newestCreatedIso = '2026-12-28T19:10:00.000Z';
+    const newestEditedIso = '2026-12-28T19:20:00.000Z';
+
+    // 600 records * 3 timestamp fields = 1,800 candidates (> 1,024).
+    const makeRecords = (
+      override: Record<string, string>
+    ): Array<Record<string, string>> => {
+      const list: Array<Record<string, string>> = [];
+      for (let i = 0; i < 600; i += 1) {
+        list.push(
+          i === 599
+            ? {
+                created_at: olderIso,
+                edited_at: olderIso,
+                seller_reply_at: olderIso,
+                ...override,
+              }
+            : {
+                created_at: olderIso,
+                edited_at: olderIso,
+                seller_reply_at: olderIso,
+              }
+        );
+      }
+      return list;
+    };
+
+    assert.equal(
+      safeExtractCreatedRecordsFreshness(
+        makeRecords({ seller_reply_at: newestReplyIso })
+      ),
+      newestReplyIso
+    );
+    assert.equal(
+      safeExtractCreatedRecordsFreshness(
+        makeRecords({ created_at: newestCreatedIso })
+      ),
+      newestCreatedIso
+    );
+    assert.equal(
+      safeExtractCreatedRecordsFreshness(
+        makeRecords({ edited_at: newestEditedIso })
+      ),
+      newestEditedIso
+    );
+  });
+
+  test('skips sparse array holes and handles large sparse arrays safely', () => {
+    const olderIso = '2026-10-01T00:00:00.000Z';
+    const newestIso = '2026-12-28T20:00:00.000Z';
+
+    const sparse = new Array<Record<string, string>>(1_000_000);
+    sparse[10] = { created_at: olderIso };
+    sparse[999_999] = { seller_reply_at: newestIso };
+
+    const sparseProxy = new Proxy(sparse, {
+      get(target, prop, receiver) {
+        if (
+          typeof prop === 'string' &&
+          /^\d+$/.test(prop) &&
+          !Object.hasOwn(target, prop)
+        ) {
+          throw new Error(`Sparse hole accessed at index ${prop}`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    assert.equal(safeExtractCreatedRecordsFreshness(sparseProxy), newestIso);
+  });
+
+  test('preserves fail-open behavior and ignores inherited or invalid seller_reply_at', () => {
+    const validCreatedIso = '2026-11-20T00:00:00.000Z';
+    const poisonedIso = '2099-01-01T00:00:00.000Z';
+
+    const inheritedReply = Object.create({
+      seller_reply_at: poisonedIso,
+    }) as Record<string, unknown>;
+    inheritedReply.created_at = validCreatedIso;
+    assert.equal(
+      safeExtractCreatedRecordsFreshness([inheritedReply]),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    const origProtoDesc = Object.getOwnPropertyDescriptor(
+      Object.prototype,
+      'seller_reply_at'
+    );
+    Object.defineProperty(Object.prototype, 'seller_reply_at', {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: poisonedIso,
+    });
+    try {
+      assert.equal(
+        safeExtractCreatedRecordsFreshness([{ created_at: validCreatedIso }]),
+        validCreatedIso
+      );
+    } finally {
+      if (origProtoDesc) {
+        Object.defineProperty(
+          Object.prototype,
+          'seller_reply_at',
+          origProtoDesc
+        );
+      } else {
+        delete (Object.prototype as Record<string, unknown>).seller_reply_at;
+      }
+    }
+
+    const throwingReply: Record<string, unknown> = {
+      created_at: validCreatedIso,
+    };
+    Object.defineProperty(throwingReply, 'seller_reply_at', {
+      enumerable: true,
+      get() {
+        throw new Error('reply getter boom');
+      },
+    });
+
+    assert.equal(
+      safeExtractCreatedRecordsFreshness([
+        null,
+        'bad',
+        inheritedReply,
+        throwingReply,
+        { seller_reply_at: 'not-a-timestamp' },
+      ]),
+      validCreatedIso
+    );
+
+    const hostileLength = new Proxy([], {
+      get(target, prop) {
+        if (prop === 'length') throw new Error('length boom');
+        return Reflect.get(target, prop);
+      },
+    });
+    assert.equal(
+      safeExtractCreatedRecordsFreshness(hostileLength),
+      DATA_FRESHNESS_UNKNOWN
     );
   });
 });

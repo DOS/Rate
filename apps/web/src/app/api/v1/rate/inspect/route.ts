@@ -76,8 +76,12 @@ function safeFiniteNumber(value: unknown): number | null {
   return normalizeZero(value);
 }
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (isUnsafeKey(key) || obj === null || typeof obj !== 'object') {
     return undefined;
   }
   try {
@@ -99,7 +103,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -199,7 +203,7 @@ function sanitizeSearchParamsStrict(
       count += 1;
       if (typeof rawKey !== 'string' || typeof rawVal !== 'string') continue;
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {

@@ -16,10 +16,10 @@ import {
   normalizeGtinQuery,
 } from '@/lib/product-origin-profile';
 import {
-  classifyHttpOutcome,
-  extractRequestUserAgent,
-  recordPublicApiCallMetric,
-  startMonotonicTimer,
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  resolveNewestFreshnessIso,
+  withPublicApiTelemetry,
 } from '@/server/rate/agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
@@ -59,6 +59,7 @@ const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
 
 type SearchParamsResult =
@@ -273,6 +274,49 @@ function buildNullProtoErrorBody(
   return body;
 }
 
+function extractOriginLookupFreshness(
+  matchRecord: Record<string, unknown> | null
+): string {
+  if (!matchRecord) return DATA_FRESHNESS_UNKNOWN;
+  const candidates: unknown[] = [];
+
+  const matchedIdentifier = safeGetOwn(matchRecord, 'matchedIdentifier');
+  if (isPlainRecord(matchedIdentifier)) {
+    appendItem(candidates, safeGetOwn(matchedIdentifier, 'verifiedAt'));
+  }
+
+  const displayOrigin = safeGetOwn(matchRecord, 'displayOrigin');
+  if (isPlainRecord(displayOrigin)) {
+    appendItem(candidates, safeGetOwn(displayOrigin, 'verifiedAt'));
+  }
+
+  const originProfile = safeGetOwn(matchRecord, 'originProfile');
+  if (isPlainRecord(originProfile)) {
+    appendItem(candidates, safeGetOwn(originProfile, 'verifiedAt'));
+  }
+
+  const attestation = safeGetOwn(matchRecord, 'attestation');
+  if (isPlainRecord(attestation)) {
+    appendItem(candidates, safeGetOwn(attestation, 'revokedAt'));
+  }
+
+  const certifications = safeGetOwn(matchRecord, 'certifications');
+  if (safeIsArray(certifications)) {
+    const denseCerts = denseArrayItems<unknown>(
+      certifications,
+      MAX_SANITIZE_ARRAY_ITEMS
+    );
+    for (let i = 0; i < denseCerts.length; i += 1) {
+      const cert = denseCerts[i];
+      if (isPlainRecord(cert)) {
+        appendItem(candidates, safeGetOwn(cert, 'updatedAt'));
+      }
+    }
+  }
+
+  return resolveNewestFreshnessIso(candidates);
+}
+
 function buildNullProtoRateLimitResponse(
   message: string,
   retryAfterSeconds = 60,
@@ -318,7 +362,8 @@ function buildNullProtoRateLimitResponse(
       lower === 'ratelimit-reset' ||
       lower === 'ratelimit-policy' ||
       lower === 'retry-after' ||
-      lower === 'access-control-expose-headers'
+      lower === 'access-control-expose-headers' ||
+      lower === 'x-rate-data-freshness'
     ) {
       continue;
     }
@@ -335,10 +380,11 @@ function buildNullProtoRateLimitResponse(
   );
   setOwnProperty(headers, 'RateLimit-Reset', rlHeaders['RateLimit-Reset']);
   setOwnProperty(headers, 'Retry-After', String(effectiveResetSeconds));
+  setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   setOwnProperty(
     headers,
     'Access-Control-Expose-Headers',
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
   );
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
@@ -847,6 +893,10 @@ async function handleOriginLookupGet(request: NextRequest | Request) {
           INSPECT_ORIGIN_LOOKUP_WINDOW_SECONDS
         );
 
+    const freshness = matched
+      ? extractOriginLookupFreshness(matchRecord)
+      : DATA_FRESHNESS_UNKNOWN;
+
     const responseBody = Object.create(null) as Record<string, unknown>;
     setOwnProperty(responseBody, 'ok', true);
     setOwnProperty(responseBody, 'data', sanitizedDataRaw);
@@ -858,6 +908,7 @@ async function handleOriginLookupGet(request: NextRequest | Request) {
         ...rateLimitHeaders,
         'Cache-Control': cacheControl,
         'X-Content-Type-Options': 'nosniff',
+        [DATA_FRESHNESS_HEADER]: freshness,
       },
     });
   } catch (error) {
@@ -901,29 +952,7 @@ async function handleOriginLookupGet(request: NextRequest | Request) {
 }
 
 export async function GET(request: NextRequest | Request) {
-  const readElapsedMs = startMonotonicTimer();
-
-  let userAgent: string | null = null;
-  try {
-    const rawUa = extractRequestUserAgent(request);
-    userAgent = typeof rawUa === 'string' ? rawUa : null;
-  } catch {
-    userAgent = null;
-  }
-
-  const response = await handleOriginLookupGet(request);
-
-  try {
-    const status = typeof response.status === 'number' ? response.status : 500;
-    recordPublicApiCallMetric({
-      endpoint: '/api/v1/rate/origin-lookup',
-      userAgent,
-      outcome: classifyHttpOutcome(status),
-      durationMs: readElapsedMs(),
-    });
-  } catch {
-    // Telemetry failures must never reject API responses.
-  }
-
-  return response;
+  return withPublicApiTelemetry('/api/v1/rate/origin-lookup', request, () =>
+    handleOriginLookupGet(request)
+  );
 }

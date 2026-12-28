@@ -137,7 +137,12 @@ const REDACT_JWT_RE = /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-
 const REDACT_CCCD_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/gi;
 const REDACT_IMEI_LABEL_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/gi;
 const REDACT_IMEI_BARE_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/g;
-const REDACT_VN_PHONE_RE = /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/g;
+const REDACT_VN_PHONE_RE =
+  /(?<![\da-fA-F])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?:(?:\(\+84\)|\+84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/g;
+const TEST_VN_PHONE_RE = new RegExp(
+  REDACT_VN_PHONE_RE.source,
+  REDACT_VN_PHONE_RE.flags.replace('g', '')
+);
 const MAX_PROBE_ERROR_DETAIL_LENGTH = 200;
 const VALID_CHAIN_SORTS = new Set(['rating_desc', 'name_asc']);
 const VALID_EXPERT_SCORE_ORIGINS = new Set([
@@ -438,25 +443,40 @@ export class RateMcpProbeClient {
       arguments: args,
     });
     let structured = rpcRes.result?.structuredContent ?? null;
-    if (!structured && Array.isArray(rpcRes.result?.content)) {
-      const textBlock = rpcRes.result.content.find(
-        (entry) =>
-          entry && entry.type === 'text' && typeof entry.text === 'string'
-      );
-      if (textBlock) {
-        try {
-          structured = JSON.parse(textBlock.text);
-        } catch {
-          structured = null;
+    let rawErrorText = null;
+    const isError = Boolean(rpcRes.result?.isError || rpcRes.rpcError);
+    const errorTextBlocks = [];
+    const content = Array.isArray(rpcRes.result?.content)
+      ? rpcRes.result.content
+      : [];
+    const textBlocks = content.filter(
+      (entry) =>
+        entry && entry.type === 'text' && typeof entry.text === 'string'
+    );
+    if (!structured && textBlocks.length > 0) {
+      const firstText = textBlocks[0].text;
+      try {
+        structured = JSON.parse(firstText);
+      } catch {
+        structured = null;
+        rawErrorText = firstText;
+      }
+    }
+    if (isError || rpcRes.httpStatus !== 200) {
+      for (const block of textBlocks) {
+        if (block.text.trim().length > 0) {
+          errorTextBlocks.push(block.text);
         }
       }
     }
     return {
       httpStatus: rpcRes.httpStatus,
       latencyMs: rpcRes.latencyMs,
-      isError: Boolean(rpcRes.result?.isError || rpcRes.rpcError),
+      isError,
       rpcError: rpcRes.rpcError,
       data: structured,
+      rawErrorText,
+      errorTextBlocks,
     };
   }
 
@@ -1446,28 +1466,49 @@ export async function runAiToolsProbe({
         },
       });
       if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
-        throw new Error(
-          `MCP initialize failed for AI tools probe (HTTP ${initRes.httpStatus}): ${JSON.stringify(initRes.rpcError)}`
-        );
+        const { message } = summarizeProbeToolError('initialize', {
+          httpStatus: initRes.httpStatus,
+          rpcError: initRes.rpcError,
+          data: null,
+        });
+        throw new Error(message);
       }
     }
   }
 
-  const buildFailedEntry = (toolOrResource, errorMessage, httpStatus = null, latencyMs = 0) => ({
-    httpStatus,
-    latencyMs,
-    status: 'fail',
-    scored: {
-      pass: false,
-      score: 0,
-      tool: toolOrResource,
-      citationsValid: false,
-      freshnessValid: false,
-      piiFree: true,
-      hygiene: checkHygieneCompliance(''),
-      errors: [errorMessage],
-    },
-  });
+  const buildFailedEntry = (
+    toolOrResource,
+    errorMessage,
+    httpStatus = null,
+    latencyMs = 0,
+    pii = null
+  ) => {
+    const finalPii =
+      pii &&
+      typeof pii.piiFree === 'boolean' &&
+      Array.isArray(pii.findings)
+        ? pii
+        : checkStructuredHygiene({ error: errorMessage }).pii;
+    const errors = [errorMessage];
+    if (!finalPii.piiFree) {
+      errors.push(`pii_detected:${finalPii.findings.join(',')}`);
+    }
+    return {
+      httpStatus,
+      latencyMs,
+      status: 'fail',
+      scored: {
+        pass: false,
+        score: 0,
+        tool: toolOrResource,
+        citationsValid: false,
+        freshnessValid: false,
+        piiFree: finalPii.piiFree,
+        hygiene: checkHygieneCompliance(''),
+        errors,
+      },
+    };
+  };
 
   const invokeTool = async (name, args) => {
     if (dryRun) {
@@ -1481,9 +1522,15 @@ export async function runAiToolsProbe({
     }
     const res = await activeClient.callTool(name, args);
     if ((res.httpStatus !== 200 || res.isError) && !allowRpcErrors) {
-      throw new Error(
-        `MCP ${name} failed (HTTP ${res.httpStatus}): ${JSON.stringify(res.rpcError || res.data)}`
-      );
+      const { message, pii } = summarizeProbeToolError(name, res);
+      const err = new Error(message);
+      err.httpStatus = res.httpStatus ?? null;
+      err.latencyMs =
+        typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)
+          ? res.latencyMs
+          : 0;
+      err.pii = pii;
+      throw err;
     }
     return res;
   };
@@ -1500,9 +1547,27 @@ export async function runAiToolsProbe({
     }
     const res = await activeClient.readResource(uri);
     if ((res.httpStatus !== 200 || res.isError) && !allowRpcErrors) {
-      throw new Error(
-        `MCP resources/read failed for ${uri} (HTTP ${res.httpStatus}): ${JSON.stringify(res.rpcError)}`
-      );
+      const resourceLabel = `resources/read ${redactAndBoundErrorText(uri, 100)}`;
+      const { message, pii } = summarizeProbeToolError(resourceLabel, {
+        httpStatus: res.httpStatus,
+        rpcError: res.rpcError,
+        data: res.contents.length > 0 ? { contents: res.contents } : null,
+      });
+      const uriPii = checkStructuredHygiene({ uri }).pii;
+      const mergedPii = {
+        piiFree: pii.piiFree && uriPii.piiFree,
+        findings: Array.from(
+          new Set([...(pii.findings ?? []), ...(uriPii.findings ?? [])])
+        ),
+      };
+      const err = new Error(message);
+      err.httpStatus = res.httpStatus ?? null;
+      err.latencyMs =
+        typeof res.latencyMs === 'number' && Number.isFinite(res.latencyMs)
+          ? res.latencyMs
+          : 0;
+      err.pii = mergedPii;
+      throw err;
     }
     return res;
   };
@@ -1517,8 +1582,28 @@ export async function runAiToolsProbe({
           : 'pass';
       return { httpStatus, latencyMs, status, scored };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return buildFailedEntry(name, `probe_error:${msg}`);
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const msg = redactAndBoundErrorText(rawMsg, MAX_PROBE_ERROR_DETAIL_LENGTH);
+      const httpStatus =
+        err && typeof err === 'object' && typeof err.httpStatus === 'number'
+          ? err.httpStatus
+          : null;
+      const latencyMs =
+        err &&
+        typeof err === 'object' &&
+        typeof err.latencyMs === 'number' &&
+        Number.isFinite(err.latencyMs)
+          ? err.latencyMs
+          : 0;
+      const pii =
+        err &&
+        typeof err === 'object' &&
+        err.pii &&
+        typeof err.pii.piiFree === 'boolean' &&
+        Array.isArray(err.pii.findings)
+          ? err.pii
+          : checkStructuredHygiene({ error: rawMsg }).pii;
+      return buildFailedEntry(name, `probe_error:${msg}`, httpStatus, latencyMs, pii);
     }
   };
 
@@ -1650,10 +1735,36 @@ export async function runAiToolsProbe({
     (scored) => scored.linkCount === 0
   );
 
+  const reportedCategory = redactAndBoundErrorText(safeCategory, 100);
+  const reportedDigestUri = redactAndBoundErrorText(digestUri, 120);
+  const sanitizedDigestScored = isPlainObject(digestEntry.scored)
+    ? {
+        ...digestEntry.scored,
+        ...(typeof digestEntry.scored.expectedCategory === 'string'
+          ? {
+              expectedCategory: redactAndBoundErrorText(
+                digestEntry.scored.expectedCategory,
+                100
+              ),
+            }
+          : {}),
+        ...(Array.isArray(digestEntry.scored.errors)
+          ? {
+              errors: digestEntry.scored.errors.map((entry) =>
+                typeof entry === 'string'
+                  ? redactAndBoundErrorText(entry, MAX_PROBE_ERROR_DETAIL_LENGTH)
+                  : entry
+              ),
+            }
+          : {}),
+      }
+    : digestEntry.scored;
+
   const resources = {
     digest_deals_category: {
-      uri: digestUri,
+      uri: reportedDigestUri,
       ...digestEntry,
+      scored: sanitizedDigestScored,
     },
   };
 
@@ -1668,8 +1779,8 @@ export async function runAiToolsProbe({
     schemaVersion: '1.0.0',
     mode: dryRun ? 'dry_run' : 'live',
     scoresPopulated: !dryRun,
-    category: safeCategory,
-    digestUri,
+    category: reportedCategory,
+    digestUri: reportedDigestUri,
     startedAt,
     finishedAt: new Date().toISOString(),
     summary: {
@@ -1763,6 +1874,35 @@ function redactAndBoundErrorText(rawText, maxLen = MAX_PROBE_ERROR_DETAIL_LENGTH
   return `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
 }
 
+function hasSeparatorAwareVnPhone(root) {
+  const visited = new WeakSet();
+  const walk = (node, depth) => {
+    if (depth > 12 || node === null || node === undefined) return false;
+    if (typeof node === 'string') {
+      const trimmed = node.trim();
+      if (!trimmed || /^https?:\/\/\S+$/i.test(trimmed)) return false;
+      return TEST_VN_PHONE_RE.test(trimmed);
+    }
+    if (typeof node !== 'object') return false;
+    if (visited.has(node)) return false;
+    visited.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (walk(item, depth + 1)) return true;
+      }
+      return false;
+    }
+    for (const key of Object.keys(node)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        continue;
+      }
+      if (walk(node[key], depth + 1)) return true;
+    }
+    return false;
+  };
+  return walk(root, 0);
+}
+
 function summarizeProbeToolError(name, res) {
   const parts = [];
   const extractCode = (obj) => {
@@ -1793,16 +1933,38 @@ function summarizeProbeToolError(name, res) {
     if (detail) {
       parts.push(redactAndBoundErrorText(detail, 140));
     }
+  } else if (
+    typeof res.rawErrorText === 'string' &&
+    res.rawErrorText.trim().length > 0
+  ) {
+    parts.push(redactAndBoundErrorText(res.rawErrorText, 140));
   }
   const summary = parts.length > 0 ? parts.join(' ') : 'tool returned error';
   const bounded = redactAndBoundErrorText(
     `MCP ${name} failed (HTTP ${res.httpStatus ?? 'unknown'}): ${summary}`,
     MAX_PROBE_ERROR_DETAIL_LENGTH
   );
-  const rawPii = checkStructuredHygiene({
+  const errorTextBlocks = Array.isArray(res.errorTextBlocks)
+    ? res.errorTextBlocks.filter(
+        (entry) => typeof entry === 'string' && entry.trim().length > 0
+      )
+    : [];
+  const piiPayload = {
     rpcError: res.rpcError ?? null,
     data: res.data ?? null,
-  }).pii;
+    rawErrorText: res.rawErrorText ?? null,
+    errorTextBlocks,
+  };
+  const basePii = checkStructuredHygiene(piiPayload).pii;
+  const hasFormattedPhone = hasSeparatorAwareVnPhone(piiPayload);
+  const rawPii = hasFormattedPhone
+    ? {
+        piiFree: false,
+        findings: Array.from(
+          new Set([...(basePii.findings ?? []), 'phone_detected'])
+        ),
+      }
+    : basePii;
   return { message: bounded, pii: rawPii };
 }
 
@@ -2130,7 +2292,7 @@ function scoreCompareDevicesResponse(data, options = {}) {
   });
 }
 
-function scoreEffectivePriceResponse(data, options = {}) {
+export function scoreEffectivePriceResponse(data, options = {}) {
   const errors = [];
   if (!isPlainObject(data)) {
     return buildExtendedResult('calculate_effective_price', ['response_must_be_object'], {
@@ -2255,6 +2417,16 @@ function scoreEffectivePriceResponse(data, options = {}) {
     ) {
       errors.push(`${label}_discount_mode_mismatch`);
     }
+    const isCash =
+      (isPlainObject(data.inputs) && data.inputs.installment_term === 'cash') ||
+      calc.installment_term === 'cash';
+    if (
+      isCash &&
+      calc.conversion_fee_vnd !== undefined &&
+      calc.conversion_fee_vnd !== 0
+    ) {
+      errors.push(`${label}_unexpected_conversion_fee_for_cash`);
+    }
     if (
       expectedFixedDiscountVnd !== null &&
       typeof calc.base_price_vnd === 'number' &&
@@ -2263,16 +2435,14 @@ function scoreEffectivePriceResponse(data, options = {}) {
     ) {
       const expectedSavings = Math.min(calc.base_price_vnd, expectedFixedDiscountVnd);
       const expectedAfterVoucher = Math.max(0, calc.base_price_vnd - expectedSavings);
-      if (
-        calc.voucher_savings_vnd !== undefined &&
-        calc.voucher_savings_vnd !== expectedSavings
-      ) {
+      if (calc.voucher_savings_vnd === undefined) {
+        errors.push(`${label}_missing_voucher_savings_vnd`);
+      } else if (calc.voucher_savings_vnd !== expectedSavings) {
         errors.push(`${label}_voucher_savings_mismatch`);
       }
-      if (
-        calc.price_after_voucher_vnd !== undefined &&
-        calc.price_after_voucher_vnd !== expectedAfterVoucher
-      ) {
+      if (calc.price_after_voucher_vnd === undefined) {
+        errors.push(`${label}_missing_price_after_voucher_vnd`);
+      } else if (calc.price_after_voucher_vnd !== expectedAfterVoucher) {
         errors.push(`${label}_price_after_voucher_mismatch`);
       }
       const noTradeIn =
@@ -2286,9 +2456,6 @@ function scoreEffectivePriceResponse(data, options = {}) {
       ) {
         errors.push(`${label}_net_cash_payable_mismatch`);
       }
-      const isCash =
-        (isPlainObject(data.inputs) && data.inputs.installment_term === 'cash') ||
-        calc.installment_term === 'cash';
       if (
         noTradeIn &&
         isCash &&
@@ -2986,6 +3153,11 @@ function scoreItemReviewHighlightsResponse(data, options = {}) {
           entry.authenticity_score < threshold
         ) {
           errors.push(`highlight_${i}_below_high_trust_threshold`);
+        } else if (
+          rh.selection_tier === 'verified_fallback' &&
+          entry.authenticity_score >= threshold
+        ) {
+          errors.push(`highlight_${i}_meets_high_trust_threshold_in_fallback`);
         }
         if (!isCanonicalRateCitation(entry.canonical_citation_url)) {
           citationsValid = false;
@@ -4932,9 +5104,12 @@ export async function runRateMcpBenchmark({
   });
 
   if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
-    throw new Error(
-      `MCP initialize failed (HTTP ${initRes.httpStatus}): ${JSON.stringify(initRes.rpcError)}`
-    );
+    const { message } = summarizeProbeToolError('initialize', {
+      httpStatus: initRes.httpStatus,
+      rpcError: initRes.rpcError,
+      data: null,
+    });
+    throw new Error(message);
   }
 
   const serverInfo = initRes.result?.serverInfo ?? null;
@@ -4957,9 +5132,11 @@ export async function runRateMcpBenchmark({
       (searchRes.httpStatus !== 200 || searchRes.isError) &&
       !allowRpcErrors
     ) {
-      throw new Error(
-        `MCP search_verified_catalog failed on ${c.id} (HTTP ${searchRes.httpStatus}): ${JSON.stringify(searchRes.rpcError || searchRes.data)}`
+      const { message } = summarizeProbeToolError(
+        `search_verified_catalog (${c.id})`,
+        searchRes
       );
+      throw new Error(message);
     }
 
     let searchItems = Array.isArray(searchRes.data?.items)
@@ -4984,9 +5161,11 @@ export async function runRateMcpBenchmark({
           locale: 'vi',
         });
         if ((fbRes.httpStatus !== 200 || fbRes.isError) && !allowRpcErrors) {
-          throw new Error(
-            `MCP fallback search_verified_catalog failed on ${c.id} (HTTP ${fbRes.httpStatus}): ${JSON.stringify(fbRes.rpcError || fbRes.data)}`
+          const { message } = summarizeProbeToolError(
+            `fallback search_verified_catalog (${c.id})`,
+            fbRes
           );
+          throw new Error(message);
         }
         fallbackSearchLatencyMs = fbRes.latencyMs;
         if (Array.isArray(fbRes.data?.items) && fbRes.data.items.length > 0) {
@@ -5009,9 +5188,11 @@ export async function runRateMcpBenchmark({
         (offersRes.httpStatus !== 200 || offersRes.isError) &&
         !allowRpcErrors
       ) {
-        throw new Error(
-          `MCP get_22_store_offers_and_price_truth failed on ${c.id} (${picked.slug}, HTTP ${offersRes.httpStatus}): ${JSON.stringify(offersRes.rpcError || offersRes.data)}`
+        const { message } = summarizeProbeToolError(
+          `get_22_store_offers_and_price_truth (${c.id}, ${picked.slug})`,
+          offersRes
         );
+        throw new Error(message);
       }
     }
 

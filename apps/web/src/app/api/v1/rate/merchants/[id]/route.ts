@@ -74,8 +74,12 @@ type SearchParamsResult =
   | { readonly kind: 'ok'; readonly params: URLSearchParams }
   | { readonly kind: 'invalid_url' };
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (isUnsafeKey(key) || obj === null || typeof obj !== 'object') {
     return undefined;
   }
   try {
@@ -98,7 +102,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const limit = Math.min(rawKeys.length, MAX_SANITIZE_KEYS);
   for (let i = 0; i < limit; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -169,9 +173,9 @@ function cloneOwnPlainRecordStrict(
   const limit = Math.min(keys.length, MAX_SANITIZE_KEYS);
   for (let i = 0; i < limit; i += 1) {
     const key = keys[i];
-    if (key === undefined || UNSAFE_KEYS.has(key)) continue;
+    if (key === undefined || isUnsafeKey(key)) continue;
     const cleanKey = sanitizeLoneSurrogates(key);
-    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    if (!cleanKey || isUnsafeKey(cleanKey)) continue;
     // Read own enumerable values without an inner catch so a throwing getter
     // skips the malformed row instead of emitting corrupted partial data.
     const val = record[key];
@@ -211,7 +215,7 @@ function sanitizeJsonValue(
       if (!key) continue;
       if (depth === 0 && omitTopLevelKeys?.has(key)) continue;
       const cleanKey = sanitizeLoneSurrogates(key);
-      if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+      if (!cleanKey || isUnsafeKey(cleanKey)) continue;
       if (depth === 0 && omitTopLevelKeys?.has(cleanKey)) continue;
       const sanitized = sanitizeJsonValue(safeGetOwn(value, key), depth + 1);
       if (sanitized !== undefined) {
@@ -341,7 +345,7 @@ function copyBoundedSearchParams(
         return { kind: 'invalid_url' };
       }
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
@@ -417,7 +421,7 @@ function safeGetSearchParams(request: unknown): SearchParamsResult {
 }
 
 function safeSearchParam(sp: URLSearchParams, key: string): string | null {
-  if (UNSAFE_KEYS.has(key)) return null;
+  if (isUnsafeKey(key)) return null;
   try {
     const raw = URLSearchParams.prototype.get.call(sp, key);
     return typeof raw === 'string' ? sanitizeLoneSurrogates(raw) : null;
@@ -489,7 +493,7 @@ async function safeResolveMerchantId(context: unknown): Promise<string | null> {
     cleanId.length > 120 ||
     !SAFE_MERCHANT_ID_RE.test(cleanId) ||
     cleanId.includes('..') ||
-    UNSAFE_KEYS.has(cleanId.toLowerCase())
+    isUnsafeKey(cleanId)
   ) {
     return null;
   }
@@ -517,7 +521,7 @@ function safeWithPublicReviewRisk(
     const cleanKey = sanitizeLoneSurrogates(key);
     if (
       !cleanKey ||
-      UNSAFE_KEYS.has(cleanKey) ||
+      isUnsafeKey(cleanKey) ||
       PUBLIC_RISK_FALLBACK_OMIT_KEYS.has(cleanKey)
     ) {
       continue;
@@ -533,7 +537,7 @@ function safeWithPublicReviewRisk(
         const cleanBk = sanitizeLoneSurrogates(bk);
         if (
           !cleanBk ||
-          UNSAFE_KEYS.has(cleanBk) ||
+          isUnsafeKey(cleanBk) ||
           cleanBk === 'dosafe_risk_score'
         ) {
           continue;
@@ -680,7 +684,7 @@ function localizeRecentReviews(
                 const k = keys[j];
                 if (!k) continue;
                 const cleanK = sanitizeLoneSurrogates(k);
-                if (!cleanK || UNSAFE_KEYS.has(cleanK)) continue;
+                if (!cleanK || isUnsafeKey(cleanK)) continue;
                 const v = safeGetOwn(rawDisplayNames, k);
                 if (typeof v === 'string') {
                   setOwnProperty(mapObj, cleanK, sanitizeLoneSurrogates(v));

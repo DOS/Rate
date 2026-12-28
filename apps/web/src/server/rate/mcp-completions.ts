@@ -506,7 +506,11 @@ function emptyCompletionPayload(): McpCompletionPayload {
 }
 
 function createCompletionDeadline(timeoutMs: number): () => number {
-  const budgetMs = Math.min(Math.max(timeoutMs, 1), 5_000);
+  const safeTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : COMPLETION_READER_TIMEOUT_MS;
+  const budgetMs = Math.min(Math.max(safeTimeoutMs, 1), 5_000);
   const elapsedMs = startMonotonicTimer();
   return () => {
     const remaining = budgetMs - elapsedMs();
