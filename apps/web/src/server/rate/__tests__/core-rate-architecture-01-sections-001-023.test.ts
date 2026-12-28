@@ -1341,16 +1341,26 @@ async function runPart01() {
     'utf8'
   );
 
+  assert.equal(
+    jreviewsSrcUpdated.includes('ExportMenu'),
+    false,
+    'JReviewsSection must omit consumer ExportMenu (#5981)'
+  );
   assert.ok(
-    jreviewsSrcUpdated.includes('handleCopyReviewsMarkdown') &&
-      jreviewsSrcUpdated.includes('handleDownloadReviewsCsv'),
-    'JReviewsSection must provide 1-Click Markdown and CSV export of AI-audited buyer reviews'
+    jreviewsSrcUpdated.includes('export function buildJReviewsMarkdown'),
+    'JReviewsSection keeps exported buildJReviewsMarkdown helper intact'
   );
 
+  assert.equal(
+    priceHistorySrcUpdated.includes('ExportMenu'),
+    false,
+    'PriceHistorySection must omit consumer ExportMenu (#5981)'
+  );
   assert.ok(
-    priceHistorySrcUpdated.includes('handleCopyPriceHistoryMarkdown') &&
-      priceHistorySrcUpdated.includes('handleDownloadPriceHistoryCsv'),
-    'PriceHistorySection must provide 1-Click Markdown and CSV export of 60-day price history and Fake Sale audit verdicts'
+    priceHistorySrcUpdated.includes(
+      'export function buildPriceHistoryMarkdown'
+    ),
+    'PriceHistorySection keeps exported buildPriceHistoryMarkdown helper intact'
   );
 
   console.log(

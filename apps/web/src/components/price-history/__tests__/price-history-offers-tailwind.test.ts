@@ -378,11 +378,18 @@ async function main() {
         `${locale}: PriceHistorySection SSR HTML must include ${expected}`
       );
     }
+    const kpiSubText = (
+      messages.productDetail as Record<string, string> | undefined
+    )?.priceHistoryKpiAiAuditSub;
+    assert.ok(
+      kpiSubText && kpiSubText.length > 0,
+      `${locale}: expected priceHistoryKpiAiAuditSub fixture string`
+    );
     for (const removed of [
       'data-testid="copy-price-history-md-btn"',
       'data-testid="download-price-history-csv-btn"',
       'data-testid="download-price-history-json-btn"',
-      'priceHistoryKpiAiAuditSub',
+      kpiSubText,
     ]) {
       assert.equal(
         phHtml.includes(removed),

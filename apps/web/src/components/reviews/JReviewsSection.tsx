@@ -377,6 +377,52 @@ export function orderFilteredReviewsForDisplay(
   });
 }
 
+/**
+ * Computes the destination page after merging a newly fetched cursor batch.
+ * Under `newest` sort (ordered by written date `platform_created_at ?? created_at`),
+ * a later `created_at` cursor batch can contain reviews written more recently
+ * than already-displayed reviews. When that reorders the prefix ahead of
+ * `advanceToPage`, jump to the first page where a newly loaded review landed
+ * instead of advancing past it (DOS/Rate#5981).
+ */
+export function resolveNextPageAfterLoadMore(
+  prevReviews: readonly ReviewItem[],
+  mergedReviews: readonly ReviewItem[],
+  options: {
+    sortMode: ReviewSortMode;
+    advanceToPage: number;
+    myReviewIds?: ReadonlySet<string>;
+    sessionOwnedReviewIds?: ReadonlySet<string>;
+  }
+): number {
+  const { sortMode, advanceToPage, myReviewIds, sessionOwnedReviewIds } =
+    options;
+  if (sortMode !== 'newest' || prevReviews.length === 0) {
+    return advanceToPage;
+  }
+  const prevOrdered = orderFilteredReviewsForDisplay(prevReviews, {
+    sortMode,
+    myReviewIds,
+    sessionOwnedReviewIds,
+  });
+  const nextOrdered = orderFilteredReviewsForDisplay(mergedReviews, {
+    sortMode,
+    myReviewIds,
+    sessionOwnedReviewIds,
+  });
+  const prefixLimit = Math.min(
+    prevOrdered.length,
+    nextOrdered.length,
+    (advanceToPage - 1) * REVIEWS_PER_PAGE
+  );
+  for (let i = 0; i < prefixLimit; i += 1) {
+    if (nextOrdered[i]!.id !== prevOrdered[i]!.id) {
+      return Math.floor(i / REVIEWS_PER_PAGE) + 1;
+    }
+  }
+  return advanceToPage;
+}
+
 function isVisibleReview(review: ReviewItem): boolean {
   if (review.reviewer_type === 'expert') {
     return (
@@ -4116,6 +4162,14 @@ export default function JReviewsSection({
         setLoadMoreError(t('loadMoreReviewsError'));
         return;
       }
+      const prevLoadedRows =
+        targetFilter === 'all'
+          ? allReviews
+          : (starSlices[targetFilter]?.reviews ?? []);
+      const mergedLoadedRows = mergeLoadedReviews(
+        prevLoadedRows,
+        parsed.reviews
+      );
       if (targetFilter === 'all') {
         setAllReviews((prev) => mergeLoadedReviews(prev, parsed.reviews));
         setAllNextCursor(parsed.nextCursor);
@@ -4145,7 +4199,17 @@ export default function JReviewsSection({
         advanceToPage > 1 &&
         parsed.reviews.length > 0
       ) {
-        setCurrentPage(advanceToPage);
+        const nextPage = resolveNextPageAfterLoadMore(
+          prevLoadedRows,
+          mergedLoadedRows,
+          {
+            sortMode,
+            advanceToPage,
+            myReviewIds,
+            sessionOwnedReviewIds,
+          }
+        );
+        setCurrentPage(nextPage);
       }
     } catch {
       if (

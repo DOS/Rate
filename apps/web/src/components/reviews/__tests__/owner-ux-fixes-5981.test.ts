@@ -9,8 +9,10 @@ import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import type { ReviewItem } from '../../../lib/review-scoring';
+import { compactReviewsForClient } from '../../product/compact-client-props';
 import JReviewsSection, {
   orderFilteredReviewsForDisplay,
+  resolveNextPageAfterLoadMore,
   type JReviewsSectionProps,
 } from '../JReviewsSection';
 import JReviewsSsrFacade from '../JReviewsSsrFacade';
@@ -211,6 +213,67 @@ describe('Owner UX & Data Fixes (DOS/Rate#5981)', () => {
     assert.match(
       scss,
       /@supports not \(scrollbar-color: auto\)[\s\S]*scrollbar-width:\s*auto;[\s\S]*::-webkit-scrollbar/
+    );
+  });
+
+  it('preserves platform_created_at through compactReviewsForClient and omits empty values', () => {
+    const withWrittenDate = makeReview('rev-compacted-written', {
+      created_at: '2026-12-27T08:00:00Z',
+      platform_created_at: '2024-03-19T10:00:00Z',
+    });
+    const withNullWrittenDate = makeReview('rev-compacted-null', {
+      created_at: '2026-12-27T08:00:00Z',
+      platform_created_at: null,
+    });
+
+    const compacted = compactReviewsForClient([
+      withWrittenDate,
+      withNullWrittenDate,
+    ]);
+    assert.equal(compacted[0]?.platform_created_at, '2024-03-19T10:00:00Z');
+    assert.equal('platform_created_at' in compacted[1]!, false);
+
+    for (const Component of [JReviewsSection, JReviewsSsrFacade]) {
+      const html = renderReviews(Component, 'vi', { reviews: compacted });
+      assert.ok(html.includes('19/3/2024'));
+    }
+  });
+
+  it('resets pagination page when newly loaded newest-sort batch reorders earlier pages', () => {
+    const batchA = Array.from({ length: 12 }, (_, idx) =>
+      makeReview(`a-${idx}`, {
+        created_at: `2026-12-27T${String(23 - idx).padStart(2, '0')}:00:00Z`,
+        platform_created_at: `2023-06-${String(20 - idx).padStart(2, '0')}T10:00:00Z`,
+      })
+    );
+    const batchBOlder = Array.from({ length: 6 }, (_, idx) =>
+      makeReview(`b-old-${idx}`, {
+        created_at: `2026-12-26T${String(20 - idx).padStart(2, '0')}:00:00Z`,
+        platform_created_at: `2022-01-${String(20 - idx).padStart(2, '0')}T10:00:00Z`,
+      })
+    );
+    const batchBNewer = Array.from({ length: 6 }, (_, idx) =>
+      makeReview(`b-new-${idx}`, {
+        created_at: `2026-12-25T${String(20 - idx).padStart(2, '0')}:00:00Z`,
+        platform_created_at: `2025-03-${String(20 - idx).padStart(2, '0')}T10:00:00Z`,
+      })
+    );
+
+    assert.equal(
+      resolveNextPageAfterLoadMore(batchA, [...batchA, ...batchBOlder], {
+        sortMode: 'newest',
+        advanceToPage: 3,
+      }),
+      3,
+      'advances normally when newly fetched reviews sort after existing prefix'
+    );
+    assert.equal(
+      resolveNextPageAfterLoadMore(batchA, [...batchA, ...batchBNewer], {
+        sortMode: 'newest',
+        advanceToPage: 3,
+      }),
+      1,
+      'resets to page where newly fetched newer-written reviews landed'
     );
   });
 });
