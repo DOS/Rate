@@ -84,8 +84,12 @@ function safeFiniteNumber(value: unknown): number | null {
   return normalizeZero(value);
 }
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function safeGetOwn(obj: unknown, key: string): unknown {
-  if (UNSAFE_KEYS.has(key) || obj === null || typeof obj !== 'object') {
+  if (isUnsafeKey(key) || obj === null || typeof obj !== 'object') {
     return undefined;
   }
   try {
@@ -107,7 +111,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
@@ -194,7 +198,7 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
       const key = keys[i];
       if (key === undefined) continue;
       const cleanKey = sanitizeLoneSurrogates(key);
-      if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+      if (!cleanKey || isUnsafeKey(cleanKey)) continue;
       const prop = safeGetOwn(value, key);
       if (prop === undefined) continue;
       setOwnProperty(out, cleanKey, sanitizeJsonValue(prop, depth + 1));
@@ -214,7 +218,7 @@ function sanitizeFilteredReviewCounts(
     const key = keys[i];
     if (key === undefined) continue;
     const cleanKey = sanitizeLoneSurrogates(key);
-    if (!cleanKey || UNSAFE_KEYS.has(cleanKey)) continue;
+    if (!cleanKey || isUnsafeKey(cleanKey)) continue;
     const val = safeFiniteNumber(safeGetOwn(rawCounts, key));
     if (val !== null && val >= 0) {
       setOwnProperty(out, cleanKey, val);
@@ -299,7 +303,7 @@ function copyBoundedSearchParams(
         return { kind: 'invalid_url' };
       }
       const key = sanitizeLoneSurrogates(rawKey);
-      if (!key || UNSAFE_KEYS.has(key)) continue;
+      if (!key || isUnsafeKey(key)) continue;
       clean.append(key, sanitizeLoneSurrogates(rawVal));
     }
   } catch {
@@ -594,7 +598,7 @@ function safeCriteriaKeys(slug: string): string[] {
     const out: string[] = [];
     for (let i = 0; i < dense.length; i += 1) {
       const key = dense[i];
-      if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+      if (typeof key === 'string' && !isUnsafeKey(key)) {
         appendItem(out, sanitizeLoneSurrogates(key));
       }
     }

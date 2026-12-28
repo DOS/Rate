@@ -568,7 +568,7 @@ function collectDenseArrayItems<T>(value: unknown, maxItems?: number): T[] {
 }
 
 function readOwnProperty(record: unknown, key: string): unknown {
-  if (!isPlainRecord(record) || UNSAFE_KEYS.has(key)) return undefined;
+  if (!isPlainRecord(record) || isUnsafeKey(key)) return undefined;
   try {
     if (!Object.hasOwn(record, key)) return undefined;
     return record[key];
@@ -578,7 +578,7 @@ function readOwnProperty(record: unknown, key: string): unknown {
 }
 
 function readLocaleMessages(locale: string): LocaleMessagesEntry {
-  if (!UNSAFE_KEYS.has(locale) && Object.hasOwn(LOCALE_MESSAGES, locale)) {
+  if (!isUnsafeKey(locale) && Object.hasOwn(LOCALE_MESSAGES, locale)) {
     return LOCALE_MESSAGES[locale as keyof typeof LOCALE_MESSAGES];
   }
   return LOCALE_MESSAGES.en;
@@ -595,7 +595,7 @@ function sanitizeFilteredReviewCounts(raw: unknown): Record<string, number> {
   }
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (isUnsafeKey(key)) continue;
     try {
       if (!Object.hasOwn(raw, key)) continue;
       const val = raw[key];
@@ -1956,7 +1956,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           : '';
       const dealsCategory: CanonicalCategorySlug | 'all' =
         cleanedCat &&
-        !UNSAFE_KEYS.has(cleanedCat) &&
+        !isUnsafeKey(cleanedCat) &&
         isCanonicalCategorySlug(cleanedCat)
           ? cleanedCat
           : 'all';
@@ -1971,7 +1971,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           : '';
       const dealsPlatform =
         cleanedPlatform &&
-        !UNSAFE_KEYS.has(cleanedPlatform) &&
+        !isUnsafeKey(cleanedPlatform) &&
         SUPPORTED_PLATFORM_SLUGS.has(cleanedPlatform)
           ? cleanedPlatform
           : 'all';
@@ -2019,7 +2019,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           rawSlug.length > 0 &&
           rawSlug.length <= 160 &&
           !HAS_LONE_SURROGATE_RE.test(rawSlug) &&
-          !UNSAFE_KEYS.has(rawSlug) &&
+          !isUnsafeKey(rawSlug) &&
           !seenSlugs.has(rawSlug)
         ) {
           seenSlugs.add(rawSlug);
@@ -2056,7 +2056,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
               typeof canonicalSlug === 'string' &&
               canonicalSlug.length > 0 &&
               canonicalSlug !== requestedSlug &&
-              !UNSAFE_KEYS.has(canonicalSlug)
+              !isUnsafeKey(canonicalSlug)
             ) {
               setOwnProperty(
                 userRatingsBySlug,
@@ -2381,7 +2381,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
           : '';
       const activeCategory =
         cleanedCategory.length > 0 &&
-        !UNSAFE_KEYS.has(cleanedCategory) &&
+        !isUnsafeKey(cleanedCategory) &&
         isValidRequestCategorySlug(cleanedCategory)
           ? cleanedCategory
           : null;
@@ -2448,7 +2448,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
 
     if (cleanPath.startsWith('/reviewers/')) {
       const reviewerSlug = cleanPath.slice('/reviewers/'.length).toLowerCase();
-      if (!isValidReviewerSlug(reviewerSlug) || UNSAFE_KEYS.has(reviewerSlug)) {
+      if (!isValidReviewerSlug(reviewerSlug) || isUnsafeKey(reviewerSlug)) {
         return notFoundResponse('Reviewer profile not found', {
           path: cleanPath,
           locale,
@@ -2467,7 +2467,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       const resolvedSlug =
         typeof rawProfileSlug === 'string' &&
         isValidReviewerSlug(rawProfileSlug.trim().toLowerCase()) &&
-        !UNSAFE_KEYS.has(rawProfileSlug.trim().toLowerCase())
+        !isUnsafeKey(rawProfileSlug.trim().toLowerCase())
           ? rawProfileSlug.trim().toLowerCase()
           : reviewerSlug;
       const canonicalReviewerPath = `/reviewers/${encodeURIComponent(
