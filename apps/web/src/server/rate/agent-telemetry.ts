@@ -274,12 +274,8 @@ export function startMonotonicTimer(): () => number {
   return () => 0;
 }
 
-function forEachDenseOwnItem(
-  value: unknown,
-  maxItems: number,
-  visitor: (item: unknown) => void
-): void {
-  if (!safeIsArray(value)) return;
+function getOwnArrayIndices(value: unknown): number[] | null {
+  if (!safeIsArray(value)) return null;
   let len = 0;
   try {
     const rawLen = value.length;
@@ -288,15 +284,15 @@ function forEachDenseOwnItem(
         ? rawLen
         : 0;
   } catch {
-    return;
+    return null;
   }
-  if (len === 0) return;
+  if (len === 0) return [];
 
   let ownKeys: string[];
   try {
     ownKeys = Object.getOwnPropertyNames(value);
   } catch {
-    return;
+    return null;
   }
 
   const indices: number[] = [];
@@ -309,6 +305,16 @@ function forEachDenseOwnItem(
     }
   }
   indices.sort((a, b) => a - b);
+  return indices;
+}
+
+function forEachDenseOwnItem(
+  value: unknown,
+  maxItems: number,
+  visitor: (item: unknown) => void
+): void {
+  const indices = getOwnArrayIndices(value);
+  if (!indices || indices.length === 0 || !safeIsArray(value)) return;
 
   let visited = 0;
   for (let i = 0; i < indices.length && visited < maxItems; i += 1) {
@@ -955,22 +961,59 @@ export function safeExtractRecordsFreshness(
   }
 }
 
+const CREATED_RECORD_TIMESTAMP_KEYS = [
+  'created_at',
+  'edited_at',
+  'seller_reply_at',
+] as const;
+
+function collectCreatedRecordNewestTimestamp(
+  record: Record<string, unknown>,
+  acc: FreshnessAccumulator
+): void {
+  collectRecordNewestTimestamp(record, acc);
+  for (let i = 0; i < CREATED_RECORD_TIMESTAMP_KEYS.length; i += 1) {
+    const key = CREATED_RECORD_TIMESTAMP_KEYS[i]!;
+    recordTimestampCandidate(acc, safeGetOwn(record, key));
+  }
+}
+
 /**
- * Like `safeExtractRecordsFreshness`, but also reads `created_at` and
- * `edited_at`, the only timestamps buyer reviews and review requests carry.
+ * Like `safeExtractRecordsFreshness`, but also reads `created_at`,
+ * `edited_at`, and `seller_reply_at` (the timestamps buyer reviews, seller
+ * replies, and review requests carry). Iterates own array indices in a single
+ * pass and reduces `newestMs` in place so records past 500 items or 1,024
+ * timestamp candidates are never truncated and sparse arrays never scan holes.
  */
 export function safeExtractCreatedRecordsFreshness(records: unknown): string {
   try {
-    const candidates: unknown[] = [
-      safeExtractRecordsFreshness(records, undefined, { chunked: true }),
-    ];
-    forEachDenseOwnItem(records, 500, (entry) => {
-      if (isPlainRecord(entry)) {
-        appendItem(candidates, safeGetOwn(entry, 'created_at'));
-        appendItem(candidates, safeGetOwn(entry, 'edited_at'));
+    const acc: FreshnessAccumulator = { newestMs: null };
+    if (safeIsArray(records)) {
+      const indices = getOwnArrayIndices(records);
+      if (!indices || indices.length === 0) {
+        return DATA_FRESHNESS_UNKNOWN;
       }
-    });
-    return resolveNewestFreshnessIso(candidates);
+      for (let i = 0; i < indices.length; i += 1) {
+        const idx = indices[i];
+        if (idx === undefined) continue;
+        let entry: unknown;
+        try {
+          if (!Object.hasOwn(records, idx)) continue;
+          entry = records[idx];
+        } catch {
+          continue;
+        }
+        if (isPlainRecord(entry)) {
+          collectCreatedRecordNewestTimestamp(entry, acc);
+        }
+      }
+    } else if (isPlainRecord(records)) {
+      collectCreatedRecordNewestTimestamp(records, acc);
+    }
+
+    return acc.newestMs !== null
+      ? new Date(acc.newestMs).toISOString()
+      : DATA_FRESHNESS_UNKNOWN;
   } catch {
     return DATA_FRESHNESS_UNKNOWN;
   }
