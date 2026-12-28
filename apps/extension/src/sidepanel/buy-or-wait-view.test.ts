@@ -593,6 +593,18 @@ function testRenderBuyOrWaitCardHtml(): void {
       false
     );
 
+    // Absolute detailUrl preserves ?v= variant query parameter
+    const variantLinkHtml = renderBuyOrWaitCardHtml(validAdvice, {
+      apiBaseUrl: 'https://rate.vn',
+      detailUrl: 'https://rate.vn/smartphones/iphone-16-pro?v=256gb',
+      locale: 'en',
+    });
+    assert.ok(
+      variantLinkHtml.includes(
+        'href="https://rate.vn/smartphones/iphone-16-pro?v=256gb"'
+      )
+    );
+
     // Strict XSS escaping and external href locking
     const xssAdvice = parseBuyOrWaitPayload(
       makeValidApiResponse({
@@ -702,9 +714,17 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
       },
       set innerHTML(next: string) {
         html = next;
-        bowPinBtn = next.includes('data-buy-or-wait-pin-btn="true"')
-          ? makeEl(`${id}-bow-pin`)
-          : null;
+        if (next.includes('data-buy-or-wait-pin-btn="true"')) {
+          bowPinBtn = makeEl(`${id}-bow-pin`);
+          const pressedMatch = next.match(
+            /data-buy-or-wait-pin-btn="true"[^>]*aria-pressed="(true|false)"/
+          );
+          if (pressedMatch?.[1]) {
+            bowPinBtn.setAttribute('aria-pressed', pressedMatch[1]);
+          }
+        } else {
+          bowPinBtn = null;
+        }
       },
       textContent: '',
       value: '',
@@ -903,6 +923,36 @@ async function testSidepanelIntegrationPinToggle(): Promise<void> {
     assert.equal(savedPins[0]!.slug, 'iphone-16-pro-256gb');
     assert.equal(savedPins[0]!.targetPriceVnd, 26_500_000);
     assert.equal(pinBtn!.getAttribute('aria-pressed'), 'true');
+
+    // Starting from an existing default-target pin replaces it in one click
+    storedState.pinnedAlerts = [
+      {
+        slug: 'iphone-16-pro-256gb',
+        productName: 'Apple iPhone 16 Pro 256GB',
+        categorySlug: 'smartphones',
+        targetPriceVnd: 28_490_000,
+        bestPriceAtPinVnd: 29_990_000,
+        currentPriceVnd: 29_990_000,
+        pinnedAt: new Date().toISOString(),
+      },
+    ];
+    domReadyListeners[0]!();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 80));
+    const replaceBtn = bowSlot.querySelectorAll(
+      '[data-buy-or-wait-pin-btn="true"]'
+    )[0];
+    assert.ok(replaceBtn, 'Pin Smart Target button must exist for replacement');
+    assert.equal(replaceBtn!.getAttribute('aria-pressed'), 'false');
+    replaceBtn!.click();
+    await new Promise((r) => (prevSetTimeout as typeof setTimeout)(r, 40));
+    const replacedPins = storedState.pinnedAlerts as Array<{
+      slug: string;
+      targetPriceVnd: number;
+    }>;
+    assert.equal(replacedPins.length, 1);
+    assert.equal(replacedPins[0]!.slug, 'iphone-16-pro-256gb');
+    assert.equal(replacedPins[0]!.targetPriceVnd, 26_500_000);
+    assert.equal(replaceBtn!.getAttribute('aria-pressed'), 'true');
   } finally {
     if (prevDocument === undefined) delete g.document;
     else g.document = prevDocument;

@@ -292,7 +292,8 @@ function sanitizeValidVndTarget(raw: unknown): number | null {
 
 function resolveSafeRatePath(
   rawCanonicalUrl: unknown,
-  fallbackSlug: string
+  fallbackSlug: string,
+  includeSearch = false
 ): string {
   const fallbackPath = `/products/${encodeSurrogateSafeUriComponent(fallbackSlug, MAX_SLUG_LENGTH)}`;
   if (typeof rawCanonicalUrl !== 'string') return fallbackPath;
@@ -323,7 +324,7 @@ function resolveSafeRatePath(
     ) {
       return fallbackPath;
     }
-    return pathname;
+    return includeSearch ? `${pathname}${parsed.search}` : pathname;
   } catch {
     return fallbackPath;
   }
@@ -734,7 +735,7 @@ function buildOpenOnRateHref(
         fallbackPath
       );
     }
-    const detailPath = resolveSafeRatePath(cleanedDetail, advice.slug);
+    const detailPath = resolveSafeRatePath(cleanedDetail, advice.slug, true);
     return resolveSafeApiRelativeUrl(safeBaseUrl, detailPath, fallbackPath);
   }
   const canonicalPath = resolveSafeRatePath(advice.canonicalUrl, advice.slug);

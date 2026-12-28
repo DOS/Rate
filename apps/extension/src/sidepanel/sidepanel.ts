@@ -891,16 +891,17 @@ function syncBuyOrWaitPinButtonInSlot(): void {
     currentPinnedAlerts.find(
       (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
     ) ?? null;
-  const isPinned = existing !== null;
+  const smartTargetVnd = safePositivePrice(advice.suggestedTargetPriceVnd);
+  const isPinnedSmartTarget =
+    existing !== null &&
+    smartTargetVnd !== null &&
+    existing.targetPriceVnd === smartTargetVnd;
   const uiLocale = t('langCode');
   const copy = getBuyOrWaitCopy(uiLocale);
-  const targetForLabel =
-    safePositivePrice(existing?.targetPriceVnd) ??
-    safePositivePrice(advice.suggestedTargetPriceVnd);
   const label =
-    isPinned && targetForLabel !== null
+    isPinnedSmartTarget && smartTargetVnd !== null
       ? copy.pinSmartTargetActive(
-          formatSafeExtensionVnd(targetForLabel, t('notAvailable'), uiLocale)
+          formatSafeExtensionVnd(smartTargetVnd, t('notAvailable'), uiLocale)
         )
       : copy.pinSmartTarget;
   for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
@@ -908,9 +909,12 @@ function syncBuyOrWaitPinButtonInSlot(): void {
     '[data-buy-or-wait-pin-btn="true"]'
   )) {
     try {
-      btn.className = `bow-pin-btn${isPinned ? ' active' : ''}`;
+      btn.className = `bow-pin-btn${isPinnedSmartTarget ? ' active' : ''}`;
       if (typeof btn.setAttribute === 'function') {
-        btn.setAttribute('aria-pressed', isPinned ? 'true' : 'false');
+        btn.setAttribute(
+          'aria-pressed',
+          isPinnedSmartTarget ? 'true' : 'false'
+        );
       }
       btn.innerHTML = `<span aria-hidden="true">📌 </span>${escapeHtml(label)}`;
     } catch {
@@ -957,10 +961,15 @@ async function fetchAndRenderBuyOrWait(params: {
   }
 
   currentBuyOrWaitAdvice = advice;
+  const targetVnd = advice.suggestedTargetPriceVnd;
   const existing =
     currentPinnedAlerts.find(
       (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
     ) ?? null;
+  const isPinnedSmartTarget =
+    existing !== null &&
+    targetVnd !== null &&
+    existing.targetPriceVnd === targetVnd;
   const pinBaselinePrice =
     safePositivePrice(params.bestPriceVnd) ??
     safePositivePrice(advice.signals?.lowestInStockPriceVnd);
@@ -969,12 +978,11 @@ async function fetchAndRenderBuyOrWait(params: {
     apiBaseUrl: params.settings.apiBaseUrl,
     detailUrl: params.detailUrl,
     locale: uiLocale,
-    isPinned: existing !== null,
-    pinnedTargetVnd: existing?.targetPriceVnd ?? null,
+    isPinned: isPinnedSmartTarget,
+    pinnedTargetVnd: isPinnedSmartTarget ? targetVnd : null,
     canPinTarget,
   });
 
-  const targetVnd = advice.suggestedTargetPriceVnd;
   if (!advice.insufficientData && targetVnd !== null && canPinTarget) {
     for (const btn of safeQuerySelectorAll<HTMLButtonElement>(
       slot,
@@ -1006,9 +1014,19 @@ async function fetchAndRenderBuyOrWait(params: {
             currentPriceVnd: bestPrice,
             pinnedAt: new Date().toISOString(),
           };
-          void mutatePinnedAlerts(
-            (base) => togglePinnedAlert(base, candidate).alerts
-          );
+          void mutatePinnedAlerts((base) => {
+            const current =
+              base.find(
+                (a) => a.slug.toLowerCase() === advice.slug.toLowerCase()
+              ) ?? null;
+            if (current && current.targetPriceVnd !== targetVnd) {
+              return togglePinnedAlert(
+                removePinnedAlertBySlug(base, advice.slug),
+                candidate
+              ).alerts;
+            }
+            return togglePinnedAlert(base, candidate).alerts;
+          });
           syncBuyOrWaitPinButtonInSlot();
         });
       } catch {
@@ -2158,7 +2176,7 @@ function renderPanelContent(
       productName: entityName,
       categorySlug,
       bestPriceVnd: liveBestPrice,
-      detailUrl,
+      detailUrl: typeof rawDetailUrl === 'string' ? rawDetailUrl : null,
       generationAtStart: panelLoadGeneration,
     });
   } else {
