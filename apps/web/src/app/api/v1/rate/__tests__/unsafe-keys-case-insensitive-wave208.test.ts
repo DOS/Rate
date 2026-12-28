@@ -384,6 +384,23 @@ describe('Case-insensitive isUnsafeKey guards on core read routes (DOS/Rate#6248
       ),
     ]);
 
+    const cleanProduct = defineOwnProps([
+      ['id', '11111111-1111-4111-8111-000000006249'],
+      ['slug', 'wave208-compare-a'],
+      ['name', 'Wave208 Compare A'],
+      ['brand', 'TestBrand'],
+      ['model', 'CompareA'],
+      ['category_slug', 'smartphones'],
+      ['entity_type', 'product'],
+      ['status', 'published'],
+      ['rating_score', 4.6],
+      ['average_rating', 4.6],
+      ['review_count', 8],
+      ['authentic_review_count', 8],
+      ['updated_at', observedAt],
+    ]);
+    let nextProducts: unknown[] = [unsafeProduct];
+
     await withPatchedModules<typeof CompareRouteModule>(
       '../compare/route',
       {
@@ -397,11 +414,20 @@ describe('Case-insensitive isUnsafeKey guards on core read routes (DOS/Rate#6248
         },
         '@/server/rate': {
           ...realServerRate,
-          getCachedCompareMasterProducts: async () => [unsafeProduct],
+          getCachedCompareMasterProducts: async () => nextProducts,
           getMasterProductOffersBatch: async () => new Map(),
         },
       },
       async (route) => {
+        const hostileReq = new NextRequest(
+          `https://rate.vn/api/v1/rate/compare?slugs=wave208-compare-a`,
+          { headers: { 'x-forwarded-for': nextTestIp() } }
+        );
+        const hostileRes = await route.GET(hostileReq);
+        assert.equal(hostileRes.status, 500, await hostileRes.clone().text());
+        assert.equal(hostileRes.headers.get('cache-control'), 'no-store');
+
+        nextProducts = [cleanProduct];
         const query = buildUnsafeQueryEntries([['slugs', 'wave208-compare-a']]);
         const req = new NextRequest(
           `https://rate.vn/api/v1/rate/compare?${query.toString()}`,
@@ -510,12 +536,35 @@ describe('Case-insensitive isUnsafeKey guards on core read routes (DOS/Rate#6248
       ),
     ]);
 
+    const cleanMerchant = defineOwnProps([
+      ['id', '11111111-1111-4111-8111-000000006251'],
+      ['slug', 'wave208-safe-merchant'],
+      ['name', 'Wave208 Safe Merchant'],
+      ['platform', 'shopee'],
+      ['trust_score', 90],
+      [
+        'review_risk_breakdown',
+        defineOwnProps([
+          ['total_reviews', 0],
+          ...MIXED_UNSAFE_VARIANTS.map(
+            (variant) => [variant, 999] as readonly [string, unknown]
+          ),
+        ]),
+      ],
+      ['review_count', 20],
+      ['rating_star', 4.8],
+      ['follower_count', 1000],
+      ['product_count', 10],
+      ['updated_at', observedAt],
+    ]);
+    let nextMerchants: unknown[] = [unsafeMerchant];
+
     await withPatchedModules<typeof MerchantsRouteModule>(
       '../merchants/route',
       {
         '@/server/rate': {
           ...realServerRate,
-          getCachedMerchantsList: async () => [unsafeMerchant],
+          getCachedMerchantsList: async () => nextMerchants,
         },
       },
       async (route) => {
@@ -532,6 +581,15 @@ describe('Case-insensitive isUnsafeKey guards on core read routes (DOS/Rate#6248
           );
         }
 
+        const hostileReq = new NextRequest(
+          'https://rate.vn/api/v1/rate/merchants?platform=shopee',
+          { headers: { 'x-forwarded-for': nextTestIp() } }
+        );
+        const hostileRes = await route.GET(hostileReq);
+        assert.equal(hostileRes.status, 500, await hostileRes.clone().text());
+        assert.equal(hostileRes.headers.get('cache-control'), 'no-store');
+
+        nextMerchants = [cleanMerchant];
         const query = buildUnsafeQueryEntries([['platform', 'shopee']]);
         const req = new NextRequest(
           `https://rate.vn/api/v1/rate/merchants?${query.toString()}`,
