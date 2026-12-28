@@ -526,8 +526,7 @@ function isLatencyWithinThreshold(latencyMs, maxLatencyMs) {
 function sanitizeHeaderValue(value) {
   return String(value ?? '')
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
-    .replace(UNICODE_DASH_RE, '-')
-    .slice(0, 256);
+    .replace(UNICODE_DASH_GLOBAL_RE, '-');
 }
 
 function extractSafeHeaders(headersLike) {
@@ -542,7 +541,7 @@ function extractSafeHeaders(headersLike) {
       if (lowerKey) val = headersLike[lowerKey];
     }
     if (val !== null && val !== undefined && String(val).trim() !== '') {
-      safe[name] = sanitizeHeaderValue(val);
+      safe[name] = redactProbeText(sanitizeHeaderValue(val), 256);
     }
   }
   return safe;
@@ -1859,7 +1858,26 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
 const WAVE205_FRESHNESS_MIN_MS = Date.UTC(2000, 0, 1, 0, 0, 0, 0);
 const WAVE205_FRESHNESS_MAX_MS = Date.UTC(2100, 0, 1, 0, 0, 0, 0);
 const WAVE205_FRESHNESS_ISO_RE =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+const VALID_COMBO_BASE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+const UNSAFE_COMBO_SLUG_TOKENS = new Set([
+  '0',
+  'null',
+  'undefined',
+  'nan',
+  'none',
+  'n/a',
+  'na',
+  'false',
+  'true',
+  'infinity',
+  '-infinity',
+  '__proto__',
+  'constructor',
+  'prototype',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) => key.toLowerCase()),
+]);
+const MAX_URL_DECODE_DEPTH = 4;
 const WAVE205_FORBIDDEN_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -1924,6 +1942,24 @@ const WAVE205_URL_KEYS = new Set([
 ]);
 const ALNUM_CHAR_RE = /[a-zA-Z0-9]/;
 
+function isSafeComboBaseSlug(token) {
+  if (typeof token !== 'string' || !VALID_COMBO_BASE_SLUG_RE.test(token)) {
+    return false;
+  }
+  const lower = token.toLowerCase();
+  if (
+    /^0+$/.test(token) ||
+    token.endsWith('.') ||
+    token.includes('..') ||
+    Object.prototype.hasOwnProperty.call(Object.prototype, token) ||
+    Object.prototype.hasOwnProperty.call(Object.prototype, lower) ||
+    UNSAFE_COMBO_SLUG_TOKENS.has(lower)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function normalizeComboCartItems(raw) {
   let list;
   if (raw === undefined || raw === null) {
@@ -1941,8 +1977,14 @@ function normalizeComboCartItems(raw) {
   }
   const seen = new Set();
   for (const item of list) {
-    if (!item || !SLUG_RE.test(item) || item.length > 120) {
+    if (!item || !isSafeComboBaseSlug(item)) {
       throw new Error(`Invalid combo-cart item slug "${redactProbeText(item, 60)}".`);
+    }
+    const sensitiveKind = findSensitiveIdentifierInQuery(item, item);
+    if (sensitiveKind !== null) {
+      throw new Error(
+        `Invalid combo-cart item slug: sensitive identifier rejected (${sensitiveKind}).`
+      );
     }
     const lower = item.toLowerCase();
     if (seen.has(lower)) {
@@ -1956,7 +1998,7 @@ function normalizeComboCartItems(raw) {
 /**
  * Validates `X-Rate-Data-Freshness` header values emitted by Wave 203-205 REST routes.
  * Accepts ISO-8601 UTC/offset timestamps in [2000-01-01, 2100-01-01] or "unknown"
- * (unless `allowUnknown: false`).
+ * (unless `allowUnknown: false`), matching server `parseValidIsoTimestampMs` bounds.
  */
 export function validateDataFreshnessHeader(rawValue, options = {}) {
   const { allowUnknown = true } = options;
@@ -1966,6 +2008,9 @@ export function validateDataFreshnessHeader(rawValue, options = {}) {
   if (CONTROL_CHAR_RE.test(rawValue) || hasLoneSurrogate(rawValue)) {
     return { valid: false, kind: 'invalid', value: redactProbeText(rawValue, 80) };
   }
+  if (rawValue.length > 64) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(rawValue, 80) };
+  }
   const trimmed = rawValue.trim();
   if (trimmed.length === 0) {
     return { valid: false, kind: 'missing', value: null };
@@ -1973,11 +2018,36 @@ export function validateDataFreshnessHeader(rawValue, options = {}) {
   if (trimmed === 'unknown') {
     return { valid: Boolean(allowUnknown), kind: 'unknown', value: 'unknown' };
   }
+  if (trimmed.length < 19 || trimmed.length > 64) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
+  }
   const match = WAVE205_FRESHNESS_ISO_RE.exec(trimmed);
   if (!match || !isValidCalendarDate(match[1], match[2], match[3])) {
     return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
   }
-  const ms = Date.parse(trimmed);
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  const hour = Number.parseInt(match[4], 10);
+  const minute = Number.parseInt(match[5], 10);
+  const second = Number.parseInt(match[6], 10);
+  const fracRaw = match[7] ?? '';
+  const tzToken = match[8];
+  if (year < 2000 || year > 2100 || hour > 23 || minute > 59 || second > 59) {
+    return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
+  }
+  let offsetMinutes = 0;
+  if (tzToken !== 'Z') {
+    const sign = match[9] === '-' ? -1 : 1;
+    const offH = Number.parseInt(match[10], 10);
+    const offM = Number.parseInt(match[11], 10);
+    if (offH > 14 || offM > 59 || (offH === 14 && offM > 0)) {
+      return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
+    }
+    offsetMinutes = sign * (offH * 60 + offM);
+  }
+  const millis = fracRaw ? Number.parseInt(fracRaw.slice(0, 3).padEnd(3, '0'), 10) : 0;
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second, millis) - offsetMinutes * 60_000;
   if (!Number.isFinite(ms) || ms < WAVE205_FRESHNESS_MIN_MS || ms > WAVE205_FRESHNESS_MAX_MS) {
     return { valid: false, kind: 'invalid', value: redactProbeText(trimmed, 80) };
   }
@@ -2060,6 +2130,27 @@ function scanDigitRunsForPiiKinds(text, allowedKinds, { requireNonAlnumBoundary 
   return found;
 }
 
+const UTF8_LENIENT_DECODER = new TextDecoder('utf-8', { fatal: false });
+
+function decodePercentRunsSafely(value) {
+  if (typeof value !== 'string' || !value.includes('%')) return value;
+  return value.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      const bytes = Uint8Array.from(run.match(/%[0-9a-f]{2}/gi) ?? [], (h) =>
+        Number.parseInt(h.slice(1), 16)
+      );
+      return UTF8_LENIENT_DECODER.decode(bytes);
+    }
+  });
+}
+
+function hasDecodablePercentLayer(value) {
+  if (typeof value !== 'string' || !value.includes('%')) return false;
+  return decodePercentRunsSafely(value) !== value;
+}
+
 function scanStringForPii(
   raw,
   {
@@ -2067,6 +2158,8 @@ function scanStringForPii(
     checkUuidAndImei = false,
     requireNonAlnumBoundary = false,
     isUrlValue = false,
+    urlDecodeDepth = 0,
+    allowUrlDecode = true,
   } = {}
 ) {
   if (typeof raw !== 'string' || raw.length === 0) return null;
@@ -2132,35 +2225,63 @@ function scanStringForPii(
     offset = nextOffset > offset ? nextOffset : end;
   }
 
-  if (isUrlValue && (raw.includes('?') || raw.includes('%') || raw.includes('#'))) {
+  if (
+    isUrlValue &&
+    allowUrlDecode &&
+    (raw.includes('?') || raw.includes('%') || raw.includes('#'))
+  ) {
     try {
       const parsedUrl = new URL(raw, CANONICAL_RATE_ORIGIN);
       for (const component of [parsedUrl.pathname, parsedUrl.hash]) {
         if (!component || !component.includes('%')) continue;
-        let decoded = '';
-        try {
-          decoded = decodeURIComponent(component);
-        } catch {
-          continue;
-        }
+        const decoded = decodePercentRunsSafely(component);
         if (decoded !== component) {
+          if (urlDecodeDepth >= MAX_URL_DECODE_DEPTH) {
+            const leafKind = scanStringForPii(decoded, {
+              checkPhone,
+              checkUuidAndImei: false,
+              requireNonAlnumBoundary: true,
+              isUrlValue: true,
+              allowUrlDecode: false,
+            });
+            if (leafKind) return leafKind;
+            if (hasDecodablePercentLayer(decoded)) return 'url_decode_limit';
+            continue;
+          }
           const componentKind = scanStringForPii(decoded, {
             checkPhone,
             checkUuidAndImei: false,
             requireNonAlnumBoundary: true,
             isUrlValue: true,
+            urlDecodeDepth: urlDecodeDepth + 1,
           });
           if (componentKind) return componentKind;
         }
       }
-      for (const queryVal of parsedUrl.searchParams.values()) {
-        const queryKind = scanStringForPii(queryVal, {
-          checkPhone,
-          checkUuidAndImei: false,
-          requireNonAlnumBoundary: true,
-          isUrlValue: true,
-        });
-        if (queryKind) return queryKind;
+      for (const [queryKey, queryVal] of parsedUrl.searchParams.entries()) {
+        for (const paramPart of [queryKey, queryVal]) {
+          if (!paramPart) continue;
+          if (urlDecodeDepth >= MAX_URL_DECODE_DEPTH) {
+            const leafKind = scanStringForPii(paramPart, {
+              checkPhone,
+              checkUuidAndImei: false,
+              requireNonAlnumBoundary: true,
+              isUrlValue: true,
+              allowUrlDecode: false,
+            });
+            if (leafKind) return leafKind;
+            if (hasDecodablePercentLayer(paramPart)) return 'url_decode_limit';
+            continue;
+          }
+          const queryKind = scanStringForPii(paramPart, {
+            checkPhone,
+            checkUuidAndImei: false,
+            requireNonAlnumBoundary: true,
+            isUrlValue: true,
+            urlDecodeDepth: urlDecodeDepth + 1,
+          });
+          if (queryKind) return queryKind;
+        }
       }
     } catch {
       // Malformed URL already scanned raw above.
@@ -2233,6 +2354,16 @@ function findPublicPayloadPiiIssues(rootValue, maxIssues = 10) {
           issues.push(`${fieldPath}.${redactProbeText(key, 40)}:forbidden_key`);
           continue;
         }
+        const keyPiiKind = scanStringForPii(key, {
+          checkPhone: true,
+          checkUuidAndImei: true,
+        });
+        if (keyPiiKind) {
+          issues.push(
+            `${fieldPath}.[REDACTED:${keyPiiKind}]:key_${keyPiiKind}=[REDACTED:${keyPiiKind}]`
+          );
+          continue;
+        }
         visit(
           value[key],
           `${fieldPath}.${redactProbeText(key, 40)}`,
@@ -2249,6 +2380,77 @@ function findPublicPayloadPiiIssues(rootValue, maxIssues = 10) {
     issues.push('$:scan_truncated=[REDACTED:scan_truncated]');
   }
   return issues;
+}
+
+function inspectDecodedJsonStringHygiene(rootValue) {
+  const result = {
+    hasTenPointViolation: false,
+    hasStarScaleViolation: false,
+    hasDashViolation: false,
+    tenPointSample: null,
+    starScaleSample: null,
+    dashSample: null,
+  };
+  if (rootValue === null || rootValue === undefined) return result;
+  const seen = new WeakSet();
+  let visitedNodes = 0;
+  const maxNodes = 5_000;
+  const maxDepth = 12;
+
+  const done = () =>
+    result.hasTenPointViolation &&
+    result.hasStarScaleViolation &&
+    result.hasDashViolation;
+
+  const checkText = (str) => {
+    if (!str) return;
+    const h = inspectTextHygiene(str);
+    if (!result.hasTenPointViolation && h.hasTenPointViolation) {
+      result.hasTenPointViolation = true;
+      result.tenPointSample = h.tenPointSample;
+    }
+    if (!result.hasStarScaleViolation && h.hasStarScaleViolation) {
+      result.hasStarScaleViolation = true;
+      result.starScaleSample = h.starScaleSample;
+    }
+    if (!result.hasDashViolation && h.hasDashViolation) {
+      result.hasDashViolation = true;
+      result.dashSample = h.dashSample;
+    }
+  };
+
+  const visit = (value, depth) => {
+    if (done() || value === null || value === undefined) return;
+    if (typeof value === 'string') {
+      checkText(value);
+      return;
+    }
+    if (typeof value !== 'object') return;
+    if (visitedNodes >= maxNodes || depth > maxDepth) {
+      return;
+    }
+    if (seen.has(value)) return;
+    seen.add(value);
+    visitedNodes += 1;
+
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length && !done(); i += 1) {
+        visit(value[i], depth + 1);
+      }
+      return;
+    }
+    if (isPlainObject(value)) {
+      const keys = Object.keys(value);
+      for (let i = 0; i < keys.length && !done(); i += 1) {
+        checkText(keys[i]);
+        if (done()) break;
+        visit(value[keys[i]], depth + 1);
+      }
+    }
+  };
+
+  visit(rootValue, 0);
+  return result;
 }
 
 function buildWave205RestCommonChecks({
@@ -2327,25 +2529,35 @@ function buildWave205RestCommonChecks({
     )
   );
 
-  const hygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
+  const rawHygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
+  const decodedHygiene = inspectDecodedJsonStringHygiene(parsed);
+  const hasTenPointViolation =
+    rawHygiene.hasTenPointViolation || decodedHygiene.hasTenPointViolation;
+  const hasStarScaleViolation =
+    rawHygiene.hasStarScaleViolation || decodedHygiene.hasStarScaleViolation;
+  const hasDashViolation =
+    rawHygiene.hasDashViolation || decodedHygiene.hasDashViolation;
   checks.push(
     makeCheck(
       'hygiene_5star_only',
-      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
-      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+      !hasTenPointViolation && !hasStarScaleViolation,
+      !hasTenPointViolation && !hasStarScaleViolation
         ? `Zero 10-point leakage in ${probeLabel} response.`
         : `Detected 10-point rating leakage or >5-star expression in ${probeLabel} response.`,
-      hygiene.tenPointSample ?? hygiene.starScaleSample
+      rawHygiene.tenPointSample ??
+        decodedHygiene.tenPointSample ??
+        rawHygiene.starScaleSample ??
+        decodedHygiene.starScaleSample
     )
   );
   checks.push(
     makeCheck(
       'hygiene_ascii_hyphens',
-      !hygiene.hasDashViolation,
-      !hygiene.hasDashViolation
+      !hasDashViolation,
+      !hasDashViolation
         ? `Zero Unicode em/en-dashes in ${probeLabel} response.`
         : `Forbidden Unicode em/en-dash or HTML dash entity in ${probeLabel} response.`,
-      hygiene.dashSample
+      rawHygiene.dashSample ?? decodedHygiene.dashSample
     )
   );
 
@@ -2499,9 +2711,12 @@ export function evaluateComboCart(rawBody, options = {}) {
     ...commonChecks.slice(3),
   ];
 
+  const fallbackItems = Array.isArray(items)
+    ? items.map((s) => redactProbeText(String(s), 120)).join(',')
+    : redactProbeText(String(items), 600);
   const requestPath =
     options.requestPath ??
-    `/api/v1/rate/combo-cart?items=${encodeURIComponent(Array.isArray(items) ? items.join(',') : String(items))}&locale=${encodeURIComponent(locale)}`;
+    `/api/v1/rate/combo-cart?items=${encodeURIComponent(fallbackItems)}&locale=${encodeURIComponent(locale)}`;
 
   return {
     id: 'combo_cart',
@@ -2606,7 +2821,7 @@ export function evaluateLeaderboard(rawBody, options = {}) {
         if (typeof entry.category !== 'string') {
           schemaErrors.push(`items[${i}].category invalid`);
         }
-        for (const scoreKey of ['user_score_5', 'combined_score_5', 'rating_score_5']) {
+        for (const scoreKey of ['user_score_5', 'combined_score_5', 'rating_score_5', 'active_score_5']) {
           const val = entry[scoreKey];
           if (val !== null && (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 5)) {
             schemaErrors.push(`items[${i}].${scoreKey} invalid`);
@@ -7361,6 +7576,7 @@ export function buildDryRunFixtures({
           brand: 'Apple',
           model: 'iPhone 16 Pro Max',
           category: filteredCategory,
+          active_score_5: 4.7,
           user_score_5: 4.8,
           combined_score_5: 4.7,
           rating_score_5: 4.8,
@@ -7376,6 +7592,7 @@ export function buildDryRunFixtures({
           brand: 'Google',
           model: 'Pixel 9 Pro',
           category: filteredCategory,
+          active_score_5: 4.5,
           user_score_5: 4.6,
           combined_score_5: 4.5,
           rating_score_5: 4.6,
