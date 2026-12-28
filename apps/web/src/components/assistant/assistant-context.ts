@@ -400,12 +400,12 @@ const QUICK_PROMPTS: Readonly<
     deals: [
       'Deal nào hôm nay nên mua ngay, deal nào nên chờ?',
       'Kiểm tra xem có bẫy kê giá rồi giảm không',
-      'Lọc nhanh các deal từ gian hàng chính hãng uy tín',
+      'Gợi ý ghép giỏ combo đa gian hàng tiết kiệm ship',
     ],
     watchlist: [
       'Làm sao quyết định nên mua ngay hay chờ giảm giá?',
       'Nên đặt mức giá mục tiêu thế nào để săn deal thật?',
-      'Cách nhận biết bẫy tăng giá ảo trước đợt sale?',
+      'Tối ưu giỏ combo đa gian hàng từ danh sách theo dõi',
     ],
     mcp: [
       'Hướng dẫn kết nối Rate MCP server với trợ lý AI',
@@ -467,12 +467,12 @@ const QUICK_PROMPTS: Readonly<
     deals: [
       'Which deals today are buy-now vs wait for a drop?',
       'Spot any inflated list-price traps to avoid',
-      'Highlight deals from verified official stores',
+      'Plan a multi-store combo cart to save on shipping',
     ],
     watchlist: [
       'How to decide buy-now vs wait for a price drop?',
       'How should I set realistic target prices for real deals?',
-      'How to spot fake-sale price spikes before a sale?',
+      'Optimize a multi-store combo cart from my watchlist',
     ],
     mcp: [
       'How do I connect the Rate MCP server to my AI agent?',
@@ -569,7 +569,7 @@ const VERSUS_LABEL_WORD_MAP: Readonly<Record<string, string>> = {
   tcl: 'TCL',
 };
 
-function formatVersusSideLabel(side: string): string | null {
+function formatVersusSideLabelFull(side: string): string | null {
   const tokens = side.split(/[-_.]+/).filter(Boolean);
   if (tokens.length === 0) return null;
   const formatted = tokens.map((token) => {
@@ -590,18 +590,91 @@ function formatVersusSideLabel(side: string): string | null {
       .join(' ')
       .replace(PROMPT_DASH_RE, '-')
       .replace(PROMPT_OUT_OF_10_RE, ''),
-    MAX_VERSUS_LABEL_LEN * 2,
+    MAX_VERSUS_SLUG_LEN,
     true
   );
-  if (!cleaned) return null;
+  return cleaned || null;
+}
+
+function truncateVersusLabel(cleaned: string): string {
   if (cleaned.length <= MAX_VERSUS_LABEL_LEN) return cleaned;
   return `${sliceUtf16Safe(cleaned, MAX_VERSUS_LABEL_LEN - 3).trimEnd()}...`;
 }
 
+function trimHeadToWordBoundary(text: string, maxLen: number): string {
+  if (maxLen <= 0) return '';
+  if (text.length <= maxLen) return text.trimEnd();
+  const sliced = sliceUtf16Safe(text, maxLen).trimEnd();
+  const nextChar = text.charAt(maxLen);
+  if (nextChar && nextChar !== ' ') {
+    const lastSpace = sliced.lastIndexOf(' ');
+    if (lastSpace >= 12) {
+      return sliced.slice(0, lastSpace).trimEnd();
+    }
+  }
+  return sliced;
+}
+
+function disambiguateCollidingVersusLabels(
+  fullA: string,
+  fullB: string
+): readonly [string, string] | null {
+  if (fullA.toLowerCase() === fullB.toLowerCase()) return null;
+  const tokensA = fullA.split(/\s+/).filter(Boolean);
+  const tokensB = fullB.split(/\s+/).filter(Boolean);
+  if (tokensA.length === 0 || tokensB.length === 0) return null;
+
+  let prefixLen = 0;
+  const minLen = Math.min(tokensA.length, tokensB.length);
+  while (
+    prefixLen < minLen &&
+    tokensA[prefixLen]!.toLowerCase() === tokensB[prefixLen]!.toLowerCase()
+  ) {
+    prefixLen += 1;
+  }
+
+  let suffixLen = 0;
+  while (
+    suffixLen < minLen - prefixLen &&
+    tokensA[tokensA.length - 1 - suffixLen]!.toLowerCase() ===
+      tokensB[tokensB.length - 1 - suffixLen]!.toLowerCase()
+  ) {
+    suffixLen += 1;
+  }
+
+  const diffA = tokensA.slice(prefixLen, tokensA.length - suffixLen).join(' ');
+  const diffB = tokensB.slice(prefixLen, tokensB.length - suffixLen).join(' ');
+  if (!diffA || !diffB || diffA.toLowerCase() === diffB.toLowerCase()) {
+    return null;
+  }
+
+  const maxDiffLen = MAX_VERSUS_LABEL_LEN - 10;
+  if (diffA.length > maxDiffLen || diffB.length > maxDiffLen) {
+    return null;
+  }
+
+  const prefixText = tokensA.slice(0, prefixLen).join(' ');
+  const formatWithDiff = (diff: string): string | null => {
+    const headBudget = MAX_VERSUS_LABEL_LEN - 4 - diff.length;
+    const head = trimHeadToWordBoundary(prefixText, headBudget);
+    const candidate = head ? `${head}... ${diff}` : diff;
+    return candidate.length <= MAX_VERSUS_LABEL_LEN ? candidate : null;
+  };
+
+  const outA = formatWithDiff(diffA);
+  const outB = formatWithDiff(diffB);
+  if (!outA || !outB || outA.toLowerCase() === outB.toLowerCase()) {
+    return null;
+  }
+  return [outA, outB];
+}
+
 /**
  * Parses a bounded `-vs-` compare slug (e.g. `iphone-16-vs-galaxy-s25`) into
- * a pair of safe, human-readable labels for quick prompts. Returns `null` for
- * malformed, ambiguous (multiple `-vs-`), self-compared, or unsafe slugs.
+ * a pair of safe, human-readable labels for quick prompts. Preserves
+ * distinguishing suffixes when 36-char truncation would collide, and returns
+ * `null` for malformed, ambiguous (multiple `-vs-`), self-compared, still-
+ * colliding, or unsafe slugs.
  */
 export function parseVersusSlugLabels(
   rawSlug: unknown
@@ -633,9 +706,14 @@ export function parseVersusSlugLabels(
   ) {
     return null;
   }
-  const labelA = formatVersusSideLabel(sideA);
-  const labelB = formatVersusSideLabel(sideB);
-  if (!labelA || !labelB) return null;
+  const fullA = formatVersusSideLabelFull(sideA);
+  const fullB = formatVersusSideLabelFull(sideB);
+  if (!fullA || !fullB) return null;
+  const labelA = truncateVersusLabel(fullA);
+  const labelB = truncateVersusLabel(fullB);
+  if (labelA.toLowerCase() === labelB.toLowerCase()) {
+    return disambiguateCollidingVersusLabels(fullA, fullB);
+  }
   return [labelA, labelB];
 }
 
@@ -808,7 +886,7 @@ export function getAssistantQuickPrompts(
             ),
             base[1],
             boundQuickPrompt(
-              `Highlight ${catLabel} deals from verified official stores`
+              `Plan a multi-store ${catLabel} combo cart from trusted stores`
             ),
           ];
         }
@@ -938,7 +1016,7 @@ export function getAssistantQuickPrompts(
           ),
           base[1],
           boundQuickPrompt(
-            `Lọc nhanh các deal ${catLabel} từ gian hàng chính hãng uy tín`
+            `Gợi ý ghép giỏ combo ${catLabel} đa gian hàng uy tín`
           ),
         ];
       }

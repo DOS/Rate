@@ -5,6 +5,7 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import { getAiDealHuntCopy } from '@/lib/ai-deal-hunt-bridge';
+import { isValidComboSlugToken } from '@/lib/combo-cart-links';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -56,11 +57,16 @@ export interface AssistantActionCardProps {
   readonly dealHuntHref?: string | null;
   readonly compareWithTrayHref?: string | null;
   readonly compareWithTrayLabel?: string | null;
+  readonly optimizeComboHref?: string | null;
+  readonly optimizeComboLabel?: string | null;
   readonly children?: ReactNode;
 }
 
 const MAX_DEAL_HUNT_HREF_LEN = 900;
 const MAX_COMPARE_TRAY_HREF_LEN = 760;
+const MAX_OPTIMIZE_COMBO_HREF_LEN = 760;
+const MIN_OPTIMIZE_COMBO_ITEMS = 2;
+const MAX_OPTIMIZE_COMBO_ITEMS = 5;
 
 function sanitizeSafeDealHuntHref(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -91,6 +97,49 @@ function sanitizeSafeCompareTrayHref(raw: unknown): string | null {
     raw.includes('..') ||
     /\s/.test(raw) ||
     (!raw.startsWith('/compare/') && !raw.startsWith('/compare?'))
+  ) {
+    return null;
+  }
+  return raw;
+}
+
+function sanitizeSafeOptimizeComboHref(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_OPTIMIZE_COMBO_HREF_LEN ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    raw.startsWith('//') ||
+    raw.includes('\\') ||
+    raw.includes('..') ||
+    raw.includes('#') ||
+    /\s/.test(raw) ||
+    !raw.startsWith('/watchlist?items=')
+  ) {
+    return null;
+  }
+  const query = raw.slice('/watchlist?'.length);
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(query);
+  } catch {
+    return null;
+  }
+  if (Array.from(params.keys()).length !== 1) return null;
+  const rawItems = params.get('items');
+  if (!rawItems) return null;
+  const parts = rawItems.split(',');
+  const seenLower = new Set<string>();
+  for (const part of parts) {
+    if (!isValidComboSlugToken(part)) return null;
+    const lower = part.toLowerCase();
+    if (seenLower.has(lower)) return null;
+    seenLower.add(lower);
+  }
+  if (
+    seenLower.size < MIN_OPTIMIZE_COMBO_ITEMS ||
+    seenLower.size > MAX_OPTIMIZE_COMBO_ITEMS
   ) {
     return null;
   }
@@ -171,6 +220,8 @@ export function AssistantActionCard({
   dealHuntHref = null,
   compareWithTrayHref = null,
   compareWithTrayLabel = null,
+  optimizeComboHref = null,
+  optimizeComboLabel = null,
   children,
 }: AssistantActionCardProps) {
   const copy = getAssistantActionCardCopy(locale);
@@ -183,6 +234,13 @@ export function AssistantActionCard({
     (locale.toLowerCase().startsWith('en')
       ? 'Compare with Tray'
       : 'So sánh với khay');
+  const safeOptimizeComboHref =
+    sanitizeSafeOptimizeComboHref(optimizeComboHref);
+  const resolvedOptimizeComboLabel =
+    sanitizeInlineText(optimizeComboLabel, 80, true) ||
+    (locale.toLowerCase().startsWith('en')
+      ? 'Optimize Combo Cart'
+      : 'Tối ưu giỏ combo');
   const bowVerdict = buyOrWaitData
     ? resolveBuyOrWaitVerdictPresentation(buyOrWaitData, locale)
     : null;
@@ -363,6 +421,19 @@ export function AssistantActionCard({
             onClick={onNavigate}
           >
             {resolvedCompareWithTrayLabel}
+          </IntentLink>
+        ) : null}
+
+        {safeOptimizeComboHref ? (
+          <IntentLink
+            href={safeOptimizeComboHref}
+            data-slot="link"
+            data-testid="assistant-citation-optimize-combo-link"
+            aria-label={`${resolvedOptimizeComboLabel}: ${data.name}`}
+            className={styles.citationChip}
+            onClick={onNavigate}
+          >
+            {resolvedOptimizeComboLabel}
           </IntentLink>
         ) : null}
 
