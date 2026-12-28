@@ -77,10 +77,23 @@ export const WAVE198_MCP_RESOURCE_TEMPLATES = Object.freeze([
 ]);
 export const EXPECTED_AGENT_COMPLETION_METHOD = 'completion/complete';
 export const COMPLETION_PRODUCT_URI_TEMPLATE = 'rate://product/{category}/{slug}';
+export const COMPLETION_BUSINESS_URI_TEMPLATE = 'rate://business/{slug}';
 export const COMPLETION_VERSUS_URI_TEMPLATE = 'rate://versus/{slugA}-vs-{slugB}';
 export const COMPLETION_PROMPT_BUILD_PLAN = 'build-shopping-plan';
+export const COMPLETION_PROMPT_COMPARE_PRODUCTS = 'compare-products';
 export const EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT = 19;
 export const MAX_MCP_COMPLETION_VALUES = 100;
+export const MAX_MCP_COMPLETION_VALUE_LENGTH = 160;
+export const MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH = 200;
+export const MAX_MCP_BUSINESS_SLUG_LENGTH = 80;
+export const WAVE200_VI_NON_RETAIL_VERSUS_CATEGORY = 'restaurants';
+export const WAVE200_DEFAULT_BUSINESS_SPACE_QUERY = 'fpt retail';
+export const WAVE200_DEFAULT_BUSINESS_VI_QUERY = 'công ty';
+export const WAVE200_VI_GOAL_QUERIES = Object.freeze({
+  phoneNfc: 'điện thoại',
+  phoneNfd: 'điện thoại'.normalize('NFD'),
+  ancNfc: 'chống ồn',
+});
 export const REQUIRED_DIGEST_COMPLETION_CATEGORIES = Object.freeze([
   'smartphones',
   'tablets',
@@ -552,12 +565,36 @@ function safeFormatValue(value) {
   return Object.prototype.toString.call(value);
 }
 
+const URI_TEMPLATE_PLACEHOLDER_RE = /^[a-zA-Z0-9_-]+$/;
+
+function hasBalancedUriTemplateBraces(value) {
+  let inBrace = false;
+  let placeholder = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === '{') {
+      if (inBrace) return false;
+      inBrace = true;
+      placeholder = '';
+    } else if (ch === '}') {
+      if (!inBrace || !URI_TEMPLATE_PLACEHOLDER_RE.test(placeholder)) return false;
+      inBrace = false;
+      placeholder = '';
+    } else if (inBrace) {
+      placeholder += ch;
+    }
+  }
+  return !inBrace;
+}
+
 function isValidTemplateUri(value) {
   return (
     typeof value === 'string' &&
     value.trim().length > 0 &&
     value === value.trim() &&
-    !CONTROL_CHAR_RE.test(value)
+    !/\s/.test(value) &&
+    !CONTROL_CHAR_RE.test(value) &&
+    hasBalancedUriTemplateBraces(value)
   );
 }
 
@@ -2911,10 +2948,24 @@ function collectCanonicalProductCategories(entries, targetMap = new Map()) {
   for (const entry of entries) {
     const rawUrl = typeof entry === 'string' ? entry : isPlainObject(entry) ? entry.canonicalUrl : null;
     const urlEvidence = extractCanonicalCategoryFromUrl(rawUrl);
-    if (!urlEvidence) continue;
-    recordKnownProductCategory(targetMap, urlEvidence.slug, urlEvidence.categorySlug);
-    if (isPlainObject(entry) && typeof entry.productSlug === 'string') {
-      recordKnownProductCategory(targetMap, entry.productSlug, urlEvidence.categorySlug);
+    const entryCategory =
+      isPlainObject(entry) && typeof entry.categorySlug === 'string'
+        ? entry.categorySlug.trim().toLowerCase()
+        : null;
+    const validEntryCategory =
+      entryCategory && CATEGORY_SLUG_RE.test(entryCategory) ? entryCategory : null;
+
+    if (urlEvidence) {
+      recordKnownProductCategory(targetMap, urlEvidence.slug, urlEvidence.categorySlug);
+      if (validEntryCategory) {
+        recordKnownProductCategory(targetMap, urlEvidence.slug, validEntryCategory);
+      }
+      if (isPlainObject(entry) && typeof entry.productSlug === 'string') {
+        recordKnownProductCategory(targetMap, entry.productSlug, urlEvidence.categorySlug);
+      }
+    }
+    if (isPlainObject(entry) && typeof entry.productSlug === 'string' && validEntryCategory) {
+      recordKnownProductCategory(targetMap, entry.productSlug, validEntryCategory);
     }
   }
   return targetMap;
@@ -3248,6 +3299,917 @@ export function evaluateMcpContextCompletion(rawResult, options = {}) {
       categoryMemberMatchCount: categoryMemberMatches.length,
       crossCategoryMismatches,
       unverifiedCategorySlugs,
+      valueCount: values.length,
+      total: completion?.total ?? null,
+      hasMore: completion?.hasMore ?? null,
+      values,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+const BIDI_OR_FORMAT_RE = /[\p{Cf}\uFEFF]/u;
+const HAS_LONE_SURROGATE_RE =
+  /(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+const BUSINESS_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const IMEI_OR_SERIAL_DIGITS_RE = /^\d{14,17}$/;
+const PHONE_LIKE_DIGITS_RE = /^(?:\+?84|0)\d{8,10}$/;
+const LONG_NUMERIC_ID_RE = /^\d{9,}$/;
+const UNSAFE_COMPLETION_TOKENS = new Set([
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) => key.toLowerCase()),
+  '__proto__',
+  'constructor',
+  'prototype',
+  'null',
+  'undefined',
+  'nan',
+  'none',
+  'infinity',
+  '-infinity',
+  'true',
+  'false',
+]);
+
+function hasLoneSurrogate(raw) {
+  if (typeof raw.isWellFormed === 'function') {
+    return !raw.isWellFormed();
+  }
+  return HAS_LONE_SURROGATE_RE.test(raw);
+}
+
+function isWellFormedCompletionString(raw) {
+  return (
+    typeof raw === 'string' &&
+    !CONTROL_CHAR_RE.test(raw) &&
+    !BIDI_OR_FORMAT_RE.test(raw) &&
+    !hasLoneSurrogate(raw)
+  );
+}
+
+function isPiiOrInternalIdLike(token) {
+  return (
+    token.includes('@') ||
+    UUID_RE.test(token) ||
+    IMEI_OR_SERIAL_DIGITS_RE.test(token) ||
+    PHONE_LIKE_DIGITS_RE.test(token) ||
+    LONG_NUMERIC_ID_RE.test(token)
+  );
+}
+
+/**
+ * Folds Vietnamese diacritics (NFC/NFD) and D-stroke to lowercase ASCII,
+ * matching `foldVietnameseCompletionText` in `apps/web/src/server/rate/mcp-completions.ts`.
+ */
+export function foldVietnameseCompletionText(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase();
+}
+
+function normalizeBusinessSlugPrefix(raw) {
+  return foldVietnameseCompletionText(raw)
+    .trim()
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-');
+}
+
+function evaluateUtf16LengthList(values, maxValueUtf16Length) {
+  let maxObservedUtf16Length = 0;
+  let violatingEntry = null;
+  let violatingEntryCount = 0;
+  let malformedEntry = null;
+
+  for (const v of values) {
+    if (typeof v !== 'string') {
+      malformedEntry = malformedEntry ?? safeFormatValue(v);
+      continue;
+    }
+    if (!v.trim() || !isWellFormedCompletionString(v)) {
+      malformedEntry = malformedEntry ?? safeFormatValue(v);
+      continue;
+    }
+    if (v.length > maxObservedUtf16Length) {
+      maxObservedUtf16Length = v.length;
+    }
+    if (v.length > maxValueUtf16Length) {
+      violatingEntryCount += 1;
+      violatingEntry = violatingEntry ?? `${v.length} UTF-16 units`;
+    }
+  }
+
+  return {
+    maxObservedUtf16Length,
+    violatingEntry,
+    violatingEntryCount,
+    malformedEntry,
+  };
+}
+
+/**
+ * Evaluates Vietnamese diacritic-insensitive / NFC / NFD `completion/complete`
+ * probes (e.g., `build-shopping-plan:goal`) including UTF-16 length hygiene.
+ */
+export function evaluateMcpViCompletion(rawResult, options = {}) {
+  const {
+    probeId = 'mcp_completion_prompt_goal_vi_folded',
+    probeLabel,
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedId,
+    refType = 'ref/prompt',
+    refLabel = COMPLETION_PROMPT_BUILD_PLAN,
+    argumentName = 'goal',
+    argumentValue = '',
+    contextArguments = { locale: 'vi' },
+    matchMode = 'substring',
+    expectedLocale = 'vi',
+    expectedSubstrings = [],
+    requireNonEmpty = true,
+    maxValueUtf16Length = MAX_MCP_COMPLETION_VALUE_LENGTH,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const label = probeLabel ?? `MCP completion/complete (${refLabel}:${argumentName})`;
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `${label} returned HTTP 200.`
+        : `Expected HTTP 200 from ${label}, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+    validateCompletionEnvelope(parsed, expectedId);
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid JSON-RPC 2.0 completion/complete envelope for ${refLabel}.`
+        : !hasMatchingId && Boolean(completion)
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
+      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+    )
+  );
+
+  const values = isJsonRpcOk ? completion.values : [];
+  const completionErrors = [];
+  const trimmedQuery = typeof argumentValue === 'string' ? argumentValue.trim() : '';
+  const queryFolded = foldVietnameseCompletionText(trimmedQuery).trim();
+
+  if (!isJsonRpcOk) {
+    completionErrors.push('invalid completion envelope');
+  } else {
+    if (requireNonEmpty && values.length === 0) {
+      completionErrors.push('empty completion values');
+    }
+    if (trimmedQuery.length > 0 && queryFolded.length === 0 && values.length > 0) {
+      completionErrors.push('combining-mark-only query must not return matches');
+    }
+
+    const seen = new Set();
+    let hasDuplicates = false;
+    let invalidEntry = null;
+    let foldedMismatch = null;
+
+    for (const v of values) {
+      if (typeof v !== 'string' || !v.trim() || !isWellFormedCompletionString(v)) {
+        invalidEntry = invalidEntry ?? safeFormatValue(v);
+        continue;
+      }
+      const lower = v.toLowerCase();
+      if (seen.has(lower)) {
+        hasDuplicates = true;
+      }
+      seen.add(lower);
+
+      if (queryFolded.length > 0) {
+        const foldedCandidate = foldVietnameseCompletionText(v);
+        const matches =
+          matchMode === 'prefix'
+            ? foldedCandidate.startsWith(queryFolded)
+            : foldedCandidate.includes(queryFolded);
+        if (!matches) {
+          foldedMismatch = foldedMismatch ?? v;
+        }
+      }
+    }
+
+    if (invalidEntry !== null) {
+      completionErrors.push(`invalid completion entry: ${invalidEntry}`);
+    }
+    if (hasDuplicates) {
+      completionErrors.push('duplicate completion entries');
+    }
+    if (foldedMismatch !== null) {
+      completionErrors.push(`diacritic-folded ${matchMode} mismatch: ${foldedMismatch}`);
+    }
+
+    if (Array.isArray(expectedSubstrings) && expectedSubstrings.length > 0) {
+      for (const snippet of expectedSubstrings) {
+        const foldedSnippet = foldVietnameseCompletionText(snippet).trim();
+        if (!foldedSnippet) continue;
+        const found = values.some(
+          (v) =>
+            typeof v === 'string' && foldVietnameseCompletionText(v).includes(foldedSnippet)
+        );
+        if (!found) {
+          completionErrors.push(`missing expected folded match "${snippet}"`);
+        }
+      }
+    }
+
+    if (expectedLocale === 'vi' && values.length > 0) {
+      const hasViMarker = values.some(
+        (v) => typeof v === 'string' && (/\bduoi\b/i.test(v) || /\d+tr\b/i.test(v))
+      );
+      const hasEnMarker = values.some(
+        (v) => typeof v === 'string' && /\b(?:under|VND)\b/i.test(v)
+      );
+      if (!hasViMarker || hasEnMarker) {
+        completionErrors.push('locale context "vi" was not reflected in completion values');
+      }
+    } else if (expectedLocale === 'en' && values.length > 0) {
+      const hasEnMarker = values.some(
+        (v) => typeof v === 'string' && /\b(?:under|VND)\b/i.test(v)
+      );
+      const hasViMarker = values.some(
+        (v) =>
+          typeof v === 'string' &&
+          /\b(?:duoi|chinh hang|giam gia|chup anh|loc khong khi)\b/i.test(v)
+      );
+      if (!hasEnMarker || hasViMarker) {
+        completionErrors.push('locale context "en" was not reflected in completion values');
+      }
+    }
+  }
+
+  checks.push(
+    makeCheck(
+      'completion_values_valid',
+      completionErrors.length === 0,
+      completionErrors.length === 0
+        ? `Vietnamese folded completion/complete returned ${values.length} valid suggestion(s) for ${refLabel}.`
+        : `Vietnamese completion/complete validation failed: ${completionErrors.join('; ')}.`,
+      completionErrors[0] ?? `${values.length}`
+    )
+  );
+
+  const lengthCheck = evaluateUtf16LengthList(values, maxValueUtf16Length);
+  const lengthErrors = [];
+  if (!isJsonRpcOk) lengthErrors.push('invalid completion envelope');
+  if (lengthCheck.malformedEntry !== null) {
+    lengthErrors.push(`malformed UTF-16 entry: ${lengthCheck.malformedEntry}`);
+  }
+  if (lengthCheck.violatingEntryCount > 0) {
+    lengthErrors.push(
+      `${lengthCheck.violatingEntryCount} entry(ies) exceeded ${maxValueUtf16Length} UTF-16 code units`
+    );
+  }
+  checks.push(
+    makeCheck(
+      'utf16_length_hygiene',
+      lengthErrors.length === 0,
+      lengthErrors.length === 0
+        ? `All ${values.length} completion value(s) satisfy <= ${maxValueUtf16Length} UTF-16 code units (max=${lengthCheck.maxObservedUtf16Length}).`
+        : `UTF-16 length hygiene failed: ${lengthErrors.join('; ')}.`,
+      lengthCheck.violatingEntry ?? lengthCheck.malformedEntry ?? String(lengthCheck.maxObservedUtf16Length)
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in completion/complete.'
+        : 'Forbidden 10-point or >5-star expression found in completion/complete.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in completion/complete.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in completion/complete.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: probeId,
+    label,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      refType,
+      refLabel,
+      argumentName,
+      argumentValue,
+      queryFolded,
+      contextArguments,
+      expectedLocale,
+      maxValueUtf16Length,
+      maxObservedUtf16Length: lengthCheck.maxObservedUtf16Length,
+      valueCount: values.length,
+      total: completion?.total ?? null,
+      hasMore: completion?.hasMore ?? null,
+      values,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates MCP `completion/complete` for `rate://business/{slug}` verifying
+ * space-to-hyphen / accented Vietnamese prefix matching, PII-free sanitized
+ * business slugs (`<= 80` chars), bounded (`<= 100`) output, and UTF-16 hygiene.
+ */
+export function evaluateMcpBusinessSlugCompletion(rawResult, options = {}) {
+  const {
+    probeId = 'mcp_completion_resource_business_slug',
+    probeLabel,
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedId,
+    argumentValue = '',
+    requireNonEmpty = false,
+    maxSlugLength = MAX_MCP_BUSINESS_SLUG_LENGTH,
+    maxValueUtf16Length = MAX_MCP_COMPLETION_VALUE_LENGTH,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const label = probeLabel ?? `MCP completion/complete (${COMPLETION_BUSINESS_URI_TEMPLATE})`;
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `${label} returned HTTP 200.`
+        : `Expected HTTP 200 from ${label}, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+    validateCompletionEnvelope(parsed, expectedId);
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid JSON-RPC 2.0 completion/complete envelope for ${COMPLETION_BUSINESS_URI_TEMPLATE}.`
+        : !hasMatchingId && Boolean(completion)
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
+      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+    )
+  );
+
+  const values = isJsonRpcOk ? completion.values : [];
+  const slugErrors = [];
+  const trimmedQuery = typeof argumentValue === 'string' ? argumentValue.trim() : '';
+  const normalizedPrefix = normalizeBusinessSlugPrefix(trimmedQuery);
+
+  if (!isJsonRpcOk) {
+    slugErrors.push('invalid completion envelope');
+  } else {
+    if (values.length > MAX_MCP_COMPLETION_VALUES) {
+      slugErrors.push(`exceeded max completion bound (${values.length} > ${MAX_MCP_COMPLETION_VALUES})`);
+    }
+    if (requireNonEmpty && values.length === 0) {
+      slugErrors.push('empty business slug completion values');
+    }
+    if (trimmedQuery.length > 0 && normalizedPrefix.length === 0 && values.length > 0) {
+      slugErrors.push('combining-mark-only query must not return business slugs');
+    }
+
+    const seen = new Set();
+    let hasDuplicates = false;
+    let invalidSlug = null;
+    let piiSlug = null;
+    let prefixMismatch = null;
+
+    for (const v of values) {
+      if (typeof v !== 'string' || !v.trim() || !isWellFormedCompletionString(v)) {
+        invalidSlug = invalidSlug ?? safeFormatValue(v);
+        continue;
+      }
+      if (isPiiOrInternalIdLike(v)) {
+        piiSlug = piiSlug ?? v;
+        continue;
+      }
+      const lower = v.toLowerCase();
+      if (
+        v !== lower ||
+        v.length > maxSlugLength ||
+        !BUSINESS_SLUG_RE.test(v) ||
+        UNSAFE_COMPLETION_TOKENS.has(lower)
+      ) {
+        invalidSlug = invalidSlug ?? v;
+        continue;
+      }
+      if (seen.has(lower)) {
+        hasDuplicates = true;
+      }
+      seen.add(lower);
+      if (normalizedPrefix.length > 0 && !v.startsWith(normalizedPrefix)) {
+        prefixMismatch = prefixMismatch ?? v;
+      }
+    }
+
+    if (piiSlug !== null) {
+      slugErrors.push(`PII or internal ID-like business slug: ${piiSlug}`);
+    }
+    if (invalidSlug !== null) {
+      slugErrors.push(`invalid business slug: ${invalidSlug}`);
+    }
+    if (hasDuplicates) {
+      slugErrors.push('duplicate business slug entries');
+    }
+    if (prefixMismatch !== null) {
+      slugErrors.push(`normalized prefix "${normalizedPrefix}" mismatch: ${prefixMismatch}`);
+    }
+  }
+
+  checks.push(
+    makeCheck(
+      'business_slugs_valid',
+      slugErrors.length === 0,
+      slugErrors.length === 0
+        ? `Business slug completion returned ${values.length} sanitized, PII-free, bounded slug(s).`
+        : `Business slug completion failed: ${slugErrors.join('; ')}.`,
+      slugErrors[0] ?? `${values.length}`
+    )
+  );
+
+  const lengthCheck = evaluateUtf16LengthList(values, maxValueUtf16Length);
+  const lengthErrors = [];
+  if (!isJsonRpcOk) lengthErrors.push('invalid completion envelope');
+  if (lengthCheck.malformedEntry !== null) {
+    lengthErrors.push(`malformed UTF-16 entry: ${lengthCheck.malformedEntry}`);
+  }
+  if (lengthCheck.violatingEntryCount > 0) {
+    lengthErrors.push(
+      `${lengthCheck.violatingEntryCount} entry(ies) exceeded ${maxValueUtf16Length} UTF-16 code units`
+    );
+  }
+  checks.push(
+    makeCheck(
+      'utf16_length_hygiene',
+      lengthErrors.length === 0,
+      lengthErrors.length === 0
+        ? `All ${values.length} business slug(s) satisfy <= ${maxValueUtf16Length} UTF-16 code units (max=${lengthCheck.maxObservedUtf16Length}).`
+        : `UTF-16 length hygiene failed: ${lengthErrors.join('; ')}.`,
+      lengthCheck.violatingEntry ?? lengthCheck.malformedEntry ?? String(lengthCheck.maxObservedUtf16Length)
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in business completion.'
+        : 'Forbidden 10-point or >5-star expression found in business completion.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in business completion.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in business completion.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: probeId,
+    label,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      refType: 'ref/resource',
+      refLabel: COMPLETION_BUSINESS_URI_TEMPLATE,
+      argumentName: 'slug',
+      argumentValue,
+      normalizedPrefix,
+      maxSlugLength,
+      maxValueUtf16Length,
+      maxObservedUtf16Length: lengthCheck.maxObservedUtf16Length,
+      valueCount: values.length,
+      total: completion?.total ?? null,
+      hasMore: completion?.hasMore ?? null,
+      values,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates non-retail `category` (e.g., `'restaurants'`) on
+ * `rate://versus/{slugA}-vs-{slugB}` verifying it strictly fails closed to
+ * `{ values: [], total: 0, hasMore: false }`.
+ */
+export function evaluateMcpVersusNonRetailFailClosed(rawResult, options = {}) {
+  const {
+    probeId = 'mcp_completion_resource_versus_non_retail',
+    probeLabel,
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedId,
+    category = WAVE200_VI_NON_RETAIL_VERSUS_CATEGORY,
+    argumentName = 'slugB',
+    argumentValue = '',
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const label =
+    probeLabel ??
+    `MCP completion/complete (${COMPLETION_VERSUS_URI_TEMPLATE}, category=${category})`;
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `${label} returned HTTP 200.`
+        : `Expected HTTP 200 from ${label}, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+    validateCompletionEnvelope(parsed, expectedId);
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid JSON-RPC 2.0 completion/complete envelope for ${COMPLETION_VERSUS_URI_TEMPLATE}.`
+        : !hasMatchingId && Boolean(completion)
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
+      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+    )
+  );
+
+  const failedClosed =
+    isJsonRpcOk &&
+    completion.values.length === 0 &&
+    completion.total === 0 &&
+    completion.hasMore === false;
+  checks.push(
+    makeCheck(
+      'fail_closed_empty',
+      failedClosed,
+      failedClosed
+        ? `Non-retail category "${category}" strictly failed closed to { values: [], total: 0, hasMore: false }.`
+        : `Expected empty fail-closed response for non-retail category "${category}", got values=${completion?.values?.length ?? 'invalid'} total=${safeFormatValue(completion?.total)} hasMore=${safeFormatValue(completion?.hasMore)}.`,
+      failedClosed
+        ? '0/0/false'
+        : safeFormatValue({
+            values: completion?.values?.length ?? null,
+            total: completion?.total ?? null,
+            hasMore: completion?.hasMore ?? null,
+          })
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in non-retail versus completion.'
+        : 'Forbidden 10-point or >5-star expression found in non-retail versus completion.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in non-retail versus completion.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in non-retail versus completion.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: probeId,
+    label,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      refType: 'ref/resource',
+      refLabel: COMPLETION_VERSUS_URI_TEMPLATE,
+      category,
+      argumentName,
+      argumentValue,
+      failedClosed,
+      valueCount: isJsonRpcOk ? completion.values.length : 0,
+      total: completion?.total ?? null,
+      hasMore: completion?.hasMore ?? null,
+      values: isJsonRpcOk ? completion.values : [],
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates UTF-16 length hygiene (`<= 160` standard, `<= 200` compare list),
+ * well-formedness (no control, bidi, or lone-surrogate characters),
+ * bounded count (`<= 100`), deduplication, and optional trailing-segment exclusions.
+ */
+export function evaluateMcpCompletionLengthHygiene(rawResult, options = {}) {
+  const {
+    probeId = 'mcp_completion_compare_list_length_hygiene',
+    probeLabel,
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedId,
+    refType = 'ref/prompt',
+    refLabel = COMPLETION_PROMPT_COMPARE_PRODUCTS,
+    argumentName = 'query_or_slugs',
+    argumentValue = '',
+    contextArguments = {},
+    maxValueUtf16Length = MAX_MCP_COMPLETION_VALUE_LENGTH,
+    excludeValues = [],
+    requireNonEmpty = false,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const label = probeLabel ?? `MCP completion/complete (${refLabel}:${argumentName} UTF-16 hygiene)`;
+  const checks = [];
+  const rawText = typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult ?? null);
+  let parsed = null;
+  if (typeof rawResult === 'string') {
+    try {
+      parsed = JSON.parse(rawResult);
+    } catch {
+      parsed = null;
+    }
+  } else {
+    parsed = rawResult;
+  }
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `${label} returned HTTP 200.`
+        : `Expected HTTP 200 from ${label}, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const { completion, hasMatchingId, observedIdLabel, isJsonRpcOk } =
+    validateCompletionEnvelope(parsed, expectedId);
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid JSON-RPC 2.0 completion/complete envelope for ${refLabel}.`
+        : !hasMatchingId && Boolean(completion)
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
+      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
+    )
+  );
+
+  const values = isJsonRpcOk ? completion.values : [];
+  const lengthCheck = evaluateUtf16LengthList(values, maxValueUtf16Length);
+  const lengthErrors = [];
+  const excludeSet = new Set(
+    (Array.isArray(excludeValues) ? excludeValues : [])
+      .map((entry) => (typeof entry === 'string' ? entry.trim().toLowerCase() : ''))
+      .filter(Boolean)
+  );
+
+  let excludedHit = null;
+  let hasDuplicates = false;
+  if (!isJsonRpcOk) {
+    lengthErrors.push('invalid completion envelope');
+  } else {
+    if (requireNonEmpty && values.length === 0) {
+      lengthErrors.push('empty completion values');
+    }
+    if (values.length > MAX_MCP_COMPLETION_VALUES) {
+      lengthErrors.push(`exceeded max completion bound (${values.length} > ${MAX_MCP_COMPLETION_VALUES})`);
+    }
+    if (lengthCheck.malformedEntry !== null) {
+      lengthErrors.push(`malformed UTF-16 entry: ${lengthCheck.malformedEntry}`);
+    }
+    if (lengthCheck.violatingEntryCount > 0) {
+      lengthErrors.push(
+        `${lengthCheck.violatingEntryCount} entry(ies) exceeded ${maxValueUtf16Length} UTF-16 code units`
+      );
+    }
+    const seen = new Set();
+    for (const v of values) {
+      if (typeof v !== 'string') continue;
+      const lower = v.toLowerCase();
+      if (seen.has(lower)) {
+        hasDuplicates = true;
+      }
+      seen.add(lower);
+      if (excludeSet.size > 0) {
+        const parts = v.split(',');
+        const lastSegment = parts[parts.length - 1].trim().split('@')[0].trim().toLowerCase();
+        if (excludeSet.has(lastSegment)) {
+          excludedHit = excludedHit ?? lastSegment;
+        }
+      }
+    }
+    if (hasDuplicates) {
+      lengthErrors.push('duplicate completion entries');
+    }
+    if (excludedHit !== null) {
+      lengthErrors.push(`excluded value echoed in suggestion segment: ${excludedHit}`);
+    }
+  }
+
+  checks.push(
+    makeCheck(
+      'utf16_length_hygiene',
+      lengthErrors.length === 0,
+      lengthErrors.length === 0
+        ? `All ${values.length} completion value(s) satisfy <= ${maxValueUtf16Length} UTF-16 code units (max=${lengthCheck.maxObservedUtf16Length}).`
+        : `UTF-16 length hygiene failed: ${lengthErrors.join('; ')}.`,
+      lengthCheck.violatingEntry ?? lengthCheck.malformedEntry ?? excludedHit ?? String(lengthCheck.maxObservedUtf16Length)
+    )
+  );
+
+  const hygiene = inspectTextHygiene(rawText);
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation,
+      !hygiene.hasTenPointViolation && !hygiene.hasStarScaleViolation
+        ? 'Zero 10-point ratings and valid 5-star scale in completion/complete.'
+        : 'Forbidden 10-point or >5-star expression found in completion/complete.',
+      hygiene.tenPointSample ?? hygiene.starScaleSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      !hygiene.hasDashViolation,
+      !hygiene.hasDashViolation
+        ? 'Zero Unicode em/en-dashes in completion/complete.'
+        : 'Forbidden Unicode em/en-dash or HTML dash entity found in completion/complete.',
+      hygiene.dashSample
+    )
+  );
+
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+
+  return {
+    id: probeId,
+    label,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders: extractSafeHeaders(headers),
+    checks,
+    details: {
+      refType,
+      refLabel,
+      argumentName,
+      argumentValue,
+      contextArguments,
+      maxValueUtf16Length,
+      maxObservedUtf16Length: lengthCheck.maxObservedUtf16Length,
+      violatingEntryCount: lengthCheck.violatingEntryCount,
       valueCount: values.length,
       total: completion?.total ?? null,
       hasMore: completion?.hasMore ?? null,
@@ -3798,14 +4760,8 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     if (!sameStringSet(promptNames, mcpPromptsDetails.promptNames)) {
       parityMismatches.push(`prompts(card=${promptNames.length}, mcp=${mcpPromptsDetails.promptNames.length})`);
     }
-    if (templateParityEvaluated) {
-      if (liveTemplatesErrors.length > 0) {
-        parityMismatches.push(`resourceTemplates(${liveTemplatesErrors.join('; ')})`);
-      } else if (!sameStringSet(cardTemplateUris, liveTemplateUris)) {
-        parityMismatches.push(
-          `resourceTemplates(card=${cardTemplateUris.length}, mcp=${liveTemplateUris.length})`
-        );
-      }
+    if (templateParityEvaluated && templateParityErrors.length > 0) {
+      parityMismatches.push(`resourceTemplates(${templateParityErrors.join('; ')})`);
     }
     checks.push(
       makeCheck(
@@ -4657,6 +5613,147 @@ export function buildDryRunFixtures({
         }),
       };
     })(),
+    mcpCompletionPromptGoalViPhoneNfc: {
+      httpStatus: 200,
+      latencyMs: 8.4,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-prompt-goal-vi-phone-nfc',
+        result: {
+          completion: {
+            values: ['dien thoai chup anh dep duoi 20tr tu cua hang uy tin'],
+            total: 1,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionPromptGoalViPhoneNfd: {
+      httpStatus: 200,
+      latencyMs: 8.3,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-prompt-goal-vi-phone-nfd',
+        result: {
+          completion: {
+            values: ['dien thoai chup anh dep duoi 20tr tu cua hang uy tin'],
+            total: 1,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionPromptGoalViAncNfc: {
+      httpStatus: 200,
+      latencyMs: 8.2,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-prompt-goal-vi-anc-nfc',
+        result: {
+          completion: {
+            values: ['tai nghe chong on duoi 5tr'],
+            total: 1,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionResourceBusinessSlugSpace: {
+      httpStatus: 200,
+      latencyMs: 8.9,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-resource-business-slug-space',
+        result: {
+          completion: {
+            values: ['fpt-retail'],
+            total: 1,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionResourceBusinessSlugVi: {
+      httpStatus: 200,
+      latencyMs: 8.8,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-resource-business-slug-vi',
+        result: {
+          completion: {
+            values: ['cong-ty-mau'],
+            total: 1,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionResourceVersusNonRetail: {
+      httpStatus: 200,
+      latencyMs: 7.9,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-resource-versus-non-retail',
+        result: {
+          completion: {
+            values: [],
+            total: 0,
+            hasMore: false,
+          },
+        },
+      }),
+    },
+    mcpCompletionCompareListLength: (() => {
+      const compareCandidates = [
+        'samsung-galaxy-s25-ultra-256gb',
+        'google-pixel-9-pro-256gb',
+      ]
+        .filter((candidate) => candidate !== slug)
+        .map((candidate) => `${slug}, ${candidate}`);
+      return {
+        httpStatus: 200,
+        latencyMs: 8.5,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'dry-run-completion-compare-list-length',
+          result: {
+            completion: {
+              values: compareCandidates,
+              total: compareCandidates.length,
+              hasMore: false,
+            },
+          },
+        }),
+      };
+    })(),
     aiDigestJson: {
       httpStatus: 200,
       latencyMs: 18.6,
@@ -4906,6 +6003,10 @@ export async function runAgentContractProbe(options = {}) {
     categoryMemberSlugs: callerCategoryMemberSlugs = null,
     strictCategoryMembership = undefined,
     requireCategoryOverlap = false,
+    includeWave200ViProbes = false,
+    businessSpaceQuery = WAVE200_DEFAULT_BUSINESS_SPACE_QUERY,
+    businessViQuery = WAVE200_DEFAULT_BUSINESS_VI_QUERY,
+    nonRetailVersusCategory = WAVE200_VI_NON_RETAIL_VERSUS_CATEGORY,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
     delayMs = DEFAULT_DELAY_MS,
     timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -5409,6 +6510,222 @@ export async function runAgentContractProbe(options = {}) {
     );
   }
 
+  // Optional Wave 200 Vietnamese diacritic-insensitive, NFC/NFD, business-slug,
+  // non-retail versus fail-closed, and UTF-16 length hygiene probes.
+  if (includeWave200ViProbes) {
+    const viGoalProbes = [
+      {
+        id: 'mcp_completion_prompt_goal_vi_phone_nfc',
+        dryRunId: 'dry-run-completion-prompt-goal-vi-phone-nfc',
+        liveId: 'probe-completion-prompt-goal-vi-phone-nfc-1',
+        fixtureKey: 'mcpCompletionPromptGoalViPhoneNfc',
+        query: WAVE200_VI_GOAL_QUERIES.phoneNfc,
+        label: 'MCP completion/complete (build-shopping-plan:goal VI NFC phone)',
+        expectedSubstrings: ['dien thoai'],
+      },
+      {
+        id: 'mcp_completion_prompt_goal_vi_phone_nfd',
+        dryRunId: 'dry-run-completion-prompt-goal-vi-phone-nfd',
+        liveId: 'probe-completion-prompt-goal-vi-phone-nfd-1',
+        fixtureKey: 'mcpCompletionPromptGoalViPhoneNfd',
+        query: WAVE200_VI_GOAL_QUERIES.phoneNfd,
+        label: 'MCP completion/complete (build-shopping-plan:goal VI NFD phone)',
+        expectedSubstrings: ['dien thoai'],
+      },
+      {
+        id: 'mcp_completion_prompt_goal_vi_anc_nfc',
+        dryRunId: 'dry-run-completion-prompt-goal-vi-anc-nfc',
+        liveId: 'probe-completion-prompt-goal-vi-anc-nfc-1',
+        fixtureKey: 'mcpCompletionPromptGoalViAncNfc',
+        query: WAVE200_VI_GOAL_QUERIES.ancNfc,
+        label: 'MCP completion/complete (build-shopping-plan:goal VI NFC ANC)',
+        expectedSubstrings: ['chong on'],
+      },
+    ];
+
+    for (const spec of viGoalProbes) {
+      try {
+        const expectedId = dryRun ? spec.dryRunId : spec.liveId;
+        const contextArguments = { locale: 'vi' };
+        const res = dryRun
+          ? fixtures[spec.fixtureKey]
+          : await postMcp(expectedId, 'completion/complete', {
+              ref: { type: 'ref/prompt', name: COMPLETION_PROMPT_BUILD_PLAN },
+              argument: { name: 'goal', value: spec.query },
+              context: { arguments: contextArguments },
+            });
+        probes.push(
+          evaluateMcpViCompletion(res.body, {
+            probeId: spec.id,
+            probeLabel: spec.label,
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedId,
+            refType: 'ref/prompt',
+            refLabel: COMPLETION_PROMPT_BUILD_PLAN,
+            argumentName: 'goal',
+            argumentValue: spec.query,
+            contextArguments,
+            matchMode: 'substring',
+            expectedLocale: 'vi',
+            expectedSubstrings: spec.expectedSubstrings,
+            requireNonEmpty: true,
+            maxValueUtf16Length: MAX_MCP_COMPLETION_VALUE_LENGTH,
+            maxLatencyMs,
+          })
+        );
+      } catch (error) {
+        probes.push(
+          buildErrorProbeRecord({
+            id: spec.id,
+            label: spec.label,
+            method: 'POST',
+            requestPath: mcpPath,
+            error,
+          })
+        );
+      }
+    }
+
+    const businessSlugProbes = [
+      {
+        id: 'mcp_completion_resource_business_slug_space',
+        dryRunId: 'dry-run-completion-resource-business-slug-space',
+        liveId: 'probe-completion-resource-business-slug-space-1',
+        fixtureKey: 'mcpCompletionResourceBusinessSlugSpace',
+        query: businessSpaceQuery,
+        label: `MCP completion/complete (${COMPLETION_BUSINESS_URI_TEMPLATE} space-to-hyphen)`,
+      },
+      {
+        id: 'mcp_completion_resource_business_slug_vi',
+        dryRunId: 'dry-run-completion-resource-business-slug-vi',
+        liveId: 'probe-completion-resource-business-slug-vi-1',
+        fixtureKey: 'mcpCompletionResourceBusinessSlugVi',
+        query: businessViQuery,
+        label: `MCP completion/complete (${COMPLETION_BUSINESS_URI_TEMPLATE} VI accented)`,
+      },
+    ];
+
+    for (const spec of businessSlugProbes) {
+      try {
+        const expectedId = dryRun ? spec.dryRunId : spec.liveId;
+        const res = dryRun
+          ? fixtures[spec.fixtureKey]
+          : await postMcp(expectedId, 'completion/complete', {
+              ref: { type: 'ref/resource', uri: COMPLETION_BUSINESS_URI_TEMPLATE },
+              argument: { name: 'slug', value: spec.query },
+            });
+        probes.push(
+          evaluateMcpBusinessSlugCompletion(res.body, {
+            probeId: spec.id,
+            probeLabel: spec.label,
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedId,
+            argumentValue: spec.query,
+            requireNonEmpty: dryRun,
+            maxSlugLength: MAX_MCP_BUSINESS_SLUG_LENGTH,
+            maxValueUtf16Length: MAX_MCP_COMPLETION_VALUE_LENGTH,
+            maxLatencyMs,
+          })
+        );
+      } catch (error) {
+        probes.push(
+          buildErrorProbeRecord({
+            id: spec.id,
+            label: spec.label,
+            method: 'POST',
+            requestPath: mcpPath,
+            error,
+          })
+        );
+      }
+    }
+
+    try {
+      const expectedId = dryRun
+        ? 'dry-run-completion-resource-versus-non-retail'
+        : 'probe-completion-resource-versus-non-retail-1';
+      const contextArguments = { category: nonRetailVersusCategory };
+      const res = dryRun
+        ? fixtures.mcpCompletionResourceVersusNonRetail
+        : await postMcp(expectedId, 'completion/complete', {
+            ref: { type: 'ref/resource', uri: COMPLETION_VERSUS_URI_TEMPLATE },
+            argument: { name: 'slugB', value: '' },
+            context: { arguments: contextArguments },
+          });
+      probes.push(
+        evaluateMcpVersusNonRetailFailClosed(res.body, {
+          probeId: 'mcp_completion_resource_versus_non_retail',
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          headers: res.headers,
+          expectedId,
+          category: nonRetailVersusCategory,
+          argumentName: 'slugB',
+          argumentValue: '',
+          maxLatencyMs,
+        })
+      );
+    } catch (error) {
+      probes.push(
+        buildErrorProbeRecord({
+          id: 'mcp_completion_resource_versus_non_retail',
+          label: `MCP completion/complete (${COMPLETION_VERSUS_URI_TEMPLATE}, category=${nonRetailVersusCategory})`,
+          method: 'POST',
+          requestPath: mcpPath,
+          error,
+        })
+      );
+    }
+
+    try {
+      const expectedId = dryRun
+        ? 'dry-run-completion-compare-list-length'
+        : 'probe-completion-compare-list-length-1';
+      const argumentValue = `${slug}, `;
+      const contextArguments = { category: filteredCategory };
+      const res = dryRun
+        ? fixtures.mcpCompletionCompareListLength
+        : await postMcp(expectedId, 'completion/complete', {
+            ref: { type: 'ref/prompt', name: COMPLETION_PROMPT_COMPARE_PRODUCTS },
+            argument: { name: 'query_or_slugs', value: argumentValue },
+            context: { arguments: contextArguments },
+          });
+      probes.push(
+        evaluateMcpCompletionLengthHygiene(res.body, {
+          probeId: 'mcp_completion_compare_list_length_hygiene',
+          probeLabel: `MCP completion/complete (${COMPLETION_PROMPT_COMPARE_PRODUCTS}:query_or_slugs UTF-16 <= ${MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH})`,
+          httpStatus: res.httpStatus,
+          latencyMs: res.latencyMs,
+          headers: res.headers,
+          expectedId,
+          refType: 'ref/prompt',
+          refLabel: COMPLETION_PROMPT_COMPARE_PRODUCTS,
+          argumentName: 'query_or_slugs',
+          argumentValue,
+          contextArguments,
+          maxValueUtf16Length: MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH,
+          excludeValues: [slug],
+          requireNonEmpty: dryRun,
+          maxLatencyMs,
+        })
+      );
+    } catch (error) {
+      probes.push(
+        buildErrorProbeRecord({
+          id: 'mcp_completion_compare_list_length_hygiene',
+          label: `MCP completion/complete (${COMPLETION_PROMPT_COMPARE_PRODUCTS}:query_or_slugs UTF-16 <= ${MAX_MCP_COMPLETION_COMPARE_LIST_LENGTH})`,
+          method: 'POST',
+          requestPath: mcpPath,
+          error,
+        })
+      );
+    }
+  }
+
   // 9. REST ai-digest (JSON)
   let jsonProbeDetails = null;
   try {
@@ -5879,6 +7196,7 @@ export async function runAgentContractProbe(options = {}) {
       expectedPromptCount,
       expectedResourceCount,
       minResourceTemplateCount,
+      wave200ViProbesEnabled: Boolean(includeWave200ViProbes),
       maxLatencyMs,
       delayMs,
     },
@@ -5955,6 +7273,9 @@ async function main() {
       'expected-prompts': { type: 'string', default: String(EXPECTED_MCP_PROMPT_COUNT) },
       'expected-resources': { type: 'string', default: String(EXPECTED_MCP_RESOURCE_COUNT) },
       'min-templates': { type: 'string', default: String(BASELINE_MCP_RESOURCE_TEMPLATE_COUNT) },
+      'wave200-vi': { type: 'boolean', default: false },
+      'business-space-query': { type: 'string', default: WAVE200_DEFAULT_BUSINESS_SPACE_QUERY },
+      'business-vi-query': { type: 'string', default: WAVE200_DEFAULT_BUSINESS_VI_QUERY },
       'max-latency-ms': { type: 'string', default: String(DEFAULT_MAX_LATENCY_MS) },
       'delay-ms': { type: 'string', default: String(DEFAULT_DELAY_MS) },
       'timeout-ms': { type: 'string', default: String(DEFAULT_TIMEOUT_MS) },
@@ -5984,6 +7305,9 @@ async function main() {
         `  --expected-prompts <int> Expected MCP prompt count (default: ${EXPECTED_MCP_PROMPT_COUNT})`,
         `  --expected-resources <n> Expected MCP static resource count (default: ${EXPECTED_MCP_RESOURCE_COUNT})`,
         `  --min-templates <int>    Minimum MCP resource template count (default: ${BASELINE_MCP_RESOURCE_TEMPLATE_COUNT})`,
+        '  --wave200-vi             Include opt-in Wave 200 VI/business/versus/length probes',
+        `  --business-space-query   Business slug space-to-hyphen query (default: ${WAVE200_DEFAULT_BUSINESS_SPACE_QUERY})`,
+        `  --business-vi-query      Business slug Vietnamese query (default: ${WAVE200_DEFAULT_BUSINESS_VI_QUERY})`,
         `  --max-latency-ms <ms>    Latency threshold per endpoint (default: ${DEFAULT_MAX_LATENCY_MS})`,
         `  --delay-ms <ms>          Pacing delay between live requests (default: ${DEFAULT_DELAY_MS})`,
         `  --timeout-ms <ms>        Per-request timeout (default: ${DEFAULT_TIMEOUT_MS})`,
@@ -6025,6 +7349,9 @@ async function main() {
       '--min-templates',
       BASELINE_MCP_RESOURCE_TEMPLATE_COUNT
     ),
+    includeWave200ViProbes: values['wave200-vi'],
+    businessSpaceQuery: values['business-space-query'],
+    businessViQuery: values['business-vi-query'],
     maxLatencyMs: parseNonNegativeNumber(
       values['max-latency-ms'],
       '--max-latency-ms',
