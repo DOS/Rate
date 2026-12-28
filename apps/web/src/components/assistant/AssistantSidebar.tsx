@@ -3088,9 +3088,6 @@ export async function resolveBuyOrWaitMasterSlug(params: {
       : '';
   const safeVariant =
     rawVariant && SAFE_CITED_VARIANT_KEY_RE.test(rawVariant) ? rawVariant : '';
-  if (!safeVariant) {
-    return safeSlug;
-  }
   const known = sanitizeWatchlistSlug(params.knownResolvedSlug);
   if (known) {
     return known;
@@ -3100,7 +3097,10 @@ export async function resolveBuyOrWaitMasterSlug(params: {
   if (typeof fetchFn !== 'function') {
     return null;
   }
-  const endpoint = `/api/v1/rate/products/${encodeURIComponent(safeSlug)}?locale=${encodeURIComponent(params.locale)}&v=${encodeURIComponent(safeVariant)}`;
+  const variantQuery = safeVariant
+    ? `&v=${encodeURIComponent(safeVariant)}`
+    : '';
+  const endpoint = `/api/v1/rate/products/${encodeURIComponent(safeSlug)}?locale=${encodeURIComponent(params.locale)}${variantQuery}`;
   const res = await fetchFn(endpoint, {
     method: 'GET',
     credentials: 'same-origin',
@@ -4901,9 +4901,8 @@ export default function AssistantSidebar({
       if (!retailSlug || typeof fetch !== 'function') return;
       const bowLocale = normalizedLocale;
       const knownResolved = resolvedWatchSlugByKey.get(watchKey);
-      if (!variantKey || knownResolved) {
-        const fastSlug = variantKey ? knownResolved! : retailSlug;
-        const cached = getCachedBuyOrWait(fastSlug, bowLocale);
+      if (knownResolved) {
+        const cached = getCachedBuyOrWait(knownResolved, bowLocale);
         if (cached) {
           setBowByKey((prev) => {
             const next = new Map(prev);
@@ -4971,7 +4970,7 @@ export default function AssistantSidebar({
           });
           return;
         }
-        if (variantKey && watchKey && resolvedSlug !== knownResolved) {
+        if (watchKey && resolvedSlug !== knownResolved) {
           setResolvedWatchSlugByKey((prev) => {
             if (prev.get(watchKey) === resolvedSlug) return prev;
             const next = new Map(prev);

@@ -747,16 +747,45 @@ describe('AssistantActionCard inline Buy-or-Wait rendering and hygiene', () => {
   });
 
   it('resolves cited Item variant slugs strictly before fetching Buy-or-Wait advice', async () => {
-    // Non-variant citations resolve directly with zero network calls.
-    const direct = await resolveBuyOrWaitMasterSlug({
+    // Already-resolved slugs reuse the cached master slug with zero network calls.
+    const cached = await resolveBuyOrWaitMasterSlug({
       slug: 'iphone-17-pro',
       categorySlug: 'smartphones',
       locale: 'en',
+      knownResolvedSlug: 'iphone-17-pro-256gb',
       fetchImpl: async () => {
-        throw new Error('should not fetch for non-variant slug');
+        throw new Error('should not fetch when knownResolvedSlug is present');
       },
     });
-    assert.equal(direct, 'iphone-17-pro');
+    assert.equal(cached, 'iphone-17-pro-256gb');
+
+    // Unpinned Item slugs resolve their default variant master via /api/v1/rate/products/<slug>.
+    let unpinnedUrl = '';
+    const unpinned = await resolveBuyOrWaitMasterSlug({
+      slug: 'iphone-17-pro',
+      categorySlug: 'smartphones',
+      locale: 'en',
+      fetchImpl: async (input) => {
+        unpinnedUrl = String(input);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              product: {
+                slug: 'iphone-17-pro-256gb',
+                entity_type: 'product',
+              },
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      },
+    });
+    assert.equal(unpinnedUrl, '/api/v1/rate/products/iphone-17-pro?locale=en');
+    assert.equal(unpinned, 'iphone-17-pro-256gb');
 
     // Variant citations resolve the exact master slug from /api/v1/rate/products/<slug>?v=<variant>.
     let seenUrl = '';
