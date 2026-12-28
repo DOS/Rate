@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { checkStructuredHygiene } from './ai-feature-scorer.mjs';
 import {
   buildOfflineAiToolsDryRunFixtures,
   buildOfflineExtendedMcpToolsDryRunFixtures,
@@ -1424,4 +1425,169 @@ test('Wave 208 #6284 round 2: fixed leakage codes, separator-aware phones across
   const hygieneJson = JSON.stringify(hygieneReport);
   assert.equal(hygieneJson.includes('079123456789'), false);
   assert.equal(hygieneJson.includes('0912345678'), false);
+});
+
+test('Wave 211 #6285: bare 84, (84), and whitespace-split VN phones are redacted and flip piiFree false without false positives', async () => {
+  const baseAi = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+
+  const phoneCases = [
+    { label: 'bare_84_compact', raw: '84901234567', redactedCheck: '84901234567' },
+    { label: 'bare_84_spaced', raw: '84 90 123 4567', redactedCheck: '84 90 123 4567' },
+    { label: 'paren_84_spaced', raw: '(84) 90 123 4567', redactedCheck: '(84) 90 123 4567' },
+    { label: 'multi_space_84', raw: '84    90     123    4567', redactedCheck: '90 123 4567' },
+    { label: 'newline_tab_84', raw: '84\n\t   90\r\n   123\t\t4567', redactedCheck: '123' },
+    { label: 'multi_space_local', raw: '0912     345    678', redactedCheck: '345' },
+    { label: 'dotted_84_phone', raw: '84.901.234.567', redactedCheck: '901.234.567' },
+    { label: 'mixed_dot_space_84_phone', raw: '84.901.234 567', redactedCheck: '901.234 567' },
+    { label: 'mixed_dot_dash_84_phone', raw: '84.901.234-567', redactedCheck: '901.234-567' },
+  ];
+
+  // 1. Direct ai-feature-scorer checkStructuredHygiene detections
+  for (const tc of phoneCases) {
+    const res = checkStructuredHygiene({ message: `Contact hotline ${tc.raw} today` });
+    assert.equal(res.pii.piiFree, false, `checkStructuredHygiene must flag ${tc.label}`);
+    assert.ok(
+      res.pii.findings.includes('phone_detected'),
+      `checkStructuredHygiene findings missing phone_detected for ${tc.label}`
+    );
+  }
+
+  // 2. End-to-end probe error redaction + piiFree=false for bare 84 and whitespace-split strings
+  for (const tc of phoneCases) {
+    const report = await runAiToolsProbe({
+      mcpUrl: 'https://rate.vn/api/mcp',
+      delayMs: 0,
+      dryRun: false,
+      category: 'smartphones',
+      evaluatedAt: NOW_ISO,
+      fetchImpl: async (_url, init = {}) => {
+        const body = JSON.parse(String(init.body || '{}'));
+        if (body.method === 'initialize') {
+          return jsonRpcOk(body.id, {
+            protocolVersion: '2025-06-18',
+            serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+            capabilities: { tools: {}, resources: {} },
+          });
+        }
+        if (body.method === 'tools/call' && body.params?.name === 'verify_product_origin') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: `Upstream failed. Contact: ${tc.raw}` }],
+            },
+            500
+          );
+        }
+        if (body.method === 'resources/read') {
+          return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+        }
+        return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+      },
+    });
+
+    const entry = report.tools.verify_product_origin;
+    assert.equal(entry.status, 'fail', `${tc.label} must fail`);
+    assert.equal(entry.scored.piiFree, false, `${tc.label} must set piiFree=false`);
+    const joined = entry.scored.errors.join(' | ');
+    assert.equal(joined.includes(tc.raw), false, `${tc.label} leaked raw phone`);
+    assert.equal(joined.includes(tc.redactedCheck), false, `${tc.label} leaked phone fragment`);
+    assert.ok(joined.includes('[redacted-phone]'), `${tc.label} missing [redacted-phone]`);
+    assert.ok(joined.includes('phone_detected'), `${tc.label} missing phone_detected`);
+  }
+
+  // 3. Negative checks: ISO dates, hex IDs, and numeric URL IDs must NOT false-positive.
+  const safeValues = [
+    '2026-08-12',
+    '2026-08-12 - 2026-08-13',
+    '1984-09-12 - 1984-09-13',
+    '0x84901234567',
+    'deadbeef84901234567',
+    '84901234567abcdef',
+    'a84901234567',
+    '84901234567f',
+    '849012345678',
+    '184901234567',
+    'https://rate.vn/products/84901234567',
+    '  https://rate.vn/products/84901234567\n',
+    'https://rate.vn/orders/84901234567?ref=1',
+    '84.990.000 - 104.990.000',
+    '84.990.000 512GB',
+  ];
+
+  for (const val of safeValues) {
+    const res = checkStructuredHygiene({ message: val });
+    assert.equal(res.pii.piiFree, true, `checkStructuredHygiene false-positive on: ${JSON.stringify(val)}`);
+    assert.equal(res.pii.findings.includes('phone_detected'), false);
+  }
+
+  // Verify probe error path also avoids false positives on ISO dates, hex IDs, and standalone numeric URL IDs.
+  const safeReport = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'match_shopping_intent') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: 'Dates 1984-09-12 - 1984-09-13 hex 0x84901234567 id deadbeef84901234567 price 84.990.000 - 104.990.000 84.990.000 512GB',
+                },
+              ],
+            },
+            503
+          );
+        }
+        if (name === 'get_genuine_deals') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [{ type: 'text', text: '  https://rate.vn/products/84901234567\n' }],
+            },
+            503
+          );
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  for (const toolName of ['match_shopping_intent', 'get_genuine_deals']) {
+    const entry = safeReport.tools[toolName];
+    assert.equal(entry.status, 'fail');
+    assert.equal(entry.scored.piiFree, true, `${toolName} false-positive on safe values: ${JSON.stringify(entry.scored.errors)}`);
+    assert.equal(entry.scored.errors.join(' | ').includes('phone_detected'), false);
+  }
+  assert.equal(
+    safeReport.tools.match_shopping_intent.scored.errors.join(' | ').includes('[redacted-phone]'),
+    false,
+    'ISO dates and hex IDs must not be rewritten as [redacted-phone]'
+  );
+  // Note: redactAndBoundErrorText intentionally redacts phone-shaped substrings
+  // inside raw error text as defense-in-depth, while hasSeparatorAwareVnPhone
+  // skips standalone URLs so piiFree stays true for numeric URL IDs.
+  assert.equal(safeReport.tools.get_genuine_deals.scored.piiFree, true);
 });
