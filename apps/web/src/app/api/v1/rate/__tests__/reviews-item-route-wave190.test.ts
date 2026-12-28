@@ -1029,8 +1029,24 @@ describe('Wave 190: /api/v1/rate/reviews/[id] rate-limit policy, URL bounds, nos
           }),
         ],
         [
+          'PostgREST PGRST000 connection error',
+          { code: 'PGRST000', message: 'Could not connect to database' },
+        ],
+        [
+          'PostgREST PGRST001 internal DB connection error',
+          { code: 'PGRST001', message: 'Database connection error' },
+        ],
+        [
           'PostgREST PGRST002',
           { code: 'PGRST002', message: 'Could not query schema cache' },
+        ],
+        [
+          'PostgREST PGRST003 pool timeout with HTTP 504',
+          {
+            code: 'PGRST003',
+            status: 504,
+            message: 'Timed out acquiring connection from connection pool',
+          },
         ],
         [
           'Postgres 57014 statement timeout',
