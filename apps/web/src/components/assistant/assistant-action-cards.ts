@@ -13,10 +13,6 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
-import {
-  resolveCompareEffectiveUserRating,
-  resolveCompareExpertRating5,
-} from '@/lib/rate-domain';
 import { parseVerifiedObservedAtIso } from './assistant-citation-freshness';
 
 export type AssistantActionLocale = 'vi' | 'en';
@@ -149,6 +145,7 @@ export interface AssistantActionCardCopy {
   readonly urlAuditTitle: string;
   readonly urlAuditMerchantTrustLabel: string;
   readonly urlAuditPriceLabel: string;
+  readonly urlAuditMarketFloorLabel: string;
   readonly urlAuditMarketMedianLabel: string;
   readonly urlAuditNoMatchLabel: string;
   readonly urlAuditUnknownTrustLabel: string;
@@ -183,6 +180,7 @@ const VI_COPY: AssistantActionCardCopy = {
   urlAuditTitle: 'Kiểm tra nhanh Rate',
   urlAuditMerchantTrustLabel: 'Uy tín shop',
   urlAuditPriceLabel: 'Giá ghi nhận',
+  urlAuditMarketFloorLabel: 'Giá sàn thị trường',
   urlAuditMarketMedianLabel: 'Trung vị thị trường',
   urlAuditNoMatchLabel: 'Chưa có dữ liệu khớp trong kho Rate.',
   urlAuditUnknownTrustLabel: 'Chưa có điểm uy tín',
@@ -217,6 +215,7 @@ const EN_COPY: AssistantActionCardCopy = {
   urlAuditTitle: 'Rate quick audit',
   urlAuditMerchantTrustLabel: 'Merchant trust',
   urlAuditPriceLabel: 'Observed price',
+  urlAuditMarketFloorLabel: 'Market floor',
   urlAuditMarketMedianLabel: 'Market median',
   urlAuditNoMatchLabel: 'No matching listing found in Rate yet.',
   urlAuditUnknownTrustLabel: 'Trust score unavailable',
@@ -279,6 +278,7 @@ export interface InspectMiniAuditResult {
   readonly verdictTone: Exclude<AssistantBadgeTone, 'unknown'>;
   readonly verdictLabel: string;
   readonly observedPrice: number | null;
+  readonly marketMinPrice: number | null;
   readonly marketMedianPrice: number | null;
   readonly currency: 'VND' | 'PCT';
   readonly claimedDiscountPct: number | null;
@@ -346,6 +346,7 @@ function normalizeDealBadge(raw: unknown): AssistantDealBadgeKind | null {
 
 function readBuyerRating5(record: Record<string, unknown>): number | null {
   for (const key of [
+    'bayesian_rating_5',
     'buyerRating5',
     'buyerRating',
     'buyer_rating',
@@ -362,22 +363,12 @@ function readBuyerRating5(record: Record<string, unknown>): number | null {
       return Math.round(num * 100) / 100;
     }
   }
-  const resolved = resolveCompareEffectiveUserRating(
-    record as Parameters<typeof resolveCompareEffectiveUserRating>[0]
-  );
-  if (
-    typeof resolved === 'number' &&
-    Number.isFinite(resolved) &&
-    resolved > 0 &&
-    resolved <= 5
-  ) {
-    return Math.round(resolved * 100) / 100;
-  }
   return null;
 }
 
 function readReviewCount(record: Record<string, unknown>): number | null {
   for (const key of [
+    'authentic_review_count',
     'reviewCount',
     'review_count',
     'reviews_count',
@@ -403,16 +394,21 @@ function readExpertScore10(record: Record<string, unknown>): number | null {
       return Math.round(num * 100) / 100;
     }
   }
-  const resolved5 = resolveCompareExpertRating5(
-    record as Parameters<typeof resolveCompareExpertRating5>[0]
+  // Client-safe mirror of `scaleCompareExpertRating5` in `rate-domain.ts`
+  // (avoids pulling the monolith into 'use client' bundles).
+  const rawExpert = parseSafeDecimalNumber(
+    readSafeOwnProp(record, 'expert_rating')
   );
-  if (
-    resolved5 !== null &&
-    Number.isFinite(resolved5) &&
-    resolved5 > 0 &&
-    resolved5 <= 5
-  ) {
-    return Math.round(resolved5 * 2 * 100) / 100;
+  if (rawExpert !== null && rawExpert > 0 && rawExpert <= 100) {
+    const scaled10 =
+      rawExpert > 10
+        ? rawExpert / 10
+        : rawExpert > 5
+          ? rawExpert
+          : rawExpert * 2;
+    if (Number.isFinite(scaled10) && scaled10 > 0 && scaled10 <= 10) {
+      return Math.round(scaled10 * 100) / 100;
+    }
   }
   return null;
 }
@@ -699,6 +695,7 @@ export function extractAssistantActionCardData(
       lowestPriceVnd = readBoundedPrice(
         src,
         [
+          'verified_min_price_vnd',
           'lowestPriceVnd',
           'lowestPrice',
           'lowest_price',
@@ -872,12 +869,20 @@ export function parseInspectMiniAuditPayload(
       ? 'PCT'
       : 'VND';
 
+  // Keep the inspected listing's observed price strictly separate from the
+  // catalog market floor so an unpriced/sold-out URL never inherits another
+  // retailer's price (matching `buildExtensionPriceAssessment`).
   const observedPrice =
     (priceVerdict
       ? readBoundedPrice(priceVerdict, ['observedPrice'], currency)
       : null) ??
     (offer
       ? readBoundedPrice(offer, ['price_current', 'price'], currency)
+      : null);
+
+  const marketMinPrice =
+    (priceVerdict
+      ? readBoundedPrice(priceVerdict, ['marketMinPrice'], currency)
       : null) ??
     (master ? readBoundedPrice(master, ['min_price'], currency) : null);
 
@@ -967,6 +972,7 @@ export function parseInspectMiniAuditPayload(
     verdictTone: verdictDisplay.tone,
     verdictLabel: verdictDisplay.label,
     observedPrice,
+    marketMinPrice,
     marketMedianPrice,
     currency,
     claimedDiscountPct,

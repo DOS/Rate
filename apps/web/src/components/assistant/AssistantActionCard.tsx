@@ -281,6 +281,10 @@ export function AssistantUrlAuditPanel({
     result && result.observedPrice !== null
       ? formatListingPrice(result.observedPrice, result.currency, locale)
       : null;
+  const formattedMarketFloorPrice =
+    result && result.observedPrice === null && result.marketMinPrice !== null
+      ? formatListingPrice(result.marketMinPrice, result.currency, locale)
+      : null;
   const formattedMedianPrice =
     result && result.marketMedianPrice !== null
       ? formatListingPrice(result.marketMedianPrice, result.currency, locale)
@@ -407,6 +411,14 @@ export function AssistantUrlAuditPanel({
                       {copy.urlAuditPriceLabel}:
                     </span>{' '}
                     <strong>{formattedObservedPrice}</strong>
+                  </span>
+                ) : null}
+                {formattedMarketFloorPrice ? (
+                  <span className={styles.urlAuditStat}>
+                    <span className={styles.urlAuditStatLabel}>
+                      {copy.urlAuditMarketFloorLabel}:
+                    </span>{' '}
+                    <strong>{formattedMarketFloorPrice}</strong>
                   </span>
                 ) : null}
                 {formattedMedianPrice ? (

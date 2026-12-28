@@ -1789,7 +1789,8 @@ function mergeAssistantCitationMetaLists(
         parseVerifiedObservedAtIso(readSafeOwnProp(entry, 'observed_at')) ??
         parseVerifiedObservedAtIso(readSafeOwnProp(entry, 'price_observed_at'));
       const buyerRating = parseSafeDecimalNumber(
-        readSafeOwnProp(entry, 'buyerRating') ??
+        readSafeOwnProp(entry, 'bayesian_rating_5') ??
+          readSafeOwnProp(entry, 'buyerRating') ??
           readSafeOwnProp(entry, 'buyer_rating') ??
           readSafeOwnProp(entry, 'avg_rating')
       );
@@ -1798,7 +1799,8 @@ function mergeAssistantCitationMetaLists(
           ? buyerRating
           : undefined;
       const reviewCountRaw = parseSafeDecimalNumber(
-        readSafeOwnProp(entry, 'reviewCount') ??
+        readSafeOwnProp(entry, 'authentic_review_count') ??
+          readSafeOwnProp(entry, 'reviewCount') ??
           readSafeOwnProp(entry, 'review_count')
       );
       const validReviewCount =
@@ -1834,7 +1836,8 @@ function mergeAssistantCitationMetaLists(
             ? 'VND'
             : undefined;
       const rawPrice = parseSafeDecimalNumber(
-        readSafeOwnProp(entry, 'lowestPrice') ??
+        readSafeOwnProp(entry, 'verified_min_price_vnd') ??
+          readSafeOwnProp(entry, 'lowestPrice') ??
           readSafeOwnProp(entry, 'lowest_price') ??
           readSafeOwnProp(entry, 'min_price') ??
           readSafeOwnProp(entry, 'price_current')
@@ -1999,20 +2002,26 @@ export function extractAssistantCitationMetadata(
           readSafeOwnProp(node, 'categorySlug') ??
           'smartphones',
         buyerRating:
+          readSafeOwnProp(node, 'bayesian_rating_5') ??
           readSafeOwnProp(node, 'buyerRating') ??
           readSafeOwnProp(node, 'buyer_rating') ??
+          readSafeOwnProp(node, 'rating_score') ??
           readSafeOwnProp(node, 'avg_rating'),
         reviewCount:
+          readSafeOwnProp(node, 'authentic_review_count') ??
           readSafeOwnProp(node, 'reviewCount') ??
-          readSafeOwnProp(node, 'review_count'),
+          readSafeOwnProp(node, 'review_count') ??
+          readSafeOwnProp(node, 'total_reviews'),
         expertScore10:
           readSafeOwnProp(node, 'expertScore10') ??
           readSafeOwnProp(node, 'expert_score_10') ??
           readSafeOwnProp(node, 'expert_rating_10'),
+        expert_rating: readSafeOwnProp(node, 'expert_rating'),
         expertScoreOrigin:
           readSafeOwnProp(node, 'expertScoreOrigin') ??
           readSafeOwnProp(node, 'expert_score_origin'),
         lowestPrice:
+          readSafeOwnProp(node, 'verified_min_price_vnd') ??
           readSafeOwnProp(node, 'lowestPrice') ??
           readSafeOwnProp(node, 'lowest_price') ??
           readSafeOwnProp(node, 'min_price') ??

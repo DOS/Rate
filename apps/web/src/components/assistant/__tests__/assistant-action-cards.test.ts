@@ -368,6 +368,9 @@ describe('assistant-action-cards pure validators and copy', () => {
     assert.equal(masterShaped.reviewCount, 312);
     assert.equal(masterShaped.expertScore10, 8.4);
     assert.equal(masterShaped.productHref, '/smartphones/nokia-8.1');
+    // Unpriced listing must NOT inherit catalog min_price as observedPrice
+    assert.equal(masterShaped.observedPrice, null);
+    assert.equal(masterShaped.marketMinPrice, 5_990_000);
 
     // High DOSafe risk overrides trust tone to bad
     const risky = parseInspectMiniAuditPayload(
@@ -422,7 +425,7 @@ describe('assistant-action-cards pure validators and copy', () => {
     );
   });
 
-  it('extracts structured citation card fields from upstream assistant payloads', () => {
+  it('extracts structured citation card fields from upstream assistant and MCP payloads', () => {
     const meta = extractAssistantCitationMetadata({
       citations: [
         {
@@ -433,14 +436,28 @@ describe('assistant-action-cards pure validators and copy', () => {
           lowest_price: 21_990_000,
           deal_badge: 'genuine_all_time_low',
         },
+        {
+          canonical_citation_url: 'https://rate.vn/smartphones/iphone-16-pro',
+          bayesian_rating_5: 4.8,
+          authentic_review_count: 228,
+          expert_rating_10: 9.2,
+          expert_score_origin: 'automated_benchmark',
+          verified_min_price_vnd: 25_490_000,
+        },
       ],
     });
-    assert.equal(meta.length, 1);
+    assert.equal(meta.length, 2);
     assert.equal(meta[0]?.slug, 'galaxy-s25');
     assert.equal(meta[0]?.buyerRating, 4.6);
     assert.equal(meta[0]?.expertScore10, 8.6);
     assert.equal(meta[0]?.lowestPrice, 21_990_000);
     assert.equal(meta[0]?.dealBadge, 'genuine_all_time_low');
+    assert.equal(meta[1]?.slug, 'iphone-16-pro');
+    assert.equal(meta[1]?.buyerRating, 4.8);
+    assert.equal(meta[1]?.reviewCount, 228);
+    assert.equal(meta[1]?.expertScore10, 9.2);
+    assert.equal(meta[1]?.expertScoreOrigin, 'automated_benchmark');
+    assert.equal(meta[1]?.lowestPrice, 25_490_000);
   });
 });
 
