@@ -720,6 +720,7 @@ function isLosslessBoundedJsonSource(
 function isMarkdownPlaygroundPath(safePath: string): boolean {
   try {
     const parsed = new URL(safePath, 'https://rate.vn');
+    if (parsed.pathname === '/api/v1/rate/markdown') return true;
     if (parsed.pathname !== '/api/v1/rate/ai-digest') return false;
     return (
       parsed.searchParams.get('format')?.trim().toLowerCase() === 'markdown'
@@ -3048,6 +3049,13 @@ export default function ApiPlaygroundClient({
             null,
             2
           ),
+        },
+        {
+          id: 'markdown-deals',
+          method: 'GET',
+          title: t('pgPreset27Title'),
+          path: '/api/v1/rate/markdown?path=/deals&locale=vi',
+          description: t('pgPreset27Desc'),
         },
       ]),
     [t]

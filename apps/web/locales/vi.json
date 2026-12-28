@@ -2891,6 +2891,8 @@
     "pgPreset25Desc": "Truy vấn gợi ý JSON-RPC 2.0 completion/complete cho mẫu tài nguyên rate://digest/deals/{category} trên 19 danh mục deal radar (giới hạn <= 100 giá trị).",
     "pgPreset26Title": "Kiểm tra hàng loạt tiêu chí mua sắm (POST /watchlist/intent-check)",
     "pgPreset26Desc": "Chấm điểm hàng loạt tối đa 5 bộ tiêu chí đã lưu bằng quy tắc xác định (0 LLM token) kèm bộ lọc gian hàng uy tín, deal thật và điểm 5 sao.",
+    "pgPreset27Title": "Trang deals dạng Markdown (/markdown)",
+    "pgPreset27Desc": "Lấy bản Markdown tối ưu cho AI agent của trang /deals bằng tiếng Việt (text/markdown) kèm điểm 5 sao và các deal nổi bật đa sàn.",
     "authPublic": "Công khai (CORS)",
     "authOptIn": "Cần người dùng đồng ý",
     "authBearer": "Bearer token (Supabase Auth)",

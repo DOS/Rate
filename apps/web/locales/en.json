@@ -2891,6 +2891,8 @@
     "pgPreset25Desc": "Query JSON-RPC 2.0 completion/complete suggestions for the rate://digest/deals/{category} resource template across the 19 deal radar categories (bounded <= 100 values).",
     "pgPreset26Title": "Batch-check shopping intents (POST /watchlist/intent-check)",
     "pgPreset26Desc": "Evaluate up to 5 saved intent rules deterministically (zero LLM tokens) with trusted merchant, genuine deal and 5-star rating filters.",
+    "pgPreset27Title": "Deals page as Markdown (/markdown)",
+    "pgPreset27Desc": "Fetch Rate's AI-agent Markdown content negotiation view for /deals in Vietnamese (text/markdown) with 5-star ratings and cross-platform deal radar highlights.",
     "authPublic": "Public (CORS)",
     "authOptIn": "Opt-in consent required",
     "authBearer": "Bearer token (Supabase Auth)",
