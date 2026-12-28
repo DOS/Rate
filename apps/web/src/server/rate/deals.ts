@@ -2561,7 +2561,10 @@ async function fetchLinkedItemMastersFromClientWithStatus(
     }
     const itemRes = await runBuilderChain(itemSelect('id'), [
       { method: 'eq', args: ['category_id', categoryId] },
+      { method: 'eq', args: ['status', 'published'] },
+      { method: 'gt', args: ['price_variant_count', 0] },
       { method: 'order', args: ['merchant_count', { ascending: false }] },
+      { method: 'order', args: ['id', { ascending: true }] },
       { method: 'limit', args: [limit] },
     ]);
     if (itemRes.hasError) {
@@ -2599,6 +2602,7 @@ async function fetchLinkedItemMastersFromClientWithStatus(
         { method: 'in', args: ['item_id', itemChunk] },
         { method: 'gte', args: ['min_price', 1] },
         { method: 'order', args: ['merchant_count', { ascending: false }] },
+        { method: 'order', args: ['id', { ascending: true }] },
         { method: 'limit', args: [limit] },
       ]);
       if (masterRes.hasError) {
@@ -3310,6 +3314,22 @@ async function loadCrossPlatformDealRadarDataWithStatus(
   let linkedItemMastersDegraded = false;
 
   if (resolvedDeps?.customGetMasterProducts) {
+    const supplementalMastersPromise: Promise<MasterProduct[]> =
+      cat === 'all'
+        ? Promise.resolve<MasterProduct[]>([])
+        : (async () => {
+            try {
+              return await resolvedDeps.customGetMasterProducts!({
+                categorySlug: undefined,
+                minPrice: 1,
+                sort: 'merchants_desc',
+                limit: Math.min(Math.max(fetchLimit * 4, 200), 500),
+              });
+            } catch {
+              linkedItemMastersDegraded = true;
+              return [] as MasterProduct[];
+            }
+          })();
     const [categorySlugByIdRaw, mastersResult, unfilteredMastersResult] =
       await Promise.all([
         categorySlugPromise,
@@ -3319,14 +3339,7 @@ async function loadCrossPlatformDealRadarDataWithStatus(
           sort: 'merchants_desc',
           limit: fetchLimit,
         }),
-        cat === 'all'
-          ? Promise.resolve<MasterProduct[]>([])
-          : resolvedDeps.customGetMasterProducts({
-              categorySlug: undefined,
-              minPrice: 1,
-              sort: 'merchants_desc',
-              limit: Math.min(Math.max(fetchLimit * 4, 200), 500),
-            }),
+        supplementalMastersPromise,
       ]);
     categorySlugById = normalizeCategorySlugMap(categorySlugByIdRaw);
     rawMasters =
@@ -3403,6 +3416,8 @@ async function loadCrossPlatformDealRadarDataWithStatus(
               rawMasters,
               linkedResult.masters
             );
+          } else {
+            linkedItemMastersDegraded = true;
           }
         } catch (err) {
           if (!isItemLinksSchemaMissingError(err)) {
