@@ -1032,7 +1032,8 @@ function scoreShoppingIntentToolResponse(data, options = {}) {
   if (typeof data.summary_markdown !== 'string' || !data.summary_markdown.trim()) {
     errors.push('missing_summary_markdown');
   }
-  const { hygiene, pii } = checkStructuredHygiene(data);
+  const { hygiene, pii: basePii } = checkStructuredHygiene(data);
+  const pii = mergeSeparatorAwarePhonePii(data, basePii);
   if (!hygiene.pass) {
     errors.push(
       `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
@@ -1102,7 +1103,8 @@ function scoreBuyOrWaitToolResponse(data, options = {}) {
   if (typeof data.summary_markdown !== 'string' || !data.summary_markdown.trim()) {
     errors.push('missing_summary_markdown');
   }
-  const { hygiene, pii } = checkStructuredHygiene(data);
+  const { hygiene, pii: basePii } = checkStructuredHygiene(data);
+  const pii = mergeSeparatorAwarePhonePii(data, basePii);
   if (!hygiene.pass) {
     errors.push(
       `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`
@@ -1922,15 +1924,19 @@ function sanitizeScoredErrors(scored) {
   };
 }
 
-function checkRawErrorPii(rawMsg) {
-  const basePii = checkStructuredHygiene({ error: rawMsg }).pii;
-  if (!hasSeparatorAwareVnPhone({ error: rawMsg })) return basePii;
+function mergeSeparatorAwarePhonePii(payload, basePii) {
+  if (!hasSeparatorAwareVnPhone(payload)) return basePii;
   return {
     piiFree: false,
     findings: Array.from(
       new Set([...(basePii.findings ?? []), 'phone_detected'])
     ),
   };
+}
+
+function checkRawErrorPii(rawMsg) {
+  const basePii = checkStructuredHygiene({ error: rawMsg }).pii;
+  return mergeSeparatorAwarePhonePii({ error: rawMsg }, basePii);
 }
 
 function summarizeProbeToolError(name, res) {
@@ -2115,7 +2121,10 @@ function applyExtendedHygieneAndPii(
   const hygieneTarget = applyPathExemptions(data, hygieneExemptPaths);
   const piiTarget = applyPathExemptions(data, piiExemptPaths);
   const hygiene = checkStructuredHygiene(hygieneTarget).hygiene;
-  const pii = checkStructuredHygiene(piiTarget).pii;
+  const pii = mergeSeparatorAwarePhonePii(
+    piiTarget,
+    checkStructuredHygiene(piiTarget).pii
+  );
   if (!hygiene.pass) {
     errors.push(
       `hygiene_violation:${hygiene.violations.map((v) => v.rule).join(',')}`

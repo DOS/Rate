@@ -1650,7 +1650,7 @@ export function scoreGenuineDealsResponse(response, options = {}) {
         .toLowerCase();
       if (cat && cat !== expectedCategory) {
         categoryConsistent = false;
-        errors.push(`deal_${i}_category_leakage_${cat}`);
+        errors.push(`deal_${i}_category_leakage`);
       }
       const urlCat = extractCanonicalProductCategoryFromUrl(
         deal.canonical_citation_url
@@ -2000,10 +2000,14 @@ export function scoreOriginVerifyResponse(response, options = {}) {
     }
   }
 
-  const originStatus =
+  const rawOriginStatus =
     typeof response.origin_status === 'string' ? response.origin_status : null;
+  const originStatus =
+    rawOriginStatus && VALID_ORIGIN_STATUSES.has(rawOriginStatus)
+      ? rawOriginStatus
+      : null;
   if (found) {
-    if (!originStatus || !VALID_ORIGIN_STATUSES.has(originStatus)) {
+    if (!originStatus) {
       errors.push('invalid_origin_status');
     } else if (originStatus === 'resolved') {
       if (

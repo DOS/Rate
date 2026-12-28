@@ -855,6 +855,7 @@ test('Wave 208 #6284: scorer invalid enums and verdict redact JWT, email, VN pho
     const scored = report.tools.advise_buy_or_wait.scored;
     assert.equal(report.tools.advise_buy_or_wait.status, 'fail');
     assert.equal(scored.verdict, null);
+    assert.equal(scored.piiFree, false);
     assert.ok(scored.errors.includes(`invalid_verdict:${tc.expectedVerdict}`));
     assert.ok(scored.errors.includes(`invalid_confidence_band:${tc.expectedBand}`));
     const serialized = JSON.stringify(report);
@@ -952,6 +953,12 @@ test('Wave 208 #6284: scorer invalid enums and verdict redact JWT, email, VN pho
       assert.ok(err.length <= 200, `${toolName} error exceeds 200 chars: ${err.length}`);
     }
   }
+  assert.equal(extReport.tools.get_category_leaderboard.scored.piiFree, false);
+  assert.ok(
+    extReport.tools.get_category_leaderboard.scored.errors.some((e) =>
+      e.includes('phone_detected')
+    )
+  );
 
   const extSerialized = JSON.stringify(extReport);
   for (const secret of allSecrets) {
@@ -1088,4 +1095,133 @@ test('Wave 208 #6284: runCheck fallback PII check flags separator-aware VN phone
   for (const secret of allSecrets) {
     assert.equal(extSerialized.includes(secret), false, `Extended thrown rawMsg leaked: ${secret}`);
   }
+});
+
+test('Wave 208 #6284 review: verify_product_origin drops invalid origin_status for both found states and get_genuine_deals uses fixed category leakage code', async () => {
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJvcmlnaW4ifQ', 'sig_AaBbCcDd12345678'].join('.');
+  const email = 'origin.leak@example.com';
+  const spacedPhone = '0912 345 678';
+  const cccd = 'CCCD 079123456789';
+  const imei = 'IMEI 123456789012345';
+
+  const baseAi = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+
+  // 1. verify_product_origin with invalid origin_status for both found: false and found: true.
+  for (const found of [false, true]) {
+    for (const badStatus of [jwt, email, spacedPhone, cccd, imei]) {
+      const report = await runAiToolsProbe({
+        mcpUrl: 'https://rate.vn/api/mcp',
+        delayMs: 0,
+        dryRun: false,
+        category: 'smartphones',
+        evaluatedAt: NOW_ISO,
+        fetchImpl: async (_url, init = {}) => {
+          const body = JSON.parse(String(init.body || '{}'));
+          if (body.method === 'initialize') {
+            return jsonRpcOk(body.id, {
+              protocolVersion: '2025-06-18',
+              serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+              capabilities: { tools: {}, resources: {} },
+            });
+          }
+          if (body.method === 'tools/call' && body.params?.name === 'verify_product_origin') {
+            return jsonRpcOk(body.id, {
+              structuredContent: {
+                ...baseAi.verify_product_origin,
+                found,
+                origin_status: badStatus,
+                origin_country: null,
+              },
+            });
+          }
+          if (body.method === 'resources/read') {
+            return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+          }
+          return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+        },
+      });
+
+      const scored = report.tools.verify_product_origin.scored;
+      assert.equal(scored.originStatus, null, `found=${found} must drop invalid origin_status`);
+      if (found) {
+        assert.ok(scored.errors.includes('invalid_origin_status'));
+      }
+      const serialized = JSON.stringify(report);
+      assert.equal(serialized.includes(badStatus), false, `Raw origin_status leaked for found=${found}: ${badStatus}`);
+    }
+  }
+
+  // 2. get_genuine_deals with CCCD and mixed-case JWT in deal.category must not leak raw or lowercased tokens.
+  const dealFixtures = [
+    { label: 'cccd', value: cccd, forbidden: ['079123456789', cccd.toLowerCase()] },
+    { label: 'jwt', value: jwt, forbidden: [jwt, jwt.toLowerCase(), 'sig_aabbccdd12345678'] },
+  ];
+  for (const tc of dealFixtures) {
+    const report = await runAiToolsProbe({
+      mcpUrl: 'https://rate.vn/api/mcp',
+      delayMs: 0,
+      dryRun: false,
+      category: 'smartphones',
+      evaluatedAt: NOW_ISO,
+      fetchImpl: async (_url, init = {}) => {
+        const body = JSON.parse(String(init.body || '{}'));
+        if (body.method === 'initialize') {
+          return jsonRpcOk(body.id, {
+            protocolVersion: '2025-06-18',
+            serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+            capabilities: { tools: {}, resources: {} },
+          });
+        }
+        if (body.method === 'tools/call' && body.params?.name === 'get_genuine_deals') {
+          return jsonRpcOk(body.id, {
+            structuredContent: {
+              ...baseAi.get_genuine_deals,
+              deals: [
+                {
+                  ...baseAi.get_genuine_deals.deals[0],
+                  category: tc.value,
+                },
+              ],
+            },
+          });
+        }
+        if (body.method === 'resources/read') {
+          return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+        }
+        return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+      },
+    });
+
+    const scored = report.tools.get_genuine_deals.scored;
+    assert.equal(report.tools.get_genuine_deals.status, 'fail');
+    assert.equal(scored.categoryConsistent, false);
+    assert.ok(scored.errors.includes('deal_0_category_leakage'));
+    const serialized = JSON.stringify(report);
+    for (const f of tc.forbidden) {
+      assert.equal(serialized.includes(f), false, `deal.category leaked ${tc.label}: ${f}`);
+    }
+  }
+
+  // 3. Public branch phone exemption in get_chain_branches still passes with piiFree: true.
+  const baseExt = buildOfflineExtendedMcpToolsDryRunFixtures({ observedAt: NOW_ISO });
+  const branchReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createExtendedMockFetch({
+      get_chain_branches: {
+        ...baseExt.get_chain_branches,
+        branches: [
+          {
+            ...baseExt.get_chain_branches.branches[0],
+            phone: '0912 345 678',
+          },
+        ],
+      },
+    }),
+  });
+  assert.equal(branchReport.tools.get_chain_branches.status, 'pass');
+  assert.equal(branchReport.tools.get_chain_branches.scored.piiFree, true);
 });
