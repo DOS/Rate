@@ -6639,9 +6639,20 @@ export async function runAgentContractProbe(options = {}) {
         });
         if (discEval.pass && Array.isArray(discEval.details?.values)) {
           discoveredBusinessSlugs = discEval.details.values;
+        } else if (!discEval.pass) {
+          probes.push(discEval);
         }
-      } catch {
+      } catch (error) {
         discoveredBusinessSlugs = [];
+        probes.push(
+          buildErrorProbeRecord({
+            id: 'mcp_completion_resource_business_slug_discovery',
+            label: `MCP completion/complete (${COMPLETION_BUSINESS_URI_TEMPLATE} discovery)`,
+            method: 'POST',
+            requestPath: mcpPath,
+            error,
+          })
+        );
       }
     }
 
@@ -7280,6 +7291,7 @@ export async function runAgentContractProbe(options = {}) {
     summary: {
       totalProbes: probes.length,
       passedProbes: probes.filter((p) => p.pass).length,
+      inconclusiveProbes: probes.filter((p) => p.details?.verificationStatus === 'inconclusive').length,
       totalChecks: allChecks.length,
       passedChecks,
       failedChecks,
@@ -7351,8 +7363,8 @@ async function main() {
       'expected-resources': { type: 'string', default: String(EXPECTED_MCP_RESOURCE_COUNT) },
       'min-templates': { type: 'string', default: String(BASELINE_MCP_RESOURCE_TEMPLATE_COUNT) },
       'wave200-vi': { type: 'boolean', default: false },
-      'business-space-query': { type: 'string', default: WAVE200_DEFAULT_BUSINESS_SPACE_QUERY },
-      'business-vi-query': { type: 'string', default: WAVE200_DEFAULT_BUSINESS_VI_QUERY },
+      'business-space-query': { type: 'string' },
+      'business-vi-query': { type: 'string' },
       'max-latency-ms': { type: 'string', default: String(DEFAULT_MAX_LATENCY_MS) },
       'delay-ms': { type: 'string', default: String(DEFAULT_DELAY_MS) },
       'timeout-ms': { type: 'string', default: String(DEFAULT_TIMEOUT_MS) },
@@ -7446,8 +7458,12 @@ async function main() {
     console.log(`[contract-probe] Wrote JSON report to ${outPath}`);
   }
 
+  const inconclusiveSuffix =
+    report.summary.inconclusiveProbes > 0
+      ? ` inconclusive=${report.summary.inconclusiveProbes}`
+      : '';
   console.log(
-    `[contract-probe] mode=${report.mode} base=${report.baseUrl} status=${report.summary.allPassed ? 'PASS' : 'FAIL'} checks=${report.summary.passedChecks}/${report.summary.totalChecks} (${report.summary.passRatePct}%) parity=${report.summary.parityPassed ? 'PASS' : 'FAIL'} latency(p50/p95/max)=${report.summary.latencyMs.p50 ?? 'n/a'}/${report.summary.latencyMs.p95 ?? 'n/a'}/${report.summary.latencyMs.max ?? 'n/a'}ms`
+    `[contract-probe] mode=${report.mode} base=${report.baseUrl} status=${report.summary.allPassed ? 'PASS' : 'FAIL'} checks=${report.summary.passedChecks}/${report.summary.totalChecks} (${report.summary.passRatePct}%)${inconclusiveSuffix} parity=${report.summary.parityPassed ? 'PASS' : 'FAIL'} latency(p50/p95/max)=${report.summary.latencyMs.p50 ?? 'n/a'}/${report.summary.latencyMs.p95 ?? 'n/a'}/${report.summary.latencyMs.max ?? 'n/a'}ms`
   );
 
   if (!report.summary.allPassed) {

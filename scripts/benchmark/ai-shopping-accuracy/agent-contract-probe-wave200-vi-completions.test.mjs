@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -747,8 +749,31 @@ test('live mock run with includeWave200ViProbes sends exact Wave 200 payloads an
     );
     assert.equal(spaceInconclusive.details.verificationStatus, 'inconclusive');
     assert.equal(viInconclusive.details.verificationStatus, 'inconclusive');
+    assert.equal(inconclusiveReport.summary.inconclusiveProbes, 2);
     assert.notEqual(spaceInconclusive.details.verificationStatus, 'verified');
     assert.notEqual(viInconclusive.details.verificationStatus, 'verified');
+
+    // Discovery returning PII-like slug MUST fail allPassed even when query calls return []
+    fixtures.mcpCompletionResourceBusinessSlugDiscovery = {
+      httpStatus: 200,
+      latencyMs: 8.1,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(makeCompletionEnvelope('disc-pii', ['0901234567'])),
+    };
+    const piiDiscReport = await runAgentContractProbe({
+      dryRun: false,
+      baseUrl: mock.origin,
+      allowLocalhost: true,
+      delayMs: 0,
+      includeWave200ViProbes: true,
+    });
+    assert.equal(piiDiscReport.summary.allPassed, false);
+    const piiDiscProbe = piiDiscReport.probes.find(
+      (p) => p.id === 'mcp_completion_resource_business_slug_discovery'
+    );
+    assert.ok(piiDiscProbe);
+    assert.equal(piiDiscProbe.pass, false);
+    assert.equal(piiDiscProbe.checks.find((c) => c.id === 'business_slugs_valid').pass, false);
   } finally {
     await mock.close();
   }
@@ -879,6 +904,93 @@ test('Wave 199 P2 regressions: unbalanced templates, contradictory categorySlug,
     assert.equal(prodProbe.checks.find((c) => c.id === 'category_membership_valid').pass, false);
     assert.match(prodProbe.details.crossCategoryMismatches[0], /conflict-device-128gb/);
     assert.match(prodProbe.details.crossCategoryMismatches[0], /tablets/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('CLI live-mock --wave200-vi runs business discovery when flags are omitted and prints inconclusive count', async () => {
+  const fixtures = buildDryRunFixtures();
+  fixtures.mcpCompletionResourceBusinessSlugDiscovery = {
+    httpStatus: 200,
+    latencyMs: 8.1,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(makeCompletionEnvelope('disc-empty', [])),
+  };
+  fixtures.mcpCompletionResourceBusinessSlugSpace = {
+    httpStatus: 200,
+    latencyMs: 8.1,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(makeCompletionEnvelope('sp-empty', [])),
+  };
+  fixtures.mcpCompletionResourceBusinessSlugVi = {
+    httpStatus: 200,
+    latencyMs: 8.1,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(makeCompletionEnvelope('vi-empty', [])),
+  };
+  const seenCompletionParams = [];
+
+  const mock = await startMockServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === '/api/mcp') {
+      respondWave200McpFixture(await readBody(req), fixtures, res, seenCompletionParams);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=json')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryJson
+        : fixtures.aiDigestJson;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/ai-digest?format=markdown')) {
+      const f = req.url.includes('category=smartphones')
+        ? fixtures.aiDigestCategoryMarkdown
+        : fixtures.aiDigestMarkdown;
+      res.writeHead(200, f.headers);
+      res.end(f.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url?.startsWith('/api/v1/rate/buy-or-wait')) {
+      res.writeHead(200, fixtures.buyOrWait.headers);
+      res.end(fixtures.buyOrWait.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/agent-card.json') {
+      res.writeHead(200, fixtures.wellKnownAgentCard.headers);
+      res.end(fixtures.wellKnownAgentCard.body);
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/.well-known/mcp/server-card.json') {
+      res.writeHead(200, fixtures.wellKnownMcpServerCard.headers);
+      res.end(fixtures.wellKnownMcpServerCard.body);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+
+  try {
+    const { stdout } = await execFileAsync(process.execPath, [
+      PROBE_SOURCE_PATH,
+      '--base-url',
+      mock.origin,
+      '--allow-localhost',
+      '--delay-ms',
+      '0',
+      '--wave200-vi',
+    ]);
+    assert.match(stdout, /status=PASS/);
+    assert.match(stdout, /inconclusive=2/);
+    assert.ok(
+      seenCompletionParams.some(
+        (entry) =>
+          entry.params?.ref?.uri === COMPLETION_BUSINESS_URI_TEMPLATE &&
+          entry.params?.argument?.value === ''
+      ),
+      'Expected CLI --wave200-vi to run empty-value business discovery when query flags are omitted'
+    );
   } finally {
     await mock.close();
   }
