@@ -1010,6 +1010,27 @@ test('Record-edit timestamps accept 30-day-old records but reject future skew an
 
   assert.equal(oldNoDataReport.tools.calculate_effective_price.status, 'no_data');
   assert.equal(oldNoDataReport.tools.get_price_history_summary.status, 'no_data');
+
+  // Compare device with product_updated_at fallback price_observed_at (30d old) must pass.
+  const compareFallbackReport = await runExtendedMcpToolsProbe({
+    delayMs: 0,
+    maxFreshnessHours: 24,
+    evaluatedAt: NOW_ISO,
+    fetchImpl: createMockFetch({
+      extendedOverrides: {
+        compare_devices_by_use_case: {
+          ...base.compare_devices_by_use_case,
+          devices: base.compare_devices_by_use_case.devices.map((d) => ({
+            ...d,
+            observed_at: thirtyDaysAgo,
+            price_observed_at: thirtyDaysAgo,
+            freshness_source: 'product_updated_at',
+          })),
+        },
+      },
+    }),
+  });
+  assert.equal(compareFallbackReport.tools.compare_devices_by_use_case.status, 'pass');
 });
 
 test('Third-party titles/unclustered display_name/review excerpts allow dashes while preserving PII scan, leaderboard enforces category, and entity slugs are checked', async () => {
@@ -1075,6 +1096,20 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
             ],
           },
         },
+        get_item_review_highlights: {
+          ...base.get_item_review_highlights,
+          review_highlights: {
+            ...base.get_item_review_highlights.review_highlights,
+            items: [
+              {
+                ...base.get_item_review_highlights.review_highlights.items[0],
+                excerpt: 'May dep 9/10, pin tot.',
+                writer_pros: ['Camera 10/10'],
+                writer_cons: ['Gia hoi cao \u2013 nhung dang tien'],
+              },
+            ],
+          },
+        },
       },
     }),
   });
@@ -1083,6 +1118,7 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
   assert.equal(passReport.tools.get_merchant_trust_profile.status, 'pass');
   assert.equal(passReport.tools.get_chain_branches.status, 'pass');
   assert.equal(passReport.tools.get_reviewer_profile.status, 'pass');
+  assert.equal(passReport.tools.get_item_review_highlights.status, 'pass');
 
   // Leaderboard item category mismatch must fail.
   const wrongCatReport = await runExtendedMcpToolsProbe({
@@ -1151,6 +1187,18 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
             },
           ],
         },
+        get_item_review_highlights: {
+          ...base.get_item_review_highlights,
+          review_highlights: {
+            ...base.get_item_review_highlights.review_highlights,
+            items: [
+              {
+                ...base.get_item_review_highlights.review_highlights.items[0],
+                excerpt: 'DM buyer@example.com for invoice.',
+              },
+            ],
+          },
+        },
       },
     }),
   });
@@ -1159,13 +1207,23 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
   assert.equal(piiReport.tools.calculate_effective_price.scored.piiFree, false);
   assert.equal(piiReport.tools.get_chain_branches.status, 'fail');
   assert.equal(piiReport.tools.get_chain_branches.scored.piiFree, false);
+  assert.equal(piiReport.tools.get_item_review_highlights.status, 'fail');
+  assert.equal(piiReport.tools.get_item_review_highlights.scored.piiFree, false);
 
-  // Entity slug mismatches must fail for merchant, chain, relations, business, and reviewer.
+  // Entity slug mismatches must fail for compare, merchant, chain, relations, business, and reviewer.
   const mismatchReport = await runExtendedMcpToolsProbe({
     delayMs: 0,
     evaluatedAt: NOW_ISO,
     fetchImpl: createMockFetch({
       extendedOverrides: {
+        compare_devices_by_use_case: {
+          ...base.compare_devices_by_use_case,
+          recommended_slug_for_use_case: 'unexpected-phone-a',
+          devices: base.compare_devices_by_use_case.devices.map((d, idx) => ({
+            ...d,
+            slug: idx === 0 ? 'unexpected-phone-a' : 'unexpected-phone-b',
+          })),
+        },
         get_merchant_trust_profile: {
           ...base.get_merchant_trust_profile,
           query: { id: null, slug: 'other-merchant' },
@@ -1217,6 +1275,17 @@ test('Third-party titles/unclustered display_name/review excerpts allow dashes w
   assert.ok(
     mismatchReport.tools.get_item_relations.scored.errors.includes(
       'item_entity_slug_mismatch'
+    )
+  );
+  assert.equal(mismatchReport.tools.compare_devices_by_use_case.status, 'fail');
+  assert.ok(
+    mismatchReport.tools.compare_devices_by_use_case.scored.errors.includes(
+      'compare_unexpected_device_slug'
+    )
+  );
+  assert.ok(
+    mismatchReport.tools.compare_devices_by_use_case.scored.errors.includes(
+      'compare_missing_requested_slug'
     )
   );
 });

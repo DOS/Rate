@@ -1904,7 +1904,10 @@ function scoreCompareDevicesResponse(data, options = {}) {
         errors.push(`device_${i}_observed_at_${devObs.reason}`);
       }
       if (dev.price_observed_at !== null && dev.price_observed_at !== undefined) {
-        const devPriceObs = checkFreshnessTimestamp(dev.price_observed_at, options);
+        const devPriceObs =
+          dev.freshness_source === 'product_updated_at'
+            ? checkRecordTimestamp(dev.price_observed_at, options)
+            : checkFreshnessTimestamp(dev.price_observed_at, options);
         if (!devPriceObs.valid) {
           freshnessValid = false;
           errors.push(`device_${i}_price_observed_at_${devPriceObs.reason}`);
@@ -1964,6 +1967,37 @@ function scoreCompareDevicesResponse(data, options = {}) {
         !slugSet.has(data.recommended_slug_for_use_case))
     ) {
       errors.push('invalid_recommended_slug');
+    }
+    if (Array.isArray(options.expectedSlugs) && options.expectedSlugs.length > 0) {
+      const expectedSet = new Set(
+        options.expectedSlugs
+          .filter((s) => isNonEmptyString(s))
+          .map((s) => s.trim().toLowerCase())
+      );
+      const accounted = new Set();
+      for (const s of slugSet) {
+        const lower = s.trim().toLowerCase();
+        accounted.add(lower);
+        if (!expectedSet.has(lower)) {
+          errors.push('compare_unexpected_device_slug');
+        }
+      }
+      for (const listKey of [
+        'deduplicated_slugs',
+        'excluded_cross_category_slugs',
+        'not_found_slugs',
+      ]) {
+        if (Array.isArray(data[listKey])) {
+          for (const entry of data[listKey]) {
+            if (isNonEmptyString(entry)) accounted.add(entry.trim().toLowerCase());
+          }
+        }
+      }
+      for (const wanted of expectedSet) {
+        if (!accounted.has(wanted)) {
+          errors.push('compare_missing_requested_slug');
+        }
+      }
     }
   }
 
@@ -2599,7 +2633,13 @@ function scoreItemReviewHighlightsResponse(data, options = {}) {
       }
     }
   }
-  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors);
+  const { hygiene, pii } = applyExtendedHygieneAndPii(data, errors, {
+    hygieneExemptPaths: [
+      ['review_highlights', 'items', '*', 'excerpt'],
+      ['review_highlights', 'items', '*', 'writer_pros'],
+      ['review_highlights', 'items', '*', 'writer_cons'],
+    ],
+  });
   return buildExtendedResult('get_item_review_highlights', errors, {
     citationsValid,
     freshnessValid,
@@ -4151,6 +4191,7 @@ export async function runExtendedMcpToolsProbe({
           scored: scoreCompareDevicesResponse(res.data, {
             ...baseEvalOpts(),
             expectedPersona: 'balanced',
+            expectedSlugs: safeCompareSlugs,
           }),
         };
       },
