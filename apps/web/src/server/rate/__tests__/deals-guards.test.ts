@@ -11,8 +11,10 @@ import type {
 import {
   computeCrossPlatformDealRadarFromData,
   computeProductRadarSignal,
+  copySafeOwnValueForTests,
   getCrossPlatformDealRadar,
   normalizeDealRadarOptions,
+  normalizeMetadataOrSpecsRecordForTests,
   type DealRadarDeps,
 } from '../deals';
 
@@ -287,4 +289,90 @@ test('deals orchestration guards invalid prices, unsafe URLs, lone surrogates, -
   assert.equal(bulkRadar.totalOffersAnalyzed, 2_000);
   assert.equal(bulkRadar.priceSpreadLeaders[0]?.minPrice, 20_000_000);
   assert.equal(bulkRadar.priceSpreadLeaders[0]?.maxPrice, 21_999_000);
+});
+
+test('deals copySafeOwnValue and normalizeMetadataOrSpecsRecord omit mixed-case and lone-surrogate unsafe keys', () => {
+  const dirtyKeys = [
+    '__PROTO__',
+    'Constructor',
+    '__pro\uD800to__',
+    '__PRO\uD800TO__',
+    'con\uD800structor',
+    '\uD800',
+    '\uDC00',
+  ];
+
+  const makeDirtyRecord = (): Record<string, unknown> => {
+    const obj: Record<string, unknown> = {
+      ok: 'real',
+    };
+    for (const key of dirtyKeys) {
+      Object.defineProperty(obj, key, {
+        value: 'polluted',
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    Object.defineProperty(obj, 'o\uD800k', {
+      value: 'shadow',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(obj, 'clean\uD800Key', {
+      value: 'kept',
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    return obj;
+  };
+
+  const nestedInput = makeDirtyRecord();
+  nestedInput.nested = makeDirtyRecord();
+
+  const copied = copySafeOwnValueForTests(nestedInput) as Record<
+    string,
+    unknown
+  >;
+  const copiedNested = copied.nested as Record<string, unknown>;
+  for (const target of [copied, copiedNested]) {
+    for (const key of dirtyKeys) {
+      assert.equal(
+        Object.hasOwn(target, key),
+        false,
+        `copySafeOwnValue must omit ${key}`
+      );
+    }
+    assert.equal(Object.hasOwn(target, '__proto__'), false);
+    assert.equal(Object.hasOwn(target, 'constructor'), false);
+    assert.equal(Object.hasOwn(target, ''), false);
+    assert.equal(target.ok, 'real');
+    assert.equal(Object.hasOwn(target, 'o\uD800k'), false);
+    assert.equal(target.cleanKey, 'kept');
+    assert.equal(Object.hasOwn(target, 'clean\uD800Key'), false);
+  }
+
+  for (const includeCurrencyKey of [true, false]) {
+    const normalized = normalizeMetadataOrSpecsRecordForTests(
+      makeDirtyRecord(),
+      includeCurrencyKey
+    );
+    assert.ok(normalized);
+    for (const key of dirtyKeys) {
+      assert.equal(
+        Object.hasOwn(normalized, key),
+        false,
+        `normalizeMetadataOrSpecsRecord(${includeCurrencyKey}) must omit ${key}`
+      );
+    }
+    assert.equal(Object.hasOwn(normalized, '__proto__'), false);
+    assert.equal(Object.hasOwn(normalized, 'constructor'), false);
+    assert.equal(Object.hasOwn(normalized, ''), false);
+    assert.equal(normalized.ok, 'real');
+    assert.equal(Object.hasOwn(normalized, 'o\uD800k'), false);
+    assert.equal(normalized.cleanKey, 'kept');
+    assert.equal(Object.hasOwn(normalized, 'clean\uD800Key'), false);
+  }
 });

@@ -777,9 +777,18 @@ function copySafeOwnValue(value: unknown, depth = 0): unknown {
     }
     for (const key of keys) {
       if (isUnsafeObjectKey(key)) continue;
+      const cleanKey = stripLoneSurrogates(key);
+      if (!cleanKey || isUnsafeObjectKey(cleanKey)) continue;
+      if (cleanKey !== key) {
+        try {
+          if (Object.prototype.hasOwnProperty.call(value, cleanKey)) continue;
+        } catch {
+          continue;
+        }
+      }
       const copied = copySafeOwnValue(ownProp(value, key), depth + 1);
       if (copied !== undefined) {
-        entries.set(key, copied);
+        entries.set(cleanKey, copied);
       }
     }
     return Object.fromEntries(entries);
@@ -810,9 +819,18 @@ function normalizeMetadataOrSpecsRecord(
   }
   for (const key of keys) {
     if (isUnsafeObjectKey(key)) continue;
+    const cleanKey = stripLoneSurrogates(key);
+    if (!cleanKey || isUnsafeObjectKey(cleanKey)) continue;
+    if (cleanKey !== key) {
+      try {
+        if (Object.prototype.hasOwnProperty.call(value, cleanKey)) continue;
+      } catch {
+        continue;
+      }
+    }
     const copied = copySafeOwnValue(ownProp(value, key), 1);
     if (copied !== undefined) {
-      entries.set(key, copied);
+      entries.set(cleanKey, copied);
     }
   }
   const guardKeys = includeCurrencyKey
@@ -825,6 +843,10 @@ function normalizeMetadataOrSpecsRecord(
   }
   return Object.fromEntries(entries);
 }
+
+export const copySafeOwnValueForTests = copySafeOwnValue;
+export const normalizeMetadataOrSpecsRecordForTests =
+  normalizeMetadataOrSpecsRecord;
 
 function computeMedian(values: number[], currency?: string | null): number {
   const valid = denseArrayElements(values)
