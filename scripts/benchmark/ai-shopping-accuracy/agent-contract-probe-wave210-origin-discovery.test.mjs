@@ -1,0 +1,791 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  CANONICAL_API_ORIGIN,
+  CANONICAL_MCP_ORIGIN,
+  CANONICAL_RATE_ORIGIN,
+  DEFAULT_ORIGIN_EVIDENCE_BAD_UID,
+  DEFAULT_ORIGIN_EVIDENCE_UID,
+  DEFAULT_ORIGIN_LOOKUP_GTIN,
+  DEFAULT_ORIGIN_LOOKUP_IMEI,
+  buildDryRunFixtures,
+  evaluateLlmsTxt,
+  evaluateOriginEvidence,
+  evaluateOriginEvidenceBadUidNegative,
+  evaluateOriginLookup,
+  evaluateOriginLookupImeiNegative,
+  evaluateWellKnownAiPlugin,
+  evaluateWellKnownApiCatalog,
+  evaluateWellKnownMcpJson,
+  runAgentContractProbe,
+} from './run-agent-contract-probe.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PROBE_SCRIPT_PATH = path.join(HERE, 'run-agent-contract-probe.mjs');
+const TEST_SOURCE_PATH = fileURLToPath(import.meta.url);
+const CI_WORKFLOW_PATH = path.resolve(HERE, '../../../.github/workflows/ci.yml');
+
+const UNICODE_DASH_RE = /[\u2013\u2014]/;
+const FRESH_ISO = '2026-12-28T04:00:00.000Z';
+
+function sha256Hex32(text) {
+  return `0x${createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')}`;
+}
+
+function makeFakeClock(startMs = 1_767_000_000_000) {
+  let now = startMs;
+  return {
+    nowImpl: () => now,
+    sleepImpl: async (ms) => {
+      now += ms;
+    },
+  };
+}
+
+function checkById(result, id) {
+  return result.checks.find((c) => c.id === id);
+}
+
+test('default, --wave200-vi, and --wave205-rest stay unchanged when wave210 is opt-out', async () => {
+  const defaultReport = await runAgentContractProbe({ dryRun: true });
+  assert.equal(defaultReport.summary.allPassed, true);
+  assert.equal(defaultReport.summary.totalProbes, 19);
+  assert.equal(defaultReport.thresholds.wave210OriginDiscoveryProbesEnabled, false);
+
+  const wave200Report = await runAgentContractProbe({
+    dryRun: true,
+    includeWave200ViProbes: true,
+  });
+  assert.equal(wave200Report.summary.allPassed, true);
+  assert.equal(wave200Report.summary.totalProbes, 26);
+  assert.equal(wave200Report.thresholds.wave210OriginDiscoveryProbesEnabled, false);
+
+  const wave205Report = await runAgentContractProbe({
+    dryRun: true,
+    includeWave205RestProbes: true,
+  });
+  assert.equal(wave205Report.summary.allPassed, true);
+  assert.equal(wave205Report.summary.totalProbes, 22);
+  assert.equal(wave205Report.thresholds.wave210OriginDiscoveryProbesEnabled, false);
+
+  const wave210Report = await runAgentContractProbe({
+    dryRun: true,
+    includeWave210OriginDiscoveryProbes: true,
+  });
+  assert.equal(wave210Report.summary.allPassed, true);
+  assert.equal(wave210Report.summary.totalProbes, 27);
+  assert.equal(wave210Report.summary.hygienePassed, true);
+  assert.equal(wave210Report.summary.canonicalUrlsPassed, true);
+  assert.equal(wave210Report.summary.latencyWithinThreshold, true);
+  assert.equal(wave210Report.thresholds.wave210OriginDiscoveryProbesEnabled, true);
+
+  for (const id of [
+    'origin_lookup',
+    'origin_lookup_imei_negative',
+    'origin_evidence',
+    'origin_evidence_bad_uid_negative',
+    'well_known_ai_plugin',
+    'well_known_api_catalog',
+    'well_known_mcp_json',
+    'llms_txt',
+  ]) {
+    const probe = wave210Report.probes.find((p) => p.id === id);
+    assert.ok(probe, `Missing probe ${id}`);
+    assert.equal(probe.pass, true, `Probe ${id} failed: ${JSON.stringify(probe.checks)}`);
+  }
+
+  assert.equal(
+    JSON.stringify(wave210Report).includes(DEFAULT_ORIGIN_LOOKUP_IMEI),
+    false,
+    'Probe report must never echo the raw IMEI'
+  );
+});
+
+test('evaluateOriginLookup validates matched, unmatched, freshness, headers, ratings, and hygiene', () => {
+  const fixture = buildDryRunFixtures().originLookup;
+
+  const okRes = evaluateOriginLookup(fixture.body, {
+    httpStatus: 200,
+    latencyMs: fixture.latencyMs,
+    headers: fixture.headers,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(okRes.details.matched, true);
+  assert.equal(okRes.details.freshnessKind, 'iso');
+
+  const unmatchedRes = evaluateOriginLookup(
+    JSON.stringify({
+      ok: true,
+      data: {
+        matched: false,
+        schemaReady: true,
+        gtin: DEFAULT_ORIGIN_LOOKUP_GTIN,
+        gtinKind: 'ean13',
+        match: null,
+      },
+    }),
+    {
+      httpStatus: 200,
+      latencyMs: 12,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': 'unknown',
+      },
+    }
+  );
+  assert.equal(unmatchedRes.pass, true);
+  assert.equal(unmatchedRes.details.matched, false);
+  assert.equal(unmatchedRes.details.freshnessKind, 'unknown');
+
+  const strictFreshRes = evaluateOriginLookup(
+    JSON.stringify({
+      ok: true,
+      data: {
+        matched: false,
+        schemaReady: true,
+        gtin: DEFAULT_ORIGIN_LOOKUP_GTIN,
+        gtinKind: 'ean13',
+        match: null,
+      },
+    }),
+    {
+      httpStatus: 200,
+      latencyMs: 12,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': 'unknown',
+      },
+      requireTimestampFreshness: true,
+    }
+  );
+  assert.equal(strictFreshRes.pass, false);
+  assert.equal(checkById(strictFreshRes, 'freshness_header_valid')?.pass, false);
+
+  const badHeaderRes = evaluateOriginLookup(fixture.body, {
+    httpStatus: 200,
+    latencyMs: 12,
+    headers: {
+      'content-type': 'text/plain',
+      'x-rate-data-freshness': 'not-a-timestamp',
+    },
+  });
+  assert.equal(badHeaderRes.pass, false);
+  assert.equal(checkById(badHeaderRes, 'nosniff_header')?.pass, false);
+  assert.equal(checkById(badHeaderRes, 'content_type_json')?.pass, false);
+  assert.equal(checkById(badHeaderRes, 'freshness_header_valid')?.pass, false);
+
+  const badScalePayload = JSON.parse(fixture.body);
+  badScalePayload.data.match.expertRating5 = 8.4;
+  badScalePayload.data.match.expert_score_10 = 8.4;
+  badScalePayload.data.match.href = '/vi/smartphones/apple-iphone-16-pro-max-256gb';
+  badScalePayload.data.match.name = 'Phone \u2014 rated 8/10';
+  const badScaleRes = evaluateOriginLookup(JSON.stringify(badScalePayload), {
+    httpStatus: 200,
+    latencyMs: 12,
+    headers: fixture.headers,
+  });
+  assert.equal(badScaleRes.pass, false);
+  assert.equal(checkById(badScaleRes, 'rating_scale_5_only')?.pass, false);
+  assert.equal(checkById(badScaleRes, 'canonical_rate_urls')?.pass, false);
+  assert.equal(checkById(badScaleRes, 'hygiene_5star_only')?.pass, false);
+  assert.equal(checkById(badScaleRes, 'hygiene_ascii_hyphens')?.pass, false);
+
+  const wrongGtin = JSON.parse(fixture.body);
+  wrongGtin.data.gtin = '4006381333931';
+  const wrongGtinRes = evaluateOriginLookup(JSON.stringify(wrongGtin), {
+    httpStatus: 200,
+    latencyMs: 12,
+    headers: fixture.headers,
+  });
+  assert.equal(checkById(wrongGtinRes, 'schema_valid')?.pass, false);
+
+  // Valid 84-prefixed UPC-A and 0x-prefixed hex32 attestation hashes must not trigger phone PII false positives.
+  const upc84 = '842776100009';
+  const upc84Fixture = buildDryRunFixtures({ originGtin: upc84 }).originLookup;
+  const upc84Payload = JSON.parse(upc84Fixture.body);
+  upc84Payload.data.match.attestation = {
+    attestationUid: '0x123456789012345678901234567890abcdef1234567890abcdef1234567890ab',
+    schemaUid: '0x098765432109876543210987654321abcdef0987654321abcdef0987654321ab',
+    evidenceBundleHash: '0x1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff',
+    txHash: '0x8427761000091234567890abcdef1234567890abcdef1234567890abcdef1234',
+  };
+  const upc84Res = evaluateOriginLookup(JSON.stringify(upc84Payload), {
+    httpStatus: 200,
+    latencyMs: 12,
+    headers: upc84Fixture.headers,
+    expectedGtin: upc84,
+  });
+  assert.equal(upc84Res.pass, true, JSON.stringify(upc84Res.checks));
+  assert.equal(checkById(upc84Res, 'pii_redaction')?.pass, true);
+});
+
+test('evaluateOriginLookupImeiNegative enforces 400 fail-closed, no-store, and zero IMEI echo', () => {
+  const fixture = buildDryRunFixtures().originLookupImeiNegative;
+  const okRes = evaluateOriginLookupImeiNegative(fixture.body, {
+    httpStatus: 400,
+    latencyMs: fixture.latencyMs,
+    headers: fixture.headers,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(okRes.details.echoedImei, false);
+
+  const wrongStatusRes = evaluateOriginLookupImeiNegative(fixture.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'public, max-age=60',
+      'x-rate-data-freshness': 'bad',
+    },
+  });
+  assert.equal(wrongStatusRes.pass, false);
+  assert.equal(checkById(wrongStatusRes, 'http_400')?.pass, false);
+  assert.equal(checkById(wrongStatusRes, 'nosniff_header')?.pass, false);
+  assert.equal(checkById(wrongStatusRes, 'cache_control_no_store')?.pass, false);
+  assert.equal(checkById(wrongStatusRes, 'freshness_header_valid')?.pass, false);
+
+  const echoedBody = JSON.stringify({
+    ok: false,
+    code: 'IMEI_NOT_ALLOWED',
+    reason: 'imei_rejected',
+    error: `Rejected IMEI ${DEFAULT_ORIGIN_LOOKUP_IMEI}`,
+  });
+  const echoedRes = evaluateOriginLookupImeiNegative(echoedBody, {
+    httpStatus: 400,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(echoedRes.pass, false);
+  assert.equal(checkById(echoedRes, 'no_imei_echo')?.pass, false);
+  assert.equal(JSON.stringify(echoedRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  for (const field of ['code', 'reason']) {
+    const fieldEcho = JSON.stringify({
+      ok: false,
+      code: field === 'code' ? `ERR_${DEFAULT_ORIGIN_LOOKUP_IMEI}` : 'IMEI_NOT_ALLOWED',
+      reason: field === 'reason' ? `bad_${DEFAULT_ORIGIN_LOOKUP_IMEI}` : 'imei_rejected',
+      error: 'Rejected.',
+    });
+    const fieldEchoRes = evaluateOriginLookupImeiNegative(fieldEcho, {
+      httpStatus: 400,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(fieldEchoRes.pass, false);
+    assert.equal(checkById(fieldEchoRes, 'no_imei_echo')?.pass, false);
+    assert.equal(
+      JSON.stringify(fieldEchoRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI),
+      false,
+      `IMEI leaked into report details.${field}`
+    );
+  }
+
+  const wrongCodeRes = evaluateOriginLookupImeiNegative(
+    JSON.stringify({ ok: false, code: 'INVALID_GTIN', reason: 'invalid_checksum', error: 'bad' }),
+    { httpStatus: 400, latencyMs: 10, headers: fixture.headers }
+  );
+  assert.equal(checkById(wrongCodeRes, 'error_envelope_valid')?.pass, false);
+});
+
+test('evaluateOriginEvidence validates X-Content-SHA256 integrity, immutable caching, and 404 mode', () => {
+  const fixture = buildDryRunFixtures().originEvidence;
+  const okRes = evaluateOriginEvidence(fixture.body, {
+    httpStatus: 200,
+    latencyMs: fixture.latencyMs,
+    headers: fixture.headers,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(okRes.details.shaMatchesBody, true);
+  assert.equal(okRes.details.contentSha256, sha256Hex32(fixture.body));
+  assert.equal(okRes.safeHeaders['x-content-sha256'], sha256Hex32(fixture.body));
+
+  const tamperedRes = evaluateOriginEvidence(`${fixture.body} `, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(tamperedRes.pass, false);
+  assert.equal(checkById(tamperedRes, 'x_content_sha256_valid')?.pass, true);
+  assert.equal(checkById(tamperedRes, 'x_content_sha256_matches_body')?.pass, false);
+
+  const badHeaderRes = evaluateOriginEvidence(fixture.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: {
+      'content-type': 'text/plain',
+      'cache-control': 'no-store',
+      'x-content-sha256': 'not-a-sha256',
+      'x-rate-data-freshness': 'invalid',
+    },
+  });
+  assert.equal(badHeaderRes.pass, false);
+  assert.equal(checkById(badHeaderRes, 'nosniff_header')?.pass, false);
+  assert.equal(checkById(badHeaderRes, 'content_type_json')?.pass, false);
+  assert.equal(checkById(badHeaderRes, 'cache_control_immutable')?.pass, false);
+  assert.equal(checkById(badHeaderRes, 'x_content_sha256_valid')?.pass, false);
+  assert.equal(checkById(badHeaderRes, 'freshness_header_valid')?.pass, false);
+
+  const notFoundBody = JSON.stringify({
+    ok: false,
+    code: 'EVIDENCE_NOT_FOUND',
+    error: 'Attestation evidence not found.',
+  });
+  const notFoundHeaders = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'public, s-maxage=60, stale-while-revalidate=120',
+    'x-content-type-options': 'nosniff',
+    'x-rate-data-freshness': 'unknown',
+  };
+  assert.equal(
+    evaluateOriginEvidence(notFoundBody, {
+      httpStatus: 404,
+      latencyMs: 10,
+      headers: notFoundHeaders,
+      allowNotFound: false,
+    }).pass,
+    false
+  );
+  const allowed404 = evaluateOriginEvidence(notFoundBody, {
+    httpStatus: 404,
+    latencyMs: 10,
+    headers: notFoundHeaders,
+    allowNotFound: true,
+  });
+  assert.equal(allowed404.pass, true);
+  assert.equal(allowed404.details.notFoundFallback, true);
+
+  const bad404Code = evaluateOriginEvidence(
+    JSON.stringify({ ok: false, code: 'OTHER', error: 'missing' }),
+    { httpStatus: 404, latencyMs: 10, headers: notFoundHeaders, allowNotFound: true }
+  );
+  assert.equal(checkById(bad404Code, 'error_envelope_valid')?.pass, false);
+});
+
+test('evaluateOriginEvidenceBadUidNegative rejects malformed UIDs with 400 and no-store', () => {
+  const fixture = buildDryRunFixtures().originEvidenceBadUidNegative;
+  const okRes = evaluateOriginEvidenceBadUidNegative(fixture.body, {
+    httpStatus: 400,
+    latencyMs: fixture.latencyMs,
+    headers: fixture.headers,
+  });
+  assert.equal(okRes.pass, true);
+
+  const badRes = evaluateOriginEvidenceBadUidNegative(
+    JSON.stringify({ ok: false, code: 'WRONG', error: 'Bad \u2013 uid' }),
+    {
+      httpStatus: 404,
+      latencyMs: 10,
+      headers: {
+        'content-type': 'text/plain',
+        'cache-control': 'public, max-age=60',
+      },
+    }
+  );
+  assert.equal(badRes.pass, false);
+  assert.equal(checkById(badRes, 'http_400')?.pass, false);
+  assert.equal(checkById(badRes, 'nosniff_header')?.pass, false);
+  assert.equal(checkById(badRes, 'cache_control_no_store')?.pass, false);
+  assert.equal(checkById(badRes, 'content_type_json')?.pass, false);
+  assert.equal(checkById(badRes, 'error_envelope_valid')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_ascii_hyphens')?.pass, false);
+});
+
+test('evaluateWellKnownAiPlugin validates schema, canonical URLs, headers, and hygiene', () => {
+  const fixture = buildDryRunFixtures().wellKnownAiPlugin;
+  assert.equal(
+    evaluateWellKnownAiPlugin(fixture.body, {
+      httpStatus: 200,
+      latencyMs: fixture.latencyMs,
+      headers: fixture.headers,
+    }).pass,
+    true
+  );
+
+  const broken = JSON.parse(fixture.body);
+  broken.auth = { type: 'oauth' };
+  broken.api.is_user_authenticated = true;
+  broken.logo_url = 'https://evil.example/logo.png';
+  broken.contact_email = 'bad@example.com';
+  broken.description_for_human = 'Rated 9/10 \u2014 great';
+  const badRes = evaluateWellKnownAiPlugin(JSON.stringify(broken), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: { 'content-type': 'text/html' },
+  });
+  assert.equal(badRes.pass, false);
+  assert.equal(checkById(badRes, 'nosniff_header')?.pass, false);
+  assert.equal(checkById(badRes, 'content_type_json')?.pass, false);
+  assert.equal(checkById(badRes, 'schema_valid')?.pass, false);
+  assert.equal(checkById(badRes, 'canonical_rate_urls')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_5star_only')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_ascii_hyphens')?.pass, false);
+});
+
+test('evaluateWellKnownApiCatalog enforces application/linkset+json; charset=utf-8 and anchors', () => {
+  const fixture = buildDryRunFixtures().wellKnownApiCatalog;
+  assert.equal(
+    evaluateWellKnownApiCatalog(fixture.body, {
+      httpStatus: 200,
+      latencyMs: fixture.latencyMs,
+      headers: fixture.headers,
+    }).pass,
+    true
+  );
+
+  const wrongCt = evaluateWellKnownApiCatalog(fixture.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+  assert.equal(checkById(wrongCt, 'content_type_linkset')?.pass, false);
+
+  const missingCharset = evaluateWellKnownApiCatalog(fixture.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: {
+      'content-type': 'application/linkset+json',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+  assert.equal(checkById(missingCharset, 'content_type_linkset')?.pass, false);
+
+  const badBody = JSON.stringify({
+    linkset: [
+      {
+        anchor: `${CANONICAL_RATE_ORIGIN}/vi/api`,
+        'service-doc': [{ href: `${CANONICAL_RATE_ORIGIN}/en/developers`, type: 'text/html' }],
+      },
+    ],
+  });
+  const badRes = evaluateWellKnownApiCatalog(badBody, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(badRes.pass, false);
+  assert.equal(checkById(badRes, 'required_anchors_present')?.pass, false);
+  assert.equal(checkById(badRes, 'canonical_rate_urls')?.pass, false);
+});
+
+test('evaluateWellKnownMcpJson enforces streamable-http, readOnly, and surface counts', () => {
+  const fixture = buildDryRunFixtures().wellKnownMcpJson;
+  assert.equal(
+    evaluateWellKnownMcpJson(fixture.body, {
+      httpStatus: 200,
+      latencyMs: fixture.latencyMs,
+      headers: fixture.headers,
+    }).pass,
+    true
+  );
+
+  const broken = JSON.parse(fixture.body);
+  broken.authentication.readOnly = false;
+  broken.tools = broken.tools.slice(0, 3);
+  broken.tools[0].readOnly = false;
+  broken.documentationUrl = `${CANONICAL_RATE_ORIGIN}/vi/developers#mcp`;
+  broken.citationPolicy.requireCanonicalCitationUrl = false;
+  const badRes = evaluateWellKnownMcpJson(JSON.stringify(broken), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(badRes.pass, false);
+  assert.equal(checkById(badRes, 'schema_valid')?.pass, false);
+  assert.equal(checkById(badRes, 'surface_counts_valid')?.pass, false);
+  assert.equal(checkById(badRes, 'canonical_rate_urls')?.pass, false);
+});
+
+test('evaluateLlmsTxt enforces text/plain; charset=utf-8, markers, canonical URLs, and hygiene', () => {
+  const fixture = buildDryRunFixtures().llmsTxt;
+  assert.equal(
+    evaluateLlmsTxt(fixture.body, {
+      httpStatus: 200,
+      latencyMs: fixture.latencyMs,
+      headers: fixture.headers,
+    }).pass,
+    true
+  );
+
+  const wrongCt = evaluateLlmsTxt(fixture.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: {
+      'content-type': 'text/markdown; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+  assert.equal(checkById(wrongCt, 'content_type_text_plain')?.pass, false);
+
+  const missingCharset = evaluateLlmsTxt(fixture.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: {
+      'content-type': 'text/plain',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+  assert.equal(checkById(missingCharset, 'content_type_text_plain')?.pass, false);
+
+  const badText = '# Other\n\nSee https://rate.vn/vi/deals and score 7/10 \u2014 bad.';
+  const badRes = evaluateLlmsTxt(badText, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(badRes.pass, false);
+  assert.equal(checkById(badRes, 'content_non_empty')?.pass, false);
+  assert.equal(checkById(badRes, 'required_sections_present')?.pass, false);
+  assert.equal(checkById(badRes, 'canonical_rate_urls')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_5star_only')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_ascii_hyphens')?.pass, false);
+});
+
+test('runAgentContractProbe live mode calls all 8 Wave 210 endpoints and permits live 404 on origin-evidence', async () => {
+  const dry = buildDryRunFixtures();
+  const seen = [];
+  const { nowImpl, sleepImpl } = makeFakeClock();
+
+  const fetchImpl = async (url, init = {}) => {
+    const parsed = new URL(url);
+    const accept = init.headers?.Accept ?? init.headers?.accept ?? null;
+    seen.push({ pathname: parsed.pathname, search: parsed.search, accept });
+
+    if (parsed.pathname === '/api/mcp' && init?.body) {
+      const rpc = JSON.parse(String(init.body));
+      const reply = (fx) => {
+        const parsedBody = JSON.parse(fx.body);
+        parsedBody.id = rpc.id;
+        return new Response(JSON.stringify(parsedBody), {
+          status: fx.httpStatus,
+          headers: fx.headers,
+        });
+      };
+      if (rpc.method === 'tools/list') return reply(dry.mcpToolsList);
+      if (rpc.method === 'prompts/list') return reply(dry.mcpPromptsList);
+      if (rpc.method === 'prompts/get') return reply(dry.mcpPromptsGet);
+      if (rpc.method === 'resources/list') return reply(dry.mcpResourcesList);
+      if (rpc.method === 'resources/templates/list') return reply(dry.mcpResourceTemplatesList);
+      if (rpc.method === 'resources/read') {
+        return rpc.params?.uri === 'rate://llms.txt'
+          ? reply(dry.mcpResourceReadLlmsTxt)
+          : reply(dry.mcpResourceReadDigestDeals);
+      }
+      if (rpc.method === 'completion/complete') {
+        if (rpc.params?.ref?.uri === 'rate://digest/deals/{category}') {
+          return reply(dry.mcpCompletionComplete);
+        }
+        if (rpc.params?.ref?.type === 'ref/prompt') {
+          if (rpc.params.context?.arguments?.locale === 'vi') return reply(dry.mcpCompletionPromptGoalVi);
+          return reply(dry.mcpCompletionPromptGoalEn);
+        }
+        if (rpc.params?.ref?.uri === 'rate://product/{category}/{slug}') {
+          return reply(dry.mcpCompletionResourceProductSlug);
+        }
+        if (rpc.params?.ref?.uri === 'rate://versus/{slugA}-vs-{slugB}') {
+          return reply(dry.mcpCompletionResourceVersusSlug);
+        }
+      }
+    }
+    if (parsed.pathname === '/api/v1/rate/ai-digest') {
+      const isCat = parsed.searchParams.get('category') === 'smartphones';
+      const isMd = parsed.searchParams.get('format') === 'markdown';
+      const fx = isCat
+        ? isMd
+          ? dry.aiDigestCategoryMarkdown
+          : dry.aiDigestCategoryJson
+        : isMd
+          ? dry.aiDigestMarkdown
+          : dry.aiDigestJson;
+      return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
+    }
+    if (parsed.pathname === '/api/v1/rate/buy-or-wait') {
+      return new Response(dry.buyOrWait.body, {
+        status: dry.buyOrWait.httpStatus,
+        headers: dry.buyOrWait.headers,
+      });
+    }
+    if (parsed.pathname === '/.well-known/agent-card.json') {
+      return new Response(dry.wellKnownAgentCard.body, {
+        status: dry.wellKnownAgentCard.httpStatus,
+        headers: dry.wellKnownAgentCard.headers,
+      });
+    }
+    if (parsed.pathname === '/.well-known/mcp/server-card.json') {
+      return new Response(dry.wellKnownMcpServerCard.body, {
+        status: dry.wellKnownMcpServerCard.httpStatus,
+        headers: dry.wellKnownMcpServerCard.headers,
+      });
+    }
+    if (parsed.pathname === '/api/v1/rate/origin-lookup') {
+      const code = parsed.searchParams.get('code');
+      const fx = code === DEFAULT_ORIGIN_LOOKUP_IMEI ? dry.originLookupImeiNegative : dry.originLookup;
+      return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
+    }
+    if (parsed.pathname === `/api/v1/rate/origin-evidence/${DEFAULT_ORIGIN_EVIDENCE_UID}.json`) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'EVIDENCE_NOT_FOUND',
+          error: 'Attestation evidence not found.',
+        }),
+        {
+          status: 404,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'public, s-maxage=60, stale-while-revalidate=120',
+            'x-content-type-options': 'nosniff',
+            'x-rate-data-freshness': 'unknown',
+          },
+        }
+      );
+    }
+    if (parsed.pathname === `/api/v1/rate/origin-evidence/${DEFAULT_ORIGIN_EVIDENCE_BAD_UID}`) {
+      const fx = dry.originEvidenceBadUidNegative;
+      return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
+    }
+    if (parsed.pathname === '/.well-known/ai-plugin.json') {
+      const fx = dry.wellKnownAiPlugin;
+      return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
+    }
+    if (parsed.pathname === '/.well-known/api-catalog') {
+      const fx = dry.wellKnownApiCatalog;
+      return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
+    }
+    if (parsed.pathname === '/.well-known/mcp.json') {
+      const fx = dry.wellKnownMcpJson;
+      return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
+    }
+    if (parsed.pathname === '/llms.txt') {
+      const fx = dry.llmsTxt;
+      return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
+    }
+    throw new Error(`Unexpected live fetch path: ${parsed.pathname}${parsed.search}`);
+  };
+
+  const report = await runAgentContractProbe({
+    dryRun: false,
+    includeWave210OriginDiscoveryProbes: true,
+    delayMs: 0,
+    fetchImpl,
+    sleepImpl,
+    nowImpl,
+  });
+
+  assert.equal(report.summary.allPassed, true, JSON.stringify(report.violations));
+  assert.equal(report.summary.totalProbes, 27);
+  assert.equal(
+    seen.some((s) => s.pathname === '/.well-known/api-catalog' && s.accept?.includes('application/linkset+json')),
+    true
+  );
+  assert.equal(
+    seen.some((s) => s.pathname === '/llms.txt' && s.accept === 'text/plain'),
+    true
+  );
+  assert.equal(
+    seen.some((s) => s.pathname === '/api/v1/rate/origin-lookup' && s.search === `?code=${DEFAULT_ORIGIN_LOOKUP_GTIN}`),
+    true
+  );
+  assert.equal(
+    seen.some((s) => s.pathname === '/api/v1/rate/origin-lookup' && s.search === `?code=${DEFAULT_ORIGIN_LOOKUP_IMEI}`),
+    true
+  );
+  assert.equal(
+    report.probes.find((p) => p.id === 'origin_evidence')?.details.notFoundFallback,
+    true
+  );
+  assert.equal(JSON.stringify(report).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  // Explicit --origin-evidence-uid must NOT silently accept 404 in live mode.
+  const explicitUid = `0x${'ab'.repeat(32)}`;
+  const explicitFetchImpl = async (url, init = {}) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === `/api/v1/rate/origin-evidence/${explicitUid}.json`) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'EVIDENCE_NOT_FOUND',
+          error: 'Attestation evidence not found.',
+        }),
+        {
+          status: 404,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'public, s-maxage=60, stale-while-revalidate=120',
+            'x-content-type-options': 'nosniff',
+            'x-rate-data-freshness': 'unknown',
+          },
+        }
+      );
+    }
+    return fetchImpl(url, init);
+  };
+  const explicitReport = await runAgentContractProbe({
+    dryRun: false,
+    includeWave210OriginDiscoveryProbes: true,
+    originEvidenceUid: explicitUid,
+    delayMs: 0,
+    fetchImpl: explicitFetchImpl,
+    sleepImpl,
+    nowImpl,
+  });
+  assert.equal(explicitReport.summary.allPassed, false);
+  assert.equal(
+    explicitReport.probes.find((p) => p.id === 'origin_evidence')?.pass,
+    false
+  );
+  assert.equal(
+    explicitReport.probes.find((p) => p.id === 'origin_evidence')?.details.notFoundFallback,
+    false
+  );
+});
+
+test('runAgentContractProbe rejects invalid origin override options', async () => {
+  await assert.rejects(
+    () => runAgentContractProbe({ dryRun: true, originGtin: 'abc123' }),
+    /Invalid originGtin/
+  );
+  await assert.rejects(
+    () => runAgentContractProbe({ dryRun: true, originEvidenceUid: '0x1234' }),
+    /Invalid originEvidenceUid/
+  );
+  await assert.rejects(
+    () => runAgentContractProbe({ dryRun: true, originImeiNegative: '123' }),
+    /Invalid originImeiNegative/
+  );
+});
+
+test('CLI --dry-run --wave210-origin-discovery exits 0 with 27 passing probes', () => {
+  const stdout = execFileSync(
+    process.execPath,
+    [PROBE_SCRIPT_PATH, '--dry-run', '--wave210-origin-discovery'],
+    { encoding: 'utf8' }
+  );
+  assert.match(stdout, /status=PASS checks=227\/227 \(100%\)/);
+});
+
+test('CI workflow wires agent-contract-probe-wave210-origin-discovery.test.mjs into node --test', () => {
+  const ci = fs.readFileSync(CI_WORKFLOW_PATH, 'utf8');
+  assert.match(
+    ci,
+    /node --test[^\n]*scripts\/benchmark\/ai-shopping-accuracy\/agent-contract-probe-wave210-origin-discovery\.test\.mjs/
+  );
+});
+
+test('probe source and wave210 test contain zero Unicode em/en-dashes', () => {
+  assert.equal(UNICODE_DASH_RE.test(fs.readFileSync(PROBE_SCRIPT_PATH, 'utf8')), false);
+  assert.equal(UNICODE_DASH_RE.test(fs.readFileSync(TEST_SOURCE_PATH, 'utf8')), false);
+  assert.ok(FRESH_ISO.endsWith('Z'));
+  assert.equal(CANONICAL_API_ORIGIN, 'https://api.rate.vn');
+  assert.equal(CANONICAL_MCP_ORIGIN, 'https://mcp.rate.vn');
+});

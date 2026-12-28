@@ -648,7 +648,7 @@ test('static Wave 201 safety guards hold on run-agent-contract-probe.mjs', () =>
   assert.ok(runStart > 0);
   const runBody = probeSrc.slice(runStart);
   const callBlocks = runBody.match(/buildErrorProbeRecord\(\{[\s\S]*?\n\s*\}\)/g) || [];
-  assert.equal(callBlocks.length, 26, `expected 26 buildErrorProbeRecord calls, got ${callBlocks.length}`);
+  assert.equal(callBlocks.length, 27, `expected 27 buildErrorProbeRecord calls, got ${callBlocks.length}`);
   for (const block of callBlocks) {
     assert.ok(
       block.includes('latencyMs: performance.now() - attemptStartMs'),

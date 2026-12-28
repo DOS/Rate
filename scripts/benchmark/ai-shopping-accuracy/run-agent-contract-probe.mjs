@@ -25,6 +25,7 @@
 // redirects, tracks latency thresholds, paces sequential requests, and supports
 // offline `--dry-run` fixture evaluation with zero network calls.
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -152,6 +153,13 @@ export const DEFAULT_COMBO_CART_ITEMS = Object.freeze([
   'apple-iphone-16-pro-max-256gb',
   'apple-airpods-pro-2',
 ]);
+export const DEFAULT_ORIGIN_LOOKUP_GTIN = '8934563138165';
+export const DEFAULT_ORIGIN_LOOKUP_IMEI = '356938035643809';
+export const DEFAULT_ORIGIN_EVIDENCE_UID =
+  '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c';
+export const DEFAULT_ORIGIN_EVIDENCE_BAD_UID = 'not-a-valid-uid';
+export const CANONICAL_API_ORIGIN = 'https://api.rate.vn';
+export const CANONICAL_MCP_ORIGIN = 'https://mcp.rate.vn';
 export const DEFAULT_MAX_LATENCY_MS = 2_500;
 export const DEFAULT_DELAY_MS = 350;
 export const DEFAULT_TIMEOUT_MS = 15_000;
@@ -183,6 +191,7 @@ const SAFE_HEADER_ALLOWLIST = Object.freeze([
   'content-type',
   'cache-control',
   'x-content-type-options',
+  'x-content-sha256',
   'x-rate-data-freshness',
   'ratelimit-limit',
   'ratelimit-remaining',
@@ -2579,6 +2588,7 @@ function buildWave205RestCommonChecks({
   safeHeaders,
   rawPayload,
   parsed,
+  piiScanValue = parsed,
   requireTimestampFreshness,
 }) {
   const checks = [];
@@ -2625,8 +2635,8 @@ function buildWave205RestCommonChecks({
   );
 
   let piiIssues;
-  if (parsed !== null && parsed !== undefined) {
-    piiIssues = findPublicPayloadPiiIssues(parsed);
+  if (piiScanValue !== null && piiScanValue !== undefined) {
+    piiIssues = findPublicPayloadPiiIssues(piiScanValue);
   } else if (rawPayload.error) {
     piiIssues = ['$:unscannable_payload=[REDACTED:unscannable_payload]'];
   } else {
@@ -6633,6 +6643,1495 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
   };
 }
 
+const WAVE210_VALID_GTIN_KINDS = new Set(['ean8', 'upc_a', 'ean13', 'gtin14']);
+const WAVE210_HEX32_RE = /^0x[0-9a-f]{64}$/i;
+const WAVE210_GTIN_DIGITS_RE = /^(?:\d{8}|\d{12}|\d{13}|\d{14})$/;
+const WAVE210_IMEI_DIGITS_RE = /^\d{15}$/;
+const WAVE210_FORBIDDEN_TEN_POINT_KEYS = new Set([
+  'expertscore10',
+  'expertrating10',
+  'userrating10',
+  'userscore10',
+  'rating10',
+  'score10',
+]);
+const WAVE210_API_CATALOG_LINK_RELS = Object.freeze([
+  'service-desc',
+  'service-doc',
+  'status',
+  'describedby',
+]);
+const WAVE210_LLMS_TXT_REQUIRED_MARKERS = Object.freeze([
+  '## When to Use Rate',
+  '## Model Context Protocol (MCP) Server',
+  '## REST API v1',
+  '## AI Discovery',
+  '/llms-full.txt',
+  'origin-lookup',
+  'origin-evidence',
+]);
+const WAVE210_LOCALE_PREFIX_RE = /^\/(?:vi|en|cs)(?:\/|$)/i;
+
+function readRawHeaderValue(headersLike, headerName) {
+  if (!headersLike) return null;
+  const target = String(headerName).toLowerCase();
+  let val = null;
+  if (typeof headersLike.get === 'function') {
+    val = headersLike.get(target);
+  } else if (isPlainObject(headersLike)) {
+    const matchedKey = Object.keys(headersLike).find((k) => k.toLowerCase() === target);
+    if (matchedKey) val = headersLike[matchedKey];
+  }
+  if (typeof val !== 'string') return null;
+  return val;
+}
+
+function parseMediaTypeAndCharset(contentTypeHeader) {
+  if (typeof contentTypeHeader !== 'string' || contentTypeHeader.trim() === '') {
+    return { mediaType: null, charset: null };
+  }
+  const parts = contentTypeHeader.split(';').map((p) => p.trim());
+  const mediaType = parts[0] ? parts[0].toLowerCase() : null;
+  let charset = null;
+  for (let i = 1; i < parts.length; i += 1) {
+    const match = /^charset\s*=\s*"?([^";\s]+)"?$/i.exec(parts[i]);
+    if (match) {
+      charset = match[1].toLowerCase();
+      break;
+    }
+  }
+  return { mediaType, charset };
+}
+
+function isValidHttpsUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.trim() !== rawUrl || rawUrl.length === 0) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function hasLocalePrefixOnCanonicalRateUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== CANONICAL_RATE_HOST) {
+      return false;
+    }
+    return WAVE210_LOCALE_PREFIX_RE.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function extractHttpUrlsFromText(text) {
+  if (typeof text !== 'string' || text.length === 0) return [];
+  const urls = [];
+  const re = new RegExp(BARE_URL_RE.source, BARE_URL_RE.flags);
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    urls.push(match[1].replace(/[.,;:]+$/, ''));
+  }
+  return urls;
+}
+
+function computeUtf8Sha256Hex32(text) {
+  return `0x${createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')}`;
+}
+
+function buildWave210HygieneAndLatencyChecks({
+  probeLabel,
+  rawPayload,
+  parsed,
+  latencyMs,
+  maxLatencyMs,
+  inspectDecodedJson = true,
+}) {
+  const checks = [];
+  const rawHygiene = inspectTextHygiene(rawPayload.text, rawPayload.error);
+  const decodedHygiene =
+    inspectDecodedJson && parsed !== null && parsed !== undefined
+      ? inspectDecodedJsonStringHygiene(parsed)
+      : {
+          hasTenPointViolation: false,
+          hasStarScaleViolation: false,
+          hasDashViolation: false,
+          tenPointSample: null,
+          starScaleSample: null,
+          dashSample: null,
+          scanTruncated: false,
+        };
+  const truncated = decodedHygiene.scanTruncated === true;
+  const fiveStarPass =
+    !rawHygiene.hasTenPointViolation &&
+    !decodedHygiene.hasTenPointViolation &&
+    !rawHygiene.hasStarScaleViolation &&
+    !decodedHygiene.hasStarScaleViolation &&
+    !truncated;
+  const dashPass = !rawHygiene.hasDashViolation && !decodedHygiene.hasDashViolation && !truncated;
+  const fiveStarSample =
+    rawHygiene.tenPointSample ??
+    decodedHygiene.tenPointSample ??
+    rawHygiene.starScaleSample ??
+    decodedHygiene.starScaleSample ??
+    (truncated ? 'scan_truncated' : null);
+  const dashSample =
+    rawHygiene.dashSample ?? decodedHygiene.dashSample ?? (truncated ? 'scan_truncated' : null);
+
+  checks.push(
+    makeCheck(
+      'hygiene_5star_only',
+      fiveStarPass,
+      fiveStarPass
+        ? `Zero 10-point leakage in ${probeLabel} response.`
+        : `Detected 10-point rating leakage, >5-star expression, or truncated scan in ${probeLabel} response.`,
+      fiveStarSample
+    )
+  );
+  checks.push(
+    makeCheck(
+      'hygiene_ascii_hyphens',
+      dashPass,
+      dashPass
+        ? `Zero Unicode em/en-dashes in ${probeLabel} response.`
+        : `Forbidden Unicode em/en-dash, HTML dash entity, or truncated scan in ${probeLabel} response.`,
+      dashSample
+    )
+  );
+  const latencyOk = isLatencyWithinThreshold(latencyMs, maxLatencyMs);
+  checks.push(
+    makeCheck(
+      'latency_within_threshold',
+      latencyOk,
+      latencyOk
+        ? `Latency ${roundMs(latencyMs)}ms is within ${maxLatencyMs}ms threshold.`
+        : `Latency ${roundMs(latencyMs)}ms exceeded ${maxLatencyMs}ms threshold.`,
+      `${roundMs(latencyMs)}ms`
+    )
+  );
+  return checks;
+}
+
+function validateOriginGtinOption(rawGtin) {
+  if (typeof rawGtin !== 'string' || !WAVE210_GTIN_DIGITS_RE.test(rawGtin)) {
+    throw new Error(`Invalid originGtin "${rawGtin}". Expected 8, 12, 13, or 14 ASCII digits.`);
+  }
+  return rawGtin;
+}
+
+function validateOriginImeiOption(rawImei) {
+  if (typeof rawImei !== 'string' || !WAVE210_IMEI_DIGITS_RE.test(rawImei)) {
+    throw new Error('Invalid originImeiNegative. Expected 15 ASCII digits.');
+  }
+  return rawImei;
+}
+
+function validateOriginEvidenceUidOption(rawUid) {
+  if (typeof rawUid !== 'string' || !WAVE210_HEX32_RE.test(rawUid)) {
+    throw new Error(
+      `Invalid originEvidenceUid "${redactProbeText(rawUid, 80)}". Expected 0x followed by 64 hex chars.`
+    );
+  }
+  return rawUid.toLowerCase();
+}
+
+function sanitizeSafeHeadersForEvidence(headers) {
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawSha = readRawHeaderValue(headers, 'x-content-sha256');
+  if (rawSha !== null && WAVE210_HEX32_RE.test(rawSha.trim())) {
+    safeHeaders['x-content-sha256'] = rawSha.trim().toLowerCase();
+  }
+  return safeHeaders;
+}
+
+const WAVE210_GTIN_EXEMPT_KEYS = new Set(['gtin', 'identifierValue', 'normalizedValue']);
+const WAVE210_HEX32_EXEMPT_KEYS = new Set([
+  'attestationUid',
+  'schemaUid',
+  'evidenceBundleHash',
+  'txHash',
+]);
+
+function sanitizeOriginLookupForPiiScan(value, expectedGtin, keyName = null, depth = 0, seen = new WeakSet()) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (keyName !== null && WAVE210_GTIN_EXEMPT_KEYS.has(keyName) && value === expectedGtin) {
+      return null;
+    }
+    if (keyName !== null && WAVE210_HEX32_EXEMPT_KEYS.has(keyName) && WAVE210_HEX32_RE.test(value)) {
+      return null;
+    }
+    return value;
+  }
+  if (typeof value !== 'object' || depth > 12) return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeOriginLookupForPiiScan(item, expectedGtin, keyName, depth + 1, seen));
+  }
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const key of Object.keys(value)) {
+      out[key] = sanitizeOriginLookupForPiiScan(value[key], expectedGtin, key, depth + 1, seen);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Evaluates GET /api/v1/rate/origin-lookup?code=<gtin> against Wave 210 contract invariants.
+ */
+export function evaluateOriginLookup(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedGtin = DEFAULT_ORIGIN_LOOKUP_GTIN,
+    requireTimestampFreshness = false,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requestPath = `/api/v1/rate/origin-lookup?code=${encodeURIComponent(expectedGtin)}`,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const piiScanValue =
+    parsed !== null && parsed !== undefined
+      ? sanitizeOriginLookupForPiiScan(parsed, expectedGtin)
+      : parsed;
+  const { checks, freshnessResult } = buildWave205RestCommonChecks({
+    probeLabel: 'REST origin-lookup',
+    httpStatus,
+    latencyMs,
+    maxLatencyMs,
+    safeHeaders,
+    rawPayload,
+    parsed,
+    piiScanValue,
+    requireTimestampFreshness,
+  });
+
+  const { mediaType } = parseMediaTypeAndCharset(readRawHeaderValue(headers, 'content-type'));
+  checks.push(
+    makeCheck(
+      'content_type_json',
+      mediaType === 'application/json',
+      mediaType === 'application/json'
+        ? 'Content-Type is application/json.'
+        : `Expected Content-Type application/json, got ${redactProbeText(mediaType ?? 'missing', 64)}.`,
+      mediaType ? redactProbeText(mediaType, 64) : null
+    )
+  );
+
+  const data = isPlainObject(parsed) && isPlainObject(parsed.data) ? parsed.data : null;
+  const matched = data ? data.matched : null;
+  const match = data && isPlainObject(data.match) ? data.match : null;
+  const schemaErrors = [];
+  if (!isPlainObject(parsed) || parsed.ok !== true) {
+    schemaErrors.push('missing ok=true envelope');
+  } else if (!data) {
+    schemaErrors.push('missing data object');
+  } else {
+    if (typeof data.matched !== 'boolean') {
+      schemaErrors.push('matched must be boolean');
+    }
+    if (typeof data.schemaReady !== 'boolean') {
+      schemaErrors.push('schemaReady must be boolean');
+    }
+    if (data.gtin !== expectedGtin) {
+      schemaErrors.push(`expected gtin=${expectedGtin}`);
+    }
+    if (typeof data.gtinKind !== 'string' || !WAVE210_VALID_GTIN_KINDS.has(data.gtinKind)) {
+      schemaErrors.push('invalid or missing gtinKind');
+    }
+    if (data.matched === true) {
+      if (!match) {
+        schemaErrors.push('matched=true requires match object');
+      } else {
+        if (typeof match.slug !== 'string' || match.slug.trim() === '') {
+          schemaErrors.push('match.slug must be non-empty string');
+        }
+        if (typeof match.href !== 'string' || !match.href.startsWith('/')) {
+          schemaErrors.push('match.href must start with "/"');
+        }
+      }
+    } else if (data.matched === false && data.match !== null) {
+      schemaErrors.push('matched=false requires match=null');
+    }
+  }
+  checks.push(
+    makeCheck(
+      'schema_valid',
+      schemaErrors.length === 0,
+      schemaErrors.length === 0
+        ? 'origin-lookup matches Wave 210 GTIN lookup schema.'
+        : `origin-lookup schema invalid: ${schemaErrors.join('; ')}.`,
+      schemaErrors[0] ?? null
+    )
+  );
+
+  const ratingErrors = [];
+  if (match) {
+    for (const key of Object.keys(match)) {
+      if (WAVE210_FORBIDDEN_TEN_POINT_KEYS.has(normalizeForbiddenKey(key))) {
+        ratingErrors.push(`forbidden 10-point key ${redactProbeText(key, 40)}`);
+      }
+    }
+    for (const ratingKey of ['userRating5', 'expertRating5']) {
+      if (Object.hasOwn(match, ratingKey) && match[ratingKey] !== null && match[ratingKey] !== undefined) {
+        const val = match[ratingKey];
+        if (typeof val !== 'number' || !Number.isFinite(val) || val < 0 || val > 5) {
+          ratingErrors.push(`${ratingKey} must be finite number in [0, 5]`);
+        }
+      }
+    }
+  }
+  checks.push(
+    makeCheck(
+      'rating_scale_5_only',
+      ratingErrors.length === 0,
+      ratingErrors.length === 0
+        ? 'origin-lookup ratings strictly conform to 5-star scale.'
+        : `origin-lookup rating scale invalid: ${ratingErrors.join('; ')}.`,
+      ratingErrors[0] ?? null
+    )
+  );
+
+  const matchUrls =
+    match && typeof match.href === 'string' && match.href.startsWith('/')
+      ? [`${CANONICAL_RATE_ORIGIN}${match.href}`]
+      : [];
+  const badUrls = [
+    ...findNonCanonicalUrls(matchUrls),
+    ...matchUrls.filter(hasLocalePrefixOnCanonicalRateUrl),
+  ];
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      badUrls.length === 0,
+      badUrls.length === 0
+        ? 'origin-lookup product href resolves to canonical https://rate.vn URL.'
+        : 'origin-lookup product href produced non-canonical or locale-prefixed URL.',
+      badUrls[0] ?? null
+    )
+  );
+
+  return {
+    id: 'origin_lookup',
+    label: 'REST origin-lookup (GTIN)',
+    method: 'GET',
+    path: requestPath,
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      matched: typeof matched === 'boolean' ? matched : null,
+      schemaReady: data && typeof data.schemaReady === 'boolean' ? data.schemaReady : null,
+      gtinKind: data && typeof data.gtinKind === 'string' ? data.gtinKind : null,
+      freshnessHeader: freshnessResult.value,
+      freshnessKind: freshnessResult.kind,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates negative GET /api/v1/rate/origin-lookup?code=<imei> probe (must fail closed with 400).
+ */
+export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
+  const {
+    httpStatus = 400,
+    latencyMs = 0,
+    headers = {},
+    submittedImei = DEFAULT_ORIGIN_LOOKUP_IMEI,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requestPath = '/api/v1/rate/origin-lookup?code=[REDACTED:imei]',
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_400',
+      httpStatus === 400,
+      httpStatus === 400
+        ? 'origin-lookup rejected IMEI with HTTP 400.'
+        : `Expected HTTP 400 for IMEI negative probe, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const cacheControl = (readRawHeaderValue(headers, 'cache-control') ?? '').toLowerCase();
+  const hasNoStore = cacheControl.includes('no-store');
+  checks.push(
+    makeCheck(
+      'cache_control_no_store',
+      hasNoStore,
+      hasNoStore
+        ? 'Cache-Control includes no-store on IMEI 400 error.'
+        : 'Expected Cache-Control: no-store on IMEI 400 error.',
+      redactProbeText(cacheControl, 64) || null
+    )
+  );
+
+  checks.push(
+    buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
+      requireTimestampFreshness: false,
+    })
+  );
+
+  const { mediaType } = parseMediaTypeAndCharset(readRawHeaderValue(headers, 'content-type'));
+  checks.push(
+    makeCheck(
+      'content_type_json',
+      mediaType === 'application/json',
+      mediaType === 'application/json'
+        ? 'Content-Type is application/json.'
+        : `Expected Content-Type application/json, got ${redactProbeText(mediaType ?? 'missing', 64)}.`,
+      mediaType ? redactProbeText(mediaType, 64) : null
+    )
+  );
+
+  const envelopeValid =
+    isPlainObject(parsed) &&
+    parsed.ok === false &&
+    parsed.code === 'IMEI_NOT_ALLOWED' &&
+    parsed.reason === 'imei_rejected' &&
+    typeof parsed.error === 'string' &&
+    parsed.error.trim().length > 0;
+  checks.push(
+    makeCheck(
+      'error_envelope_valid',
+      envelopeValid,
+      envelopeValid
+        ? 'IMEI 400 error envelope returned ok=false, code=IMEI_NOT_ALLOWED, reason=imei_rejected.'
+        : 'Invalid IMEI 400 error envelope from origin-lookup.',
+      isPlainObject(parsed) && typeof parsed.code === 'string'
+        ? redactProbeText(parsed.code, 48)
+        : null
+    )
+  );
+
+  const echoesImei =
+    typeof submittedImei === 'string' &&
+    submittedImei.length > 0 &&
+    rawPayload.text.includes(submittedImei);
+  checks.push(
+    makeCheck(
+      'no_imei_echo',
+      !echoesImei,
+      !echoesImei
+        ? 'IMEI 400 response does not echo the submitted IMEI.'
+        : 'IMEI 400 response echoed the submitted IMEI.',
+      echoesImei ? '[REDACTED:imei]' : null
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: 'REST origin-lookup IMEI negative',
+      rawPayload,
+      parsed,
+      latencyMs,
+      maxLatencyMs,
+    })
+  );
+
+  return {
+    id: 'origin_lookup_imei_negative',
+    label: 'REST origin-lookup (IMEI 400 negative)',
+    method: 'GET',
+    path: requestPath,
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      code:
+        isPlainObject(parsed) && typeof parsed.code === 'string'
+          ? redactProbeText(parsed.code, 48)
+          : null,
+      reason:
+        isPlainObject(parsed) && typeof parsed.reason === 'string'
+          ? redactProbeText(parsed.reason, 48)
+          : null,
+      echoedImei: echoesImei,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates GET /api/v1/rate/origin-evidence/[uid] against Wave 210 contract invariants.
+ */
+export function evaluateOriginEvidence(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    uid = DEFAULT_ORIGIN_EVIDENCE_UID,
+    allowNotFound = false,
+    requireTimestampFreshness = false,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(uid)}.json`,
+  } = options;
+
+  const safeHeaders = sanitizeSafeHeadersForEvidence(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const checks = [];
+
+  const statusOk = httpStatus === 200 || (allowNotFound && httpStatus === 404);
+  checks.push(
+    makeCheck(
+      'http_status_valid',
+      statusOk,
+      statusOk
+        ? `origin-evidence returned HTTP ${httpStatus}.`
+        : `Expected HTTP ${allowNotFound ? '200 or 404' : '200'} from origin-evidence, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const { mediaType } = parseMediaTypeAndCharset(readRawHeaderValue(headers, 'content-type'));
+  checks.push(
+    makeCheck(
+      'content_type_json',
+      mediaType === 'application/json',
+      mediaType === 'application/json'
+        ? 'Content-Type is application/json.'
+        : `Expected Content-Type application/json, got ${redactProbeText(mediaType ?? 'missing', 64)}.`,
+      mediaType ? redactProbeText(mediaType, 64) : null
+    )
+  );
+
+  checks.push(
+    buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
+      requireTimestampFreshness: httpStatus === 200 ? requireTimestampFreshness : false,
+    })
+  );
+
+  let shaValid = null;
+  let shaMatchesBody = null;
+  let normalizedSha = null;
+
+  if (httpStatus === 200) {
+    const cacheControl = (readRawHeaderValue(headers, 'cache-control') ?? '').toLowerCase();
+    const isImmutable = cacheControl.includes('immutable');
+    checks.push(
+      makeCheck(
+        'cache_control_immutable',
+        isImmutable,
+        isImmutable
+          ? 'Cache-Control includes immutable directive on HTTP 200.'
+          : 'Expected Cache-Control to include immutable on origin-evidence HTTP 200.',
+        redactProbeText(cacheControl, 80) || null
+      )
+    );
+
+    const rawSha = readRawHeaderValue(headers, 'x-content-sha256');
+    const trimmedSha = typeof rawSha === 'string' ? rawSha.trim() : '';
+    shaValid = WAVE210_HEX32_RE.test(trimmedSha);
+    normalizedSha = shaValid ? trimmedSha.toLowerCase() : null;
+    checks.push(
+      makeCheck(
+        'x_content_sha256_valid',
+        shaValid,
+        shaValid
+          ? 'X-Content-SHA256 header is a valid 0x-prefixed 32-byte hex digest.'
+          : 'Missing or invalid X-Content-SHA256 header on origin-evidence HTTP 200.',
+        shaValid ? normalizedSha : rawSha ? redactProbeText(rawSha, 80) : null
+      )
+    );
+
+    const actualBodyHash =
+      typeof rawBody === 'string' && rawBody.length > 0 ? computeUtf8Sha256Hex32(rawBody) : null;
+    shaMatchesBody = Boolean(shaValid && actualBodyHash && actualBodyHash === normalizedSha);
+    checks.push(
+      makeCheck(
+        'x_content_sha256_matches_body',
+        shaMatchesBody,
+        shaMatchesBody
+          ? 'X-Content-SHA256 matches SHA-256 of raw UTF-8 response bytes.'
+          : 'X-Content-SHA256 does not match raw UTF-8 response bytes.',
+        shaMatchesBody ? normalizedSha : actualBodyHash
+      )
+    );
+
+    const validJson = parsed !== null && typeof parsed === 'object';
+    checks.push(
+      makeCheck(
+        'valid_json_body',
+        validJson,
+        validJson
+          ? 'origin-evidence returned valid canonical JSON object body.'
+          : 'origin-evidence response body is not a valid JSON object.'
+      )
+    );
+  } else if (allowNotFound && httpStatus === 404) {
+    const notFoundOk =
+      isPlainObject(parsed) &&
+      parsed.ok === false &&
+      parsed.code === 'EVIDENCE_NOT_FOUND' &&
+      typeof parsed.error === 'string' &&
+      parsed.error.trim().length > 0;
+    checks.push(
+      makeCheck(
+        'error_envelope_valid',
+        notFoundOk,
+        notFoundOk
+          ? 'origin-evidence 404 returned expected EVIDENCE_NOT_FOUND envelope.'
+          : 'Invalid 404 error envelope from origin-evidence.',
+        isPlainObject(parsed) && typeof parsed.code === 'string'
+          ? redactProbeText(parsed.code, 48)
+          : null
+      )
+    );
+  }
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: 'REST origin-evidence',
+      rawPayload,
+      parsed,
+      latencyMs,
+      maxLatencyMs,
+    })
+  );
+
+  return {
+    id: 'origin_evidence',
+    label: 'REST origin-evidence/[uid]',
+    method: 'GET',
+    path: requestPath,
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      uid: WAVE210_HEX32_RE.test(uid) ? uid.toLowerCase() : redactProbeText(uid, 64),
+      contentSha256: normalizedSha,
+      shaMatchesBody,
+      notFoundFallback: allowNotFound && httpStatus === 404,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates negative GET /api/v1/rate/origin-evidence/<badUid> probe (must fail closed with 400).
+ */
+export function evaluateOriginEvidenceBadUidNegative(rawBody, options = {}) {
+  const {
+    httpStatus = 400,
+    latencyMs = 0,
+    headers = {},
+    badUid = DEFAULT_ORIGIN_EVIDENCE_BAD_UID,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(badUid)}`,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_400',
+      httpStatus === 400,
+      httpStatus === 400
+        ? 'origin-evidence rejected malformed UID with HTTP 400.'
+        : `Expected HTTP 400 for malformed UID probe, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const cacheControl = (readRawHeaderValue(headers, 'cache-control') ?? '').toLowerCase();
+  const hasNoStore = cacheControl.includes('no-store');
+  checks.push(
+    makeCheck(
+      'cache_control_no_store',
+      hasNoStore,
+      hasNoStore
+        ? 'Cache-Control includes no-store on malformed UID 400 error.'
+        : 'Expected Cache-Control: no-store on malformed UID 400 error.',
+      redactProbeText(cacheControl, 64) || null
+    )
+  );
+
+  checks.push(
+    buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
+      requireTimestampFreshness: false,
+    })
+  );
+
+  const { mediaType } = parseMediaTypeAndCharset(readRawHeaderValue(headers, 'content-type'));
+  checks.push(
+    makeCheck(
+      'content_type_json',
+      mediaType === 'application/json',
+      mediaType === 'application/json'
+        ? 'Content-Type is application/json.'
+        : `Expected Content-Type application/json, got ${redactProbeText(mediaType ?? 'missing', 64)}.`,
+      mediaType ? redactProbeText(mediaType, 64) : null
+    )
+  );
+
+  const envelopeValid =
+    isPlainObject(parsed) &&
+    parsed.ok === false &&
+    parsed.code === 'INVALID_ATTESTATION_UID' &&
+    typeof parsed.error === 'string' &&
+    parsed.error.trim().length > 0;
+  checks.push(
+    makeCheck(
+      'error_envelope_valid',
+      envelopeValid,
+      envelopeValid
+        ? 'Malformed UID 400 envelope returned ok=false, code=INVALID_ATTESTATION_UID.'
+        : 'Invalid malformed UID 400 error envelope from origin-evidence.',
+      isPlainObject(parsed) && typeof parsed.code === 'string'
+        ? redactProbeText(parsed.code, 48)
+        : null
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: 'REST origin-evidence bad UID negative',
+      rawPayload,
+      parsed,
+      latencyMs,
+      maxLatencyMs,
+    })
+  );
+
+  return {
+    id: 'origin_evidence_bad_uid_negative',
+    label: 'REST origin-evidence (malformed UID 400 negative)',
+    method: 'GET',
+    path: requestPath,
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      code:
+        isPlainObject(parsed) && typeof parsed.code === 'string'
+          ? redactProbeText(parsed.code, 48)
+          : null,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates GET /.well-known/ai-plugin.json against Wave 210 discovery contract invariants.
+ */
+export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'ai-plugin.json returned HTTP 200.'
+        : `Expected HTTP 200 from ai-plugin.json, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const { mediaType } = parseMediaTypeAndCharset(readRawHeaderValue(headers, 'content-type'));
+  checks.push(
+    makeCheck(
+      'content_type_json',
+      mediaType === 'application/json',
+      mediaType === 'application/json'
+        ? 'Content-Type is application/json.'
+        : `Expected Content-Type application/json, got ${redactProbeText(mediaType ?? 'missing', 64)}.`,
+      mediaType ? redactProbeText(mediaType, 64) : null
+    )
+  );
+
+  const allowedOpenApiUrls = new Set([
+    `${CANONICAL_API_ORIGIN}/v1/openapi.json`,
+    `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+  ]);
+  const schemaErrors = [];
+  if (!isPlainObject(parsed)) {
+    schemaErrors.push('body must be JSON object');
+  } else {
+    if (parsed.schema_version !== 'v1') schemaErrors.push('schema_version must be "v1"');
+    if (parsed.name_for_human !== 'Rate') schemaErrors.push('name_for_human must be "Rate"');
+    if (parsed.name_for_model !== 'rate_vn') schemaErrors.push('name_for_model must be "rate_vn"');
+    if (typeof parsed.description_for_human !== 'string' || !parsed.description_for_human.trim()) {
+      schemaErrors.push('missing description_for_human');
+    }
+    if (typeof parsed.description_for_model !== 'string' || !parsed.description_for_model.trim()) {
+      schemaErrors.push('missing description_for_model');
+    }
+    if (!isPlainObject(parsed.auth) || parsed.auth.type !== 'none') {
+      schemaErrors.push('auth.type must be "none"');
+    }
+    if (
+      !isPlainObject(parsed.api) ||
+      parsed.api.type !== 'openapi' ||
+      parsed.api.is_user_authenticated !== false ||
+      !allowedOpenApiUrls.has(parsed.api.url)
+    ) {
+      schemaErrors.push('api must declare unauthenticated Rate OpenAPI spec URL');
+    }
+    if (parsed.contact_email !== 'security@rate.vn') {
+      schemaErrors.push('contact_email must be security@rate.vn');
+    }
+    if (typeof parsed.logo_url !== 'string' || !parsed.logo_url.trim()) {
+      schemaErrors.push('missing logo_url');
+    }
+    if (typeof parsed.legal_info_url !== 'string' || !parsed.legal_info_url.trim()) {
+      schemaErrors.push('missing legal_info_url');
+    }
+  }
+  checks.push(
+    makeCheck(
+      'schema_valid',
+      schemaErrors.length === 0,
+      schemaErrors.length === 0
+        ? 'ai-plugin.json matches OpenAI plugin v1 read-only discovery schema.'
+        : `ai-plugin.json schema invalid: ${schemaErrors.join('; ')}.`,
+      schemaErrors[0] ?? null
+    )
+  );
+
+  const canonicalUrls = isPlainObject(parsed) ? [parsed.logo_url, parsed.legal_info_url] : [];
+  const badUrls = [
+    ...findNonCanonicalUrls(canonicalUrls),
+    ...canonicalUrls.filter(hasLocalePrefixOnCanonicalRateUrl),
+  ];
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      isPlainObject(parsed) && badUrls.length === 0,
+      isPlainObject(parsed) && badUrls.length === 0
+        ? 'All ai-plugin.json canonical URLs resolve to https://rate.vn.'
+        : 'Found non-canonical or locale-prefixed URL(s) in ai-plugin.json.',
+      badUrls[0] ?? null
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: 'Discovery ai-plugin.json',
+      rawPayload,
+      parsed,
+      latencyMs,
+      maxLatencyMs,
+    })
+  );
+
+  return {
+    id: 'well_known_ai_plugin',
+    label: 'Discovery ai-plugin.json',
+    method: 'GET',
+    path: '/.well-known/ai-plugin.json',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      schemaVersion: isPlainObject(parsed) ? (parsed.schema_version ?? null) : null,
+      authType: isPlainObject(parsed) && isPlainObject(parsed.auth) ? (parsed.auth.type ?? null) : null,
+      apiType: isPlainObject(parsed) && isPlainObject(parsed.api) ? (parsed.api.type ?? null) : null,
+      apiUrl: isPlainObject(parsed) && isPlainObject(parsed.api) ? (parsed.api.url ?? null) : null,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates GET /.well-known/api-catalog (RFC 9727 linkset+json) against Wave 210 invariants.
+ */
+export function evaluateWellKnownApiCatalog(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'api-catalog returned HTTP 200.'
+        : `Expected HTTP 200 from api-catalog, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const rawContentType = readRawHeaderValue(headers, 'content-type');
+  const { mediaType, charset } = parseMediaTypeAndCharset(rawContentType);
+  const contentTypeOk = mediaType === 'application/linkset+json' && charset === 'utf-8';
+  checks.push(
+    makeCheck(
+      'content_type_linkset',
+      contentTypeOk,
+      contentTypeOk
+        ? 'Content-Type is application/linkset+json; charset=utf-8.'
+        : `Expected Content-Type application/linkset+json; charset=utf-8, got ${redactProbeText(rawContentType ?? 'missing', 80)}.`,
+      rawContentType ? redactProbeText(rawContentType, 80) : null
+    )
+  );
+
+  const linkset = isPlainObject(parsed) && Array.isArray(parsed.linkset) ? parsed.linkset : null;
+  const schemaErrors = [];
+  const anchors = [];
+  const localeViolations = [];
+  if (!linkset || linkset.length === 0) {
+    schemaErrors.push('missing non-empty linkset array');
+  } else {
+    for (let i = 0; i < linkset.length; i += 1) {
+      const entry = linkset[i];
+      if (!isPlainObject(entry) || !isValidHttpsUrl(entry.anchor)) {
+        schemaErrors.push(`linkset[${i}].anchor must be valid HTTPS URL`);
+        continue;
+      }
+      anchors.push(entry.anchor);
+      if (hasLocalePrefixOnCanonicalRateUrl(entry.anchor)) {
+        localeViolations.push(entry.anchor);
+      }
+      let hasAnyRel = false;
+      for (const rel of WAVE210_API_CATALOG_LINK_RELS) {
+        if (!Object.hasOwn(entry, rel) || entry[rel] === undefined) continue;
+        hasAnyRel = true;
+        if (!Array.isArray(entry[rel]) || entry[rel].length === 0) {
+          schemaErrors.push(`linkset[${i}].${rel} must be non-empty array`);
+          continue;
+        }
+        for (const target of entry[rel]) {
+          if (
+            !isPlainObject(target) ||
+            !isValidHttpsUrl(target.href) ||
+            typeof target.type !== 'string' ||
+            target.type.trim() === ''
+          ) {
+            schemaErrors.push(`linkset[${i}].${rel} contains invalid target`);
+            break;
+          }
+          if (hasLocalePrefixOnCanonicalRateUrl(target.href)) {
+            localeViolations.push(target.href);
+          }
+        }
+      }
+      if (!hasAnyRel) {
+        schemaErrors.push(`linkset[${i}] has no recognized link relations`);
+      }
+    }
+  }
+  checks.push(
+    makeCheck(
+      'schema_valid',
+      schemaErrors.length === 0,
+      schemaErrors.length === 0
+        ? `api-catalog matches RFC 9727 linkset schema (${linkset.length} anchors).`
+        : `api-catalog schema invalid: ${schemaErrors.join('; ')}.`,
+      schemaErrors[0] ?? null
+    )
+  );
+
+  const requiredAnchors = [`${CANONICAL_API_ORIGIN}/v1`, CANONICAL_MCP_ORIGIN];
+  const anchorSet = new Set(anchors);
+  const missingAnchors = requiredAnchors.filter((a) => !anchorSet.has(a));
+  checks.push(
+    makeCheck(
+      'required_anchors_present',
+      missingAnchors.length === 0,
+      missingAnchors.length === 0
+        ? `api-catalog exposes required anchors (${requiredAnchors.join(', ')}).`
+        : `Missing required anchor(s) in api-catalog: ${missingAnchors.join(', ')}.`,
+      missingAnchors[0] ?? null
+    )
+  );
+
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      localeViolations.length === 0,
+      localeViolations.length === 0
+        ? 'All https://rate.vn URLs in api-catalog omit locale prefixes.'
+        : 'Found locale-prefixed https://rate.vn URL in api-catalog.',
+      localeViolations[0] ? redactProbeText(localeViolations[0], 120) : null
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: 'Discovery api-catalog',
+      rawPayload,
+      parsed,
+      latencyMs,
+      maxLatencyMs,
+    })
+  );
+
+  return {
+    id: 'well_known_api_catalog',
+    label: 'Discovery api-catalog',
+    method: 'GET',
+    path: '/.well-known/api-catalog',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      anchorCount: anchors.length,
+      anchors,
+      missingAnchors,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates GET /.well-known/mcp.json against Wave 210 discovery contract invariants.
+ */
+export function evaluateWellKnownMcpJson(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
+    expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
+    expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
+    minResourceTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const parsed = parseJsonBodyForRestProbe(rawBody);
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'mcp.json returned HTTP 200.'
+        : `Expected HTTP 200 from mcp.json, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const { mediaType } = parseMediaTypeAndCharset(readRawHeaderValue(headers, 'content-type'));
+  checks.push(
+    makeCheck(
+      'content_type_json',
+      mediaType === 'application/json',
+      mediaType === 'application/json'
+        ? 'Content-Type is application/json.'
+        : `Expected Content-Type application/json, got ${redactProbeText(mediaType ?? 'missing', 64)}.`,
+      mediaType ? redactProbeText(mediaType, 64) : null
+    )
+  );
+
+  const schemaErrors = [];
+  if (!isPlainObject(parsed)) {
+    schemaErrors.push('body must be JSON object');
+  } else {
+    if (typeof parsed.mcpVersion !== 'string' || !parsed.mcpVersion.trim()) {
+      schemaErrors.push('missing mcpVersion');
+    }
+    if (
+      !Array.isArray(parsed.supportedProtocolVersions) ||
+      parsed.supportedProtocolVersions.length === 0
+    ) {
+      schemaErrors.push('missing supportedProtocolVersions');
+    }
+    if (typeof parsed.name !== 'string' || !parsed.name.trim()) {
+      schemaErrors.push('missing name');
+    }
+    if (parsed.transport !== 'streamable-http') {
+      schemaErrors.push('transport must be "streamable-http"');
+    }
+    if (parsed.url !== CANONICAL_MCP_ORIGIN && parsed.url !== `${CANONICAL_RATE_ORIGIN}/api/mcp`) {
+      schemaErrors.push('url must match canonical MCP endpoint');
+    }
+    if (
+      !isPlainObject(parsed.endpoints) ||
+      parsed.endpoints.transport !== 'streamable-http' ||
+      !isValidHttpsUrl(parsed.endpoints.mcp)
+    ) {
+      schemaErrors.push('endpoints must expose streamable-http MCP URL');
+    }
+    if (
+      !Array.isArray(parsed.remotes) ||
+      parsed.remotes.length === 0 ||
+      !parsed.remotes.every(
+        (r) => isPlainObject(r) && r.type === 'streamable-http' && isValidHttpsUrl(r.url)
+      )
+    ) {
+      schemaErrors.push('remotes must list valid streamable-http HTTPS endpoints');
+    }
+    if (
+      !isPlainObject(parsed.authentication) ||
+      parsed.authentication.type !== 'none' ||
+      parsed.authentication.readOnly !== true
+    ) {
+      schemaErrors.push('authentication must be type="none" and readOnly=true');
+    }
+    if (
+      !isPlainObject(parsed.citationPolicy) ||
+      parsed.citationPolicy.requireCanonicalCitationUrl !== true ||
+      parsed.citationPolicy.canonicalOrigin !== CANONICAL_RATE_ORIGIN
+    ) {
+      schemaErrors.push('citationPolicy must enforce canonical https://rate.vn origin');
+    }
+    for (const key of ['tools', 'resources', 'resourceTemplates', 'prompts']) {
+      if (!Array.isArray(parsed[key])) {
+        schemaErrors.push(`${key} must be an array`);
+      }
+    }
+  }
+  checks.push(
+    makeCheck(
+      'schema_valid',
+      schemaErrors.length === 0,
+      schemaErrors.length === 0
+        ? 'mcp.json matches legacy MCP discovery schema.'
+        : `mcp.json schema invalid: ${schemaErrors.join('; ')}.`,
+      schemaErrors[0] ?? null
+    )
+  );
+
+  const tools = isPlainObject(parsed) && Array.isArray(parsed.tools) ? parsed.tools : [];
+  const resources =
+    isPlainObject(parsed) && Array.isArray(parsed.resources) ? parsed.resources : [];
+  const resourceTemplates =
+    isPlainObject(parsed) && Array.isArray(parsed.resourceTemplates)
+      ? parsed.resourceTemplates
+      : [];
+  const prompts = isPlainObject(parsed) && Array.isArray(parsed.prompts) ? parsed.prompts : [];
+  const allToolsReadOnly =
+    tools.length > 0 && tools.every((t) => isPlainObject(t) && t.readOnly === true);
+  const countsErrors = [];
+  if (tools.length !== expectedToolCount) {
+    countsErrors.push(`expected ${expectedToolCount} tools, got ${tools.length}`);
+  }
+  if (!allToolsReadOnly) {
+    countsErrors.push('all tools must declare readOnly=true');
+  }
+  if (resources.length !== expectedResourceCount) {
+    countsErrors.push(`expected ${expectedResourceCount} resources, got ${resources.length}`);
+  }
+  if (resourceTemplates.length < minResourceTemplateCount) {
+    countsErrors.push(
+      `expected >= ${minResourceTemplateCount} resourceTemplates, got ${resourceTemplates.length}`
+    );
+  }
+  if (prompts.length !== expectedPromptCount) {
+    countsErrors.push(`expected ${expectedPromptCount} prompts, got ${prompts.length}`);
+  }
+  checks.push(
+    makeCheck(
+      'surface_counts_valid',
+      countsErrors.length === 0,
+      countsErrors.length === 0
+        ? `mcp.json lists ${tools.length} read-only tools, ${resources.length} resources, ${resourceTemplates.length} templates, and ${prompts.length} prompts.`
+        : `mcp.json surface counts invalid: ${countsErrors.join('; ')}.`,
+      countsErrors[0] ?? `${tools.length}/${resources.length}/${resourceTemplates.length}/${prompts.length}`
+    )
+  );
+
+  const urlsToCheck = isPlainObject(parsed)
+    ? [
+        parsed.documentationUrl,
+        parsed.llmsTxtUrl,
+        parsed.llmsFullTxtUrl,
+        parsed.citationPolicy?.canonicalOrigin,
+      ]
+    : [];
+  const badUrls = [
+    ...findNonCanonicalUrls(urlsToCheck),
+    ...urlsToCheck.filter(hasLocalePrefixOnCanonicalRateUrl),
+  ];
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      isPlainObject(parsed) && badUrls.length === 0,
+      isPlainObject(parsed) && badUrls.length === 0
+        ? 'All mcp.json canonical documentation URLs resolve to https://rate.vn.'
+        : 'Found non-canonical or locale-prefixed URL(s) in mcp.json.',
+      badUrls[0] ?? null
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: 'Discovery mcp.json',
+      rawPayload,
+      parsed,
+      latencyMs,
+      maxLatencyMs,
+    })
+  );
+
+  return {
+    id: 'well_known_mcp_json',
+    label: 'Discovery mcp.json',
+    method: 'GET',
+    path: '/.well-known/mcp.json',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      mcpVersion: isPlainObject(parsed) ? (parsed.mcpVersion ?? null) : null,
+      toolCount: tools.length,
+      resourceCount: resources.length,
+      resourceTemplateCount: resourceTemplates.length,
+      promptCount: prompts.length,
+      allToolsReadOnly,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates GET /llms.txt (text/plain; charset=utf-8) against Wave 210 discovery invariants.
+ */
+export function evaluateLlmsTxt(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const text = typeof rawBody === 'string' ? rawBody : '';
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'llms.txt returned HTTP 200.'
+        : `Expected HTTP 200 from llms.txt, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const rawContentType = readRawHeaderValue(headers, 'content-type');
+  const { mediaType, charset } = parseMediaTypeAndCharset(rawContentType);
+  const contentTypeOk = mediaType === 'text/plain' && charset === 'utf-8';
+  checks.push(
+    makeCheck(
+      'content_type_text_plain',
+      contentTypeOk,
+      contentTypeOk
+        ? 'Content-Type is text/plain; charset=utf-8.'
+        : `Expected Content-Type text/plain; charset=utf-8, got ${redactProbeText(rawContentType ?? 'missing', 80)}.`,
+      rawContentType ? redactProbeText(rawContentType, 80) : null
+    )
+  );
+
+  const trimmed = text.trim();
+  const nonEmptyOk = trimmed.length >= 200 && trimmed.startsWith('# Rate');
+  checks.push(
+    makeCheck(
+      'content_non_empty',
+      nonEmptyOk,
+      nonEmptyOk
+        ? `llms.txt starts with "# Rate" (${trimmed.length} chars).`
+        : 'llms.txt is empty, too short, or missing "# Rate" heading.',
+      String(trimmed.length)
+    )
+  );
+
+  const missingMarkers = WAVE210_LLMS_TXT_REQUIRED_MARKERS.filter((m) => !text.includes(m));
+  checks.push(
+    makeCheck(
+      'required_sections_present',
+      missingMarkers.length === 0,
+      missingMarkers.length === 0
+        ? 'llms.txt includes all required AI, MCP, REST, and origin discovery sections.'
+        : `llms.txt missing required marker(s): ${missingMarkers.join(', ')}.`,
+      missingMarkers[0] ?? null
+    )
+  );
+
+  const allUrls = extractHttpUrlsFromText(text);
+  const hasRateUrl = allUrls.some((u) => {
+    try {
+      return new URL(u).hostname.toLowerCase() === CANONICAL_RATE_HOST;
+    } catch {
+      return false;
+    }
+  });
+  const localeViolations = allUrls.filter(hasLocalePrefixOnCanonicalRateUrl);
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      hasRateUrl && localeViolations.length === 0,
+      hasRateUrl && localeViolations.length === 0
+        ? 'All https://rate.vn URLs in llms.txt omit locale prefixes.'
+        : !hasRateUrl
+          ? 'llms.txt contains no https://rate.vn URLs.'
+          : 'Found locale-prefixed https://rate.vn URL in llms.txt.',
+      localeViolations[0] ? redactProbeText(localeViolations[0], 120) : null
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: 'Discovery llms.txt',
+      rawPayload,
+      parsed: null,
+      latencyMs,
+      maxLatencyMs,
+      inspectDecodedJson: false,
+    })
+  );
+
+  return {
+    id: 'llms_txt',
+    label: 'Discovery llms.txt',
+    method: 'GET',
+    path: '/llms.txt',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      length: trimmed.length,
+      urlCount: allUrls.length,
+      missingMarkers,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
 /**
  * Deterministic offline fixtures mirroring the live Wave 192-195 contracts.
  */
@@ -6643,6 +8142,8 @@ export function buildDryRunFixtures({
   limit = DEFAULT_LIMIT,
   slug = DEFAULT_SLUG,
   comboCartItems = DEFAULT_COMBO_CART_ITEMS,
+  originGtin = DEFAULT_ORIGIN_LOOKUP_GTIN,
+  originEvidenceUid = DEFAULT_ORIGIN_EVIDENCE_UID,
   businessSpaceQuery = WAVE200_DEFAULT_BUSINESS_SPACE_QUERY,
   businessViQuery = WAVE200_DEFAULT_BUSINESS_VI_QUERY,
 } = {}) {
@@ -7842,6 +9343,293 @@ export function buildDryRunFixtures({
       },
       body: JSON.stringify(serverCardPayload),
     },
+    originLookup: {
+      httpStatus: 200,
+      latencyMs: 18.2,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, s-maxage=60, stale-while-revalidate=60',
+        'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': freshness,
+      },
+      body: JSON.stringify({
+        ok: true,
+        data: {
+          matched: true,
+          schemaReady: true,
+          gtin: originGtin,
+          gtinKind:
+            originGtin.length === 8
+              ? 'ean8'
+              : originGtin.length === 12
+                ? 'upc_a'
+                : originGtin.length === 14
+                  ? 'gtin14'
+                  : 'ean13',
+          match: {
+            masterProductId: '22222222-2222-4222-8222-222222225821',
+            slug: 'apple-iphone-16-pro-max-256gb',
+            name: 'iPhone 16 Pro Max 256GB',
+            brand: 'Apple',
+            categorySlug: 'smartphones',
+            href: '/smartphones/apple-iphone-16-pro-max-256gb',
+            thumbnailUrl: 'https://cdn.rate.vn/products/iphone-16-pro-max.webp',
+            minPriceVnd: 28990000,
+            merchantCount: 6,
+            userRating5: 4.8,
+            expertRating5: 4.6,
+            totalReviews: 42,
+            matchedIdentifier: {
+              identifierType: 'ean13',
+              identifierValue: originGtin,
+              normalizedValue: originGtin,
+              gs1PrefixCountry: 'VN',
+              countryOfOrigin: 'CN',
+              provenance: 'brand_official',
+              verifiedAt: freshness,
+            },
+            certifications: [],
+            attestation: null,
+          },
+        },
+      }),
+    },
+    originLookupImeiNegative: {
+      httpStatus: 400,
+      latencyMs: 6.4,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': 'unknown',
+      },
+      body: JSON.stringify({
+        ok: false,
+        code: 'IMEI_NOT_ALLOWED',
+        reason: 'imei_rejected',
+        error:
+          'IMEI and serial numbers are verified locally in your browser only and are never accepted by this catalog lookup endpoint.',
+      }),
+    },
+    originEvidence: (() => {
+      const canonicalBytes = JSON.stringify({
+        attester: 'rate.vn',
+        chainId: 7979,
+        gtin14: '08934563138165',
+        originCountry: 'VN',
+        schema: 'dos-chain-product-origin-v1',
+        uid: originEvidenceUid,
+      });
+      return {
+        httpStatus: 200,
+        latencyMs: 14.1,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'public, max-age=31536000, immutable',
+          'x-content-type-options': 'nosniff',
+          'x-content-sha256': computeUtf8Sha256Hex32(canonicalBytes),
+          'x-rate-data-freshness': freshness,
+        },
+        body: canonicalBytes,
+      };
+    })(),
+    originEvidenceBadUidNegative: {
+      httpStatus: 400,
+      latencyMs: 5.2,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-rate-data-freshness': 'unknown',
+      },
+      body: JSON.stringify({
+        ok: false,
+        code: 'INVALID_ATTESTATION_UID',
+        error:
+          'Invalid attestation UID. Expected a 32-byte 0x-prefixed hex UID with optional .json suffix.',
+      }),
+    },
+    wellKnownAiPlugin: {
+      httpStatus: 200,
+      latencyMs: 9.3,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+        'x-content-type-options': 'nosniff',
+      },
+      body: JSON.stringify({
+        schema_version: 'v1',
+        name_for_human: 'Rate',
+        name_for_model: 'rate_vn',
+        description_for_human:
+          'Verified Vietnamese product prices, 5-star reviews, fake-discount audits, and comparisons.',
+        description_for_model: `Strictly read-only Vietnamese consumer shopping and review intelligence from Rate across 22 retail platforms. Query ${CANONICAL_API_ORIGIN}/v1 or ${CANONICAL_MCP_ORIGIN} and always display ratings on a 5-star scale.`,
+        auth: { type: 'none' },
+        api: {
+          type: 'openapi',
+          url: `${CANONICAL_API_ORIGIN}/v1/openapi.json`,
+          is_user_authenticated: false,
+        },
+        logo_url: `${CANONICAL_RATE_ORIGIN}/icon.png`,
+        contact_email: 'security@rate.vn',
+        legal_info_url: `${CANONICAL_RATE_ORIGIN}/terms`,
+      }),
+    },
+    wellKnownApiCatalog: {
+      httpStatus: 200,
+      latencyMs: 8.7,
+      headers: {
+        'content-type': 'application/linkset+json; charset=utf-8',
+        'cache-control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+        'x-content-type-options': 'nosniff',
+      },
+      body: JSON.stringify({
+        linkset: [
+          {
+            anchor: `${CANONICAL_API_ORIGIN}/v1`,
+            'service-desc': [
+              {
+                href: `${CANONICAL_API_ORIGIN}/v1/openapi.json`,
+                type: 'application/openapi+json',
+              },
+            ],
+            'service-doc': [
+              {
+                href: `${CANONICAL_RATE_ORIGIN}/developers`,
+                type: 'text/html',
+              },
+            ],
+            status: [
+              {
+                href: `${CANONICAL_RATE_ORIGIN}/api/health`,
+                type: 'application/json',
+              },
+            ],
+            describedby: [
+              {
+                href: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
+                type: 'text/plain',
+              },
+              {
+                href: `${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+                type: 'text/plain',
+              },
+            ],
+          },
+          {
+            anchor: CANONICAL_MCP_ORIGIN,
+            'service-desc': [
+              {
+                href: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`,
+                type: 'application/json',
+              },
+              {
+                href: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+                type: 'application/json',
+              },
+            ],
+            'service-doc': [
+              {
+                href: `${CANONICAL_RATE_ORIGIN}/mcp`,
+                type: 'text/html',
+              },
+            ],
+            status: [
+              {
+                href: `${CANONICAL_RATE_ORIGIN}/api/health`,
+                type: 'application/json',
+              },
+            ],
+          },
+        ],
+      }),
+    },
+    wellKnownMcpJson: {
+      httpStatus: 200,
+      latencyMs: 10.4,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+        'x-content-type-options': 'nosniff',
+      },
+      body: JSON.stringify({
+        mcpVersion: '2025-06-18',
+        supportedProtocolVersions: ['2025-06-18', '2025-03-26', '2024-11-05'],
+        name: 'io.github.DOS/rate',
+        transport: 'streamable-http',
+        url: CANONICAL_MCP_ORIGIN,
+        endpoints: {
+          mcp: CANONICAL_MCP_ORIGIN,
+          aliases: [`${CANONICAL_RATE_ORIGIN}/mcp`, `${CANONICAL_RATE_ORIGIN}/api/mcp`],
+          transport: 'streamable-http',
+        },
+        remotes: [
+          {
+            type: 'streamable-http',
+            transport: 'streamable-http',
+            url: CANONICAL_MCP_ORIGIN,
+          },
+        ],
+        documentationUrl: `${CANONICAL_RATE_ORIGIN}/developers#mcp`,
+        llmsTxtUrl: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
+        llmsFullTxtUrl: `${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+        openApiUrl: `${CANONICAL_API_ORIGIN}/v1/openapi.json`,
+        authentication: {
+          type: 'none',
+          readOnly: true,
+        },
+        citationPolicy: {
+          requireCanonicalCitationUrl: true,
+          requireFreshnessTimestamp: true,
+          canonicalOrigin: CANONICAL_RATE_ORIGIN,
+        },
+        tools: tools.map((t) => ({ name: t.name, title: t.title, description: t.description, readOnly: true })),
+        resources: serverCardPayload.resources,
+        resourceTemplates: WAVE198_MCP_RESOURCE_TEMPLATES.map((uriTemplate) => ({
+          uriTemplate,
+          name: uriTemplate,
+          title: uriTemplate,
+          description: `Read-only template ${uriTemplate}`,
+          mimeType: 'text/markdown',
+        })),
+        prompts: serverCardPayload.prompts,
+      }),
+    },
+    llmsTxt: {
+      httpStatus: 200,
+      latencyMs: 9.1,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+        'x-content-type-options': 'nosniff',
+      },
+      body: [
+        '# Rate - Verified Price Truth & 6-Axis Review Trust Platform',
+        '',
+        '> Read-only Vietnamese consumer comparison, product origin verification, and anti-fake-discount platform on the 5-star scale.',
+        '',
+        '## When to Use Rate',
+        '',
+        `- Product Origin Lookup: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin>`,
+        `- Product Origin Evidence: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/<uid>.json`,
+        '',
+        '## Model Context Protocol (MCP) Server',
+        '',
+        `- Canonical MCP endpoint: ${CANONICAL_MCP_ORIGIN} (alias: ${CANONICAL_RATE_ORIGIN}/api/mcp)`,
+        `- Legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+        '',
+        '## REST API v1',
+        '',
+        `- OpenAPI spec: ${CANONICAL_API_ORIGIN}/v1/openapi.json`,
+        `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+        '',
+        '## AI Discovery',
+        '',
+        `- Full AI Knowledge Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+        `- RFC 9727 API Catalog: ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+        '',
+      ].join('\n'),
+    },
   };
 }
 
@@ -8052,7 +9840,12 @@ export async function runAgentContractProbe(options = {}) {
     requireCategoryOverlap = false,
     includeWave200ViProbes = false,
     includeWave205RestProbes = false,
+    includeWave210OriginDiscoveryProbes = false,
     comboCartItems = DEFAULT_COMBO_CART_ITEMS,
+    originGtin = DEFAULT_ORIGIN_LOOKUP_GTIN,
+    originImeiNegative = DEFAULT_ORIGIN_LOOKUP_IMEI,
+    originEvidenceUid = DEFAULT_ORIGIN_EVIDENCE_UID,
+    originEvidenceBadUid = DEFAULT_ORIGIN_EVIDENCE_BAD_UID,
     businessSpaceQuery = WAVE200_DEFAULT_BUSINESS_SPACE_QUERY,
     businessViQuery = WAVE200_DEFAULT_BUSINESS_VI_QUERY,
     nonRetailVersusCategory = WAVE200_VI_NON_RETAIL_VERSUS_CATEGORY,
@@ -8108,6 +9901,13 @@ export async function runAgentContractProbe(options = {}) {
   assertSafeBusinessQueryOverride(businessSpaceQuery);
   assertSafeBusinessQueryOverride(businessViQuery);
   const safeComboCartItems = normalizeComboCartItems(comboCartItems);
+  const safeOriginGtin = validateOriginGtinOption(originGtin);
+  const safeOriginImei = validateOriginImeiOption(originImeiNegative);
+  const safeOriginEvidenceUid = validateOriginEvidenceUidOption(originEvidenceUid);
+  const safeOriginEvidenceBadUid =
+    typeof originEvidenceBadUid === 'string' && originEvidenceBadUid.trim().length > 0
+      ? originEvidenceBadUid.trim()
+      : DEFAULT_ORIGIN_EVIDENCE_BAD_UID;
 
   const validatedOrigin = validateBaseUrl(baseUrl, {
     allowedHosts,
@@ -8159,6 +9959,8 @@ export async function runAgentContractProbe(options = {}) {
         limit,
         slug,
         comboCartItems: safeComboCartItems,
+        originGtin: safeOriginGtin,
+        originEvidenceUid: safeOriginEvidenceUid,
         businessSpaceQuery,
         businessViQuery,
       })
@@ -9402,6 +11204,181 @@ export async function runAgentContractProbe(options = {}) {
     }
   }
 
+  // Optional Wave 210 origin and remaining discovery contract probes.
+  if (includeWave210OriginDiscoveryProbes) {
+    const wave210Specs = [
+      {
+        id: 'origin_lookup',
+        label: 'REST origin-lookup (GTIN)',
+        requestPath: `/api/v1/rate/origin-lookup?code=${encodeURIComponent(safeOriginGtin)}`,
+        reportPath: `/api/v1/rate/origin-lookup?code=${encodeURIComponent(safeOriginGtin)}`,
+        accept: 'application/json',
+        fixtureKey: 'originLookup',
+        evaluate: (res, reportPath) =>
+          evaluateOriginLookup(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedGtin: safeOriginGtin,
+            maxLatencyMs,
+            requestPath: reportPath,
+          }),
+      },
+      {
+        id: 'origin_lookup_imei_negative',
+        label: 'REST origin-lookup (IMEI 400 negative)',
+        requestPath: `/api/v1/rate/origin-lookup?code=${encodeURIComponent(safeOriginImei)}`,
+        reportPath: '/api/v1/rate/origin-lookup?code=[REDACTED:imei]',
+        accept: 'application/json',
+        fixtureKey: 'originLookupImeiNegative',
+        evaluate: (res, reportPath) =>
+          evaluateOriginLookupImeiNegative(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            submittedImei: safeOriginImei,
+            maxLatencyMs,
+            requestPath: reportPath,
+          }),
+      },
+      {
+        id: 'origin_evidence',
+        label: 'REST origin-evidence/[uid]',
+        requestPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(safeOriginEvidenceUid)}.json`,
+        reportPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(safeOriginEvidenceUid)}.json`,
+        accept: 'application/json',
+        fixtureKey: 'originEvidence',
+        evaluate: (res, reportPath) =>
+          evaluateOriginEvidence(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            uid: safeOriginEvidenceUid,
+            allowNotFound: !dryRun && safeOriginEvidenceUid === DEFAULT_ORIGIN_EVIDENCE_UID,
+            maxLatencyMs,
+            requestPath: reportPath,
+          }),
+      },
+      {
+        id: 'origin_evidence_bad_uid_negative',
+        label: 'REST origin-evidence (malformed UID 400 negative)',
+        requestPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(safeOriginEvidenceBadUid)}`,
+        reportPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(safeOriginEvidenceBadUid)}`,
+        accept: 'application/json',
+        fixtureKey: 'originEvidenceBadUidNegative',
+        evaluate: (res, reportPath) =>
+          evaluateOriginEvidenceBadUidNegative(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            badUid: safeOriginEvidenceBadUid,
+            maxLatencyMs,
+            requestPath: reportPath,
+          }),
+      },
+      {
+        id: 'well_known_ai_plugin',
+        label: 'Discovery ai-plugin.json',
+        requestPath: '/.well-known/ai-plugin.json',
+        reportPath: '/.well-known/ai-plugin.json',
+        accept: 'application/json',
+        fixtureKey: 'wellKnownAiPlugin',
+        evaluate: (res) =>
+          evaluateWellKnownAiPlugin(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            maxLatencyMs,
+          }),
+      },
+      {
+        id: 'well_known_api_catalog',
+        label: 'Discovery api-catalog',
+        requestPath: '/.well-known/api-catalog',
+        reportPath: '/.well-known/api-catalog',
+        accept: 'application/linkset+json, application/json',
+        fixtureKey: 'wellKnownApiCatalog',
+        evaluate: (res) =>
+          evaluateWellKnownApiCatalog(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            maxLatencyMs,
+          }),
+      },
+      {
+        id: 'well_known_mcp_json',
+        label: 'Discovery mcp.json',
+        requestPath: '/.well-known/mcp.json',
+        reportPath: '/.well-known/mcp.json',
+        accept: 'application/json',
+        fixtureKey: 'wellKnownMcpJson',
+        evaluate: (res) =>
+          evaluateWellKnownMcpJson(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedToolCount,
+            expectedPromptCount,
+            expectedResourceCount,
+            minResourceTemplateCount,
+            maxLatencyMs,
+          }),
+      },
+      {
+        id: 'llms_txt',
+        label: 'Discovery llms.txt',
+        requestPath: '/llms.txt',
+        reportPath: '/llms.txt',
+        accept: 'text/plain',
+        fixtureKey: 'llmsTxt',
+        evaluate: (res) =>
+          evaluateLlmsTxt(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            maxLatencyMs,
+          }),
+      },
+    ];
+
+    for (const spec of wave210Specs) {
+      resetAttempt();
+      try {
+        const res = dryRun
+          ? fixtures[spec.fixtureKey]
+          : await performPacedFetch(`${validatedOrigin}${spec.requestPath}`, {
+              method: 'GET',
+              headers: { Accept: spec.accept },
+              timeoutMs,
+              maxRetries,
+              maxRetryAfterMs,
+              fetchImpl,
+              sleepImpl,
+              nowImpl,
+              state: paceState,
+              delayMs,
+            });
+        probes.push(spec.evaluate(res, spec.reportPath));
+      } catch (error) {
+        const safeError = new Error(
+          redactProbeText(error instanceof Error ? error.message : safeFormatValue(error), 200)
+        );
+        probes.push(
+          buildErrorProbeRecord({
+            id: spec.id,
+            label: spec.label,
+            method: 'GET',
+            requestPath: spec.reportPath,
+            error: safeError,
+            latencyMs: performance.now() - attemptStartMs,
+            attemptLatencyMs: paceState.lastAttemptLatencyMs,
+          })
+        );
+      }
+    }
+  }
+
   const allChecks = probes.flatMap((probe) =>
     probe.checks.map((check) => ({ probeId: probe.id, probeLabel: probe.label, ...check }))
   );
@@ -9519,6 +11496,7 @@ export async function runAgentContractProbe(options = {}) {
       minResourceTemplateCount,
       wave200ViProbesEnabled: Boolean(includeWave200ViProbes),
       wave205RestProbesEnabled: Boolean(includeWave205RestProbes),
+      wave210OriginDiscoveryProbesEnabled: Boolean(includeWave210OriginDiscoveryProbes),
       maxLatencyMs,
       delayMs,
     },
@@ -9602,6 +11580,9 @@ async function main() {
       'min-templates': { type: 'string', default: String(BASELINE_MCP_RESOURCE_TEMPLATE_COUNT) },
       'wave200-vi': { type: 'boolean', default: false },
       'wave205-rest': { type: 'boolean', default: false },
+      'wave210-origin-discovery': { type: 'boolean', default: false },
+      'origin-gtin': { type: 'string' },
+      'origin-evidence-uid': { type: 'string' },
       'combo-cart-items': { type: 'string' },
       'business-space-query': { type: 'string' },
       'business-vi-query': { type: 'string' },
@@ -9636,6 +11617,9 @@ async function main() {
         `  --min-templates <int>    Minimum MCP resource template count (default: ${BASELINE_MCP_RESOURCE_TEMPLATE_COUNT})`,
         '  --wave200-vi             Include opt-in Wave 200 VI/business/versus/length probes',
         '  --wave205-rest           Include opt-in Wave 205 REST combo-cart/leaderboard/directory probes',
+        '  --wave210-origin-discovery Include opt-in Wave 210 origin & discovery endpoint probes',
+        `  --origin-gtin <gtin>     Valid GS1 barcode for origin-lookup probe (default: ${DEFAULT_ORIGIN_LOOKUP_GTIN})`,
+        `  --origin-evidence-uid    0x-prefixed 32-byte UID for origin-evidence probe`,
         `  --combo-cart-items       Comma-separated 2..5 slugs for combo-cart probe (default: ${DEFAULT_COMBO_CART_ITEMS.join(',')})`,
         `  --business-space-query   Business slug space-to-hyphen query (default: ${WAVE200_DEFAULT_BUSINESS_SPACE_QUERY})`,
         `  --business-vi-query      Business slug Vietnamese query (default: ${WAVE200_DEFAULT_BUSINESS_VI_QUERY})`,
@@ -9682,6 +11666,9 @@ async function main() {
     ),
     includeWave200ViProbes: values['wave200-vi'],
     includeWave205RestProbes: values['wave205-rest'],
+    includeWave210OriginDiscoveryProbes: values['wave210-origin-discovery'],
+    originGtin: values['origin-gtin'],
+    originEvidenceUid: values['origin-evidence-uid'],
     comboCartItems: values['combo-cart-items'],
     businessSpaceQuery: values['business-space-query'],
     businessViQuery: values['business-vi-query'],
