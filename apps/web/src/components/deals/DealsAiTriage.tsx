@@ -42,6 +42,7 @@ import {
   getWatchlist,
   MIN_WATCHLIST_TARGET_PRICE,
   sanitizeWatchlistTargetPrice,
+  subscribeWatchlist,
   upsertWatchlistItem,
   type WatchlistItem,
 } from '@/components/watchlist/watchlist-store';
@@ -147,6 +148,7 @@ export interface TriageBatchResult {
 
 export interface TriageWatchPersistResult {
   readonly confirmedSlugs: string[];
+  readonly skippedExistingSlugs: string[];
   readonly failedSlugs: string[];
   readonly persistedItems: WatchlistItem[];
 }
@@ -408,10 +410,27 @@ export function formatTriageDeltaVsPriorFloor(
   return `${absText}%`;
 }
 
+export function resolveEvaluatedPriceVnd(
+  entry: CrossPlatformDealRadarItem,
+  advice: BuyOrWaitResult | null | undefined
+): { readonly priceVnd: number; readonly isMarketLow: boolean } {
+  const evaluated = advice?.signals?.lowestInStockPriceVnd;
+  if (
+    typeof evaluated === 'number' &&
+    Number.isFinite(evaluated) &&
+    evaluated > 0 &&
+    evaluated <= MAX_VALID_VND_PRICE
+  ) {
+    return { priceVnd: evaluated, isMarketLow: true };
+  }
+  return { priceVnd: entry.priceCurrent, isMarketLow: false };
+}
+
 export function resolveTriageWatchTargetPrice(
   entry: CrossPlatformDealRadarItem,
   advice: BuyOrWaitResult | null | undefined
 ): number {
+  const { priceVnd } = resolveEvaluatedPriceVnd(entry, advice);
   const suggested = advice?.suggestedTargetPriceVnd;
   if (
     advice &&
@@ -421,9 +440,9 @@ export function resolveTriageWatchTargetPrice(
     suggested >= MIN_WATCHLIST_TARGET_PRICE &&
     suggested <= MAX_VALID_VND_PRICE
   ) {
-    return sanitizeWatchlistTargetPrice(suggested, entry.priceCurrent, 'VND');
+    return sanitizeWatchlistTargetPrice(suggested, priceVnd, 'VND');
   }
-  return computeWatchlistTargetPrice(entry.priceCurrent, 5, 'VND');
+  return computeWatchlistTargetPrice(priceVnd, 5, 'VND');
 }
 
 export function buildTriageWatchlistItem(
@@ -433,25 +452,20 @@ export function buildTriageWatchlistItem(
 ): WatchlistItem {
   const cleanSlug = sanitizeTriageSlug(entry.productSlug);
   const displayName = localizedDealProductName(entry, locale) || cleanSlug;
-  const expertScore =
-    typeof entry.jreviewsScore10 === 'number' &&
-    Number.isFinite(entry.jreviewsScore10) &&
-    entry.jreviewsScore10 > 0 &&
-    entry.jreviewsScore10 <= 10
-      ? Math.round(entry.jreviewsScore10 * 10) / 10
-      : undefined;
+  const { priceVnd } = resolveEvaluatedPriceVnd(entry, advice);
 
+  // Do not persist `jreviewsScore10` as an expert rating: radar scores may fall
+  // back to buyer/marketplace ratings without verified expert provenance.
   return {
     slug: cleanSlug,
     name: displayName,
     brand: typeof entry.brand === 'string' ? entry.brand.trim() : '',
     categoryPath: getCategoryRouteHref(entry.categorySlug),
     thumbnail: entry.imageUrl ?? null,
-    priceWhenAdded: entry.priceCurrent,
+    priceWhenAdded: priceVnd,
     targetPrice: resolveTriageWatchTargetPrice(entry, advice),
     currency: 'VND',
     addedAt: new Date().toISOString(),
-    ...(expertScore !== undefined ? { expertScore10: expertScore } : {}),
   };
 }
 
@@ -484,13 +498,31 @@ export function persistTriageWatchItems(
 ): TriageWatchPersistResult {
   const upsertFn = deps?.upsertFn ?? upsertWatchlistItem;
   const readWatchlistFn = deps?.readWatchlistFn ?? getWatchlist;
+  const existingKeys = new Set<string>();
+  try {
+    const current = readWatchlistFn();
+    for (let i = 0; i < current.length; i += 1) {
+      const slug = current[i]?.slug;
+      if (typeof slug === 'string' && slug.trim()) {
+        existingKeys.add(slug.trim().toLowerCase());
+      }
+    }
+  } catch {
+    // Proceed cleanly; persistence confirmation re-read below handles failures.
+  }
+
   const attemptedSlugs: string[] = [];
+  const skippedExistingSlugs: string[] = [];
 
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i];
     if (!entry) continue;
     const slug = sanitizeTriageSlug(entry.productSlug);
     if (!slug) continue;
+    if (existingKeys.has(slug.toLowerCase())) {
+      skippedExistingSlugs.push(slug);
+      continue;
+    }
     const advice = Object.hasOwn(resultsBySlug, entry.productSlug)
       ? resultsBySlug[entry.productSlug]
       : undefined;
@@ -527,7 +559,7 @@ export function persistTriageWatchItems(
     }
   }
 
-  return { confirmedSlugs, failedSlugs, persistedItems };
+  return { confirmedSlugs, skippedExistingSlugs, failedSlugs, persistedItems };
 }
 
 function createLinkedAbortController(
@@ -856,6 +888,7 @@ export default function DealsAiTriage({
 
   useEffect(() => {
     syncWatchedFromStorage();
+    return subscribeWatchlist(syncWatchedFromStorage);
   }, [syncWatchedFromStorage]);
 
   const stopActiveScan = useCallback(() => {
@@ -902,6 +935,7 @@ export default function DealsAiTriage({
       setWatchNotice(null);
 
       if (!options?.append) {
+        setActiveVerdict('all');
         setResults(Object.create(null));
         setErrors(Object.create(null));
         setCachedSlugs(Object.create(null));
@@ -1026,16 +1060,19 @@ export default function DealsAiTriage({
     });
   }, [activeVerdict, errors, rankedEntries, results, status]);
 
-  const applyConfirmedSlugs = useCallback((confirmed: readonly string[]) => {
-    if (confirmed.length === 0) return;
-    setWatchedSlugs((prev) => {
-      const next = new Set(prev);
-      for (const slug of confirmed) {
-        next.add(slug.toLowerCase());
+  const replaceWatchedSlugsFromPersisted = useCallback(
+    (persistedItems: readonly WatchlistItem[]) => {
+      const next = new Set<string>();
+      for (let i = 0; i < persistedItems.length; i += 1) {
+        const slug = persistedItems[i]?.slug;
+        if (typeof slug === 'string' && slug.trim()) {
+          next.add(slug.trim().toLowerCase());
+        }
       }
-      return next;
-    });
-  }, []);
+      setWatchedSlugs(next);
+    },
+    []
+  );
 
   const handleWatchSingle = useCallback(
     (entry: CrossPlatformDealRadarItem) => {
@@ -1043,10 +1080,15 @@ export default function DealsAiTriage({
         upsertFn: upsertWatchlistFn,
         readWatchlistFn,
       });
-      if (outcome.confirmedSlugs.length > 0) {
-        applyConfirmedSlugs(outcome.confirmedSlugs);
+      replaceWatchedSlugsFromPersisted(outcome.persistedItems);
+      if (
+        outcome.confirmedSlugs.length > 0 ||
+        outcome.skippedExistingSlugs.length > 0
+      ) {
         const displayName =
-          localizedDealProductName(entry, locale) || outcome.confirmedSlugs[0]!;
+          localizedDealProductName(entry, locale) ||
+          outcome.confirmedSlugs[0] ||
+          outcome.skippedExistingSlugs[0]!;
         setWatchNotice({
           tone: 'good',
           text: copy.singleWatchDone(displayName),
@@ -1059,10 +1101,10 @@ export default function DealsAiTriage({
       }
     },
     [
-      applyConfirmedSlugs,
       copy,
       locale,
       readWatchlistFn,
+      replaceWatchedSlugsFromPersisted,
       results,
       triageLocale,
       upsertWatchlistFn,
@@ -1080,7 +1122,7 @@ export default function DealsAiTriage({
         readWatchlistFn,
       }
     );
-    applyConfirmedSlugs(outcome.confirmedSlugs);
+    replaceWatchedSlugsFromPersisted(outcome.persistedItems);
     if (outcome.failedSlugs.length > 0 && outcome.confirmedSlugs.length > 0) {
       setWatchNotice({
         tone: 'warn',
@@ -1094,6 +1136,11 @@ export default function DealsAiTriage({
         tone: 'good',
         text: copy.bulkWatchDone(outcome.confirmedSlugs.length),
       });
+    } else if (outcome.skippedExistingSlugs.length > 0) {
+      setWatchNotice({
+        tone: 'good',
+        text: copy.bulkWatchDone(outcome.skippedExistingSlugs.length),
+      });
     } else {
       setWatchNotice({
         tone: 'warn',
@@ -1101,10 +1148,10 @@ export default function DealsAiTriage({
       });
     }
   }, [
-    applyConfirmedSlugs,
     bulkWatchCandidates,
     copy,
     readWatchlistFn,
+    replaceWatchedSlugsFromPersisted,
     results,
     triageLocale,
     upsertWatchlistFn,
@@ -1295,7 +1342,7 @@ export default function DealsAiTriage({
       )}
 
       {/* Verdict filter chips */}
-      {summary.total > 0 && (
+      {(summary.total > 0 || errorCount > 0) && (
         <div
           role="group"
           aria-label={copy.filterGroupLabel}
@@ -1411,6 +1458,12 @@ export default function DealsAiTriage({
                   );
                 }
 
+                const { priceVnd: evaluatedPriceVnd, isMarketLow } =
+                  resolveEvaluatedPriceVnd(entry, advice);
+                const hasRadarPriceMismatch =
+                  isMarketLow &&
+                  Math.round(entry.priceCurrent) !==
+                    Math.round(evaluatedPriceVnd);
                 const deltaText = formatTriageDeltaVsPriorFloor(
                   advice.signals.deltaVsPriorFloorPct,
                   triageLocale
@@ -1477,6 +1530,16 @@ export default function DealsAiTriage({
                           locale={locale}
                           size="xs"
                         />
+                        {hasRadarPriceMismatch && (
+                          <span
+                            data-testid={`deals-ai-triage-radar-note-${slug}`}
+                            className="text-[12px] text-fg-secondary tabular-nums"
+                          >
+                            {copy.radarOfferNote(
+                              formatPriceVnd(entry.priceCurrent, formatLocale)
+                            )}
+                          </span>
+                        )}
                         <span className="text-[12px] text-fg-secondary">
                           {copy.verdictHints[advice.verdict]}
                         </span>
@@ -1487,10 +1550,15 @@ export default function DealsAiTriage({
                     <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-2">
                       <div className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px]">
                         <div className="text-[12px] text-fg-secondary">
-                          {copy.currentPriceLabel}
+                          {isMarketLow
+                            ? copy.marketLowPriceLabel
+                            : copy.currentPriceLabel}
                         </div>
-                        <div className="text-[14px] font-bold text-fg-primary tabular-nums">
-                          {formatPriceVnd(entry.priceCurrent, formatLocale)}
+                        <div
+                          data-testid={`deals-ai-triage-price-${slug}`}
+                          className="text-[14px] font-bold text-fg-primary tabular-nums"
+                        >
+                          {formatPriceVnd(evaluatedPriceVnd, formatLocale)}
                         </div>
                       </div>
                       <div className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px]">

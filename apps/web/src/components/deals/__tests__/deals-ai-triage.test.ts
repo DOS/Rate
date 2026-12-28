@@ -22,6 +22,7 @@ import type { WatchlistItem } from '../../watchlist/watchlist-store';
 import DealFinderWorkspace from '../DealFinderWorkspace';
 import DealsAiTriage, {
   buildDealsTriageCacheKey,
+  buildTriageWatchlistItem,
   clampTriageConcurrency,
   DEALS_TRIAGE_MAX_CONCURRENCY,
   DEALS_TRIAGE_MAX_ITEMS,
@@ -31,6 +32,7 @@ import DealsAiTriage, {
   partitionTriageDeals,
   persistTriageWatchItems,
   rankTriageDeals,
+  resolveEvaluatedPriceVnd,
   resolveTriageWatchTargetPrice,
   runBoundedDealsTriageBatch,
   summarizeTriageVerdicts,
@@ -231,6 +233,8 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
         copy.insufficientDataBadge,
         copy.cachedBadge,
         copy.currentPriceLabel,
+        copy.marketLowPriceLabel,
+        copy.radarOfferNote('16.000.000 ₫'),
         copy.suggestedTargetLabel,
         copy.vsPriorFloorLabel,
         copy.deltaNoFloorLabel,
@@ -587,6 +591,10 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
       'buy-insuff': makeAdvice('buy-insuff', 'buy_now', {
         insufficientData: true,
         suggestedTargetPriceVnd: null,
+        signals: {
+          ...makeAdvice('buy-insuff', 'buy_now').signals,
+          lowestInStockPriceVnd: 12_000_000,
+        },
       }),
       'good-1': makeAdvice('good-1', 'good_price', {
         suggestedTargetPriceVnd: 9_600_000,
@@ -633,8 +641,60 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
       readWatchlistFn: () => [...stored],
     });
     assert.deepEqual(okOutcome.confirmedSlugs, ['buy-1']);
+    assert.deepEqual(okOutcome.skippedExistingSlugs, []);
     assert.deepEqual(okOutcome.failedSlugs, []);
     assert.equal(stored[0]?.targetPrice, 11_500_000);
+    // Must NOT persist buyer-rating fallback `jreviewsScore10` as `expertScore10`.
+    assert.equal(
+      Object.hasOwn(stored[0] ?? {}, 'expertScore10'),
+      false,
+      'must not cache radar jreviewsScore10 as expertScore10'
+    );
+
+    // Existing watched item with custom target must NOT be overwritten.
+    const customStored: WatchlistItem[] = [
+      {
+        ...buildTriageWatchlistItem(buyNow, results['buy-1'], 'en'),
+        targetPrice: 9_999_000,
+      },
+    ];
+    let upsertCalls = 0;
+    const skipOutcome = persistTriageWatchItems([buyNow], results, 'en', {
+      upsertFn: (item) => {
+        upsertCalls += 1;
+        customStored.push(item);
+        return [...customStored];
+      },
+      readWatchlistFn: () => [...customStored],
+    });
+    assert.equal(upsertCalls, 0);
+    assert.deepEqual(skipOutcome.confirmedSlugs, []);
+    assert.deepEqual(skipOutcome.skippedExistingSlugs, ['buy-1']);
+    assert.equal(customStored[0]?.targetPrice, 9_999_000);
+
+    // Evaluated market-low price overrides mismatched radar offer price.
+    const higherRadarOffer = makeRadarDeal('mismatch-price', {
+      priceCurrent: 16_500_000,
+      jreviewsScore10: 9.1,
+    });
+    const lowerMarketAdvice = makeAdvice('mismatch-price', 'buy_now', {
+      signals: {
+        ...makeAdvice('mismatch-price', 'buy_now').signals,
+        lowestInStockPriceVnd: 14_900_000,
+      },
+      suggestedTargetPriceVnd: 14_500_000,
+    });
+    assert.deepEqual(
+      resolveEvaluatedPriceVnd(higherRadarOffer, lowerMarketAdvice),
+      { priceVnd: 14_900_000, isMarketLow: true }
+    );
+    const builtItem = buildTriageWatchlistItem(
+      higherRadarOffer,
+      lowerMarketAdvice,
+      'en'
+    );
+    assert.equal(builtItem.priceWhenAdded, 14_900_000);
+    assert.equal(Object.hasOwn(builtItem, 'expertScore10'), false);
 
     // Simulated silent storage failure (upsert does not persist -> re-read misses it).
     const failedOutcome = persistTriageWatchItems(
@@ -702,10 +762,14 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     );
     assert.match(emptyShell, /<button[^>]*disabled=""/);
 
-    // Active panel with initial fixture results.
+    // Active panel with initial fixture results (including radar vs market-low mismatch).
+    const mismatchDeals = [
+      makeRadarDeal('phone-a', { priceCurrent: 16_500_000 }),
+      ...deals.slice(1),
+    ];
     const activeHtml = renderWithProviders(
       React.createElement(DealsAiTriage, {
-        genuineDeals: deals,
+        genuineDeals: mismatchDeals,
         locale: 'en',
         initialResults: {
           'phone-a': makeAdvice('phone-a', 'buy_now', {
@@ -728,6 +792,10 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     assert.ok(
       activeHtml.includes('data-testid="deals-ai-triage-filter-buy_now"')
     );
+    assert.ok(activeHtml.includes('Market low (in stock)'));
+    assert.ok(
+      activeHtml.includes('data-testid="deals-ai-triage-radar-note-phone-a"')
+    );
     assert.ok(
       activeHtml.includes('data-testid="deals-ai-triage-confidence-phone-a"')
     );
@@ -744,6 +812,22 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     );
     assert.equal(TEN_POINT_RE.test(activeHtml), false);
     assert.equal(EM_EN_DASH_RE.test(activeHtml), false);
+
+    // All-error state keeps filter controls accessible (no stranded empty filter).
+    const allErrorHtml = renderWithProviders(
+      React.createElement(DealsAiTriage, {
+        genuineDeals: [makeRadarDeal('err-a')],
+        locale: 'en',
+        initialErrors: { 'err-a': 'Rate limit reached.' },
+      }),
+      'en'
+    );
+    assert.ok(
+      allErrorHtml.includes('data-testid="deals-ai-triage-filter-all"')
+    );
+    assert.ok(
+      allErrorHtml.includes('data-testid="deals-ai-triage-retry-err-a"')
+    );
 
     // Mounted inside DealFinderWorkspace above genuine deals list.
     const wsHtml = renderWithProviders(
@@ -835,5 +919,7 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     assert.ok(triageSrc.includes('cancelUnreadResponseBody'));
     assert.ok(triageSrc.includes('upsertWatchlistItem'));
     assert.ok(triageSrc.includes('getWatchlist'));
+    assert.ok(triageSrc.includes('subscribeWatchlist'));
+    assert.equal(triageSrc.includes('expertScore10'), false);
   });
 });

@@ -38,6 +38,8 @@ export interface DealsAiTriageCopy {
   readonly insufficientDataBadge: string;
   readonly cachedBadge: string;
   readonly currentPriceLabel: string;
+  readonly marketLowPriceLabel: string;
+  readonly radarOfferNote: (priceText: string) => string;
   readonly suggestedTargetLabel: string;
   readonly vsPriorFloorLabel: string;
   readonly deltaNoFloorLabel: string;
@@ -118,6 +120,8 @@ const VI_COPY: DealsAiTriageCopy = {
   insufficientDataBadge: 'Chưa đủ dữ liệu',
   cachedBadge: 'Bộ nhớ đệm',
   currentPriceLabel: 'Giá hiện tại',
+  marketLowPriceLabel: 'Giá thấp nhất (còn hàng)',
+  radarOfferNote: (priceText) => `Giá offer radar: ${priceText}`,
   suggestedTargetLabel: 'Giá mục tiêu AI',
   vsPriorFloorLabel: 'so với đáy 30 ngày',
   deltaNoFloorLabel: 'Chưa có đáy 30 ngày đã xác minh',
@@ -203,6 +207,8 @@ const EN_COPY: DealsAiTriageCopy = {
   insufficientDataBadge: 'Insufficient data',
   cachedBadge: 'Cached',
   currentPriceLabel: 'Current low',
+  marketLowPriceLabel: 'Market low (in stock)',
+  radarOfferNote: (priceText) => `Radar offer: ${priceText}`,
   suggestedTargetLabel: 'AI target price',
   vsPriorFloorLabel: 'vs 30d floor',
   deltaNoFloorLabel: 'No verified 30d floor yet',
