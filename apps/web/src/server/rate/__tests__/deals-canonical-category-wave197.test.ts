@@ -10,7 +10,9 @@ import type {
 import {
   computeCrossPlatformDealRadarFromData,
   getCrossPlatformDealRadar,
+  getCrossPlatformDealRadarWithStatus,
   type DealRadarDeps,
+  type DealRadarSupabaseClient,
 } from '../deals';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
@@ -538,4 +540,388 @@ test('getCrossPlatformDealRadar keeps categorySlug, productHref, and categoryFil
   assert.equal(smartphonesRes.genuineDeals.length, 0);
   assert.equal(smartphonesRes.fakeSaleTraps.length, 0);
   assert.equal(smartphonesRes.priceSpreadLeaders.length, 0);
+});
+
+const MASTER_PHONE_OK = '22222222-2222-4222-8222-222222226700';
+
+test('getCrossPlatformDealRadar surfaces cross-category Item deals when mocked getMasterProducts honors categorySlug (DOS/Rate#6092)', async () => {
+  const categorySlugById = new Map<string, string>([
+    [CAT_SMARTPHONES, 'smartphones'],
+    [CAT_TABLETS, 'tablets'],
+  ]);
+
+  const masterTablet = makeMaster();
+  const masterPhone = makeMaster({
+    id: MASTER_PHONE_OK,
+    slug: 'iphone-16-128gb',
+    name: 'Apple iPhone 16 128GB',
+    model: 'iPhone 16',
+    model_key: 'apple:iphone-16:128gb',
+    category_id: CAT_SMARTPHONES,
+    metadata: { category_slug: 'smartphones' },
+    specifications: { category_slug: 'smartphones' },
+  });
+  const allMasters = [masterTablet, masterPhone];
+
+  const itemLinks = new Map<string, MasterItemLink>([
+    [
+      MASTER_TABLET_128,
+      makeItemLink(
+        ITEM_TABLET,
+        'ipad-pro-m4',
+        'Apple iPad Pro M4',
+        CAT_TABLETS,
+        [
+          {
+            id: MASTER_TABLET_128,
+            item_id: ITEM_TABLET,
+            slug: 'ipad-pro-m4-128gb',
+            name: 'Apple iPad Pro M4 128GB',
+            variant_key: '128gb',
+            variant_name: '128GB',
+            sort_order: 1,
+            storage_gb: 128,
+            min_price: 22_000_000,
+            max_price: 26_500_000,
+            merchant_count: 3,
+          },
+          {
+            id: MASTER_TABLET_256,
+            item_id: ITEM_TABLET,
+            slug: 'ipad-pro-m4-256gb',
+            name: 'Apple iPad Pro M4 256GB',
+            variant_key: '256gb',
+            variant_name: '256GB',
+            sort_order: 2,
+            storage_gb: 256,
+            min_price: 26_000_000,
+            max_price: 30_000_000,
+            merchant_count: 2,
+          },
+        ]
+      ),
+    ],
+  ]);
+
+  // Mocked master reader strictly honors params.categorySlug against master.category_id.
+  const deps: DealRadarDeps = {
+    getMasterProducts: async (params) => {
+      const requested = params?.categorySlug;
+      if (!requested) return allMasters;
+      return allMasters.filter(
+        (m) =>
+          (m.category_id ? categorySlugById.get(m.category_id) : undefined) ===
+          requested
+      );
+    },
+    getMasterProductOffersBatch: async () =>
+      new Map([
+        [MASTER_TABLET_128, makeStandardOffers('tab')],
+        [MASTER_PHONE_OK, makeStandardOffers('ph')],
+      ]),
+    getItemLinksForMasters: async () => itemLinks,
+    getCategorySlugById: async () => categorySlugById,
+  };
+
+  const smartphonesRes = await getCrossPlatformDealRadar(
+    { categorySlug: 'smartphones', limit: 12 },
+    deps
+  );
+  assert.equal(smartphonesRes.totalClustersAnalyzed, 1);
+  assert.deepEqual(
+    smartphonesRes.genuineDeals.map((d) => d.productSlug),
+    ['iphone-16-128gb']
+  );
+
+  const tabletsRes = await getCrossPlatformDealRadar(
+    { categorySlug: 'tablets', limit: 12 },
+    deps
+  );
+  assert.equal(tabletsRes.totalClustersAnalyzed, 1);
+  assert.deepEqual(
+    tabletsRes.genuineDeals.map((d) => d.productSlug),
+    ['ipad-pro-m4-128gb']
+  );
+  for (const entry of [
+    ...tabletsRes.genuineDeals,
+    ...tabletsRes.fakeSaleTraps,
+    ...tabletsRes.priceSpreadLeaders,
+  ]) {
+    assert.equal(entry.categorySlug, 'tablets');
+    assert.equal(entry.productHref, '/tablets/ipad-pro-m4?v=128gb');
+    assertHrefMatchesCategory(entry);
+  }
+
+  const allRes = await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 12 },
+    deps
+  );
+  assert.equal(allRes.totalClustersAnalyzed, 2);
+  assert.deepEqual(allRes.genuineDeals.map((d) => d.productSlug).sort(), [
+    'ipad-pro-m4-128gb',
+    'iphone-16-128gb',
+  ]);
+  assert.equal(allRes.fakeSaleTraps.length, 2);
+  assert.equal(allRes.priceSpreadLeaders.length, 2);
+});
+
+function makeClientOfferRows(
+  clusterId: string,
+  prefix: string
+): Array<Record<string, unknown>> {
+  return [
+    {
+      id: `${prefix}-1`,
+      cluster_id: clusterId,
+      platform: 'shopee',
+      url: `https://shop.example.test/shopee/${prefix}-1`,
+      price_current: 22_000_000,
+      price_original: 24_000_000,
+      availability: 'in_stock',
+      observed_at: '2026-12-28T00:00:00.000Z',
+      merchant_id: `merchant-shopee-${prefix}-1`,
+      merchant_name: `SHOPEE Store ${prefix}-1`,
+      merchant_is_official: true,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 5,
+      review_risk_score: 0,
+    },
+    {
+      id: `${prefix}-2`,
+      cluster_id: clusterId,
+      platform: 'lazada',
+      url: `https://shop.example.test/lazada/${prefix}-2`,
+      price_current: 25_000_000,
+      price_original: null,
+      availability: 'in_stock',
+      observed_at: '2026-12-28T00:00:00.000Z',
+      merchant_id: `merchant-lazada-${prefix}-2`,
+      merchant_name: `LAZADA Store ${prefix}-2`,
+      merchant_is_official: false,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 20,
+      review_risk_score: 0,
+    },
+    {
+      id: `${prefix}-3`,
+      cluster_id: clusterId,
+      platform: 'tiki',
+      url: `https://shop.example.test/tiki/${prefix}-3`,
+      price_current: 26_500_000,
+      price_original: 35_000_000,
+      availability: 'in_stock',
+      observed_at: '2026-12-28T00:00:00.000Z',
+      merchant_id: `merchant-tiki-${prefix}-3`,
+      merchant_name: `TIKI Store ${prefix}-3`,
+      merchant_is_official: false,
+      threat_source: 'dosafe',
+      dosafe_risk_score: 50,
+      review_risk_score: 0,
+    },
+  ];
+}
+
+function makeCategoryHonoringClient(options: {
+  itemsError?: { code?: string; message: string; status?: number } | null;
+}): DealRadarSupabaseClient {
+  const categories = [
+    { id: CAT_SMARTPHONES, slug: 'smartphones' },
+    { id: CAT_TABLETS, slug: 'tablets' },
+  ];
+  const itemRow = {
+    id: ITEM_TABLET,
+    item_key: 'key:ipad-pro-m4',
+    slug: 'ipad-pro-m4',
+    name: 'Apple iPad Pro M4',
+    brand: 'Apple',
+    model: 'iPad Pro M4',
+    category_id: CAT_TABLETS,
+    default_variant_id: MASTER_TABLET_128,
+    min_price: 22_000_000,
+    max_price: 29_000_000,
+    price_variant_count: 1,
+    merchant_count: 3,
+    listing_count: 3,
+    unknown_variant_listing_count: 0,
+    updated_at: null,
+  };
+  const masterRows: Array<Record<string, unknown>> = [
+    {
+      ...(makeMaster({
+        item_id: ITEM_TABLET,
+        variant_key: '128gb',
+        variant_name: '128GB',
+        sort_order: 1,
+        storage_gb: 128,
+      }) as unknown as Record<string, unknown>),
+    },
+    {
+      ...(makeMaster({
+        id: MASTER_PHONE_OK,
+        slug: 'iphone-16-128gb',
+        name: 'Apple iPhone 16 128GB',
+        model: 'iPhone 16',
+        model_key: 'apple:iphone-16:128gb',
+        category_id: CAT_SMARTPHONES,
+        item_id: null,
+      }) as unknown as Record<string, unknown>),
+    },
+  ];
+  const offerRows = [
+    ...makeClientOfferRows(MASTER_TABLET_128, 'ctab'),
+    ...makeClientOfferRows(MASTER_PHONE_OK, 'cph'),
+  ];
+
+  const makeQuery = (table: string, cols: string) => {
+    const eqFilters: Array<[string, unknown]> = [];
+    const inFilters: Array<[string, unknown[]]> = [];
+
+    const execute = async () => {
+      if (table === 'categories') {
+        return { data: categories, error: null };
+      }
+      if (table === 'items') {
+        if (options.itemsError) {
+          return {
+            data: null,
+            error: options.itemsError,
+            status: options.itemsError.status ?? 400,
+          };
+        }
+        let rows = [itemRow];
+        for (const [k, v] of eqFilters) {
+          rows = rows.filter((r) => (r as Record<string, unknown>)[k] === v);
+        }
+        for (const [k, vals] of inFilters) {
+          rows = rows.filter((r) =>
+            vals.includes((r as Record<string, unknown>)[k])
+          );
+        }
+        if (cols === 'id') {
+          return { data: rows.map((r) => ({ id: r.id })), error: null };
+        }
+        return { data: rows, error: null };
+      }
+      if (table === 'master_products') {
+        let rows = [...masterRows];
+        for (const [k, v] of eqFilters) {
+          rows = rows.filter((r) => r[k] === v);
+        }
+        for (const [k, vals] of inFilters) {
+          rows = rows.filter((r) => vals.includes(r[k]));
+        }
+        return { data: rows, error: null };
+      }
+      if (table === 'v_products_with_merchant_trust') {
+        let rows = [...offerRows];
+        for (const [k, vals] of inFilters) {
+          rows = rows.filter((r) => vals.includes(r[k]));
+        }
+        return { data: rows, error: null };
+      }
+      return { data: [], error: null };
+    };
+
+    const builder: Record<string, unknown> = {
+      eq(k: string, v: unknown) {
+        eqFilters.push([k, v]);
+        return builder;
+      },
+      in(k: string, vals: unknown[]) {
+        inFilters.push([k, vals]);
+        return builder;
+      },
+      gte() {
+        return builder;
+      },
+      order() {
+        return builder;
+      },
+      limit() {
+        return builder;
+      },
+      then(
+        onFulfilled: (v: unknown) => unknown,
+        onRejected?: (e: unknown) => unknown
+      ) {
+        return execute().then(onFulfilled, onRejected);
+      },
+    };
+    return builder;
+  };
+
+  return {
+    from(table: string) {
+      return {
+        select(cols: string) {
+          return makeQuery(table, cols);
+        },
+      };
+    },
+  };
+}
+
+test('getCrossPlatformDealRadarWithStatus loads linked Item masters from client when master_products honors category_id (DOS/Rate#6092)', async () => {
+  const client = makeCategoryHonoringClient({});
+
+  const smartphones = await getCrossPlatformDealRadarWithStatus(
+    { categorySlug: 'smartphones', limit: 12 },
+    { client }
+  );
+  assert.equal(smartphones.degraded, false);
+  assert.equal(smartphones.radar.totalClustersAnalyzed, 1);
+  assert.deepEqual(
+    smartphones.radar.genuineDeals.map((d) => d.productSlug),
+    ['iphone-16-128gb']
+  );
+
+  const tablets = await getCrossPlatformDealRadarWithStatus(
+    { categorySlug: 'tablets', limit: 12 },
+    { client }
+  );
+  assert.equal(tablets.degraded, false);
+  assert.equal(tablets.radar.totalClustersAnalyzed, 1);
+  assert.deepEqual(
+    tablets.radar.genuineDeals.map((d) => d.productSlug),
+    ['ipad-pro-m4-128gb']
+  );
+  assert.equal(tablets.radar.genuineDeals[0]?.categorySlug, 'tablets');
+  assert.equal(
+    tablets.radar.genuineDeals[0]?.productHref,
+    '/tablets/ipad-pro-m4'
+  );
+
+  const all = await getCrossPlatformDealRadarWithStatus(
+    { categorySlug: 'all', limit: 12 },
+    { client }
+  );
+  assert.equal(all.degraded, false);
+  assert.equal(all.radar.totalClustersAnalyzed, 2);
+  assert.deepEqual(all.radar.genuineDeals.map((d) => d.productSlug).sort(), [
+    'ipad-pro-m4-128gb',
+    'iphone-16-128gb',
+  ]);
+});
+
+test('getCrossPlatformDealRadarWithStatus distinguishes missing items schema from transient errors (DOS/Rate#6092)', async () => {
+  const missingSchemaClient = makeCategoryHonoringClient({
+    itemsError: { code: '42P01', message: 'relation items does not exist' },
+  });
+  const missingRes = await getCrossPlatformDealRadarWithStatus(
+    { categorySlug: 'tablets', limit: 12 },
+    { client: missingSchemaClient }
+  );
+  assert.equal(missingRes.itemLinksDegraded, false);
+  assert.equal(missingRes.degraded, false);
+  assert.equal(missingRes.radar.totalClustersAnalyzed, 0);
+
+  const transientErrClient = makeCategoryHonoringClient({
+    itemsError: { code: '57014', message: 'statement timeout', status: 500 },
+  });
+  const transientRes = await getCrossPlatformDealRadarWithStatus(
+    { categorySlug: 'tablets', limit: 12 },
+    { client: transientErrClient }
+  );
+  assert.equal(transientRes.itemLinksDegraded, true);
+  assert.equal(transientRes.degraded, true);
 });

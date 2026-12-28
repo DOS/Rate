@@ -7,6 +7,7 @@ import {
   getMasterProductCategorySlug,
   getMasterProductOffersBatch,
   getMasterProducts,
+  getRateClient,
   hasDosafeProvenance,
   isCanonicalCategorySlug,
   normalizeOfferOriginalPrice,
@@ -2500,6 +2501,128 @@ async function runPagedBuilderChain(
   };
 }
 
+function resolveCategoryIdForSlug(
+  categorySlugById: ReadonlyMap<string, string>,
+  cat: CanonicalCategorySlug
+): string | undefined {
+  for (const [id, slug] of categorySlugById.entries()) {
+    if (slug.toLowerCase() === cat) {
+      return id;
+    }
+  }
+  return undefined;
+}
+
+function mergeMasterCandidates(
+  primary: readonly MasterProduct[],
+  secondary: readonly MasterProduct[]
+): MasterProduct[] {
+  const out: MasterProduct[] = [];
+  const seenIds = new Set<string>();
+  for (const list of [primary, secondary]) {
+    for (const candidate of denseArrayElements(list)) {
+      const normalized = normalizeMasterProductRecord(candidate);
+      if (!normalized) continue;
+      if (normalized.id && !isUnsafeObjectKey(normalized.id)) {
+        if (seenIds.has(normalized.id)) continue;
+        seenIds.add(normalized.id);
+      }
+      out.push(normalized);
+    }
+  }
+  return out;
+}
+
+async function fetchLinkedItemMastersFromClientWithStatus(
+  client: DealRadarSupabaseClient,
+  categoryId: string,
+  limit: number
+): Promise<{
+  readonly masters: MasterProduct[];
+  readonly degraded: boolean;
+}> {
+  const out: MasterProduct[] = [];
+  const fromMethod = resolveObjectMethod<(table: string) => unknown>(
+    client,
+    'from'
+  );
+  if (!fromMethod) {
+    return { masters: out, degraded: true };
+  }
+
+  try {
+    const itemQuery = fromMethod('items');
+    const itemSelect = resolveObjectMethod<(cols: string) => unknown>(
+      itemQuery,
+      'select'
+    );
+    if (!itemSelect) {
+      return { masters: out, degraded: true };
+    }
+    const itemRes = await runBuilderChain(itemSelect('id'), [
+      { method: 'eq', args: ['category_id', categoryId] },
+      { method: 'order', args: ['merchant_count', { ascending: false }] },
+      { method: 'limit', args: [limit] },
+    ]);
+    if (itemRes.hasError) {
+      return {
+        masters: out,
+        degraded:
+          itemRes.isServerStatusFailure ||
+          !isItemLinksSchemaMissingError(itemRes.error),
+      };
+    }
+
+    const itemIdSet = new Set<string>();
+    for (const row of denseArrayElements(itemRes.data)) {
+      if (!isPlainRecord(row)) continue;
+      const itemId = readSafeEntityKey(ownProp(row, 'id'));
+      if (itemId) itemIdSet.add(itemId);
+    }
+    const itemIds = Array.from(itemIdSet);
+    if (itemIds.length === 0) {
+      return { masters: out, degraded: false };
+    }
+
+    for (let i = 0; i < itemIds.length; i += CLIENT_IN_FILTER_CHUNK_SIZE) {
+      const itemChunk = itemIds.slice(i, i + CLIENT_IN_FILTER_CHUNK_SIZE);
+      const masterQuery = fromMethod('master_products');
+      const masterSelect = resolveObjectMethod<(cols: string) => unknown>(
+        masterQuery,
+        'select'
+      );
+      if (!masterSelect) {
+        return { masters: [], degraded: true };
+      }
+      const masterRes = await runBuilderChain(masterSelect('*'), [
+        { method: 'eq', args: ['status', 'published'] },
+        { method: 'in', args: ['item_id', itemChunk] },
+        { method: 'gte', args: ['min_price', 1] },
+        { method: 'order', args: ['merchant_count', { ascending: false }] },
+        { method: 'limit', args: [limit] },
+      ]);
+      if (masterRes.hasError) {
+        return {
+          masters: [],
+          degraded:
+            masterRes.isServerStatusFailure ||
+            !isItemLinksSchemaMissingError(masterRes.error),
+        };
+      }
+      for (const row of denseArrayElements(masterRes.data)) {
+        const normalized = normalizeMasterProductRecord(row);
+        if (normalized) out.push(normalized);
+      }
+    }
+  } catch (err) {
+    return {
+      masters: [],
+      degraded: !isItemLinksSchemaMissingError(err),
+    };
+  }
+  return { masters: out, degraded: false };
+}
+
 async function fetchMasterProductsFromClient(
   client: DealRadarSupabaseClient,
   cat: CanonicalCategorySlug | 'all',
@@ -2516,15 +2639,8 @@ async function fetchMasterProductsFromClient(
     });
   }
 
-  let categoryId: string | undefined;
-  if (cat !== 'all') {
-    for (const [id, slug] of categorySlugById.entries()) {
-      if (slug.toLowerCase() === cat) {
-        categoryId = id;
-        break;
-      }
-    }
-  }
+  const categoryId =
+    cat !== 'all' ? resolveCategoryIdForSlug(categorySlugById, cat) : undefined;
 
   const rpcMethod = resolveObjectMethod<
     (fn: string, params?: Record<string, unknown>) => PromiseLike<unknown>
@@ -3191,19 +3307,32 @@ async function loadCrossPlatformDealRadarDataWithStatus(
   const fetchLimit = Math.max(36, lim * 2);
   let categorySlugById: Map<string, string>;
   let rawMasters: MasterProduct[];
+  let linkedItemMastersDegraded = false;
 
   if (resolvedDeps?.customGetMasterProducts) {
-    const [categorySlugByIdRaw, mastersResult] = await Promise.all([
-      categorySlugPromise,
-      resolvedDeps.customGetMasterProducts({
-        categorySlug: cat === 'all' ? undefined : cat,
-        minPrice: 1,
-        sort: 'merchants_desc',
-        limit: fetchLimit,
-      }),
-    ]);
+    const [categorySlugByIdRaw, mastersResult, unfilteredMastersResult] =
+      await Promise.all([
+        categorySlugPromise,
+        resolvedDeps.customGetMasterProducts({
+          categorySlug: cat === 'all' ? undefined : cat,
+          minPrice: 1,
+          sort: 'merchants_desc',
+          limit: fetchLimit,
+        }),
+        cat === 'all'
+          ? Promise.resolve<MasterProduct[]>([])
+          : resolvedDeps.customGetMasterProducts({
+              categorySlug: undefined,
+              minPrice: 1,
+              sort: 'merchants_desc',
+              limit: Math.min(Math.max(fetchLimit * 4, 200), 500),
+            }),
+      ]);
     categorySlugById = normalizeCategorySlugMap(categorySlugByIdRaw);
-    rawMasters = mastersResult;
+    rawMasters =
+      cat === 'all'
+        ? mastersResult
+        : mergeMasterCandidates(mastersResult, unfilteredMastersResult);
   } else if (client) {
     if (cat === 'all') {
       const [categorySlugByIdRaw, mastersResult] = await Promise.all([
@@ -3219,12 +3348,29 @@ async function loadCrossPlatformDealRadarDataWithStatus(
       rawMasters = mastersResult;
     } else {
       categorySlugById = normalizeCategorySlugMap(await categorySlugPromise);
-      rawMasters = await fetchMasterProductsFromClient(
-        client,
-        cat,
-        fetchLimit,
-        categorySlugById
-      );
+      const categoryId = resolveCategoryIdForSlug(categorySlugById, cat);
+      const [directMasters, linkedResult] = await Promise.all([
+        fetchMasterProductsFromClient(
+          client,
+          cat,
+          fetchLimit,
+          categorySlugById
+        ),
+        categoryId
+          ? fetchLinkedItemMastersFromClientWithStatus(
+              client,
+              categoryId,
+              fetchLimit
+            )
+          : Promise.resolve({
+              masters: [] as MasterProduct[],
+              degraded: false,
+            }),
+      ]);
+      if (linkedResult.degraded) {
+        linkedItemMastersDegraded = true;
+      }
+      rawMasters = mergeMasterCandidates(directMasters, linkedResult.masters);
     }
   } else {
     const [categorySlugByIdRaw, mastersResult] = await Promise.all([
@@ -3238,13 +3384,36 @@ async function loadCrossPlatformDealRadarDataWithStatus(
     ]);
     categorySlugById = normalizeCategorySlugMap(categorySlugByIdRaw);
     rawMasters = mastersResult;
+    if (cat !== 'all') {
+      const categoryId = resolveCategoryIdForSlug(categorySlugById, cat);
+      if (categoryId) {
+        try {
+          const defaultClient = getRateClient() as unknown;
+          if (resolveObjectMethod(defaultClient, 'from')) {
+            const linkedResult =
+              await fetchLinkedItemMastersFromClientWithStatus(
+                defaultClient as DealRadarSupabaseClient,
+                categoryId,
+                fetchLimit
+              );
+            if (linkedResult.degraded) {
+              linkedItemMastersDegraded = true;
+            }
+            rawMasters = mergeMasterCandidates(
+              rawMasters,
+              linkedResult.masters
+            );
+          }
+        } catch (err) {
+          if (!isItemLinksSchemaMissingError(err)) {
+            linkedItemMastersDegraded = true;
+          }
+        }
+      }
+    }
   }
 
-  const masters: MasterProduct[] = [];
-  for (const candidate of denseArrayElements(rawMasters)) {
-    const normalized = normalizeMasterProductRecord(candidate);
-    if (normalized) masters.push(normalized);
-  }
+  const masters = mergeMasterCandidates(rawMasters, []);
 
   const retailMasters = masters.filter(
     (m) =>
@@ -3307,7 +3476,8 @@ async function loadCrossPlatformDealRadarDataWithStatus(
 
   const offersByMaster = normalizeOffersByMasterMap(rawOffersByMaster);
   const itemLinks = normalizeItemLinksMap(itemLinksResult.links);
-  const itemLinksDegraded = itemLinksResult.degraded === true;
+  const itemLinksDegraded =
+    linkedItemMastersDegraded || itemLinksResult.degraded === true;
 
   const clusters = retailMasters.map((master) => ({
     master,
