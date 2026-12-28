@@ -167,8 +167,8 @@ async function runBoundaries() {
   walkSrc58(webSrcRoot58);
 
   assert.ok(
-    csvComponents58.length >= 14,
-    `Expected at least 14 CSV export components using @/lib/csv-safe, found ${csvComponents58.length}`
+    csvComponents58.length >= 7,
+    `Expected at least 7 CSV export components using @/lib/csv-safe, found ${csvComponents58.length}`
   );
 
   assert.deepEqual(
@@ -178,7 +178,7 @@ async function runBoundaries() {
   );
 
   console.log(
-    `  ✅ [58/58] Server-only boundary across 5 server/rate modules & ${csvComponents58.length}/14 CSV formula guards (#185, #5981) passed`
+    `  ✅ [58/58] Server-only boundary across 5 server/rate modules & ${csvComponents58.length}/7 CSV formula guards (#185, #5981, #5982) passed`
   );
 
   const supaUrlEnvKey = ['NEXT_PUBLIC_SUPABASE', 'URL'].join('_');

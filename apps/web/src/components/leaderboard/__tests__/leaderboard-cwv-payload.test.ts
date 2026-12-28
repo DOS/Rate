@@ -389,10 +389,10 @@ async function runTests() {
     /from\s+['"]@\/lib\/deal-radar-client['"]/,
     'LeaderboardExplorer.tsx must import from @/lib/deal-radar-client'
   );
-  assert.match(
+  assert.doesNotMatch(
     explorerSrc,
     /await\s+import\s*\(\s*['"]\.\/leaderboard-export['"]\s*\)/,
-    'LeaderboardExplorer.tsx must dynamically import ./leaderboard-export on export click'
+    'LeaderboardExplorer.tsx no longer imports ./leaderboard-export after removing consumer exports (DOS/Rate#5982)'
   );
 
   // 7. Runtime verification: LeaderboardIcon renders all 38 categories + 12 inline + shared sprites.

@@ -1,8 +1,5 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { useLocale, useTranslations } from 'next-intl';
-import ExportMenu from '@/components/elementary/ExportMenu';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
 import {
   applyCategorySpecTemplate,
@@ -16,7 +13,6 @@ import {
   RADAR_CSV_HEADERS,
   radarCsvCells,
   radarExportFields,
-  radarMarkdownCell,
   type RadarSignal,
 } from '@/lib/deal-radar-format';
 import { escapeCsvCell } from '@/lib/csv-safe';
@@ -594,7 +590,7 @@ export function buildSpecsJsonPayload(
   };
 }
 
-function triggerTextDownload(
+function _triggerTextDownload(
   filename: string,
   content: string,
   mimeType: string
@@ -643,154 +639,8 @@ interface ProductSpecsExportToolbarProps {
   readonly customExportRows?: readonly SpecExportRow[];
 }
 
-export default function ProductSpecsExportToolbar({
-  productName,
-  productSlug,
-  brand,
-  specifications,
-  keySpecs,
-  categorySlug,
-  radarSignal,
-  customExportRows,
-}: ProductSpecsExportToolbarProps) {
-  const t = useTranslations('productDetail');
-  const locale = useLocale();
-  const [copiedSpecsMd, setCopiedSpecsMd] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const safeProductName = sanitizeSpecExportText(productName, 'Unknown', 160);
-  const safeBrand = sanitizeSpecExportText(brand, '-', 80);
-  const safeSlug = sanitizeSpecDownloadSlug(productSlug, 'product');
-
-  const handleCopySpecsMarkdown = async () => {
-    try {
-      if (
-        typeof navigator === 'undefined' ||
-        !navigator.clipboard ||
-        typeof navigator.clipboard.writeText !== 'function'
-      ) {
-        return;
-      }
-      const rows = buildProductSpecExportRows(
-        specifications,
-        keySpecs,
-        categorySlug,
-        customExportRows
-      );
-
-      const md = formatSpecsMarkdownTable(
-        safeProductName,
-        safeBrand,
-        radarMarkdownCell(radarSignal, locale),
-        rows
-      );
-
-      await navigator.clipboard.writeText(md);
-      setCopiedSpecsMd(true);
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedSpecsMd(false);
-      }, 2500);
-    } catch {
-      // Ignore clipboard failure
-    }
-  };
-
-  const handleDownloadSpecsCsv = () => {
-    try {
-      const rows = buildProductSpecExportRows(
-        specifications,
-        keySpecs,
-        categorySlug,
-        customExportRows
-      );
-      const csv = buildSpecsCsvContent(
-        safeSlug,
-        safeProductName,
-        safeBrand,
-        rows,
-        radarSignal
-      );
-      triggerTextDownload(
-        `rate-specs-${safeSlug}.csv`,
-        csv,
-        'text/csv;charset=utf-8;'
-      );
-    } catch {
-      // Ignore CSV export failure
-    }
-  };
-
-  const handleDownloadSpecsJson = () => {
-    try {
-      const payload = buildSpecsJsonPayload(
-        safeSlug,
-        safeProductName,
-        safeBrand,
-        specifications,
-        keySpecs,
-        categorySlug,
-        radarSignal
-      );
-      triggerTextDownload(
-        `rate-specs-${safeSlug}.json`,
-        JSON.stringify(payload, null, 2),
-        'application/json;charset=utf-8;'
-      );
-    } catch {
-      // Ignore JSON export failure
-    }
-  };
-
-  return (
-    <div className="flex flex-wrap items-center gap-[8px]">
-      <ExportMenu label={t('exportMenu')}>
-        {(close) => (
-          <>
-            <button
-              type="button"
-              onClick={handleCopySpecsMarkdown}
-              data-testid="copy-specs-md-btn"
-            >
-              {copiedSpecsMd
-                ? t('specsToolbarCopiedMd')
-                : t('specsToolbarCopyMd')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                handleDownloadSpecsCsv();
-                close();
-              }}
-              data-testid="download-specs-csv-btn"
-            >
-              {t('specsToolbarExportCsv')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                handleDownloadSpecsJson();
-                close();
-              }}
-              data-testid="download-specs-json-btn"
-            >
-              {t('specsToolbarExportJson')}
-            </button>
-          </>
-        )}
-      </ExportMenu>
-    </div>
-  );
+export default function ProductSpecsExportToolbar(
+  _props: ProductSpecsExportToolbarProps
+) {
+  return null;
 }

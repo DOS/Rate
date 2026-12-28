@@ -398,14 +398,19 @@ describe('/deals screen-only CSS containment regression guards (DOS/Rate#3950)',
         `${locale}: outer Deal Radar card (ancestor of radar-export-menu DropdownMenu) must never carry containment classes`
       );
 
-      // Filter card is the first Card before deals-export-menu.
-      const exportMenuIdx = html.indexOf('data-testid="deals-export-menu"');
-      assert.ok(exportMenuIdx !== -1, `${locale}: expected deals-export-menu`);
-      const beforeFilterDropdown = html.slice(0, exportMenuIdx);
+      // Filter card is the first Card before category group.
+      const categoryGroupIdx = html.indexOf(
+        'data-testid="deals-category-group"'
+      );
+      assert.ok(
+        categoryGroupIdx !== -1,
+        `${locale}: expected deals-category-group`
+      );
+      const beforeFilterDropdown = html.slice(0, categoryGroupIdx);
       assert.doesNotMatch(
         beforeFilterDropdown,
         /\b(?:radarList|radarItem|radarSpreadSection|radarSpreadItem|rankedGrid|rankedCard|rankedCardDeferred)\b/,
-        `${locale}: Filter card ancestor of deals-export-menu must never carry containment classes`
+        `${locale}: Filter card must never carry containment classes`
       );
 
       // Deal Radar sub-blocks receive layout+style containment only.

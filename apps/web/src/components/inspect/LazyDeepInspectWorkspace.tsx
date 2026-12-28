@@ -100,11 +100,6 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ACTIVE_INSPECT_PARAM_KEYS: ReadonlySet<string> = new Set(['q', 'url']);
-const ALLOWED_EXPORT_TESTIDS: ReadonlySet<string> = new Set([
-  'inspect-copy-md-btn',
-  'inspect-export-csv-btn',
-  'inspect-export-json-btn',
-]);
 
 function decodeQueryComponent(raw: string): string {
   const spaced = raw.replace(/\+/g, ' ');
@@ -247,8 +242,6 @@ export type InspectFacadeControlDescriptor =
   | { readonly kind: 'query-input' }
   | { readonly kind: 'submit' }
   | { readonly kind: 'sample'; readonly index: number }
-  | { readonly kind: 'export-summary' }
-  | { readonly kind: 'export-action'; readonly testId: string }
   | { readonly kind: 'copy-link' }
   | { readonly kind: 'compare' }
   | { readonly kind: 'watchlist' }
@@ -262,8 +255,6 @@ export interface PendingInspectInteraction {
   selectionEnd: number | null;
   submitQuery: boolean;
   sampleIndex: number | null;
-  openExportMenu: boolean;
-  exportTestId: string | null;
   copyReportLink: boolean;
   toggleCompare: boolean;
   toggleWatchlist: boolean;
@@ -280,8 +271,6 @@ export function createEmptyPendingInspectInteraction(): PendingInspectInteractio
     selectionEnd: null,
     submitQuery: false,
     sampleIndex: null,
-    openExportMenu: false,
-    exportTestId: null,
     copyReportLink: false,
     toggleCompare: false,
     toggleWatchlist: false,
@@ -471,11 +460,6 @@ export function detectInspectFacadeControl(
     return { kind: 'query-input' };
   }
 
-  const summaryEl = safeClosest(el, 'details.rate-export-menu > summary');
-  if (summaryEl) {
-    return { kind: 'export-summary' };
-  }
-
   const buttonEl = tagName === 'BUTTON' ? el : safeClosest(el, 'button');
   if (!buttonEl) return null;
 
@@ -492,11 +476,6 @@ export function detectInspectFacadeControl(
   );
   if (sampleIdx !== null) {
     return { kind: 'sample', index: sampleIdx };
-  }
-
-  const testId = readAttr(buttonEl, 'data-testid');
-  if (testId && ALLOWED_EXPORT_TESTIDS.has(testId)) {
-    return { kind: 'export-action', testId };
   }
 
   const controlHint = readAttr(buttonEl, 'data-inspect-facade-control');
@@ -517,9 +496,6 @@ function isSameControlDescriptor(
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === 'sample' && b.kind === 'sample') {
     return a.index === b.index;
-  }
-  if (a.kind === 'export-action' && b.kind === 'export-action') {
-    return a.testId === b.testId;
   }
   return true;
 }
@@ -750,18 +726,8 @@ export function observeInspectFacadeInteraction(
     } else if (control.kind === 'sample') {
       pending.sampleIndex = control.index;
       pending.submitQuery = false;
-    } else if (control.kind === 'export-summary') {
-      const summaryEl = safeClosest(el, 'details.rate-export-menu > summary');
-      const details = summaryEl?.parentElement as HTMLDetailsElement | null;
-      pending.openExportMenu = details ? !details.open : true;
-      pending.exportTestId = null;
-      pending.copyReportLink = false;
-    } else if (control.kind === 'export-action') {
-      pending.exportTestId = control.testId;
-      pending.copyReportLink = false;
     } else if (control.kind === 'copy-link') {
       pending.copyReportLink = true;
-      pending.exportTestId = null;
     } else if (control.kind === 'compare') {
       pending.toggleCompare = !pending.toggleCompare;
     } else if (control.kind === 'watchlist') {
@@ -906,20 +872,9 @@ function queryLiveControlElement(
     );
     return buttons[control.index] ?? null;
   }
-  if (control.kind === 'export-summary') {
-    return container.querySelector<HTMLElement>(
-      'details.rate-export-menu > summary'
-    );
-  }
-  if (control.kind === 'export-action') {
-    if (!ALLOWED_EXPORT_TESTIDS.has(control.testId)) return null;
-    return container.querySelector<HTMLElement>(
-      `[data-testid="${control.testId}"]`
-    );
-  }
   if (control.kind === 'copy-link') {
     return container.querySelector<HTMLElement>(
-      'details.rate-export-menu .rate-export-menu-list button:last-of-type'
+      'button[data-inspect-control="copy-link"], button[data-inspect-facade-control="copy-link"]'
     );
   }
   if (control.kind === 'price-watch') {
@@ -970,8 +925,6 @@ export function replayPendingInspectInteraction(
   pending.selectionEnd = null;
   pending.submitQuery = false;
   pending.sampleIndex = null;
-  pending.openExportMenu = false;
-  pending.exportTestId = null;
   pending.copyReportLink = false;
   pending.toggleCompare = false;
   pending.toggleWatchlist = false;
@@ -1039,35 +992,11 @@ export function replayPendingInspectInteraction(
     });
   }
 
-  if (
-    snapshot.exportTestId &&
-    ALLOWED_EXPORT_TESTIDS.has(snapshot.exportTestId)
-  ) {
-    const testId = snapshot.exportTestId;
-    actionQueue.push(() => {
-      const btn = queryLiveControlElement(container, {
-        kind: 'export-action',
-        testId,
-      });
-      if (btn && typeof btn.click === 'function') {
-        btn.click();
-      }
-    });
-  } else if (snapshot.copyReportLink) {
+  if (snapshot.copyReportLink) {
     actionQueue.push(() => {
       const btn = queryLiveControlElement(container, { kind: 'copy-link' });
       if (btn && typeof btn.click === 'function') {
         btn.click();
-      }
-    });
-  } else if (snapshot.openExportMenu) {
-    actionQueue.push(() => {
-      if (typeof container.querySelector !== 'function') return;
-      const details = container.querySelector<HTMLDetailsElement>(
-        'details.rate-export-menu'
-      );
-      if (details) {
-        details.open = true;
       }
     });
   }

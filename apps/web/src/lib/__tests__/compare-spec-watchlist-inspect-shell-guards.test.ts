@@ -83,7 +83,6 @@ const TARGET_MODULES = [
       'getRadarSignal',
       'isMultiPlatformFloor',
       'radarCsvCells',
-      'radarExportFields',
       'radarMarkdownCell',
     ],
     expectedCompareSpecSymbols: [] as readonly string[],
@@ -130,8 +129,6 @@ const TARGET_MODULES = [
       'RADAR_CSV_HEADERS',
       'getRadarSignal',
       'isMultiPlatformFloor',
-      'radarCsvCells',
-      'radarExportFields',
       'radarMarkdownCell',
     ],
     expectedCompareSpecSymbols: [

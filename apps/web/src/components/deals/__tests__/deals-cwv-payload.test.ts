@@ -122,10 +122,10 @@ describe('/deals CWV payload decoupling guards (DOS/Rate#3876)', () => {
       /\bfrom\s+['"]@\/lib\/deal-radar-client['"]/,
       'DealFinderWorkspace.tsx must import from @/lib/deal-radar-client'
     );
-    assert.match(
+    assert.doesNotMatch(
       workspaceSrc,
       /\bimport\(\s*['"]\.\/deals-export['"]\s*\)/,
-      'DealFinderWorkspace.tsx must dynamically import ./deals-export inside export handlers'
+      'DealFinderWorkspace.tsx no longer imports ./deals-export after removing consumer exports (DOS/Rate#5982)'
     );
 
     assert.doesNotMatch(

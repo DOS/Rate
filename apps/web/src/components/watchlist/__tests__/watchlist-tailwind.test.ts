@@ -560,7 +560,6 @@ function main() {
 
     for (const testId of [
       'watchlist-portfolio-strip',
-      'download-watchlist-json-btn',
       'watchlist-unsubscribe-banner',
       'watchlist-unsubscribe-confirm-btn',
       'watchlist-unsubscribe-dismiss-btn',

@@ -665,20 +665,22 @@ describe('ShareAuditButton and QuarantineForm lifecycle source guards', () => {
       'merchants/MerchantShareAuditButton.tsx',
     ]) {
       const source = fs.readFileSync(path.join(componentsDir, relPath), 'utf8');
-      assert.match(
-        source,
-        /copiedMdTimerRef\s*=\s*useRef</,
-        `${relPath} must track copiedMdTimerRef`
-      );
+      if (relPath === 'merchants/MerchantShareAuditButton.tsx') {
+        assert.match(
+          source,
+          /copiedMdTimerRef\s*=\s*useRef</,
+          `${relPath} must track copiedMdTimerRef`
+        );
+        assert.match(
+          source,
+          /clearTimeout\(copiedMdTimerRef\.current\)/,
+          `${relPath} must clear copiedMdTimerRef`
+        );
+      }
       assert.match(
         source,
         /copiedUrlTimerRef\s*=\s*useRef</,
         `${relPath} must track copiedUrlTimerRef`
-      );
-      assert.match(
-        source,
-        /clearTimeout\(copiedMdTimerRef\.current\)/,
-        `${relPath} must clear copiedMdTimerRef`
       );
       assert.match(
         source,
