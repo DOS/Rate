@@ -146,6 +146,7 @@ function makeMatchedResult(overrides?: {
   matchedIdentifierVerifiedAt?: string | null;
   displayOriginVerifiedAt?: string | null;
   originProfileVerifiedAt?: string | null;
+  attestationRevokedAt?: string | null;
   certifications?: unknown[];
 }): Record<string, unknown> {
   return {
@@ -185,7 +186,24 @@ function makeMatchedResult(overrides?: {
             : '2026-12-20T01:00:00Z',
       },
       certifications: overrides?.certifications ?? [],
-      attestation: null,
+      attestation:
+        overrides && 'attestationRevokedAt' in overrides
+          ? {
+              attestationUid: SAMPLE_UID,
+              chainId: 3939,
+              schemaUid:
+                '0x3d3991323a7deff5d6f4f856145e952ca135a7d5c10b974a2ad80d2f2c6758f2',
+              evidenceBundleHash: SAMPLE_ATTESTATION.payload.certBundleHash,
+              txHash: SAMPLE_UID,
+              verifierTier: 1,
+              activeCertCount: 1,
+              status: 'regulatory_revoked',
+              revokedAt: overrides.attestationRevokedAt,
+              revocationReason: 'regulatory_revoked',
+              supersededByUid: null,
+              expiresAt: null,
+            }
+          : null,
       originProfile:
         overrides && 'originProfileVerifiedAt' in overrides
           ? {
@@ -252,11 +270,11 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
       const sparseCerts = new Array<unknown>(1_000);
       sparseCerts[50] = {
         id: 'cert-1',
-        verifiedAt: '2026-12-27T17:30:00+07:00', // 2026-12-27T10:30:00.000Z
+        updatedAt: '2026-12-27T17:30:00+07:00', // 2026-12-27T10:30:00.000Z
       };
       sparseCerts[900] = {
         id: 'cert-2',
-        verifiedAt: 'not-a-timestamp',
+        updatedAt: 'not-a-timestamp',
       };
 
       const captured = installCaptureSink();
@@ -331,6 +349,165 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
             '2026-12-28T06:45:00.000Z'
           );
         }
+      );
+    });
+
+    it('includes attestation.revokedAt when newer and ignores dead cert.verifiedAt (DOS/Rate#6272)', async () => {
+      await withStubbedOriginLookup(
+        async () =>
+          makeMatchedResult({
+            matchedIdentifierVerifiedAt: '2026-12-20T01:00:00Z',
+            displayOriginVerifiedAt: '2026-12-25T12:00:00Z',
+            attestationRevokedAt: '2026-12-28T16:00:00+07:00', // 2026-12-28T09:00:00.000Z
+            certifications: [
+              {
+                id: 'cert-dead-field',
+                verifiedAt: '2026-12-28T23:59:59Z',
+                updatedAt: '2026-12-21T00:00:00Z',
+              },
+            ],
+          }),
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(`${LOOKUP_BASE_URL}?code=${VALID_GTIN}`, {
+              headers: { 'user-agent': UA, 'x-forwarded-for': nextIp() },
+            })
+          );
+          assert.equal(res.status, 200);
+          assert.equal(
+            res.headers.get(DATA_FRESHNESS_HEADER),
+            '2026-12-28T09:00:00.000Z'
+          );
+        }
+      );
+    });
+
+    it('selects product_certifications.updated_at end-to-end via lookupMasterProductByGtin (DOS/Rate#6272)', async () => {
+      realOriginProfile.resetOriginSchemaCacheForTests();
+      let certSelectCols = '';
+      const masterId = '22222222-2222-4222-8222-222222226272';
+      setRateClientForTests({
+        from: (table: string) => {
+          const state = { cols: '' };
+          const makeResult = () => {
+            if (table === 'product_identifiers') {
+              return {
+                data: [
+                  {
+                    id: '10000000-0000-4000-8000-000000006272',
+                    master_product_id: masterId,
+                    item_id: null,
+                    identifier_type: 'ean13',
+                    identifier_value: VALID_GTIN,
+                    normalized_value: VALID_GTIN,
+                    market_code: 'VN/A',
+                    gs1_prefix_country: 'VN',
+                    country_of_origin: 'VN',
+                    authorized_distributor: null,
+                    provenance: 'brand_official',
+                    source_url: 'https://example.com',
+                    verified_at: '2026-12-20T01:00:00Z',
+                    created_at: '2026-12-20T01:00:00Z',
+                  },
+                ],
+                error: null,
+                status: 200,
+              };
+            }
+            if (table === 'master_products') {
+              return {
+                data: [
+                  {
+                    id: masterId,
+                    slug: 'wave208-cert-updated-at',
+                    name: 'Wave 208 Product',
+                    brand: 'Rate',
+                    model: 'W208',
+                    category_id: null,
+                    status: 'active',
+                    thumbnail: null,
+                    images: null,
+                    rating_score: null,
+                    user_rating_weighted: null,
+                    average_rating: null,
+                    expert_rating: null,
+                    total_reviews: 0,
+                    authentic_review_count: 0,
+                    min_price: null,
+                    merchant_count: 0,
+                    metadata: null,
+                    specifications: null,
+                  },
+                ],
+                error: null,
+                status: 200,
+              };
+            }
+            if (table === 'product_certifications') {
+              certSelectCols = state.cols;
+              return {
+                data: [
+                  {
+                    id: '30000000-0000-4000-8000-000000006272',
+                    master_product_id: masterId,
+                    item_id: null,
+                    cert_type: 'vn_cr_ict',
+                    cert_number: 'CR-6272',
+                    issuing_authority: 'VNTA',
+                    holder_name: 'Rate VN',
+                    holder_business_id: null,
+                    issued_at: '2026-01-01',
+                    expires_at: '2030-01-01',
+                    vietnamese_sub_label_required: true,
+                    official_lookup_url: 'https://vnta.gov.vn',
+                    verification_status: 'authority_matched',
+                    provenance: 'regulatory_registry',
+                    notes: null,
+                    updated_at: '2026-12-28T11:22:33Z',
+                  },
+                ],
+                error: null,
+                status: 200,
+              };
+            }
+            return { data: [], error: null, status: 200 };
+          };
+          const builder: Record<string, unknown> = {
+            select: (cols: string) => {
+              state.cols = cols;
+              return builder;
+            },
+            eq: () => builder,
+            in: () => builder,
+            or: () => builder,
+            order: () => builder,
+            limit: () => Promise.resolve(makeResult()),
+            maybeSingle: () => Promise.resolve(makeResult()),
+          };
+          return builder;
+        },
+      } as unknown as RateSchemaClient);
+
+      const routePath = require.resolve('../origin-lookup/route');
+      delete require.cache[routePath];
+      const route = require(routePath) as typeof OriginLookupRouteModule;
+      const res = await route.GET(
+        new NextRequest(`${LOOKUP_BASE_URL}?code=${VALID_GTIN}`, {
+          headers: { 'user-agent': UA, 'x-forwarded-for': nextIp() },
+        })
+      );
+      assert.equal(res.status, 200);
+      assert.ok(certSelectCols.includes('updated_at'));
+      assert.equal(
+        res.headers.get(DATA_FRESHNESS_HEADER),
+        '2026-12-28T11:22:33.000Z'
+      );
+      const body = (await res.json()) as {
+        data: { match: { certifications: Array<{ updatedAt?: string }> } };
+      };
+      assert.equal(
+        body.data.match.certifications[0]?.updatedAt,
+        '2026-12-28T11:22:33Z'
       );
     });
 

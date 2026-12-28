@@ -295,6 +295,11 @@ function extractOriginLookupFreshness(
     appendItem(candidates, safeGetOwn(originProfile, 'verifiedAt'));
   }
 
+  const attestation = safeGetOwn(matchRecord, 'attestation');
+  if (isPlainRecord(attestation)) {
+    appendItem(candidates, safeGetOwn(attestation, 'revokedAt'));
+  }
+
   const certifications = safeGetOwn(matchRecord, 'certifications');
   if (safeIsArray(certifications)) {
     const denseCerts = denseArrayItems<unknown>(
@@ -304,7 +309,7 @@ function extractOriginLookupFreshness(
     for (let i = 0; i < denseCerts.length; i += 1) {
       const cert = denseCerts[i];
       if (isPlainRecord(cert)) {
-        appendItem(candidates, safeGetOwn(cert, 'verifiedAt'));
+        appendItem(candidates, safeGetOwn(cert, 'updatedAt'));
       }
     }
   }

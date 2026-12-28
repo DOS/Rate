@@ -151,6 +151,7 @@ export interface ProductCertificationRecord {
   readonly verificationStatus: ProductCertificationVerificationStatus;
   readonly provenance: ProductOriginProvenance;
   readonly notes: string | null;
+  readonly updatedAt?: string | null;
 }
 
 export const PRODUCT_ORIGIN_STATUSES = [
@@ -433,7 +434,7 @@ const IDENTIFIER_SELECT_COLUMNS =
   'id, master_product_id, item_id, identifier_type, identifier_value, normalized_value, market_code, gs1_prefix_country, country_of_origin, authorized_distributor, provenance, source_url, verified_at, created_at';
 
 const CERTIFICATION_SELECT_COLUMNS =
-  'id, master_product_id, item_id, cert_type, cert_number, issuing_authority, holder_name, holder_business_id, issued_at, expires_at, vietnamese_sub_label_required, official_lookup_url, verification_status, provenance, notes';
+  'id, master_product_id, item_id, cert_type, cert_number, issuing_authority, holder_name, holder_business_id, issued_at, expires_at, vietnamese_sub_label_required, official_lookup_url, verification_status, provenance, notes, updated_at';
 
 const ATTESTATION_SELECT_COLUMNS =
   'attestation_uid, chain_id, schema_uid, evidence_bundle_hash, tx_hash, verifier_tier, active_cert_count, status, revoked_at, revocation_reason, superseded_by_uid, expires_at, created_at';
@@ -1270,6 +1271,8 @@ function normalizeCertificationRow(
     ? (rawProvenance as ProductOriginProvenance)
     : 'open_catalog';
 
+  const updatedAt = sanitizeText(row.updated_at, 64);
+
   return {
     id,
     masterProductId,
@@ -1286,6 +1289,7 @@ function normalizeCertificationRow(
     verificationStatus,
     provenance,
     notes: sanitizeText(row.notes, 1000),
+    ...(updatedAt !== null ? { updatedAt } : {}),
   };
 }
 
