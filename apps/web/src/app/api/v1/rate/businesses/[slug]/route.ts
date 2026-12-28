@@ -14,10 +14,11 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
-  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
   resolveNewestFreshnessIso,
+  safeExtractRecordsFreshness,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   buildBusinessApiResponseHeaders,
@@ -830,50 +831,6 @@ export async function OPTIONS(request: NextRequest) {
   }
 }
 
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
 function safeExtractBusinessDetailFreshness(
   detail: Record<string, unknown>
 ): string {
@@ -881,12 +838,8 @@ function safeExtractBusinessDetailFreshness(
     const candidates: string[] = [];
     const businessProp = safeOwnProp(detail, 'business');
     if (businessProp.ok && businessProp.present) {
-      const bizFreshness = extractRecordsFreshness(businessProp.value);
-      if (
-        typeof bizFreshness === 'string' &&
-        bizFreshness.length > 0 &&
-        bizFreshness !== DATA_FRESHNESS_UNKNOWN
-      ) {
+      const bizFreshness = safeExtractRecordsFreshness(businessProp.value);
+      if (bizFreshness !== DATA_FRESHNESS_UNKNOWN) {
         appendItem(candidates, bizFreshness);
       }
     }
@@ -896,18 +849,13 @@ function safeExtractBusinessDetailFreshness(
       listingsProp.present &&
       safeIsArray(listingsProp.value)
     ) {
-      const listings = listingsProp.value;
-      for (let i = 0; i < listings.length; i += 200) {
-        const chunkFreshness = extractRecordsFreshness(
-          listings.slice(i, i + 200)
-        );
-        if (
-          typeof chunkFreshness === 'string' &&
-          chunkFreshness.length > 0 &&
-          chunkFreshness !== DATA_FRESHNESS_UNKNOWN
-        ) {
-          appendItem(candidates, chunkFreshness);
-        }
+      const listingsFreshness = safeExtractRecordsFreshness(
+        listingsProp.value,
+        undefined,
+        { chunked: true }
+      );
+      if (listingsFreshness !== DATA_FRESHNESS_UNKNOWN) {
+        appendItem(candidates, listingsFreshness);
       }
     }
     return candidates.length > 0

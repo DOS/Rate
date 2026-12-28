@@ -8,10 +8,11 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
-  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
   resolveNewestFreshnessIso,
+  safeExtractRecordsFreshness,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -741,75 +742,21 @@ type RouteContext = {
  * on each listing's `master_product` and `product_display_name` on each entry in `recent_reviews`
  * without mutating cached profile data or raw `name` / `product_title`.
  */
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
 function safeExtractMerchantProfileFreshness(
   profile: Record<string, unknown>,
   listings: readonly unknown[]
 ): string {
   try {
     const candidates: string[] = [];
-    const profileFreshness = extractRecordsFreshness(profile);
-    if (
-      typeof profileFreshness === 'string' &&
-      profileFreshness.length > 0 &&
-      profileFreshness !== DATA_FRESHNESS_UNKNOWN
-    ) {
+    const profileFreshness = safeExtractRecordsFreshness(profile);
+    if (profileFreshness !== DATA_FRESHNESS_UNKNOWN) {
       appendItem(candidates, profileFreshness);
     }
-    for (let i = 0; i < listings.length; i += 200) {
-      const chunkFreshness = extractRecordsFreshness(
-        listings.slice(i, i + 200)
-      );
-      if (
-        typeof chunkFreshness === 'string' &&
-        chunkFreshness.length > 0 &&
-        chunkFreshness !== DATA_FRESHNESS_UNKNOWN
-      ) {
-        appendItem(candidates, chunkFreshness);
-      }
+    const listingsFreshness = safeExtractRecordsFreshness(listings, undefined, {
+      chunked: true,
+    });
+    if (listingsFreshness !== DATA_FRESHNESS_UNKNOWN) {
+      appendItem(candidates, listingsFreshness);
     }
     return candidates.length > 0
       ? resolveNewestFreshnessIso(candidates)

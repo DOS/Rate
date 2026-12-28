@@ -20,9 +20,10 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
-  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
+  safeExtractRecordsFreshness,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   MAX_PUBLIC_BUSINESS_OFFSET,
@@ -1008,61 +1009,6 @@ export async function OPTIONS(request: NextRequest) {
       error
     );
     return internalErrorResponse(errorHeaders, allowOriginEcho, expectedOrigin);
-  }
-}
-
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
-function safeExtractRecordsFreshness(records: unknown): string {
-  try {
-    const freshness = extractRecordsFreshness(records);
-    return typeof freshness === 'string' && freshness.length > 0
-      ? freshness
-      : DATA_FRESHNESS_UNKNOWN;
-  } catch {
-    return DATA_FRESHNESS_UNKNOWN;
   }
 }
 

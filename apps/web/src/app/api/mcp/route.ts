@@ -4,6 +4,7 @@ import {
   DATA_FRESHNESS_UNKNOWN,
   extractRequestUserAgent,
   recordMcpCallMetric,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   buildMcpCorsPreflightResponse,
@@ -122,7 +123,7 @@ export async function OPTIONS() {
 }
 
 export async function GET(request?: NextRequest) {
-  const startedAt = Date.now();
+  const readElapsedMs = startMonotonicTimer();
   const userAgent = extractRequestUserAgent(request);
   try {
     const res = buildMcpMethodNotAllowedResponse();
@@ -131,7 +132,7 @@ export async function GET(request?: NextRequest) {
       tool: 'none',
       userAgent,
       outcome: 'client_error',
-      durationMs: Date.now() - startedAt,
+      durationMs: readElapsedMs(),
     });
     return res;
   } catch {
@@ -140,7 +141,7 @@ export async function GET(request?: NextRequest) {
       tool: 'none',
       userAgent,
       outcome: 'client_error',
-      durationMs: Date.now() - startedAt,
+      durationMs: readElapsedMs(),
     });
     return buildFallbackJsonRpcError(
       405,
@@ -152,7 +153,7 @@ export async function GET(request?: NextRequest) {
 }
 
 export async function DELETE(request?: NextRequest) {
-  const startedAt = Date.now();
+  const readElapsedMs = startMonotonicTimer();
   const userAgent = extractRequestUserAgent(request);
   try {
     const res = buildMcpMethodNotAllowedResponse();
@@ -161,7 +162,7 @@ export async function DELETE(request?: NextRequest) {
       tool: 'none',
       userAgent,
       outcome: 'client_error',
-      durationMs: Date.now() - startedAt,
+      durationMs: readElapsedMs(),
     });
     return res;
   } catch {
@@ -170,7 +171,7 @@ export async function DELETE(request?: NextRequest) {
       tool: 'none',
       userAgent,
       outcome: 'client_error',
-      durationMs: Date.now() - startedAt,
+      durationMs: readElapsedMs(),
     });
     return buildFallbackJsonRpcError(
       405,
@@ -182,7 +183,7 @@ export async function DELETE(request?: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const startedAt = Date.now();
+  const readElapsedMs = startMonotonicTimer();
   const headers = safeReadRequestHeaders(request);
   if (!headers) {
     recordMcpCallMetric({
@@ -190,7 +191,7 @@ export async function POST(request: NextRequest) {
       tool: 'none',
       userAgent: null,
       outcome: 'client_error',
-      durationMs: Date.now() - startedAt,
+      durationMs: readElapsedMs(),
     });
     return buildFallbackJsonRpcError(
       400,
@@ -213,7 +214,7 @@ export async function POST(request: NextRequest) {
         tool: 'none',
         userAgent,
         outcome: 'client_error',
-        durationMs: Date.now() - startedAt,
+        durationMs: readElapsedMs(),
       });
       return buildFallbackJsonRpcError(
         400,
@@ -237,7 +238,7 @@ export async function POST(request: NextRequest) {
         tool: 'none',
         userAgent,
         outcome: 'client_error',
-        durationMs: Date.now() - startedAt,
+        durationMs: readElapsedMs(),
       });
       return buildFallbackJsonRpcError(
         400,
@@ -255,7 +256,7 @@ export async function POST(request: NextRequest) {
       tool: 'none',
       userAgent,
       outcome: 'error',
-      durationMs: Date.now() - startedAt,
+      durationMs: readElapsedMs(),
     });
     return buildFallbackJsonRpcError(500, -32603, 'Internal error');
   }

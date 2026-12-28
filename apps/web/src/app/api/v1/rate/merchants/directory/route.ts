@@ -5,10 +5,10 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
   classifyHttpOutcome,
-  extractRecordsFreshness,
   extractRequestUserAgent,
   recordPublicApiCallMetric,
-  resolveNewestFreshnessIso,
+  safeExtractRecordsFreshness,
+  startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -480,80 +480,6 @@ export async function OPTIONS() {
  * official, risk, seeding, sort) plus the number of matching stores, so the
  * page no longer ships every store to the browser (DOS/Rate#452).
  */
-function startMonotonicTimer(): () => number {
-  try {
-    if (typeof globalThis.performance?.now === 'function') {
-      const start = globalThis.performance.now();
-      if (typeof start === 'number' && Number.isFinite(start)) {
-        return () => {
-          try {
-            const end = globalThis.performance.now();
-            if (typeof end === 'number' && Number.isFinite(end)) {
-              const delta = end - start;
-              return delta > 0 ? normalizeZero(delta) : 0;
-            }
-          } catch {
-            // Ignore clock read failure.
-          }
-          return 0;
-        };
-      }
-    }
-  } catch {
-    // Fall through to Date.now fallback.
-  }
-  try {
-    const start = Date.now();
-    if (typeof start === 'number' && Number.isFinite(start)) {
-      return () => {
-        try {
-          const end = Date.now();
-          if (typeof end === 'number' && Number.isFinite(end)) {
-            const delta = end - start;
-            return delta > 0 ? normalizeZero(delta) : 0;
-          }
-        } catch {
-          // Ignore clock read failure.
-        }
-        return 0;
-      };
-    }
-  } catch {
-    // Ignore clock read failure.
-  }
-  return () => 0;
-}
-
-function safeExtractChunkedRecordsFreshness(
-  records: readonly unknown[]
-): string {
-  try {
-    if (records.length === 0) return DATA_FRESHNESS_UNKNOWN;
-    if (records.length <= 200) {
-      const freshness = extractRecordsFreshness(records);
-      return typeof freshness === 'string' && freshness.length > 0
-        ? freshness
-        : DATA_FRESHNESS_UNKNOWN;
-    }
-    const candidates: string[] = [];
-    for (let i = 0; i < records.length; i += 200) {
-      const chunkFreshness = extractRecordsFreshness(records.slice(i, i + 200));
-      if (
-        typeof chunkFreshness === 'string' &&
-        chunkFreshness.length > 0 &&
-        chunkFreshness !== DATA_FRESHNESS_UNKNOWN
-      ) {
-        appendItem(candidates, chunkFreshness);
-      }
-    }
-    return candidates.length > 0
-      ? resolveNewestFreshnessIso(candidates)
-      : DATA_FRESHNESS_UNKNOWN;
-  } catch {
-    return DATA_FRESHNESS_UNKNOWN;
-  }
-}
-
 async function handleMerchantsDirectoryGet(request: NextRequest) {
   try {
     const extracted = extractBoundedSearchParams(request);
@@ -652,7 +578,11 @@ async function handleMerchantsDirectoryGet(request: NextRequest) {
       status: 200,
       headers: {
         ...PUBLIC_API_NOSNIFF_HEADERS,
-        [DATA_FRESHNESS_HEADER]: safeExtractChunkedRecordsFreshness(safeItems),
+        [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(
+          safeItems,
+          undefined,
+          { chunked: true }
+        ),
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
       },
     });
