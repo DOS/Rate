@@ -313,11 +313,47 @@ test('#5921 escaped-quote secret redaction handles escaped quotes, trailing back
     redactSecrets('err authorization=Basic fakeToken123 ok'),
     'err authorization=[REDACTED] ok'
   );
+  // Symmetric cross-embedded Bearer/Basic containing key=value must not split or leak tail
+  assert.equal(
+    redactSecrets('err Bearer "foo password=\\"secret_tail\\" end" ok'),
+    'err Bearer [REDACTED] ok'
+  );
+  assert.equal(
+    redactSecrets("err Basic 'foo api_key=\\'secret_tail\\' end' ok"),
+    'err Basic [REDACTED] ok'
+  );
+  assert.equal(
+    redactSecrets('err Bearer "foo authorization=\\"secret_tail\\" end" ok'),
+    'err Bearer [REDACTED] ok'
+  );
+  // Triple-backslash, trailing double/triple backslashes, and JSON-escaped quoted secrets
+  assert.equal(redactSecrets('{"password":"secret\\\\\\nvalue"}'), '{"password":[REDACTED]}');
+  assert.equal(redactSecrets('{"password":"top_secret_123\\\\'), '{"password":[REDACTED]');
+  assert.equal(redactSecrets('{"password":"top_secret_123\\\\\\'), '{"password":[REDACTED]');
+  assert.equal(
+    redactSecrets('{\\"password\\":\\"secret\\\\\\\\\\\\nvalue\\"}'),
+    '{\\"password\\":[REDACTED]}'
+  );
+  assert.equal(
+    redactSecrets('{\\"password\\":\\"top_secret_123\\\\\\\\'),
+    '{\\"password\\":[REDACTED]'
+  );
+  assert.equal(
+    redactSecrets('{\\"password\\":\\"foo\\\\\\"bar\\"}'),
+    '{\\"password\\":[REDACTED]}'
+  );
+  assert.equal(redactSecrets('{\\"password\\":\\"foo\\\\\\\\\\"}'), '{\\"password\\":[REDACTED]}');
+  assert.equal(
+    redactSecrets('msg="{\\"password\\":\\"secret_val\\\\"}", ok=1'),
+    'msg="{\\"password\\":[REDACTED]"}", ok=1'
+  );
+  assert.equal(redactSecrets('err Bearer \\"tok\\\\\\"tail\\" ok'), 'err Bearer [REDACTED] ok');
 
   const quotedPayloads = [
     `password="${'a'.repeat(150_000)}`,
     `password="${'\\a'.repeat(75_000)}`,
     `authorization='Bearer ${'\\"'.repeat(75_000)}`,
+    `{\\"password\\":\\"${'\\\\a'.repeat(50_000)}`,
   ];
   for (const payload of quotedPayloads) {
     const start = performance.now();

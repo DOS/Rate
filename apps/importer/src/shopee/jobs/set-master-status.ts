@@ -710,6 +710,150 @@ function redactCandidatesWithLimit(
   };
 }
 
+const AUTH_OR_KV_PREFIX_RE =
+  /(?:(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)(?:\\?["'])?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?|\b(Bearer|Basic)\s+)/gi;
+
+function isKvUnquotedStopChar(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  if (
+    code <= 0x20 ||
+    code === 0x2c || // ','
+    code === 0x3b || // ';'
+    code === 0x7d || // '}'
+    code === 0x22 || // '"'
+    code === 0x27 // '\''
+  ) {
+    return true;
+  }
+  if (code < 0x80) return false;
+  return /\s/u.test(text[index]!);
+}
+
+function isBearerUnquotedStopChar(text: string, index: number): boolean {
+  const code = text.charCodeAt(index);
+  if (
+    code <= 0x20 ||
+    code === 0x22 || // '"'
+    code === 0x27 || // '\''
+    code === 0x60 || // '`'
+    code === 0x2c || // ','
+    code === 0x3b || // ';'
+    code === 0x29 || // ')'
+    code === 0x7d // '}'
+  ) {
+    return true;
+  }
+  if (code < 0x80) return false;
+  return /\s/u.test(text[index]!);
+}
+
+/**
+ * Single-pass O(n) redactor combining `key[:=]value` and `Bearer|Basic <token>` so whichever
+ * construct starts first atomically consumes its entire quoted/escaped value (including
+ * nested `\"...\"` JSON-escaped strings and trailing lone/multiple backslashes at EOF).
+ */
+function redactAuthAndKvSecrets(input: string): string {
+  AUTH_OR_KV_PREFIX_RE.lastIndex = 0;
+  let out = '';
+  let emitPos = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = AUTH_OR_KV_PREFIX_RE.exec(input)) !== null) {
+    const kvPrefix = m[1];
+    const authScheme = m[2];
+    const valStart = m.index + m[0].length;
+    if (valStart >= input.length) {
+      break;
+    }
+
+    const firstChar = input[valStart]!;
+    let valEnd = valStart;
+
+    if (firstChar === '"' || firstChar === "'") {
+      // Standard quoted value with backslash escape support and EOF termination.
+      let pos = valStart + 1;
+      while (pos < input.length) {
+        const ch = input[pos]!;
+        if (ch === '\\') {
+          pos = pos + 1 < input.length ? pos + 2 : input.length;
+        } else if (ch === firstChar) {
+          pos += 1;
+          break;
+        } else {
+          pos += 1;
+        }
+      }
+      valEnd = pos;
+    } else if (
+      firstChar === '\\' &&
+      valStart + 1 < input.length &&
+      (input[valStart + 1] === '"' || input[valStart + 1] === "'")
+    ) {
+      // JSON-escaped quoted string (e.g. `\"secret\\\"tail\"` or truncated `\"secret\\\\`).
+      const quote = input[valStart + 1]!;
+      let pos = valStart + 2;
+      while (pos < input.length) {
+        const ch = input[pos]!;
+        if (ch === '\\') {
+          let bs = 0;
+          while (pos + bs < input.length && input[pos + bs] === '\\') {
+            bs += 1;
+          }
+          const afterBs = pos + bs;
+          if (afterBs >= input.length) {
+            pos = input.length;
+            break;
+          }
+          if (input[afterBs] === quote) {
+            if (bs % 2 === 0) {
+              // Even backslashes before quote: outer string closes at afterBs.
+              pos = afterBs;
+              break;
+            }
+            if (bs % 4 === 1) {
+              // `\"`, `\\\\\"`, ... closes the inner JSON-escaped string.
+              pos = afterBs + 1;
+              break;
+            }
+            // `\\\"`, `\\\\\\\"`, ... is an escaped quote inside the inner string.
+            pos = afterBs + 1;
+          } else {
+            pos = afterBs;
+          }
+        } else if (ch === quote) {
+          // Unescaped outer quote terminates the enclosing string.
+          break;
+        } else {
+          pos += 1;
+        }
+      }
+      valEnd = pos;
+    } else if (authScheme !== undefined) {
+      let pos = valStart;
+      while (pos < input.length && !isBearerUnquotedStopChar(input, pos)) {
+        pos += 1;
+      }
+      valEnd = pos;
+    } else {
+      let pos = valStart;
+      while (pos < input.length && !isKvUnquotedStopChar(input, pos)) {
+        pos += 1;
+      }
+      valEnd = pos;
+    }
+
+    if (valEnd > valStart) {
+      out += input.slice(emitPos, m.index);
+      out += kvPrefix !== undefined ? `${kvPrefix}[REDACTED]` : `${authScheme!} [REDACTED]`;
+      emitPos = valEnd;
+      AUTH_OR_KV_PREFIX_RE.lastIndex = valEnd;
+    }
+  }
+
+  if (emitPos === 0) return input;
+  return `${out}${input.slice(emitPos)}`;
+}
+
 export function redactSecretPatterns(
   text: string,
   extraSecrets?: readonly (string | undefined)[]
@@ -772,15 +916,7 @@ export function redactSecretPatterns(
     out = redactCandidatesWithLimit(normalized.text, candidates, null).text;
   }
 
-  const redacted = redactUrlUserinfo(out)
-    .replace(
-      /(\b(?:authorization|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)["']?\s*[:=]\s*)(?:(?:bearer|basic)\s+)?(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s,;}"']+)/gi,
-      '$1[REDACTED]'
-    )
-    .replace(
-      /\b(Bearer|Basic)\s+(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s"'`,;)}]+)/gi,
-      '$1 [REDACTED]'
-    )
+  const redacted = redactAuthAndKvSecrets(redactUrlUserinfo(out))
     .replace(
       /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}(?![A-Za-z0-9_-])/g,
       '[REDACTED]'
