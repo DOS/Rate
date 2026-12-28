@@ -145,9 +145,45 @@ test('#5904 URL-userinfo redaction runs in strictly linear time (< 200 ms) on 15
     redactSecrets('https://[REDACTED]:[REDACTED]@host/p'),
     'https://[REDACTED]:[REDACTED]@host/p'
   );
+  assert.equal(redactSecrets('https://u:p@extra@host/p'), 'https://[REDACTED]:[REDACTED]@host/p');
+  // #5926: '@' inside URL password tracks the last '@' before the authority terminator
   assert.equal(
-    redactSecrets('https://u:p@extra@host/p'),
-    'https://[REDACTED]:[REDACTED]@extra@host/p'
+    redactSecrets('postgres://admin:p@ssword123@db.internal:5432/app'),
+    'postgres://[REDACTED]:[REDACTED]@db.internal:5432/app'
+  );
+  // #5926: RFC 3986 authority terminators prevent over-redaction of query/fragment/delimited emails
+  assert.equal(
+    redactSecrets('https://rate.vn?contact=alice@example.com'),
+    'https://rate.vn?contact=alice@example.com'
+  );
+  assert.equal(
+    redactSecrets('https://rate.vn#mailto:alice@example.com'),
+    'https://rate.vn#mailto:alice@example.com'
+  );
+  assert.equal(
+    redactSecrets('{"url":"https://rate.vn","email":"alice@example.com"}'),
+    '{"url":"https://rate.vn","email":"alice@example.com"}'
+  );
+  assert.equal(
+    redactSecrets('{\\"url\\":\\"https://rate.vn\\",\\"email\\":\\"alice@example.com\\"}'),
+    '{\\"url\\":\\"https://rate.vn\\",\\"email\\":\\"alice@example.com\\"}'
+  );
+  assert.equal(
+    redactSecrets('<https://rate.vn> alice@example.com `https://rate.vn`alice@example.com'),
+    '<https://rate.vn> alice@example.com `https://rate.vn`alice@example.com'
+  );
+  // #5926: RFC 3986 sub-delims and [REDACTED] markers remain valid inside userinfo
+  assert.equal(
+    redactSecrets("postgres://admin:p,a;s(s)'w@rd@db.internal:5432/app"),
+    'postgres://[REDACTED]:[REDACTED]@db.internal:5432/app'
+  );
+  assert.equal(
+    redactSecrets('https://[REDACTED]:p@ssword@db.internal/app'),
+    'https://[REDACTED]:[REDACTED]@db.internal/app'
+  );
+  assert.equal(
+    redactSecrets('https://tokenOnly@db.internal:5432/app'),
+    'https://[REDACTED]@db.internal:5432/app'
   );
 });
 
@@ -237,16 +273,70 @@ test('#5904 quoted-secret redaction consumes escaped quotes in linear time and h
   assert.equal(redactSecrets('password="foo\\\\" visible=ok'), 'password=[REDACTED] visible=ok');
   assert.equal(redactSecrets("api_key='foo\\\\' visible=ok"), 'api_key=[REDACTED] visible=ok');
 
-  // 3. Unclosed quoted values and trailing lone backslashes at EOF
+  // 3. Unclosed quoted values and trailing lone/double backslashes at EOF
   assert.equal(redactSecrets('db password="unclosed secret'), 'db password=[REDACTED]');
   assert.equal(redactSecrets('db password="unclosed secret\\'), 'db password=[REDACTED]');
+  assert.equal(redactSecrets('db password="top_secret_123\\\\'), 'db password=[REDACTED]');
   assert.equal(redactSecrets("db authorization='unclosed secret\\"), 'db authorization=[REDACTED]');
+
+  // #5926: Auth-scheme values on api_key/apikey/password/authorization redact both scheme and token
+  assert.equal(redactSecrets('api_key=Basic fakeToken123'), 'api_key=[REDACTED]');
+  assert.equal(redactSecrets('apikey=Bearer fakeToken123'), 'apikey=[REDACTED]');
+  assert.equal(redactSecrets('password=Basic fakeToken123'), 'password=[REDACTED]');
+  assert.equal(redactSecrets('authorization=Bearer fakeToken123'), 'authorization=[REDACTED]');
+  assert.equal(redactSecrets('authorization: Basic fakeToken123'), 'authorization: [REDACTED]');
+  assert.equal(redactSecrets('api_key=Basic "tok\\"tail" ok'), 'api_key=[REDACTED] ok');
+  assert.equal(redactSecrets('api_key=Basic, visible=ok'), 'api_key=[REDACTED], visible=ok');
+
+  // #5926: JSON-quoted and escaped-quote keys with triple-backslash sequences and trailing backslashes
+  assert.equal(
+    redactSecrets('{"password":"secret\\"value","ok":true}'),
+    '{"password":[REDACTED],"ok":true}'
+  );
+  assert.equal(
+    redactSecrets('{\\"password\\":\\"secret\\\\\\nvalue\\"}'),
+    '{\\"password\\":[REDACTED]}'
+  );
+  assert.equal(
+    redactSecrets('{\\"password\\":\\"secret\\\\\\tvalue\\"}'),
+    '{\\"password\\":[REDACTED]}'
+  );
+  assert.equal(
+    redactSecrets(String.raw`{\"password\":\"secret\\\nvalue\"}`),
+    String.raw`{\"password\":[REDACTED]}`
+  );
+  assert.equal(
+    redactSecrets(String.raw`{\"password\":\"secret\\\"inner\"}`),
+    String.raw`{\"password\":[REDACTED]}`
+  );
+  assert.equal(
+    redactSecrets(String.raw`{\"password\":\"secret\\\\\"}"ok":1`),
+    String.raw`{\"password\":[REDACTED]}"ok":1`
+  );
+  assert.equal(
+    redactSecrets('{\\"password\\":\\"top_secret_123\\\\'),
+    '{\\"password\\":[REDACTED]'
+  );
+  assert.equal(
+    redactSecrets(String.raw`{\"password\":\"top_secret_123\\`),
+    String.raw`{\"password\":[REDACTED]`
+  );
+  assert.equal(
+    redactSecrets('{\\"authorization\\":\\"Bearer tok\\\\\\"tail\\"}'),
+    '{\\"authorization\\":[REDACTED]}'
+  );
+  assert.equal(
+    redactSecrets(String.raw`{\'password\':\'secret\\\'tail\'}`),
+    String.raw`{\'password\':[REDACTED]}`
+  );
 
   // 4. Linear-time behavior on 150k-char unclosed quoted values with escapes
   const quotedPayloads = [
     `password="${'a'.repeat(150_000)}`,
     `password="${'\\a'.repeat(75_000)}`,
     `authorization='Bearer ${'\\"'.repeat(75_000)}`,
+    `{\\"password\\":\\"${'\\'.repeat(150_000)}`,
+    `{\\"password\\":\\"${'\\'.repeat(150_000)}"`,
   ];
   for (const payload of quotedPayloads) {
     const start = performance.now();
