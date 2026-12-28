@@ -289,6 +289,18 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
     assert.match(enMd, /-11\.4%/);
     assert.match(enMd, /-29\.2%/);
     assert.match(enMd, /\+25%/);
+    assert.match(
+      enMd,
+      /\| Original Price \| Claimed Off \| Original vs Median \|/
+    );
+    assert.match(
+      enPayload.fakeSaleTraps[0]?.summary ?? '',
+      /from original .*12,000,000/
+    );
+    assert.match(
+      enPayload.fakeSaleTraps[0]?.summary ?? '',
+      /\+25% above median/
+    );
     assert.match(enMd, /\| 17\.9% \| 4 \|/);
     assert.match(enMd, /Lowest current price/);
     assert.doesNotMatch(enMd, /All-time low/i);

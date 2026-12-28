@@ -416,6 +416,7 @@ function buildDealSummary(
     categorySlug: CanonicalCategorySlug;
     currency: 'VND' | 'PCT';
     priceCurrent: number;
+    priceOriginal: number | null;
     marketMedianPrice: number;
     savingsVsMedianPct: number;
     fakeMarkupPct: number;
@@ -449,10 +450,22 @@ function buildDealSummary(
   );
 
   if (item.verdict === 'inflated_fake_sale') {
-    if (locale === 'en') {
-      return `Warning: ${item.merchantName} (${item.platform}) lists ${priceText} with claimed -${claimedPct} off, marked up +${markupPct} vs median ${medianText} (${item.marketOfferCount} offers).`;
+    if (item.priceOriginal !== null) {
+      const originalText = safeFormatMoneyOrPct(
+        item.priceOriginal,
+        item.currency,
+        locale,
+        item.categorySlug
+      );
+      if (locale === 'en') {
+        return `Warning: ${item.merchantName} (${item.platform}) lists ${priceText} with claimed -${claimedPct} off from original ${originalText} (+${markupPct} above median ${medianText}, ${item.marketOfferCount} offers).`;
+      }
+      return `Canh bao: ${item.merchantName} (${item.platform}) ban ${priceText}, ghi giam ${claimedPct} tu gia goc ${originalText} (cao hon ${markupPct} so voi trung vi ${medianText}, ${item.marketOfferCount} tin ban).`;
     }
-    return `Canh bao: ${item.merchantName} (${item.platform}) niem yet ${priceText}, ghi giam ${claimedPct} nhung cao hon ${markupPct} so voi trung vi ${medianText} (${item.marketOfferCount} tin ban).`;
+    if (locale === 'en') {
+      return `Warning: ${item.merchantName} (${item.platform}) lists ${priceText} with claimed -${claimedPct} off; original price inflated +${markupPct} above median ${medianText} (${item.marketOfferCount} offers).`;
+    }
+    return `Canh bao: ${item.merchantName} (${item.platform}) ban ${priceText}, ghi giam ${claimedPct}; gia goc cao hon ${markupPct} so voi trung vi ${medianText} (${item.marketOfferCount} tin ban).`;
   }
   if (item.verdict === 'genuine_all_time_low') {
     if (locale === 'en') {
@@ -578,6 +591,7 @@ function normalizeDealItem(
           categorySlug: item.categorySlug,
           currency,
           priceCurrent,
+          priceOriginal,
           marketMedianPrice,
           savingsVsMedianPct,
           fakeMarkupPct,
@@ -937,10 +951,10 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
   } else {
     lines.push(
       isEn
-        ? '| Product | Merchant | Listed Price | Claimed Off | Markup vs Median | Expert Rating |'
-        : '| San pham | Cua hang | Gia niem yet | Ghi giam | Cao hon trung vi | Chuyen gia |'
+        ? '| Product | Merchant | Listed Price | Original Price | Claimed Off | Original vs Median | Expert Rating |'
+        : '| San pham | Cua hang | Gia ban | Gia goc | Ghi giam | Gia goc so voi trung vi | Chuyen gia |'
     );
-    lines.push('| --- | --- | --- | --- | --- | --- |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- |');
     for (const trap of payload.fakeSaleTraps) {
       const name = sanitizeAiDigestMarkdownCell(trap.productName, 120);
       const merchant = sanitizeAiDigestMarkdownCell(
@@ -956,13 +970,25 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
         ),
         48
       );
+      const original =
+        trap.priceOriginal !== null
+          ? sanitizeAiDigestMarkdownCell(
+              safeFormatMoneyOrPct(
+                trap.priceOriginal,
+                trap.currency,
+                locale,
+                trap.categorySlug
+              ),
+              48
+            )
+          : '-';
       const claimed = `-${formatPercent(Math.max(0, trap.claimedDiscountPct), locale)}`;
       const markup = `+${formatPercent(Math.max(0, trap.fakeMarkupPct), locale)}`;
       const rating = trap.expertRatingStarsText
         ? sanitizeAiDigestMarkdownCell(trap.expertRatingStarsText, 24)
         : '-';
       lines.push(
-        `| [${name}](${trap.canonicalUrl}) | ${merchant} | ${price} | ${claimed} | ${markup} | ${rating} |`
+        `| [${name}](${trap.canonicalUrl}) | ${merchant} | ${price} | ${original} | ${claimed} | ${markup} | ${rating} |`
       );
     }
   }
