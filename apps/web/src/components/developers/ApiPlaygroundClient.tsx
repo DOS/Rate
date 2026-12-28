@@ -1,6 +1,13 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
@@ -2592,6 +2599,70 @@ export async function copyPlaygroundTextSafe(
   }
 }
 
+export function advanceDisplayedResponseIdentity(options: {
+  displayedResponseIdRef: { current: number };
+  copiedResponseTimerRef: { current: ReturnType<typeof setTimeout> | null };
+  setCopiedResponse: (copied: boolean) => void;
+}): number {
+  const { displayedResponseIdRef, copiedResponseTimerRef, setCopiedResponse } =
+    options;
+  const nextResponseId = displayedResponseIdRef.current + 1;
+  displayedResponseIdRef.current = nextResponseId;
+  clearPlaygroundTimer(copiedResponseTimerRef);
+  setCopiedResponse(false);
+  return nextResponseId;
+}
+
+export function applyPlaygroundResponseCopyFeedback(options: {
+  ok: boolean;
+  copyResponseId: number;
+  displayedResponseIdRef: { current: number };
+  mountedRef: { current: boolean };
+  copiedResponseTimerRef: { current: ReturnType<typeof setTimeout> | null };
+  setCopiedResponse: (copied: boolean) => void;
+  liveAnnouncementTimerRef: { current: ReturnType<typeof setTimeout> | null };
+  liveAnnouncementStateRef: { current: PlaygroundAnnouncementState };
+  setLiveAnnouncement: (message: string) => void;
+  announcement: string;
+  feedbackDurationMs?: number;
+}): boolean {
+  const {
+    ok,
+    copyResponseId,
+    displayedResponseIdRef,
+    mountedRef,
+    copiedResponseTimerRef,
+    setCopiedResponse,
+    liveAnnouncementTimerRef,
+    liveAnnouncementStateRef,
+    setLiveAnnouncement,
+    announcement,
+    feedbackDurationMs = 2_000,
+  } = options;
+  if (
+    !ok ||
+    !mountedRef.current ||
+    copyResponseId !== displayedResponseIdRef.current
+  ) {
+    return false;
+  }
+  schedulePlaygroundFeedbackReset(
+    copiedResponseTimerRef,
+    setCopiedResponse,
+    feedbackDurationMs,
+    mountedRef
+  );
+  schedulePlaygroundAnnouncement(
+    liveAnnouncementTimerRef,
+    setLiveAnnouncement,
+    announcement,
+    feedbackDurationMs,
+    mountedRef,
+    { stateRef: liveAnnouncementStateRef }
+  );
+  return true;
+}
+
 interface PlaygroundDownloadAnchor {
   href: string;
   download: string;
@@ -2964,27 +3035,35 @@ export default function ApiPlaygroundClient({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [
     {
-      statusCode,
-      latencyMs,
-      responseJson,
-      responseDownloadSlug,
-      responseMediaType,
+      displayedResponseId,
+      acceptedResponse: {
+        statusCode,
+        latencyMs,
+        responseJson,
+        responseDownloadSlug,
+        responseMediaType,
+      },
     },
-    setAcceptedResponse,
-  ] = useState<PlaygroundAcceptedResponseState>(() =>
-    createInitialPlaygroundResponseState(
+    setAcceptedResponseState,
+  ] = useState<{
+    displayedResponseId: number;
+    acceptedResponse: PlaygroundAcceptedResponseState;
+  }>(() => ({
+    displayedResponseId: 0,
+    acceptedResponse: createInitialPlaygroundResponseState(
       presetEndpoints,
       safeInitialMethod,
       safeInitialPath,
       safeInitialBody
-    )
-  );
+    ),
+  }));
   const [copiedSnippet, setCopiedSnippet] = useState<boolean>(false);
   const [copiedResponse, setCopiedResponse] = useState<boolean>(false);
   const [copiedCatalogMd, setCopiedCatalogMd] = useState<boolean>(false);
   const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
   const requestSeqRef = useRef<number>(0);
+  const displayedResponseIdRef = useRef<number>(0);
   const requestAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
   const hasUserMutatedRef = useRef<boolean>(false);
@@ -3029,6 +3108,21 @@ export default function ApiPlaygroundClient({
 
   const lastLocationKeyRef = useRef<string | null>(null);
 
+  const applyAcceptedResponse = useCallback(
+    (nextState: PlaygroundAcceptedResponseState) => {
+      const nextResponseId = advanceDisplayedResponseIdentity({
+        displayedResponseIdRef,
+        copiedResponseTimerRef,
+        setCopiedResponse,
+      });
+      setAcceptedResponseState({
+        displayedResponseId: nextResponseId,
+        acceptedResponse: nextState,
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     return subscribePlaygroundPopState({
       presets: presetEndpoints,
@@ -3053,7 +3147,7 @@ export default function ApiPlaygroundClient({
           setCustomPath(parsed.path);
           setRequestBody(parsed.body);
           setSnippetMode(parsed.snippetMode);
-          setAcceptedResponse(
+          applyAcceptedResponse(
             createInitialPlaygroundResponseState(
               presetEndpoints,
               parsed.method,
@@ -3074,7 +3168,7 @@ export default function ApiPlaygroundClient({
           setCustomPath(safeInitialPath);
           setRequestBody(safeInitialBody);
           setSnippetMode(safeInitialSnippetMode);
-          setAcceptedResponse(
+          applyAcceptedResponse(
             createInitialPlaygroundResponseState(
               presetEndpoints,
               safeInitialMethod,
@@ -3086,6 +3180,7 @@ export default function ApiPlaygroundClient({
       },
     });
   }, [
+    applyAcceptedResponse,
     presetEndpoints,
     safeInitialBody,
     safeInitialMethod,
@@ -3130,8 +3225,6 @@ export default function ApiPlaygroundClient({
     requestSeqRef.current += 1;
     requestAbortRef.current?.abort();
     requestAbortRef.current = null;
-    clearPlaygroundTimer(copiedResponseTimerRef);
-    setCopiedResponse(false);
     clearPlaygroundTimer(liveAnnouncementTimerRef);
     clearPlaygroundAnnouncementPending(liveAnnouncementStateRef);
     setLiveAnnouncement('');
@@ -3139,7 +3232,7 @@ export default function ApiPlaygroundClient({
     setCustomMethod(preset.method);
     setCustomPath(preset.path);
     setRequestBody(preset.defaultBody ?? '');
-    setAcceptedResponse(selectPresetPlaygroundResponseState(preset));
+    applyAcceptedResponse(selectPresetPlaygroundResponseState(preset));
   };
 
   const handleRunRequest = async (e?: React.FormEvent) => {
@@ -3158,7 +3251,7 @@ export default function ApiPlaygroundClient({
       mountedRef,
       setIsLoading,
       setAcceptedResponse: (nextState) => {
-        setAcceptedResponse(nextState);
+        applyAcceptedResponse(nextState);
         const nextIsMarkdown = nextState.responseMediaType === 'text/markdown';
         const announcement = formatPlaygroundResponseAnnouncement({
           statusCode: nextState.statusCode,
@@ -3224,25 +3317,22 @@ export default function ApiPlaygroundClient({
 
   const handleCopyResponseJson = async () => {
     if (responseJson === null) return;
-    const copySeq = requestSeqRef.current;
+    const copyResponseId = displayedResponseId;
     const copyIsMarkdown = isMarkdownResponse;
     const ok = await copyPlaygroundTextSafe(responseJson);
-    if (ok && mountedRef.current && copySeq === requestSeqRef.current) {
-      schedulePlaygroundFeedbackReset(
-        copiedResponseTimerRef,
-        setCopiedResponse,
-        2_000,
-        mountedRef
-      );
-      schedulePlaygroundAnnouncement(
-        liveAnnouncementTimerRef,
-        setLiveAnnouncement,
-        copyIsMarkdown ? t('pgCopyMarkdownDone') : t('pgCopyJsonDone'),
-        2_000,
-        mountedRef,
-        { stateRef: liveAnnouncementStateRef }
-      );
-    }
+    const msg = copyIsMarkdown ? t('pgCopyMarkdownDone') : t('pgCopyJsonDone');
+    applyPlaygroundResponseCopyFeedback({
+      ok,
+      copyResponseId,
+      displayedResponseIdRef,
+      mountedRef,
+      copiedResponseTimerRef,
+      setCopiedResponse,
+      liveAnnouncementTimerRef,
+      liveAnnouncementStateRef,
+      setLiveAnnouncement,
+      announcement: msg,
+    });
   };
 
   const handleDownloadResponseJson = () => {

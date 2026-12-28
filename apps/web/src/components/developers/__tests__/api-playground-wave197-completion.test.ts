@@ -382,8 +382,8 @@ describe('ApiPlaygroundClient Wave 197 completion/complete preset, Markdown cont
     );
     assert.match(
       playgroundSrc,
-      /const copySeq = requestSeqRef\.current;\s*const copyIsMarkdown = isMarkdownResponse;/,
-      'handleCopyResponseJson must snapshot request sequence and media type before async clipboard write'
+      /const copyResponseId = displayedResponseId;\s*const copyIsMarkdown = isMarkdownResponse;/,
+      'handleCopyResponseJson must snapshot rendered displayedResponseId and media type before async clipboard write'
     );
     assert.match(
       playgroundSrc,
