@@ -892,12 +892,7 @@ function readEnvProp(
   } catch {
     return { ok: false };
   }
-  if (
-    envObj === null ||
-    typeof envObj !== 'object' ||
-    safeIsArray(envObj) ||
-    safeHasOwnProto(envObj)
-  ) {
+  if (envObj === null || typeof envObj !== 'object' || safeIsArray(envObj)) {
     return { ok: false };
   }
   const prop = readSafeOwnProperty(envObj, key);

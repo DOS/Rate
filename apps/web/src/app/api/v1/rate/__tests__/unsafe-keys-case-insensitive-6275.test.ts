@@ -406,7 +406,9 @@ describe('Case-insensitive unsafe-key guards across watchlist, bait-report, and 
               `watchlist/route should fail closed on envelope with non-enumerable ${variant}`
             );
 
-            const poisonedError = new Error('boom');
+            const poisonedError = Object.assign(new Error('boom'), {
+              code: 'PGRST202',
+            });
             Object.defineProperty(poisonedError, variant, {
               value: { polluted: true },
               enumerable: false,
@@ -478,6 +480,10 @@ describe('Case-insensitive unsafe-key guards across watchlist, bait-report, and 
             RATE_UNSUBSCRIBE_WEBHOOK_URL: 'https://hooks.example.com/rate-6275',
             RESEND_API_KEY: undefined,
             RESEND_AUDIENCE_ID: undefined,
+            // Unrelated env vars matching unsafe-key names case-insensitively
+            // must not break readEnvProp when reading fixed known env keys.
+            CONSTRUCTOR: 'harmless',
+            Prototype: 'harmless',
           },
           () =>
             withPatchedModules<typeof UnsubscribeRouteModule>(
