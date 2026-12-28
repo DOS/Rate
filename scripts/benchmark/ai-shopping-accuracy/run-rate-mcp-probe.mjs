@@ -438,6 +438,7 @@ export class RateMcpProbeClient {
       arguments: args,
     });
     let structured = rpcRes.result?.structuredContent ?? null;
+    let rawErrorText = null;
     if (!structured && Array.isArray(rpcRes.result?.content)) {
       const textBlock = rpcRes.result.content.find(
         (entry) =>
@@ -448,6 +449,7 @@ export class RateMcpProbeClient {
           structured = JSON.parse(textBlock.text);
         } catch {
           structured = null;
+          rawErrorText = textBlock.text;
         }
       }
     }
@@ -457,6 +459,7 @@ export class RateMcpProbeClient {
       isError: Boolean(rpcRes.result?.isError || rpcRes.rpcError),
       rpcError: rpcRes.rpcError,
       data: structured,
+      rawErrorText,
     };
   }
 
@@ -1715,9 +1718,12 @@ export async function runAiToolsProbe({
     (scored) => scored.linkCount === 0
   );
 
+  const reportedCategory = redactAndBoundErrorText(safeCategory, 100);
+  const reportedDigestUri = redactAndBoundErrorText(digestUri, 120);
+
   const resources = {
     digest_deals_category: {
-      uri: digestUri,
+      uri: reportedDigestUri,
       ...digestEntry,
     },
   };
@@ -1733,8 +1739,8 @@ export async function runAiToolsProbe({
     schemaVersion: '1.0.0',
     mode: dryRun ? 'dry_run' : 'live',
     scoresPopulated: !dryRun,
-    category: safeCategory,
-    digestUri,
+    category: reportedCategory,
+    digestUri: reportedDigestUri,
     startedAt,
     finishedAt: new Date().toISOString(),
     summary: {
@@ -1858,6 +1864,11 @@ function summarizeProbeToolError(name, res) {
     if (detail) {
       parts.push(redactAndBoundErrorText(detail, 140));
     }
+  } else if (
+    typeof res.rawErrorText === 'string' &&
+    res.rawErrorText.trim().length > 0
+  ) {
+    parts.push(redactAndBoundErrorText(res.rawErrorText, 140));
   }
   const summary = parts.length > 0 ? parts.join(' ') : 'tool returned error';
   const bounded = redactAndBoundErrorText(
@@ -1867,6 +1878,7 @@ function summarizeProbeToolError(name, res) {
   const rawPii = checkStructuredHygiene({
     rpcError: res.rpcError ?? null,
     data: res.data ?? null,
+    rawErrorText: res.rawErrorText ?? null,
   }).pii;
   return { message: bounded, pii: rawPii };
 }
@@ -2195,7 +2207,7 @@ function scoreCompareDevicesResponse(data, options = {}) {
   });
 }
 
-function scoreEffectivePriceResponse(data, options = {}) {
+export function scoreEffectivePriceResponse(data, options = {}) {
   const errors = [];
   if (!isPlainObject(data)) {
     return buildExtendedResult('calculate_effective_price', ['response_must_be_object'], {
@@ -5007,9 +5019,12 @@ export async function runRateMcpBenchmark({
   });
 
   if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
-    throw new Error(
-      `MCP initialize failed (HTTP ${initRes.httpStatus}): ${JSON.stringify(initRes.rpcError)}`
-    );
+    const { message } = summarizeProbeToolError('initialize', {
+      httpStatus: initRes.httpStatus,
+      rpcError: initRes.rpcError,
+      data: null,
+    });
+    throw new Error(message);
   }
 
   const serverInfo = initRes.result?.serverInfo ?? null;
@@ -5032,9 +5047,11 @@ export async function runRateMcpBenchmark({
       (searchRes.httpStatus !== 200 || searchRes.isError) &&
       !allowRpcErrors
     ) {
-      throw new Error(
-        `MCP search_verified_catalog failed on ${c.id} (HTTP ${searchRes.httpStatus}): ${JSON.stringify(searchRes.rpcError || searchRes.data)}`
+      const { message } = summarizeProbeToolError(
+        `search_verified_catalog (${c.id})`,
+        searchRes
       );
+      throw new Error(message);
     }
 
     let searchItems = Array.isArray(searchRes.data?.items)
@@ -5059,9 +5076,11 @@ export async function runRateMcpBenchmark({
           locale: 'vi',
         });
         if ((fbRes.httpStatus !== 200 || fbRes.isError) && !allowRpcErrors) {
-          throw new Error(
-            `MCP fallback search_verified_catalog failed on ${c.id} (HTTP ${fbRes.httpStatus}): ${JSON.stringify(fbRes.rpcError || fbRes.data)}`
+          const { message } = summarizeProbeToolError(
+            `fallback search_verified_catalog (${c.id})`,
+            fbRes
           );
+          throw new Error(message);
         }
         fallbackSearchLatencyMs = fbRes.latencyMs;
         if (Array.isArray(fbRes.data?.items) && fbRes.data.items.length > 0) {
@@ -5084,9 +5103,11 @@ export async function runRateMcpBenchmark({
         (offersRes.httpStatus !== 200 || offersRes.isError) &&
         !allowRpcErrors
       ) {
-        throw new Error(
-          `MCP get_22_store_offers_and_price_truth failed on ${c.id} (${picked.slug}, HTTP ${offersRes.httpStatus}): ${JSON.stringify(offersRes.rpcError || offersRes.data)}`
+        const { message } = summarizeProbeToolError(
+          `get_22_store_offers_and_price_truth (${c.id}, ${picked.slug})`,
+          offersRes
         );
+        throw new Error(message);
       }
     }
 

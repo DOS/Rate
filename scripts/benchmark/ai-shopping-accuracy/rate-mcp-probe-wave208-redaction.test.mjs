@@ -6,6 +6,8 @@ import {
   buildOfflineExtendedMcpToolsDryRunFixtures,
   runAiToolsProbe,
   runExtendedMcpToolsProbe,
+  runRateMcpBenchmark,
+  scoreEffectivePriceResponse,
 } from './run-rate-mcp-probe.mjs';
 
 const NOW_ISO = '2026-12-28T06:00:00.000Z';
@@ -288,6 +290,86 @@ test('Wave 208 #6245: runAiToolsProbe scans resource error contents and uri for 
   assert.equal(joined.includes(email), false);
   assert.ok(joined.includes('[redacted-email]'));
   assert.ok(joined.includes('pii_detected:'));
+  assert.equal(JSON.stringify(report).includes(email), false);
+  assert.equal(report.category.includes('[redacted-email]'), true);
+  assert.equal(report.digestUri.includes('[redacted-email]'), true);
+  assert.equal(report.resources.digest_deals_category.uri.includes('[redacted-email]'), true);
+});
+
+test('Wave 208 #6245: runAiToolsProbe scans plain-text non-JSON tool errors and runRateMcpBenchmark redacts init errors', async () => {
+  const baseFixtures = buildOfflineAiToolsDryRunFixtures({
+    category: 'smartphones',
+    observedAt: NOW_ISO,
+  });
+  const email = 'plaintext.leak@example.com';
+
+  const report = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call' && body.params?.name === 'verify_product_origin') {
+        return jsonRpcOk(
+          body.id,
+          {
+            isError: true,
+            content: [{ type: 'text', text: `Plaintext backend error for ${email}` }],
+          },
+          500
+        );
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseFixtures.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseFixtures[body.params?.name] });
+    },
+  });
+
+  const entry = report.tools.verify_product_origin;
+  assert.equal(entry.status, 'fail');
+  assert.equal(entry.httpStatus, 500);
+  assert.equal(entry.scored.piiFree, false);
+  const joined = entry.scored.errors.join(' | ');
+  assert.equal(joined.includes(email), false);
+  assert.ok(joined.includes('[redacted-email]'));
+  assert.ok(joined.includes('pii_detected:'));
+
+  let benchErr = null;
+  try {
+    await runRateMcpBenchmark({
+      mcpUrl: 'https://rate.vn/api/mcp',
+      delayMs: 0,
+      dryRun: false,
+      fetchImpl: async (_url, init = {}) => {
+        const body = JSON.parse(String(init.body || '{}'));
+        return jsonRpcErr(
+          body.id,
+          {
+            code: -32002,
+            message: `Init error for ${email}`,
+            data: { secret: email },
+          },
+          502
+        );
+      },
+    });
+  } catch (err) {
+    benchErr = err;
+  }
+  assert.ok(benchErr instanceof Error);
+  assert.ok(benchErr.message.includes('MCP initialize failed (HTTP 502)'));
+  assert.equal(benchErr.message.includes(email), false);
+  assert.ok(benchErr.message.includes('[redacted-email]'));
 });
 
 test('Wave 208 #6245: validateEffectiveCalc rejects missing voucher fields and non-zero conversion_fee_vnd for cash', async () => {
@@ -321,34 +403,46 @@ test('Wave 208 #6245: validateEffectiveCalc rejects missing voucher fields and n
   assert.ok(errors.includes('best_official_vna_effective_price_unexpected_conversion_fee_for_cash'));
 
   // Non-zero conversion_fee_vnd for cash must also fail under percent discount_mode.
-  const percentCashReport = await runExtendedMcpToolsProbe({
-    delayMs: 0,
-    evaluatedAt: NOW_ISO,
-    expectedEffectiveInputs: {
-      discount_mode: 'percent',
-      installment_term: 'cash',
-    },
-    fetchImpl: createExtendedMockFetch({
-      calculate_effective_price: {
-        ...base.calculate_effective_price,
-        inputs: {
-          ...base.calculate_effective_price.inputs,
-          discount_mode: 'percent',
-          installment_term: 'cash',
-        },
-        best_plausible_effective_price: {
-          ...base.calculate_effective_price.best_plausible_effective_price,
-          discount_mode: 'percent',
-          installment_term: 'cash',
-          conversion_fee_vnd: 100_000,
-        },
+  const percentCashScored = scoreEffectivePriceResponse(
+    {
+      ...base.calculate_effective_price,
+      inputs: {
+        ...base.calculate_effective_price.inputs,
+        discount_mode: 'percent',
+        discount_amount_vnd: 0,
+        installment_term: 'cash',
       },
-    }),
-  });
+      best_plausible_effective_price: {
+        ...base.calculate_effective_price.best_plausible_effective_price,
+        discount_mode: 'percent',
+        installment_term: 'cash',
+        conversion_fee_vnd: 100_000,
+      },
+      best_official_vna_effective_price: {
+        ...base.calculate_effective_price.best_official_vna_effective_price,
+        discount_mode: 'percent',
+        installment_term: 'cash',
+        conversion_fee_vnd: 0,
+      },
+    },
+    {
+      maxFreshnessHours: 24,
+      evaluatedAt: NOW_ISO,
+      expectedSlug: base.calculate_effective_price.product.slug,
+      expectedInputs: {
+        discount_mode: 'percent',
+        installment_term: 'cash',
+      },
+    }
+  );
 
-  assert.equal(percentCashReport.tools.calculate_effective_price.status, 'fail');
+  assert.equal(percentCashScored.pass, false);
+  assert.equal(
+    percentCashScored.errors.some((err) => err.includes('discount_mode_mismatch')),
+    false
+  );
   assert.ok(
-    percentCashReport.tools.calculate_effective_price.scored.errors.includes(
+    percentCashScored.errors.includes(
       'best_plausible_effective_price_unexpected_conversion_fee_for_cash'
     )
   );
