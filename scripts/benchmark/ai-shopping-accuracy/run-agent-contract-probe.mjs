@@ -2484,6 +2484,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
     httpStatus = 200,
     latencyMs = 0,
     headers = {},
+    expectedId,
     uriTemplate = COMPLETION_DIGEST_URI_TEMPLATE,
     argumentName = 'category',
     argumentValue = '',
@@ -2526,8 +2527,29 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
       ? parsed.result.completion
       : null;
 
+  const isExpectedIdValid =
+    expectedId === undefined
+      ? true
+      : (typeof expectedId === 'string' && expectedId.length > 0) ||
+        (typeof expectedId === 'number' && Number.isFinite(expectedId));
+  const hasMatchingId =
+    isPlainObject(parsed) &&
+    Object.hasOwn(parsed, 'id') &&
+    isExpectedIdValid &&
+    (expectedId !== undefined
+      ? parsed.id === expectedId
+      : (typeof parsed.id === 'string' && parsed.id.length > 0) ||
+        (typeof parsed.id === 'number' && Number.isFinite(parsed.id)));
+  const observedIdLabel =
+    isPlainObject(parsed) && Object.hasOwn(parsed, 'id')
+      ? typeof parsed.id === 'string' || typeof parsed.id === 'number' || parsed.id === null
+        ? JSON.stringify(parsed.id)
+        : typeof parsed.id
+      : 'missing';
+
   const isJsonRpcOk =
     Boolean(completion) &&
+    hasMatchingId &&
     Array.isArray(completion.values) &&
     typeof completion.hasMore === 'boolean' &&
     completion.values.length <= MAX_MCP_COMPLETION_VALUES &&
@@ -2542,8 +2564,10 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
       isJsonRpcOk,
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 completion/complete envelope for ${uriTemplate}.`
-        : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
-      parsed?.error?.message ?? null
+        : !hasMatchingId && Boolean(completion)
+          ? `Invalid JSON-RPC 2.0 completion/complete response id (expected ${expectedId !== undefined ? JSON.stringify(expectedId) : 'non-empty string/number'}, got ${observedIdLabel}).`
+          : 'Invalid JSON-RPC 2.0 completion/complete response or RPC error returned.',
+      parsed?.error?.message ?? (!hasMatchingId && Boolean(completion) ? `id=${observedIdLabel}` : null)
     )
   );
 
@@ -2554,24 +2578,37 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
   const valueSet = new Set(allStringsValid ? values : []);
   const hasDuplicates = allStringsValid && valueSet.size !== values.length;
   const queryLower = String(argumentValue ?? '').trim().toLowerCase();
+  const expectedCategories =
+    queryLower === ''
+      ? requiredCategories
+      : requiredCategories.filter((slug) => slug.toLowerCase().startsWith(queryLower));
+  const expectedSet = new Set(expectedCategories);
+  const targetCount =
+    queryLower === '' ? expectedCategoryCount : expectedCategories.length;
   const forbiddenFound = allStringsValid
     ? forbiddenCategories.filter((slug) => valueSet.has(slug))
     : [];
-  const missingCategories =
-    queryLower === '' && allStringsValid
-      ? requiredCategories.filter((slug) => !valueSet.has(slug))
-      : [];
+  const forbiddenSet = new Set(forbiddenFound);
+  const missingCategories = allStringsValid
+    ? expectedCategories.filter((slug) => !valueSet.has(slug))
+    : [];
   const prefixMismatch =
     queryLower !== '' && allStringsValid
       ? values.filter((slug) => !slug.startsWith(queryLower))
       : [];
+  const unexpectedCategories = allStringsValid
+    ? [...valueSet].filter(
+        (slug) =>
+          !expectedSet.has(slug) &&
+          !forbiddenSet.has(slug) &&
+          (queryLower === '' || slug.startsWith(queryLower))
+      )
+    : [];
   const countOk =
-    queryLower === ''
-      ? isJsonRpcOk &&
-        completion.hasMore === false &&
-        completion.total === expectedCategoryCount &&
-        values.length === expectedCategoryCount
-      : isJsonRpcOk && prefixMismatch.length === 0;
+    isJsonRpcOk &&
+    completion.hasMore === false &&
+    completion.total === targetCount &&
+    values.length === targetCount;
 
   const completionErrors = [];
   if (!isJsonRpcOk) completionErrors.push('invalid completion envelope');
@@ -2583,12 +2620,15 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
   if (missingCategories.length > 0) {
     completionErrors.push(`missing categories: ${missingCategories.join(', ')}`);
   }
+  if (unexpectedCategories.length > 0) {
+    completionErrors.push(`unexpected categories: ${unexpectedCategories.join(', ')}`);
+  }
   if (prefixMismatch.length > 0) {
     completionErrors.push(`prefix mismatch: ${prefixMismatch.join(', ')}`);
   }
-  if (isJsonRpcOk && !countOk && queryLower === '') {
+  if (isJsonRpcOk && !countOk) {
     completionErrors.push(
-      `expected ${expectedCategoryCount} categories with hasMore=false, got values=${values.length} total=${String(completion.total)} hasMore=${String(completion.hasMore)}`
+      `expected ${targetCount} categories with hasMore=false, got values=${values.length} total=${String(completion.total)} hasMore=${String(completion.hasMore)}`
     );
   }
 
@@ -2655,6 +2695,7 @@ export function evaluateMcpCompletionComplete(rawResult, options = {}) {
       hasMore: completion?.hasMore ?? null,
       values,
       missingCategories,
+      unexpectedCategories,
       forbiddenFound,
     },
     pass: checks.every((c) => c.pass),
@@ -4279,9 +4320,12 @@ export async function runAgentContractProbe(options = {}) {
 
   // 8. MCP completion/complete (rate://digest/deals/{category})
   try {
+    const expectedCompletionId = dryRun
+      ? 'dry-run-completion-complete'
+      : 'probe-completion-complete-1';
     const res = dryRun
       ? fixtures.mcpCompletionComplete
-      : await postMcp('probe-completion-complete-1', 'completion/complete', {
+      : await postMcp(expectedCompletionId, 'completion/complete', {
           ref: { type: 'ref/resource', uri: COMPLETION_DIGEST_URI_TEMPLATE },
           argument: { name: 'category', value: '' },
         });
@@ -4290,6 +4334,7 @@ export async function runAgentContractProbe(options = {}) {
         httpStatus: res.httpStatus,
         latencyMs: res.latencyMs,
         headers: res.headers,
+        expectedId: expectedCompletionId,
         uriTemplate: COMPLETION_DIGEST_URI_TEMPLATE,
         argumentName: 'category',
         argumentValue: '',
