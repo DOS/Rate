@@ -81,13 +81,17 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
-  'toString',
-  'toLocaleString',
-  'valueOf',
-  'hasOwnProperty',
-  'isPrototypeOf',
-  'propertyIsEnumerable',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
 ]);
+
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
 
 const ALLOWED_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
   'itemId',
@@ -383,7 +387,7 @@ function safeReadOwnEnvelopeProp(
   obj: Record<string, unknown>,
   key: string
 ): SafeOwnEnvelopePropRead {
-  if (UNSAFE_KEYS.has(key)) {
+  if (isUnsafeKey(key)) {
     return { ok: false };
   }
   try {
@@ -610,7 +614,7 @@ function isObjectLike(value: unknown): value is Record<string, unknown> {
 }
 
 function resolveObjectProp(obj: unknown, propName: string): unknown {
-  if (!isObjectLike(obj) || UNSAFE_KEYS.has(propName)) {
+  if (!isObjectLike(obj) || isUnsafeKey(propName)) {
     return undefined;
   }
   try {
@@ -645,7 +649,7 @@ function resolveObjectMethod<T extends (...args: never[]) => unknown>(
   obj: unknown,
   methodName: string
 ): T | null {
-  if (!isObjectLike(obj) || UNSAFE_KEYS.has(methodName)) {
+  if (!isObjectLike(obj) || isUnsafeKey(methodName)) {
     return null;
   }
   try {
@@ -1868,7 +1872,7 @@ function validateItemViewPayload(raw: unknown):
     const key = ownNames[i];
     if (
       typeof key !== 'string' ||
-      UNSAFE_KEYS.has(key) ||
+      isUnsafeKey(key) ||
       !ALLOWED_PAYLOAD_KEYS.has(key)
     ) {
       return {
