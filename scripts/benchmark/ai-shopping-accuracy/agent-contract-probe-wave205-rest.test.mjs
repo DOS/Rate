@@ -1222,6 +1222,7 @@ test('thumbnail CDN 9-digit image asset-ID exemption is strictly scoped and keep
     'https://cdn.example.com/uploads/phone_case_015908720.png',
     'https://cdn.example.com/uploads/phone-case-015908720.webp',
     'https://cdn.example.com/uploads/phone-case-015908720.avif',
+    'https://cdn.example.com/s3/09/10/123456.jpg',
   ]) {
     const payload = JSON.parse(fixtures.leaderboard.body);
     payload.data.items[0].thumbnail = validThumb;
@@ -1251,7 +1252,12 @@ test('thumbnail CDN 9-digit image asset-ID exemption is strictly scoped and keep
     `https://example.com/item-015908720.jpg?email=${SAMPLE_EMAIL}`,
     'https://example.com/hotline-015908720.jpg',
     'https://example.com/phone1-012345678.jpg',
+    'https://example.com/phone-1-012345678.jpg',
+    'https://example.com/hotline--012345678.jpg',
+    'https://example.com/phone091-012345678.jpg',
     'https://example.com/sdt2_012345678.jpg',
+    'https://example.com/item-0912345678-2a.jpg',
+    'https://example.com/a1-0912345678-2b.jpg',
     'https://example.com/hotline-02-033456789.jpg',
     'https://example.com/item-09-012345678.jpg',
     'https://example.com/item-84-012345678.jpg',

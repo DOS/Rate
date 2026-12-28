@@ -1944,7 +1944,7 @@ const ALNUM_CHAR_RE = /[a-zA-Z0-9]/;
 const WAVE205_THUMBNAIL_ASSET_FILENAME_RE =
   /^([a-z0-9][a-z0-9._-]*[-_])(0\d{8})(\.(?:jpe?g|png|webp|avif))((?:;[a-z0-9_-]+=[a-z0-9_.-]+)*)$/i;
 const WAVE205_THUMBNAIL_PHONE_HINT_RE =
-  /(?:^|[-_.])(?:phone|tel|hotline|call|mobile|zalo|whatsapp|contact|sdt|lh)\d{0,2}[-_]$/i;
+  /(?:^|[-_.])(?:phone|tel|hotline|call|mobile|zalo|whatsapp|contact|sdt|lh)(?:[-_.]*\d){0,4}[-_]+$/i;
 const WAVE205_THUMBNAIL_SPLIT_PHONE_PREFIX_RE =
   /(?:^|[-_.])(?:\+?8[-_.]*4(?:[-_.]*\d)?|0(?:[-_.]*\d){0,2})[-_]+$/i;
 
@@ -2118,8 +2118,9 @@ function scanDigitRunsForPiiKinds(text, allowedKinds, { requireNonAlnumBoundary 
     const digitRe = new RegExp(DIGIT_RUN_GLOBAL_RE.source, DIGIT_RUN_GLOBAL_RE.flags);
     let m;
     while ((m = digitRe.exec(segment)) !== null) {
-      let candidate = m[0];
+      let candidates = [m[0]];
       if (requireNonAlnumBoundary) {
+        let candidate = m[0];
         const prevChar = m.index > 0 ? segment[m.index - 1] : '';
         const nextIdx = m.index + m[0].length;
         const nextChar = nextIdx < segment.length ? segment[nextIdx] : '';
@@ -2142,30 +2143,38 @@ function scanDigitRunsForPiiKinds(text, allowedKinds, { requireNonAlnumBoundary 
         if (!candidate) {
           continue;
         }
-      }
-      const kind = classifyPiiOrInternalId(candidate.replace(/\D/g, ''));
-      if (kind && allowedKinds.has(kind)) {
-        found.push(kind);
-        return;
-      }
-      // Fallback: inspect merged multi-number runs (e.g., "0912345678 24/7", "88 - 0912345678").
-      if (allowedKinds.has('phone')) {
-        const embeddedPhone = WAVE205_EMBEDDED_PHONE_RE.exec(candidate);
-        if (embeddedPhone) {
-          const subKind = classifyPiiOrInternalId(embeddedPhone[0].replace(/\D/g, ''));
-          if (subKind === 'phone') {
-            found.push('phone');
-            return;
-          }
+        if (leadTainted || trailTainted) {
+          // Never join digits across URL path/query/hash delimiters after trimming an edge group.
+          candidates = candidate.split(/[/?#&=]+/).filter(Boolean);
+        } else {
+          candidates = [candidate];
         }
       }
-      const groups = candidate.split(/[^\d+]+/);
-      for (const group of groups) {
-        if (!group) continue;
-        const groupKind = classifyPiiOrInternalId(group.replace(/\D/g, ''));
-        if (groupKind && allowedKinds.has(groupKind)) {
-          found.push(groupKind);
+      for (const candidate of candidates) {
+        const kind = classifyPiiOrInternalId(candidate.replace(/\D/g, ''));
+        if (kind && allowedKinds.has(kind)) {
+          found.push(kind);
           return;
+        }
+        // Fallback: inspect merged multi-number runs (e.g., "0912345678 24/7", "88 - 0912345678").
+        if (allowedKinds.has('phone')) {
+          const embeddedPhone = WAVE205_EMBEDDED_PHONE_RE.exec(candidate);
+          if (embeddedPhone) {
+            const subKind = classifyPiiOrInternalId(embeddedPhone[0].replace(/\D/g, ''));
+            if (subKind === 'phone') {
+              found.push('phone');
+              return;
+            }
+          }
+        }
+        const groups = candidate.split(/[^\d+]+/);
+        for (const group of groups) {
+          if (!group) continue;
+          const groupKind = classifyPiiOrInternalId(group.replace(/\D/g, ''));
+          if (groupKind && allowedKinds.has(groupKind)) {
+            found.push(groupKind);
+            return;
+          }
         }
       }
     }
