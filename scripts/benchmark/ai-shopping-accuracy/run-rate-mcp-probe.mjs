@@ -1478,9 +1478,10 @@ export async function runAiToolsProbe({
     get_genuine_deals: await runCheck(
       'get_genuine_deals',
       async () => {
+        const dealLimit = 5;
         const res = await invokeTool('get_genuine_deals', {
           category: safeCategory,
-          limit: 5,
+          limit: dealLimit,
           locale: 'vi',
         });
         return {
@@ -1488,7 +1489,7 @@ export async function runAiToolsProbe({
           latencyMs: res.latencyMs,
           scored: scoreGenuineDealsResponse(res.data, {
             expectedCategory: safeCategory,
-            maxLimit: 10,
+            maxLimit: dealLimit,
             maxFreshnessHours,
             evaluatedAt: resolveEvalNow(),
           }),
