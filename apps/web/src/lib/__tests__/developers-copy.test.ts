@@ -209,6 +209,8 @@ const mcpFlatKeys = [
   'pgPreset25Desc',
   'pgPreset26Title',
   'pgPreset26Desc',
+  'pgPreset27Title',
+  'pgPreset27Desc',
   'pgCopyMarkdownBtn',
   'pgCopyMarkdownDone',
   'pgDownloadMarkdownBtn',
@@ -386,6 +388,8 @@ for (const locale of ['vi'] as const) {
     'pgPreset25Desc',
     'pgPreset26Title',
     'pgPreset26Desc',
+    'pgPreset27Title',
+    'pgPreset27Desc',
     'pgCopyMarkdownBtn',
     'pgCopyMarkdownDone',
     'pgDownloadMarkdownBtn',
@@ -1076,7 +1080,7 @@ for (const locale of ['vi', 'en'] as const) {
     ['cURL'],
     `${locale}: custom path keeps cURL snippet mode pill pressed`
   );
-  for (let i = 1; i <= 26; i++) {
+  for (let i = 1; i <= 27; i++) {
     assert.equal(
       editedPathHtml.includes(String(messages[locale]![`pgPreset${i}Desc`])),
       false,
