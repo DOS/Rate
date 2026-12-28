@@ -189,7 +189,9 @@ function makeComboResult(
       ],
       missingSlugs: [],
       uncoveredSlugs: [],
-      singleStoreBest: null,
+      singleStoreBest: {
+        allocations: [{ itemSlug: 'alpha-phone', offerId: 'offer-1' }],
+      },
       multiStoreOptimal: null,
       savingsVsSingleStoreVnd: 0,
       merchantBadges: [],
