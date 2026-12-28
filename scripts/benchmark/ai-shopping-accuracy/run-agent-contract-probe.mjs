@@ -1944,7 +1944,9 @@ const ALNUM_CHAR_RE = /[a-zA-Z0-9]/;
 const WAVE205_THUMBNAIL_ASSET_FILENAME_RE =
   /^([a-z0-9][a-z0-9._-]*[-_])(0\d{8})(\.(?:jpe?g|png|webp|avif))((?:;[a-z0-9_-]+=[a-z0-9_.-]+)*)$/i;
 const WAVE205_THUMBNAIL_PHONE_HINT_RE =
-  /(?:^|[-_.])(?:phone|tel|hotline|call|mobile|zalo|whatsapp|contact|sdt|lh)[-_]$/i;
+  /(?:^|[-_.])(?:phone|tel|hotline|call|mobile|zalo|whatsapp|contact|sdt|lh)(?:[-_.]*\d){0,4}[-_]+$/i;
+const WAVE205_THUMBNAIL_SPLIT_PHONE_PREFIX_RE =
+  /(?:^|[-_.])(?:\+?8[-_.]*4(?:[-_.]*\d)?|0(?:[-_.]*\d){0,2})[-_]+$/i;
 
 function maskSafeThumbnailImageAssetId(raw) {
   if (
@@ -1981,7 +1983,12 @@ function maskSafeThumbnailImageAssetId(raw) {
   const basename = rawPath.slice(lastSlash + 1);
   const match = WAVE205_THUMBNAIL_ASSET_FILENAME_RE.exec(basename);
   if (!match) return raw;
-  if (WAVE205_THUMBNAIL_PHONE_HINT_RE.test(match[1])) return raw;
+  if (
+    WAVE205_THUMBNAIL_PHONE_HINT_RE.test(match[1]) ||
+    WAVE205_THUMBNAIL_SPLIT_PHONE_PREFIX_RE.test(match[1])
+  ) {
+    return raw;
+  }
 
   const assetIdStart = pathStart + lastSlash + 1 + match[1].length;
   const assetIdEnd = assetIdStart + match[2].length;
@@ -2111,37 +2118,63 @@ function scanDigitRunsForPiiKinds(text, allowedKinds, { requireNonAlnumBoundary 
     const digitRe = new RegExp(DIGIT_RUN_GLOBAL_RE.source, DIGIT_RUN_GLOBAL_RE.flags);
     let m;
     while ((m = digitRe.exec(segment)) !== null) {
+      let candidates = [m[0]];
       if (requireNonAlnumBoundary) {
+        let candidate = m[0];
         const prevChar = m.index > 0 ? segment[m.index - 1] : '';
         const nextIdx = m.index + m[0].length;
         const nextChar = nextIdx < segment.length ? segment[nextIdx] : '';
-        if (ALNUM_CHAR_RE.test(prevChar) || ALNUM_CHAR_RE.test(nextChar)) {
+        const leadTainted = ALNUM_CHAR_RE.test(prevChar);
+        const trailTainted = ALNUM_CHAR_RE.test(nextChar);
+        if (leadTainted) {
+          // Strip only the edge digit group glued to prevChar so separated runs (e.g. phone1-012345678) are still scanned.
+          const leadSep = /[^\p{L}\d]+/u.exec(candidate);
+          candidate = leadSep ? candidate.slice(leadSep.index + leadSep[0].length) : '';
+        }
+        if (trailTainted && candidate) {
+          const trailSepRe = /[^\p{L}\d]+/gu;
+          let lastSepStart = -1;
+          let sepMatch;
+          while ((sepMatch = trailSepRe.exec(candidate)) !== null) {
+            lastSepStart = sepMatch.index;
+          }
+          candidate = lastSepStart >= 0 ? candidate.slice(0, lastSepStart) : '';
+        }
+        if (!candidate) {
           continue;
         }
-      }
-      const kind = classifyPiiOrInternalId(m[0].replace(/\D/g, ''));
-      if (kind && allowedKinds.has(kind)) {
-        found.push(kind);
-        return;
-      }
-      // Fallback: inspect merged multi-number runs (e.g., "0912345678 24/7", "88 - 0912345678").
-      if (allowedKinds.has('phone')) {
-        const embeddedPhone = WAVE205_EMBEDDED_PHONE_RE.exec(m[0]);
-        if (embeddedPhone) {
-          const subKind = classifyPiiOrInternalId(embeddedPhone[0].replace(/\D/g, ''));
-          if (subKind === 'phone') {
-            found.push('phone');
-            return;
-          }
+        if (leadTainted || trailTainted) {
+          // Never join digits across URL path/query/hash delimiters after trimming an edge group.
+          candidates = candidate.split(/[/?#&=]+/).filter(Boolean);
+        } else {
+          candidates = [candidate];
         }
       }
-      const groups = m[0].split(/[^\d+]+/);
-      for (const group of groups) {
-        if (!group) continue;
-        const groupKind = classifyPiiOrInternalId(group.replace(/\D/g, ''));
-        if (groupKind && allowedKinds.has(groupKind)) {
-          found.push(groupKind);
+      for (const candidate of candidates) {
+        const kind = classifyPiiOrInternalId(candidate.replace(/\D/g, ''));
+        if (kind && allowedKinds.has(kind)) {
+          found.push(kind);
           return;
+        }
+        // Fallback: inspect merged multi-number runs (e.g., "0912345678 24/7", "88 - 0912345678").
+        if (allowedKinds.has('phone')) {
+          const embeddedPhone = WAVE205_EMBEDDED_PHONE_RE.exec(candidate);
+          if (embeddedPhone) {
+            const subKind = classifyPiiOrInternalId(embeddedPhone[0].replace(/\D/g, ''));
+            if (subKind === 'phone') {
+              found.push('phone');
+              return;
+            }
+          }
+        }
+        const groups = candidate.split(/[^\d+]+/);
+        for (const group of groups) {
+          if (!group) continue;
+          const groupKind = classifyPiiOrInternalId(group.replace(/\D/g, ''));
+          if (groupKind && allowedKinds.has(groupKind)) {
+            found.push(groupKind);
+            return;
+          }
         }
       }
     }
