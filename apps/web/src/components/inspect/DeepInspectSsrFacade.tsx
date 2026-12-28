@@ -1,7 +1,6 @@
 // Route-scoped CSS for /inspect (statically imported on /inspect/page.tsx so both
 // this SSR facade and the lazy DeepInspectWorkspace share responsive-table.css and export-menu.css).
 import '@/app/style/responsive-table.css';
-import '@/components/elementary/export-menu.css';
 import { useLocale, useTranslations } from 'next-intl';
 import type { KeySpecs } from '@repo/shared-data';
 import {
@@ -15,7 +14,6 @@ import {
   plausibleMinPrice,
   plausibleOffers,
 } from '@repo/shared-data/rules';
-import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import ContentText from '@/components/elementary/ContentText';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
@@ -25,7 +23,7 @@ import { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import { InspectIcon } from '@/components/inspect/InspectIcon';
 import RadarBadge from '@/components/radar/RadarBadge';
 import { Badge } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { TableContainer } from '@/components/ui/table';
@@ -97,7 +95,6 @@ import {
   type UrlInspectionResult,
 } from '@/lib/rate-domain';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain-core';
-import { cn } from '@/lib/utils';
 
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const LONE_SURROGATE_RE =
@@ -1591,36 +1588,15 @@ export default function DeepInspectSsrFacade({
 
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <span className="rate-eyebrow">{t('badge')}</span>
-            <details className="rate-export-menu ml-auto">
-              <summary
-                data-slot="button"
-                className={cn(
-                  buttonVariants({ variant: 'outline', size: 'sm' }),
-                  'min-h-[44px] sm:min-h-9'
-                )}
-              >
-                <CatalogUiIcon
-                  name="download"
-                  aria-hidden="true"
-                  className="shrink-0"
-                />
-                {t('exportMenu')}
-              </summary>
-              <div className="rate-export-menu-list">
-                <button type="button" data-testid="inspect-copy-md-btn">
-                  {t('copyAuditMdBtn')}
-                </button>
-                <button type="button" data-testid="inspect-export-csv-btn">
-                  {t('exportCsvBtn')}
-                </button>
-                <button type="button" data-testid="inspect-export-json-btn">
-                  {t('exportJsonBtn')}
-                </button>
-                <button type="button" data-inspect-facade-control="copy-link">
-                  {t('copyLinkBtn')}
-                </button>
-              </div>
-            </details>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="ml-auto min-h-[44px] sm:min-h-9"
+              data-inspect-facade-control="copy-link"
+            >
+              {t('copyLinkBtn')}
+            </Button>
           </div>
 
           <h1 className="mt-[0px]! mb-[8px]! text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[32px]!">

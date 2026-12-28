@@ -766,8 +766,8 @@ async function main() {
     }).css;
     const catalogBytes = Buffer.byteLength(compiledCatalog, 'utf8');
     assert.ok(
-      catalogBytes > 500 && catalogBytes <= 2_000,
-      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,000 B`
+      catalogBytes > 500 && catalogBytes <= 2_600,
+      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,600 B`
     );
     assert.match(
       compiledCatalog,

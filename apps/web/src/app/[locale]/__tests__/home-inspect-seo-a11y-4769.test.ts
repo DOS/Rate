@@ -473,21 +473,14 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
     assert.match(panelSrc, /min-h-\[44px\] sm:min-h-9/);
   });
 
-  it('mirrors ExportMenu 44px mobile touch target on smartphones and JReviews SSR facades (DOS/Rate#4772)', () => {
-    const smartphonesPageSrc = readSrc('app/[locale]/smartphones/page.tsx');
-    assert.match(
-      smartphonesPageSrc,
-      /<details className="rate-export-menu ml-auto">[\s\S]*?<summary[\s\S]*?buttonVariants\(\{[\s\S]*?variant:\s*'outline',[\s\S]*?size:\s*'sm',?[\s\S]*?\}\),[\s\S]*?'min-h-\[44px\] sm:min-h-9'[\s\S]*?>/,
-      'smartphones/page.tsx static ExportMenu <summary> facade must mirror min-h-[44px] sm:min-h-9'
-    );
-
+  it('omits consumer ExportMenu from smartphones and JReviews SSR facades (DOS/Rate#5981, #5982)', () => {
     const jreviewsFacadeSrc = readSrc(
       'components/reviews/JReviewsSsrFacade.tsx'
     );
-    assert.match(
-      jreviewsFacadeSrc,
-      /<details className="rate-export-menu">[\s\S]*?<summary[\s\S]*?buttonVariants\(\{ variant: 'outline', size: 'sm' \}\),[\s\S]*?'min-h-\[44px\] sm:min-h-9'[\s\S]*?>/,
-      'JReviewsSsrFacade.tsx static ExportMenu <summary> facade must mirror min-h-[44px] sm:min-h-9'
+    assert.equal(
+      jreviewsFacadeSrc.includes('rate-export-menu'),
+      false,
+      'JReviewsSsrFacade.tsx must omit consumer ExportMenu (#5981)'
     );
   });
 
@@ -604,11 +597,11 @@ describe('Wave 103 Track B: Home & /inspect SEO/WCAG and ExportMenu touch target
           `${label}: offers table tbody merchant cell must use <th scope="row"> with mobile stacked data-label`
         );
 
-        // Export <summary> 44px mobile touch target
+        // Copy-link button 44px mobile touch target (ExportMenu removed in DOS/Rate#5982)
         assert.match(
           html,
-          /<summary[^>]*class="[^"]*min-h-\[44px\][^"]*sm:min-h-9[^"]*"/,
-          `${label}: export <summary> must enforce 44px mobile touch target`
+          /<button[^>]*class="[^"]*min-h-\[44px\][^"]*sm:min-h-9[^"]*"[^>]*data-inspect(?:-facade)?-control="copy-link"/,
+          `${label}: copy-link button must enforce 44px mobile touch target`
         );
       }
     }

@@ -1171,9 +1171,5 @@ describe('WatchlistWorkspace Wave 140 source contracts', () => {
       workspaceSource,
       /const handleUpdateTarget = async[\s\S]*?runWatchlistTargetUpdateCloudSync\(/
     );
-    assert.match(
-      workspaceSource,
-      /const handleCopyPortfolioMarkdown = async[\s\S]*?await navigator\.clipboard\.writeText\(md\);\s*if \(!isMountedRef\.current\) return;/
-    );
   });
 });

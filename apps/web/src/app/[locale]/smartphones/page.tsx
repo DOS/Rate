@@ -1,6 +1,5 @@
 import '@/app/style/deal-radar-list.css';
 import '@/app/style/scss/catalog.scss';
-import '@/components/elementary/export-menu.css';
 import { Suspense } from 'react';
 import {
   MAX_VALID_VND_PRICE,
@@ -157,11 +156,10 @@ import {
   withFormattedDisplayName,
 } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
-import { Button, buttonVariants } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { cn } from '@/lib/utils';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
 // generateStaticParams would otherwise make it static, and the searchParams
@@ -970,9 +968,6 @@ export async function CategoryCatalogContent({
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 120) || safeToolbarCategorySlug;
-  const safeToolbarExportLabel = t('toolbar.exportMenu')
-    .replace(/[\p{Cc}\p{Cs}]+/gu, '')
-    .trim();
   const clearFiltersHref =
     categorySlug !== defaultCategorySlug
       ? `${basePath}?category=${categorySlug}`
@@ -1870,17 +1865,17 @@ export async function CategoryCatalogContent({
                   )}
 
                 {/* toolbarRows preserve item_slug on each row, so CategoryCatalogToolbar derives itemSlugBySlug via buildCatalogItemSlugMap without duplicating it in RSC payload (#3805). LazyCategoryCatalogToolbar defers the client chunk until interaction while rendering a single-option SSR facade and omitting dealRadar from initial Flight so CategoryCatalogToolbar fetches /api/v1/rate/deals lazily on interaction (#3947, #4036). */}
-                {toolbarRows.length > 0 && (
-                  <LazyCategoryCatalogToolbar
-                    categorySlug={categorySlug}
-                    categoryTitle={rawToolbarCategoryTitle}
-                    products={toolbarRows}
-                  >
-                    <Card className="rate-catalog-toolbar mb-[16px] px-[16px] py-[14px]">
-                      <div className="flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[12px]">
-                        {hasToolbarVersusPair &&
-                        toolbarDefaultProductA &&
-                        toolbarDefaultProductB ? (
+                {toolbarRows.length > 0 &&
+                  hasToolbarVersusPair &&
+                  toolbarDefaultProductA &&
+                  toolbarDefaultProductB && (
+                    <LazyCategoryCatalogToolbar
+                      categorySlug={categorySlug}
+                      categoryTitle={rawToolbarCategoryTitle}
+                      products={toolbarRows}
+                    >
+                      <Card className="rate-catalog-toolbar mb-[16px] px-[16px] py-[14px]">
+                        <div className="flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[12px]">
                           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-[8px]">
                             <span className="text-[14px] font-semibold text-fg-primary">
                               {t('toolbar.quick1v1Label', {
@@ -1930,39 +1925,10 @@ export async function CategoryCatalogContent({
                               </IntentLink>
                             </Button>
                           </div>
-                        ) : (
-                          <div />
-                        )}
-
-                        {safeToolbarExportLabel && (
-                          <details className="rate-export-menu ml-auto">
-                            <summary
-                              data-slot="button"
-                              className={cn(
-                                buttonVariants({
-                                  variant: 'outline',
-                                  size: 'sm',
-                                }),
-                                'min-h-[44px] sm:min-h-9'
-                              )}
-                            >
-                              <CatalogUiIcon
-                                name="download"
-                                aria-hidden="true"
-                                className="shrink-0"
-                              />
-                              {safeToolbarExportLabel}
-                            </summary>
-                            <div
-                              className="rate-export-menu-list"
-                              aria-busy="true"
-                            />
-                          </details>
-                        )}
-                      </div>
-                    </Card>
-                  </LazyCategoryCatalogToolbar>
-                )}
+                        </div>
+                      </Card>
+                    </LazyCategoryCatalogToolbar>
+                  )}
 
                 {/* Product Cards Grid (DESIGN.md v3.0 Rating & Review-First .rate-card) */}
                 {products.length === 0 ? (

@@ -1147,10 +1147,10 @@ async function runPart01() {
   );
 
   assert.ok(
-    shareAuditSrc.includes('handleCopyMarkdown') &&
-      shareAuditSrc.includes('handleCopyLink') &&
+    shareAuditSrc.includes('handleCopyLink') &&
+      shareAuditSrc.includes('handleDownloadTruthCardPng') &&
       smartphoneDetailSrc.includes('ProductShareAuditButton'),
-    'ProductDetailView must include ProductShareAuditButton for 1-Click Markdown Audit & Link Copy'
+    'ProductDetailView must include ProductShareAuditButton for link copy and Truth Card PNG'
   );
 
   const versusApiRouteSrc = fs.readFileSync(
@@ -1210,8 +1210,9 @@ async function runPart01() {
   assert.ok(
     merchantShareSrc.includes('handleCopyMerchantMarkdown') &&
       merchantPageSrc.includes('MerchantShareAuditButton') &&
-      inspectWorkspaceSrc.includes('handleCopyAuditMarkdown'),
-    'MerchantProfilePage and DeepInspectWorkspace must provide 1-Click Markdown Audit export'
+      !inspectWorkspaceSrc.includes('handleCopyAuditMarkdown') &&
+      inspectWorkspaceSrc.includes('handleCopyReportLink'),
+    'MerchantProfilePage retains export while DeepInspectWorkspace keeps copy-link without consumer Markdown export (#5982)'
   );
 
   console.log(
@@ -1247,10 +1248,10 @@ async function runPart01() {
   );
 
   assert.ok(
-    watchlistWorkspaceSrc.includes('handleCopyPortfolioMarkdown') &&
-      watchlistWorkspaceSrc.includes('handleDownloadPortfolioCsv') &&
+    !watchlistWorkspaceSrc.includes('handleCopyPortfolioMarkdown') &&
+      !watchlistWorkspaceSrc.includes('handleDownloadPortfolioCsv') &&
       watchlistWorkspaceSrc.includes('portfolioStats'),
-    'WatchlistWorkspace must provide Portfolio Value Summary and 1-Click Markdown/CSV export'
+    'WatchlistWorkspace provides Portfolio Value Summary without consumer Markdown/CSV export (#5982)'
   );
 
   console.log(
@@ -1275,10 +1276,10 @@ async function runPart01() {
   );
 
   assert.ok(
-    leaderboardExplorerUpdated.includes('handleCopyLeaderboardMarkdown') &&
-      leaderboardExplorerUpdated.includes('handleDownloadLeaderboardCsv') &&
+    !leaderboardExplorerUpdated.includes('handleCopyLeaderboardMarkdown') &&
+      !leaderboardExplorerUpdated.includes('handleDownloadLeaderboardCsv') &&
       leaderboardExplorerUpdated.includes('leaderboard-1v1-go-btn'),
-    'LeaderboardExplorer must provide 1-Click Markdown/CSV export and Interactive 1v1 Matchup Picker'
+    'LeaderboardExplorer keeps Interactive 1v1 Matchup Picker without consumer Markdown/CSV export (#5982)'
   );
 
   assert.ok(
@@ -1310,17 +1311,17 @@ async function runPart01() {
   );
 
   assert.ok(
-    offersExplorerSrc.includes('handleCopyOffersMarkdown') &&
-      offersExplorerSrc.includes('handleDownloadOffersCsv') &&
+    !offersExplorerSrc.includes('handleCopyOffersMarkdown') &&
+      !offersExplorerSrc.includes('handleDownloadOffersCsv') &&
       offersExplorerSrc.includes('highTrustOnly'),
-    'ProductOffersExplorer must provide platform/Mall/trust filters and 1-Click Markdown/CSV export'
+    'ProductOffersExplorer keeps platform/Mall/trust filters without consumer Markdown/CSV export (#5982)'
   );
 
   assert.ok(
-    catalogToolbarSrc.includes('handleCopyCatalogMarkdown') &&
-      catalogToolbarSrc.includes('handleDownloadCatalogCsv') &&
+    !catalogToolbarSrc.includes('handleCopyCatalogMarkdown') &&
+      !catalogToolbarSrc.includes('handleDownloadCatalogCsv') &&
       catalogToolbarSrc.includes('catalog-1v1-go-btn'),
-    'CategoryCatalogToolbar must provide Same-Category 1v1 Matchup Picker and Markdown/CSV catalog export'
+    'CategoryCatalogToolbar keeps Same-Category 1v1 Matchup Picker without consumer Markdown/CSV export (#5982)'
   );
 
   console.log(
@@ -1341,16 +1342,26 @@ async function runPart01() {
     'utf8'
   );
 
+  assert.equal(
+    jreviewsSrcUpdated.includes('ExportMenu'),
+    false,
+    'JReviewsSection must omit consumer ExportMenu (#5981)'
+  );
   assert.ok(
-    jreviewsSrcUpdated.includes('handleCopyReviewsMarkdown') &&
-      jreviewsSrcUpdated.includes('handleDownloadReviewsCsv'),
-    'JReviewsSection must provide 1-Click Markdown and CSV export of AI-audited buyer reviews'
+    jreviewsSrcUpdated.includes('export function buildJReviewsMarkdown'),
+    'JReviewsSection keeps exported buildJReviewsMarkdown helper intact'
   );
 
+  assert.equal(
+    priceHistorySrcUpdated.includes('ExportMenu'),
+    false,
+    'PriceHistorySection must omit consumer ExportMenu (#5981)'
+  );
   assert.ok(
-    priceHistorySrcUpdated.includes('handleCopyPriceHistoryMarkdown') &&
-      priceHistorySrcUpdated.includes('handleDownloadPriceHistoryCsv'),
-    'PriceHistorySection must provide 1-Click Markdown and CSV export of 60-day price history and Fake Sale audit verdicts'
+    priceHistorySrcUpdated.includes(
+      'export function buildPriceHistoryMarkdown'
+    ),
+    'PriceHistorySection keeps exported buildPriceHistoryMarkdown helper intact'
   );
 
   console.log(
@@ -1382,9 +1393,9 @@ async function runPart01() {
   );
 
   assert.ok(
-    specsExportToolbarSrc.includes('handleCopySpecsMarkdown') &&
-      specsExportToolbarSrc.includes('handleDownloadSpecsJson'),
-    'ProductSpecsExportToolbar must provide 1-Click 10-Field-Groups Markdown and JSON export'
+    !specsExportToolbarSrc.includes('handleCopySpecsMarkdown') &&
+      !specsExportToolbarSrc.includes('handleDownloadSpecsJson'),
+    'ProductSpecsExportToolbar omits consumer Markdown and JSON export (#5982)'
   );
 
   console.log(

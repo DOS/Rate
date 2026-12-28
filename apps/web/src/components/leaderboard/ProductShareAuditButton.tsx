@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import ExportMenu from '@/components/elementary/ExportMenu';
 import { Button } from '@/components/ui/button';
 import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 import { escapeCsvCell } from '@/lib/csv-safe';
@@ -1234,20 +1233,13 @@ export function normalizeShareAuditFields(input: {
 
 export default function ProductShareAuditButton({
   slug,
-  name,
-  brand,
   modelKey,
   userScore5,
   expertScore10,
-  isAutomatedBenchmark = false,
-  expertScoreOrigin,
   authenticReviews,
   minPriceVnd,
   currency,
-  categorySlug,
   offerCount,
-  keySpecLine,
-  radarSignal,
 }: ProductShareAuditButtonProps) {
   const rawT = useTranslations('productDetail');
   const t = (
@@ -1255,21 +1247,10 @@ export default function ProductShareAuditButton({
     values?: Record<string, string | number>
   ): string => safeShareAuditTranslate(rawT, key, values);
   const locale = normalizeShareAuditLocale(useLocale());
-  const [copiedMd, setCopiedMd] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const mountedRef = useRef(true);
-  const copiedMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copiedUrlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copiedMdSeqRef = useRef(0);
   const copiedUrlSeqRef = useRef(0);
-  const objectUrlRevokerRef = useRef<DeferredObjectUrlRevoker | null>(null);
-
-  const clearCopiedMdTimer = () => {
-    if (copiedMdTimerRef.current !== null) {
-      clearTimeout(copiedMdTimerRef.current);
-      copiedMdTimerRef.current = null;
-    }
-  };
 
   const clearCopiedUrlTimer = () => {
     if (copiedUrlTimerRef.current !== null) {
@@ -1278,22 +1259,12 @@ export default function ProductShareAuditButton({
     }
   };
 
-  const getObjectUrlRevoker = () => {
-    if (objectUrlRevokerRef.current === null) {
-      objectUrlRevokerRef.current = createDeferredObjectUrlRevoker();
-    }
-    return objectUrlRevokerRef.current;
-  };
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      copiedMdSeqRef.current += 1;
       copiedUrlSeqRef.current += 1;
-      clearCopiedMdTimer();
       clearCopiedUrlTimer();
-      objectUrlRevokerRef.current?.flushAll();
     };
   }, []);
 
@@ -1306,44 +1277,6 @@ export default function ProductShareAuditButton({
     currency,
     offerCount,
   });
-
-  const handleCopyMarkdown = async () => {
-    if (typeof window === 'undefined') return;
-    await runGuardedShareAuditCopy(
-      async () => {
-        const clipboard = readSafeClipboard();
-        if (!clipboard) return false;
-        const md = buildShareAuditMarkdown({
-          name,
-          brand,
-          modelKey,
-          userScore5,
-          expertScore10,
-          isAutomatedBenchmark,
-          authenticReviews,
-          minPriceVnd,
-          currency,
-          categorySlug,
-          offerCount,
-          keySpecLine,
-          radarSignal,
-          url: readSafeCurrentShareAuditUrl(),
-          locale,
-          t,
-        });
-        if (!md) return false;
-        return writeTextToClipboardWithTimeout(clipboard, md);
-      },
-      {
-        mountedRef,
-        seqRef: copiedMdSeqRef,
-        timerRef: copiedMdTimerRef,
-        setCopied: setCopiedMd,
-        clearTimer: clearCopiedMdTimer,
-        resetDelayMs: COPIED_MD_RESET_DELAY_MS,
-      }
-    );
-  };
 
   const handleCopyLink = async () => {
     if (typeof window === 'undefined') return;
@@ -1364,71 +1297,6 @@ export default function ProductShareAuditButton({
         resetDelayMs: COPIED_URL_RESET_DELAY_MS,
       }
     );
-  };
-
-  const handleDownloadProductCsv = () => {
-    if (typeof window === 'undefined') return;
-    try {
-      const csvContent = buildShareAuditCsvContent({
-        name,
-        brand,
-        modelKey,
-        userScore5,
-        expertScore10,
-        isAutomatedBenchmark,
-        authenticReviews,
-        minPriceVnd,
-        currency,
-        offerCount,
-        keySpecLine,
-        radarSignal,
-        locale,
-        t,
-      });
-      if (!csvContent) return;
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      triggerShareAuditBlobDownload(
-        blob,
-        `rate-product-${safeModelKeyToken}.csv`,
-        { revoker: getObjectUrlRevoker() }
-      );
-    } catch {
-      // Ignore browser download / Blob API errors
-    }
-  };
-
-  const handleDownloadProductJson = () => {
-    if (typeof window === 'undefined') return;
-    try {
-      const payload = buildShareAuditJsonPayload({
-        name,
-        brand,
-        modelKey,
-        userScore5,
-        expertScore10,
-        isAutomatedBenchmark,
-        expertScoreOrigin,
-        authenticReviews,
-        minPriceVnd,
-        currency,
-        offerCount,
-        keySpecLine,
-        radarSignal,
-        locale,
-      });
-      const serialized = serializeShareAuditJson(payload);
-      if (serialized === null) return;
-      const blob = new Blob([serialized], {
-        type: 'application/json;charset=utf-8;',
-      });
-      triggerShareAuditBlobDownload(
-        blob,
-        `rate-product-${safeModelKeyToken}.json`,
-        { revoker: getObjectUrlRevoker() }
-      );
-    } catch {
-      // Ignore browser download / Blob API errors
-    }
   };
 
   const handleDownloadTruthCardPng = () => {
@@ -1453,50 +1321,16 @@ export default function ProductShareAuditButton({
 
   return (
     <div className="inline-flex flex-wrap items-center gap-2">
-      <ExportMenu label={t('exportMenu')}>
-        {(close) => (
-          <>
-            <button
-              type="button"
-              onClick={() => {
-                handleDownloadTruthCardPng();
-                close();
-              }}
-              title={t('shareAuditDownloadPngTitle')}
-              data-testid="product-export-og-png-btn"
-            >
-              {t('shareAuditDownloadPngBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopyMarkdown()}
-              title={t('shareAuditCopyMdTitle')}
-            >
-              {copiedMd ? t('shareAuditCopiedMdBtn') : t('shareAuditCopyMdBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                handleDownloadProductCsv();
-                close();
-              }}
-              data-testid="product-export-csv-btn"
-            >
-              CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                handleDownloadProductJson();
-                close();
-              }}
-              data-testid="product-export-json-btn"
-            >
-              JSON
-            </button>
-          </>
-        )}
-      </ExportMenu>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={handleDownloadTruthCardPng}
+        title={t('shareAuditDownloadPngTitle')}
+        data-testid="product-export-og-png-btn"
+      >
+        {t('shareAuditDownloadPngBtn')}
+      </Button>
       <Button
         type="button"
         variant="outline"

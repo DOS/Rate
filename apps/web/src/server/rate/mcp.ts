@@ -340,6 +340,7 @@ import {
   type McpInsightsDataReaders,
 } from './mcp-insights';
 import {
+  MIN_SHOPPING_BUDGET_VND,
   MatchShoppingIntentInputSchema,
   executeMatchShoppingIntent,
   type McpShoppingIntentDataReaders,
@@ -3334,7 +3335,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     name: 'match_shopping_intent',
     title: 'Match Natural-Language Shopping Intent',
     description:
-      'Parse natural-language Vietnamese or English shopping goals and return verified in-stock Rate catalog matches with 5-star ratings and deal verdicts. Use when a buyer describes budget, RAM, storage, brand, trust, or deal constraints in plain text; do not use for exact slug offer matrices (use get_22_store_offers_and_price_truth), non-retail places or organizations (use search_verified_catalog), or standalone category deal lists (use get_genuine_deals). Returns canonical rate.vn URLs, ★ x.y 5-star ratings, best verified offers, and EU Omnibus deal verdicts across retail categories.',
+      'Parse natural-language Vietnamese or English shopping goals and return verified in-stock Rate catalog matches with 5-star ratings and current-market price checks. Use when a buyer describes budget, RAM, storage, brand, trust, or deal constraints in plain text; do not use for exact slug offer matrices (use get_22_store_offers_and_price_truth), non-retail places or organizations (use search_verified_catalog), or standalone category deal lists (use get_genuine_deals). Returns canonical rate.vn URLs, ★ x.y 5-star ratings, best verified offers, and current-market comparisons across retail categories.',
     inputSchema: exportToolInputJsonSchema(MatchShoppingIntentInputSchema),
     outputSchema: buildMcpOutputSchema({
       query: {
@@ -3368,7 +3369,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'array',
         items: { type: 'object' },
         description:
-          'Matched retail items with canonical URLs, 5-star ratings, best offers, and deal verdicts.',
+          'Matched retail items with canonical URLs, 5-star ratings, best offers, and current-market comparisons.',
       },
       summary_markdown: {
         type: 'string',
@@ -3691,8 +3692,7 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
       },
       {
         name: 'budget_vnd',
-        description:
-          'Optional maximum budget override in VND as a positive integer string (e.g. "25000000").',
+        description: `Optional maximum budget override in VND as an integer string (${MIN_SHOPPING_BUDGET_VND} to ${MAX_VALID_VND_PRICE}, e.g. "25000000").`,
         required: false,
       },
       {
@@ -5490,12 +5490,12 @@ function resolveMcpPromptGet(
         const parsedBudget = Number.parseInt(budgetSanitized.value, 10);
         if (
           !Number.isSafeInteger(parsedBudget) ||
-          parsedBudget <= 0 ||
+          parsedBudget < MIN_SHOPPING_BUDGET_VND ||
           parsedBudget > MAX_VALID_VND_PRICE
         ) {
           return {
             kind: 'invalid_params',
-            message: `Invalid params: prompt argument "budget_vnd" must be between 1 and ${MAX_VALID_VND_PRICE}`,
+            message: `Invalid params: prompt argument "budget_vnd" must be between ${MIN_SHOPPING_BUDGET_VND} and ${MAX_VALID_VND_PRICE}`,
           };
         }
         budgetVnd = parsedBudget;
@@ -5636,12 +5636,12 @@ function resolveMcpPromptGet(
         const parsedBudget = Number.parseInt(budgetSanitized.value, 10);
         if (
           !Number.isSafeInteger(parsedBudget) ||
-          parsedBudget <= 0 ||
+          parsedBudget < MIN_SHOPPING_BUDGET_VND ||
           parsedBudget > MAX_VALID_VND_PRICE
         ) {
           return {
             kind: 'invalid_params',
-            message: `Invalid params: prompt argument "budget_vnd" must be between 1 and ${MAX_VALID_VND_PRICE}`,
+            message: `Invalid params: prompt argument "budget_vnd" must be between ${MIN_SHOPPING_BUDGET_VND} and ${MAX_VALID_VND_PRICE}`,
           };
         }
         budgetVnd = parsedBudget;
@@ -5658,9 +5658,9 @@ function resolveMcpPromptGet(
         `- locale: ${JSON.stringify(locale)}`,
         '',
         'Workflow Steps:',
-        `1. Call \`match_shopping_intent\` with \`query: ${JSON.stringify(goalParsed.value)}\`${budgetVnd !== null ? `, \`max_price_vnd: ${budgetVnd}\`` : ''}, and \`locale: "${locale}"\` to parse constraints and retrieve verified in-stock matches, 5-star ratings, best offers, and EU Omnibus deal verdicts.`,
+        `1. Call \`match_shopping_intent\` with \`query: ${JSON.stringify(goalParsed.value)}\`${budgetVnd !== null ? `, \`max_price_vnd: ${budgetVnd}\`` : ''}, and \`locale: "${locale}"\` to parse constraints and retrieve verified in-stock matches, 5-star ratings, best offers, and current-market price comparisons.`,
         `2. Take the top 2 to 4 same-category finalist slugs and call \`compare_devices_by_use_case\` (with \`locale: "${locale}"\`) to evaluate category-scoped specs, market floor prices, and persona-weighted 5-star criteria scores.`,
-        '3. Call `get_22_store_offers_and_price_truth` on the top finalist slugs to resolve each selected seller exact merchant `id` or `slug`, then call `get_merchant_trust_profile` with that identifier (and `audit_listing_url` if a specific marketplace link is under review) to verify DOSafe scam risk, AI review manipulation risk, and official/verified-safe status.',
+        '3. Call `get_22_store_offers_and_price_truth` on the top finalist slugs to inspect historical price baselines and resolve each selected seller exact merchant `id` or `slug`, then call `get_merchant_trust_profile` with that identifier (and `audit_listing_url` if a specific marketplace link is under review) to verify DOSafe scam risk, AI review manipulation risk, and official/verified-safe status.',
         '4. If the plan involves buying 2 or more complementary items (for example phone + earbuds or laptop + monitor), call `optimize_combo_cart` to compare single-store (Plan A) versus multi-store (Plan B) total checkout cost with trusted-seller constraints.',
         '5. Present a concise shopping plan recommending the best match and runner-up with verified in-stock prices (VND), `★ X.X/5` ratings, deal verdicts, merchant trust notes, and canonical `https://rate.vn/...` citations.',
         '',
@@ -15855,7 +15855,7 @@ export function buildRateLlmsTxt(): string {
       '17. `get_price_history_summary`: Rolling 30d/90d min/median/max price band, current floor, percentile, and buy-timing signal by `slug`.',
       '18. `get_item_review_highlights`: AI-clustered pros/cons (`rate.product_points`) and top verified review excerpts (`limit` 1..10, 5-star, zero PII).',
       '19. `verify_product_origin`: Verify GTIN-8/12/13/14 barcode, brand MPN, Rate slug, or DOS Chain `origin_uid` -> GS1 prefix, resolved `origin_country` (fail-closed on conflicted/unknown), VN Decree 43 certs, DOS Chain attestation, `canonical_citation_url`, `attribution_hint` (Zero-PII).',
-      '20. `match_shopping_intent`: Parse natural-language `vi`/`en` shopping goals with optional structured overrides (`category`, `max_price_vnd`, `min_ram_gb`, `min_storage_gb`, `trusted_only`, `genuine_deals_only`, `min_stars_5`, `limit` 1..20) -> verified in-stock matches, canonical `rate.vn` URLs, `★ x.y` ratings, and deal verdicts.',
+      '20. `match_shopping_intent`: Parse natural-language `vi`/`en` shopping goals with optional structured overrides (`category`, `max_price_vnd`, `min_ram_gb`, `min_storage_gb`, `trusted_only`, `genuine_deals_only`, `min_stars_5`, `limit` 1..20) -> verified in-stock matches, canonical `rate.vn` URLs, `★ x.y` ratings, and current-market price comparisons.',
       '21. `advise_buy_or_wait`: Buy-or-wait timing verdict (`buy_now`, `good_price`, `wait_for_drop`, `avoid_inflated`), confidence, reasons, `suggestedTargetPriceVnd`, and 30d/90d signals by `slug` and optional `locale` (`vi`/`en`).',
       '',
       '### Read-Only MCP Resources (`resources/list`, `resources/read`)',

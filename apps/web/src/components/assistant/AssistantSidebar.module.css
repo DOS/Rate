@@ -117,6 +117,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.375rem;
+  min-width: 0;
+  max-width: 100%;
   padding: 0.5rem 0.875rem;
   border-bottom: 1px solid var(--rate-border-subtle);
   background-color: var(--rate-bg-canvas);
@@ -125,9 +127,10 @@
 }
 
 .contextPill {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 0.25rem;
+  min-width: 0;
   max-width: 100%;
   padding: 0.1875rem 0.5rem;
   border-radius: var(--rate-radius-btn);
@@ -135,6 +138,16 @@
   background-color: var(--rate-bg-surface);
   color: var(--rate-fg-primary);
   font-weight: 600;
+  overflow: hidden;
+}
+
+.contextPillPrefix {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.contextPillText {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

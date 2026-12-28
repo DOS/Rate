@@ -134,18 +134,18 @@ async function runPart02() {
   );
 
   assert.ok(
-    dealFinderSrc.includes('handleCopyDealsMarkdown') &&
-      dealFinderSrc.includes('handleDownloadDealsCsv') &&
-      dealFinderSrc.includes('handleDownloadDealsJson'),
-    'DealFinderWorkspace on /deals must provide 1-Click Markdown, CSV, and JSON export'
+    !dealFinderSrc.includes('handleCopyDealsMarkdown') &&
+      !dealFinderSrc.includes('handleDownloadDealsCsv') &&
+      !dealFinderSrc.includes('handleDownloadDealsJson'),
+    'DealFinderWorkspace on /deals must omit consumer Markdown, CSV, and JSON export (DOS/Rate#5982)'
   );
 
   assert.ok(
-    inspectSrcUpdated.includes('handleDownloadInspectCsv') &&
-      inspectSrcUpdated.includes('handleDownloadInspectJson') &&
+    !inspectSrcUpdated.includes('handleDownloadInspectCsv') &&
+      !inspectSrcUpdated.includes('handleDownloadInspectJson') &&
       merchantShareSrcUpdated.includes('handleDownloadMerchantCsv') &&
       merchantShareSrcUpdated.includes('handleDownloadMerchantJson'),
-    'DeepInspectWorkspace (/inspect) and MerchantShareAuditButton (/merchants/[id]) must provide 1-Click CSV and JSON export'
+    'DeepInspectWorkspace omits consumer CSV/JSON export (#5982) while MerchantShareAuditButton retains export'
   );
 
   console.log(
@@ -202,18 +202,18 @@ async function runPart02() {
   );
 
   assert.ok(
-    shareAuditSrcUpdated.includes('handleDownloadProductCsv') &&
-      shareAuditSrcUpdated.includes('handleDownloadProductJson') &&
-      offersExplorerSrcUpdated.includes('handleDownloadOffersJson'),
-    'ProductShareAuditButton and ProductOffersExplorer must provide CSV/JSON export'
+    !shareAuditSrcUpdated.includes('handleDownloadProductCsv') &&
+      !shareAuditSrcUpdated.includes('handleDownloadProductJson') &&
+      !offersExplorerSrcUpdated.includes('handleDownloadOffersJson'),
+    'ProductShareAuditButton and ProductOffersExplorer omit consumer CSV/JSON export (DOS/Rate#5982)'
   );
 
   assert.ok(
-    leaderboardSrcUpdated.includes('handleDownloadLeaderboardJson') &&
-      catalogToolbarSrcUpdated.includes('handleDownloadCategoryJson') &&
-      watchlistSrcUpdated.includes('handleDownloadPortfolioJson') &&
+    !leaderboardSrcUpdated.includes('handleDownloadLeaderboardJson') &&
+      !catalogToolbarSrcUpdated.includes('handleDownloadCategoryJson') &&
+      !watchlistSrcUpdated.includes('handleDownloadPortfolioJson') &&
       merchantDirSrcUpdated.includes('buildMerchantsDirectoryJsonPayload'),
-    'LeaderboardExplorer, CategoryCatalogToolbar, WatchlistWorkspace, and MerchantDirectoryExplorer must retain JSON export support'
+    'LeaderboardExplorer, CategoryCatalogToolbar, and WatchlistWorkspace omit consumer JSON export (#5982) while MerchantDirectoryExplorer retains export'
   );
 
   console.log(
@@ -250,18 +250,19 @@ async function runPart02() {
     'utf8'
   );
 
-  assert.ok(
-    jreviewsSrcJson.includes('handleDownloadReviewsJson') &&
-      priceHistorySrcJson.includes('handleDownloadPriceHistoryJson'),
-    'JReviewsSection and PriceHistorySection must provide 1-Click JSON export'
+  assert.equal(
+    jreviewsSrcJson.includes('download-reviews-json-btn') ||
+      priceHistorySrcJson.includes('download-price-history-json-btn'),
+    false,
+    'JReviewsSection and PriceHistorySection must omit consumer JSON export controls (#5981)'
   );
 
   assert.ok(
     valueCalcSrcUpdated.includes('handleDownloadValueCsv') &&
       valueCalcSrcUpdated.includes('handleDownloadValueJson') &&
-      specsToolbarSrcUpdated.includes('handleDownloadSpecsCsv') &&
-      specsToolbarSrcUpdated.includes('handleDownloadSpecsJson'),
-    'ProductValueCalculator and ProductSpecsExportToolbar must provide 1-Click CSV & JSON export'
+      !specsToolbarSrcUpdated.includes('handleDownloadSpecsCsv') &&
+      !specsToolbarSrcUpdated.includes('handleDownloadSpecsJson'),
+    'ProductValueCalculator retains export while ProductSpecsExportToolbar omits consumer CSV & JSON export (#5982)'
   );
 
   console.log(
@@ -293,10 +294,10 @@ async function runPart02() {
   assert.ok(
     dealsPageSrc.includes('getCrossPlatformDealRadar') &&
       dealFinderRadarSrc.includes('cross-platform-deal-radar') &&
-      dealFinderRadarSrc.includes('handleCopyRadarMarkdown') &&
-      dealFinderRadarSrc.includes('handleDownloadRadarCsv') &&
-      dealFinderRadarSrc.includes('handleDownloadRadarJson'),
-    'DealsPage and DealFinderWorkspace must render Cross-Platform Deal Radar and provide 3-format Radar export'
+      !dealFinderRadarSrc.includes('handleCopyRadarMarkdown') &&
+      !dealFinderRadarSrc.includes('handleDownloadRadarCsv') &&
+      !dealFinderRadarSrc.includes('handleDownloadRadarJson'),
+    'DealsPage and DealFinderWorkspace render Cross-Platform Deal Radar without consumer 3-format Radar export (#5982)'
   );
 
   assert.ok(
@@ -496,8 +497,8 @@ async function runPart02() {
   assert.ok(
     deepInspectRadarSrc.includes('useDealRadarIndex') &&
       deepInspectRadarSrc.includes('inspect-deal-radar-verdict') &&
-      deepInspectRadarSrc.includes('dealRadarContext'),
-    'DeepInspectWorkspace must fetch /api/v1/rate/deals, render inspect-deal-radar-verdict, and include dealRadarContext in exports (#98)'
+      !deepInspectRadarSrc.includes('dealRadarContext'),
+    'DeepInspectWorkspace fetches deal radar and renders inspect-deal-radar-verdict without consumer exports (#5982)'
   );
 
   console.log(
@@ -852,11 +853,11 @@ async function runPart02() {
 
   assert.ok(
     dealFinderRadarCardSrc.includes('RadarBadge') &&
-      dealFinderRadarCardSrc.includes("import('./deals-export')") &&
+      !dealFinderRadarCardSrc.includes("import('./deals-export')") &&
       dealFinderRadarExportSrc.includes('RADAR_CSV_HEADERS') &&
       dealFinderRadarExportSrc.includes('radarMarkdownCell') &&
       dealFinderRadarExportSrc.includes('dealRadar: radarExportFields'),
-    'DealFinderWorkspace ranked cards and exports must carry the per-product Radar (#116)'
+    'DealFinderWorkspace ranked cards carry RadarBadge without importing consumer deals-export (#5982)'
   );
 
   assert.ok(
@@ -1203,17 +1204,14 @@ async function runPart02() {
   assert.ok(
     watchlistWorkspaceSrc127.includes('RADAR_CSV_HEADERS') &&
       watchlistWorkspaceSrc127.includes('radarCsvCells') &&
-      watchlistWorkspaceSrc127.includes('radarExportFields') &&
       watchlistWorkspaceSrc127.includes('radarMarkdownCell'),
-    'WatchlistWorkspace exports (MD/CSV/JSON) must include unified Deal Radar columns (#127)'
+    'WatchlistWorkspace helpers keep unified Deal Radar columns (#127, #5982)'
   );
 
   assert.ok(
     deepInspectSrc127.includes('RADAR_CSV_HEADERS') &&
-      deepInspectSrc127.includes('radarCsvCells') &&
-      deepInspectSrc127.includes('dealRadar: radarExportFields(radarSignal)') &&
       deepInspectSrc127.includes('radarMarkdownCell(radarSignal, locale)'),
-    'DeepInspectWorkspace exports (MD/CSV/JSON) must include unified Deal Radar columns (#127)'
+    'DeepInspectWorkspace helpers keep unified Deal Radar columns (#127, #5982)'
   );
 
   assert.ok(
@@ -1277,27 +1275,22 @@ async function runPart02() {
   const openApiSpec128 = buildRateOpenApiSpec();
 
   assert.ok(
-    priceHistorySrc128.includes('RADAR_CSV_HEADERS') &&
-      priceHistorySrc128.includes('radarCsvCells') &&
-      priceHistorySrc128.includes('radarExportFields') &&
-      priceHistorySrc128.includes('radarMarkdownCell'),
-    'PriceHistorySection exports (MD/CSV/JSON) must include unified Deal Radar columns (#128)'
+    priceHistorySrc128.includes('radarMarkdownCell') &&
+      !priceHistorySrc128.includes('ExportMenu'),
+    'PriceHistorySection keeps radarMarkdownCell helper and omits consumer ExportMenu (#128, #5981)'
   );
 
   assert.ok(
     specsToolbarSrc128.includes('RADAR_CSV_HEADERS') &&
       specsToolbarSrc128.includes('radarCsvCells') &&
-      specsToolbarSrc128.includes('radarExportFields') &&
-      specsToolbarSrc128.includes('radarMarkdownCell'),
-    'ProductSpecsExportToolbar exports (MD/CSV/JSON) must include unified Deal Radar columns (#128)'
+      specsToolbarSrc128.includes('radarExportFields'),
+    'ProductSpecsExportToolbar pure helpers keep unified Deal Radar columns (#128, #5982)'
   );
 
   assert.ok(
-    jreviewsSrc128.includes('RADAR_CSV_HEADERS') &&
-      jreviewsSrc128.includes('radarCsvCells') &&
-      jreviewsSrc128.includes('radarExportFields') &&
-      jreviewsSrc128.includes('radarMarkdownCell'),
-    'JReviewsSection exports (MD/CSV/JSON) must include unified Deal Radar columns (#128)'
+    jreviewsSrc128.includes('radarMarkdownCell') &&
+      !jreviewsSrc128.includes('ExportMenu'),
+    'JReviewsSection keeps radarMarkdownCell helper and omits consumer ExportMenu (#128, #5981)'
   );
 
   assert.ok(

@@ -1109,11 +1109,11 @@ describe('LazyProductExportActions Wave 165 SSR DOM, lazy boundary, and repo rul
           })
         )
       );
-      assert.match(specsHtml, /data-testid="copy-specs-md-btn"/);
-      assert.match(specsHtml, /data-testid="download-specs-csv-btn"/);
-      assert.match(specsHtml, /data-testid="download-specs-json-btn"/);
-      assert.match(specsHtml, /class="rate-export-menu"/);
-      assert.doesNotMatch(specsHtml, /\/10(?![0-9])/);
+      assert.equal(
+        specsHtml,
+        '',
+        'LazyProductSpecsExportToolbar returns null after removing consumer exports (DOS/Rate#5982)'
+      );
 
       const shareHtml = renderToStaticMarkup(
         React.createElement(
@@ -1140,9 +1140,10 @@ describe('LazyProductExportActions Wave 165 SSR DOM, lazy boundary, and repo rul
         )
       );
       assert.match(shareHtml, /data-testid="product-export-og-png-btn"/);
-      assert.match(shareHtml, /data-testid="product-export-csv-btn"/);
-      assert.match(shareHtml, /data-testid="product-export-json-btn"/);
-      assert.match(shareHtml, /class="rate-export-menu"/);
+      assert.match(shareHtml, /data-testid="pdv-ai-deal-hunt-btn"/);
+      assert.doesNotMatch(shareHtml, /data-testid="product-export-csv-btn"/);
+      assert.doesNotMatch(shareHtml, /data-testid="product-export-json-btn"/);
+      assert.doesNotMatch(shareHtml, /class="rate-export-menu"/);
       assert.doesNotMatch(shareHtml, /\/10(?![0-9])/);
     }
   });
@@ -1161,11 +1162,7 @@ describe('LazyProductExportActions Wave 165 SSR DOM, lazy boundary, and repo rul
     assert.doesNotMatch(staticRuntimeImports, /csv-safe/);
     assert.doesNotMatch(staticRuntimeImports, /rating-display/);
 
-    // Dynamic imports remain intact
-    assert.match(
-      src,
-      /import\('@\/components\/leaderboard\/ProductSpecsExportToolbar'\)/
-    );
+    // Dynamic imports remain intact for share helpers
     assert.match(
       src,
       /import\('@\/components\/leaderboard\/ProductShareAuditButton'\)/

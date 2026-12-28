@@ -792,7 +792,7 @@ export default function MobileQuickDock({
     sanitizeInlineText(labels.dockAria, MAX_LABEL_LEN, true) || 'Quick actions';
 
   const dockActionBase =
-    'rate-mobile-dock-btn inline-flex min-h-[44px] min-w-0 cursor-pointer items-center justify-center gap-[6px] rounded-[8px] border border-border-strong bg-elevated px-[10px] text-[13px] leading-[1.15] font-semibold whitespace-nowrap text-fg-primary transition-colors motion-reduce:transition-none';
+    'rate-mobile-dock-btn inline-flex min-h-[44px] min-w-0 cursor-pointer items-center justify-center gap-[4px] rounded-[8px] border border-border-strong bg-elevated px-[6px] text-[12px] leading-[1.15] font-semibold whitespace-nowrap text-fg-primary transition-colors motion-reduce:transition-none min-[400px]:gap-[6px] min-[400px]:px-[10px] min-[400px]:text-[13px]';
   const dockActionActive = 'border-ink-primary bg-brand-bg text-ink-primary';
   const dockActionWarn =
     'border-status-warn-fg bg-status-warn-bg text-status-warn-fg';
@@ -842,7 +842,7 @@ export default function MobileQuickDock({
           />
         )}
         <div
-          className="grid gap-[8px]"
+          className="grid gap-[6px] min-[400px]:gap-[8px]"
           style={
             {
               '--rate-dock-cols': String(colCount),

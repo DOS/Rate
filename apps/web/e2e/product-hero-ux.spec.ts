@@ -164,9 +164,7 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
       document.querySelector(
         'a[href="#pdv-price-history"][data-slot="button"]'
       ),
-      document.querySelector(
-        'details.rate-export-menu summary[data-slot="button"]'
-      ),
+      document.querySelector('[data-testid="product-export-og-png-btn"]'),
     ].map(readBox);
     return { navControls, actionControls, jumpTab, stripControls };
   });

@@ -1,14 +1,13 @@
 'use client';
 
 import '@/app/style/responsive-table.css';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   hasReviewRiskEvidence,
   merchantRiskTone,
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
-import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
@@ -1427,11 +1426,11 @@ function resolveSellerChannelBadgeVariant(
 }
 
 export default function ProductOffersExplorer({
-  productName,
-  productSlug,
+  productName: _productName,
+  productSlug: _productSlug,
   offers,
   byOffer,
-  radarSignal,
+  radarSignal: _radarSignal,
   storeBrandByPlatform,
   initialHighTrustOnly = false,
   initialOfficialVnaOnly = false,
@@ -1446,42 +1445,6 @@ export default function ProductOffersExplorer({
   );
   const [highTrustOnly, setHighTrustOnly] = useState(initialHighTrustOnly);
   const [sortBy, setSortBy] = useState<OfferSortKey>('price_asc');
-  const [copiedOffersMd, setCopiedOffersMd] = useState(false);
-
-  const mountedRef = useRef(true);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copySeqRef = useRef(0);
-  const objectUrlRevokerRef = useRef<OffersDeferredObjectUrlRevoker | null>(
-    null
-  );
-
-  const clearCopyTimer = () => {
-    if (copyTimerRef.current !== null) {
-      try {
-        clearTimeout(copyTimerRef.current);
-      } catch {
-        // Ignore timer cleanup errors
-      }
-      copyTimerRef.current = null;
-    }
-  };
-
-  const getObjectUrlRevoker = (): OffersDeferredObjectUrlRevoker => {
-    if (!objectUrlRevokerRef.current) {
-      objectUrlRevokerRef.current = createOffersDeferredObjectUrlRevoker();
-    }
-    return objectUrlRevokerRef.current;
-  };
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      copySeqRef.current += 1;
-      clearCopyTimer();
-      objectUrlRevokerRef.current?.flushAll();
-    };
-  }, []);
 
   const safeOffers = useMemo(() => collectSafeExplorerOffers(offers), [offers]);
 
@@ -1626,91 +1589,6 @@ export default function ProductOffersExplorer({
     implausibleOfferIds,
   ]);
 
-  const safeSlugFileToken = sanitizeOffersFileToken(productSlug);
-
-  const handleCopyOffersMarkdown = async () => {
-    if (filteredOffers.length === 0) return;
-    await runGuardedOffersCopy(
-      async () => {
-        const clipboard = readSafeOffersClipboard();
-        if (!clipboard) return false;
-        const md = buildOffersMarkdown({
-          productName,
-          offers: filteredOffers,
-          inStockOffers,
-          implausibleOfferIds,
-          byOffer,
-          radarSignal,
-          priceSpreadAudit,
-          locale,
-          t,
-          tVerdict,
-        });
-        return writeOffersTextToClipboardWithTimeout(
-          clipboard,
-          md,
-          OFFERS_CLIPBOARD_WRITE_TIMEOUT_MS
-        );
-      },
-      {
-        mountedRef,
-        seqRef: copySeqRef,
-        timerRef: copyTimerRef,
-        setCopied: setCopiedOffersMd,
-        clearTimer: clearCopyTimer,
-        resetDelayMs: OFFERS_COPIED_MD_RESET_DELAY_MS,
-      }
-    );
-  };
-
-  const handleDownloadOffersCsv = () => {
-    if (filteredOffers.length === 0) return;
-    try {
-      const csvContent = buildOffersCsvContent({
-        offers: filteredOffers,
-        inStockOffers,
-        implausibleOfferIds,
-        byOffer,
-        radarSignal,
-      });
-
-      triggerOffersBlobDownload(
-        csvContent,
-        'text/csv;charset=utf-8;',
-        `rate-offers-${safeSlugFileToken}.csv`,
-        { revoker: getObjectUrlRevoker() }
-      );
-    } catch {
-      // Ignore browser download / Blob API errors
-    }
-  };
-
-  const handleDownloadOffersJson = () => {
-    if (filteredOffers.length === 0) return;
-    try {
-      const payload = buildOffersJsonPayload({
-        productSlug,
-        productName,
-        offers: filteredOffers,
-        inStockOffers,
-        implausibleOfferIds,
-        byOffer,
-        radarSignal,
-        priceSpreadAudit,
-      });
-      const serialized = JSON.stringify(payload, null, 2);
-      if (typeof serialized !== 'string') return;
-      triggerOffersBlobDownload(
-        serialized,
-        'application/json;charset=utf-8;',
-        `rate-offers-${safeSlugFileToken}.json`,
-        { revoker: getObjectUrlRevoker() }
-      );
-    } catch {
-      // Ignore browser download / Blob API / JSON serialization errors
-    }
-  };
-
   return (
     <div>
       {priceSpreadAudit && (
@@ -1822,48 +1700,6 @@ export default function ProductOffersExplorer({
                 {plat} ({count})
               </Button>
             ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-[8px]">
-            <ExportMenu label={t('exportMenu')}>
-              {(close) => (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyOffersMarkdown()}
-                    data-testid="copy-offers-md-btn"
-                  >
-                    {copiedOffersMd ? t('offersCopiedMd') : t('offersCopyMd')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        handleDownloadOffersCsv();
-                      } finally {
-                        safeInvokeExplorerCallback(close);
-                      }
-                    }}
-                    data-testid="download-offers-csv-btn"
-                  >
-                    {t('offersExportCsv')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        handleDownloadOffersJson();
-                      } finally {
-                        safeInvokeExplorerCallback(close);
-                      }
-                    }}
-                    data-testid="download-offers-json-btn"
-                  >
-                    {t('offersExportJson')}
-                  </button>
-                </>
-              )}
-            </ExportMenu>
           </div>
         </div>
 

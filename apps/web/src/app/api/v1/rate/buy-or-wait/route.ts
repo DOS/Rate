@@ -241,11 +241,18 @@ export async function GET(request: NextRequest | Request) {
     setOwnProperty(body, 'ok', true);
     setOwnProperty(body, 'data', result.data);
 
+    const rateLimitHeaders = result.degraded
+      ? withActiveRateLimitHeaders(rateLimitCheck)
+      : buildPublicPolicyRateLimitHeaders(
+          RATE_LIMIT_MAX_REQUESTS,
+          RATE_LIMIT_WINDOW_SECONDS
+        );
+
     return NextResponse.json(body, {
       status: 200,
       headers: {
         ...PUBLIC_API_NOSNIFF_HEADERS,
-        ...withActiveRateLimitHeaders(rateLimitCheck),
+        ...rateLimitHeaders,
         'Cache-Control': result.degraded
           ? 'no-store'
           : 'public, s-maxage=120, stale-while-revalidate=300',

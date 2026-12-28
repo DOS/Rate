@@ -128,7 +128,8 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
         assert.equal(res.status, 200);
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
         assert.equal(res.headers.get('ratelimit-limit'), '60');
-        assert.equal(res.headers.get('ratelimit-remaining'), '59');
+        // Cacheable 200 responses emit policy-level headers, never per-client remaining.
+        assert.equal(res.headers.get('ratelimit-remaining'), '60');
         assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
         assert.equal(
           res.headers.get('cache-control'),
@@ -160,6 +161,7 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
           `${BASE_URL}`,
           `${BASE_URL}?slug=a&slug=b`,
           `${BASE_URL}?slug=../bad`,
+          `${BASE_URL}?slug=${'a'.repeat(121)}`,
           `${BASE_URL}?slug=iphone-16-256gb&locale=fr`,
           `${BASE_URL}?slug=iphone-16-256gb&locale=vi&locale=en`,
         ];
@@ -234,6 +236,8 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
     const op = spec.paths['/api/v1/rate/buy-or-wait']?.get;
     assert.ok(op, 'OpenAPI must register GET /api/v1/rate/buy-or-wait');
     assert.equal(op.operationId, 'getBuyOrWaitAdvice');
+    const slugParam = op.parameters?.find((p) => p.name === 'slug');
+    assert.equal(slugParam?.schema?.maxLength, 120);
     for (const status of ['200', '400', '404', '429', '500', '503']) {
       assert.ok(op.responses[status], `Missing OpenAPI response ${status}`);
     }

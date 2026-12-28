@@ -2,12 +2,17 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  MIN_SHOPPING_BUDGET_VND,
   MatchShoppingIntentInputSchema,
   executeMatchShoppingIntent,
   formatShoppingIntentMarkdown,
+  mapCurrentMarketDealVerdict,
   mergeShoppingIntentCriteria,
   toCanonicalRateCitationUrl,
 } from '../mcp-shopping-intent';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   MCP_PROMPT_DEFINITIONS,
   MCP_TOOL_DEFINITIONS,
@@ -98,6 +103,7 @@ function makeLaptopOffers(
         platform: 'cellphones',
         is_official: true,
         trust_score: 94,
+        risk_score: 5,
         dosafe_risk_score: 5,
         dosafe_risk_known: true,
         review_risk_score: 8,
@@ -127,6 +133,7 @@ function makeLaptopOffers(
         platform: 'fptshop',
         is_official: true,
         trust_score: 92,
+        risk_score: 6,
         dosafe_risk_score: 6,
         dosafe_risk_known: true,
         review_risk_score: 9,
@@ -542,6 +549,224 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
     );
     const badJson = (await badRes.json()) as { error?: { code: number } };
     assert.equal(badJson.error?.code, -32602);
+
+    // Reject budgets strictly below shared MIN_SHOPPING_BUDGET_VND (1,000 VND)
+    for (const tooLow of ['0', '1', '999']) {
+      const lowRes = await handleMcpHttpPost(
+        makeMcpRequest(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: `prompt-plan-low-${tooLow}`,
+            method: 'prompts/get',
+            params: {
+              name: 'build-shopping-plan',
+              arguments: {
+                goal: 'laptop 16GB RAM',
+                budget_vnd: tooLow,
+                locale: 'en',
+              },
+            },
+          })
+        ),
+        { readers: makeMockReaders() }
+      );
+      const lowJson = (await lowRes.json()) as {
+        error?: { code: number; message: string };
+      };
+      assert.equal(lowJson.error?.code, -32602);
+      if (tooLow !== '0') {
+        assert.ok(
+          lowJson.error?.message.includes(String(MIN_SHOPPING_BUDGET_VND)),
+          `expected budget_vnd=${tooLow} error to reference ${MIN_SHOPPING_BUDGET_VND}`
+        );
+      }
+    }
+
+    // Exact floor (1,000 VND) is accepted
+    const minRes = await handleMcpHttpPost(
+      makeMcpRequest(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 'prompt-plan-min',
+          method: 'prompts/get',
+          params: {
+            name: 'build-shopping-plan',
+            arguments: {
+              goal: 'laptop 16GB RAM',
+              budget_vnd: String(MIN_SHOPPING_BUDGET_VND),
+              locale: 'en',
+            },
+          },
+        })
+      ),
+      { readers: makeMockReaders() }
+    );
+    const minJson = (await minRes.json()) as {
+      result?: { messages: Array<{ content: { text: string } }> };
+    };
+    assert.ok(
+      minJson.result?.messages[0]?.content.text.includes('max_price_vnd: 1000')
+    );
+
+    // Ensure Workflow Steps do not promise EU Omnibus verification from match_shopping_intent
+    const workflowSection =
+      text.split('Mandatory Grounding, Rating & Safety Rules:')[0] ?? text;
+    assert.equal(/omnibus/i.test(workflowSection), false);
+    assert.ok(workflowSection.includes('current-market price comparisons'));
+  });
+
+  it('uses honest current-market comparison wording with zero historical-low or EU Omnibus overclaims (DOS/Rate#5986)', async () => {
+    assert.equal(
+      mapCurrentMarketDealVerdict('all_time_low'),
+      'lowest_current_price'
+    );
+    assert.equal(
+      mapCurrentMarketDealVerdict('genuine_deal'),
+      'below_current_median'
+    );
+    assert.equal(
+      mapCurrentMarketDealVerdict('fake_sale_trap'),
+      'fake_sale_warning'
+    );
+    assert.equal(mapCurrentMarketDealVerdict('none'), 'none');
+
+    const toolDef = MCP_TOOL_DEFINITIONS.find(
+      (def) => def.name === 'match_shopping_intent'
+    );
+    assert.ok(toolDef);
+    assert.equal(/omnibus/i.test(toolDef.description), false);
+    assert.equal(/all-time low|all_time_low/i.test(toolDef.description), false);
+
+    const localesDir = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../../locales'
+    );
+    for (const localeFile of ['en.json', 'vi.json']) {
+      const messages = JSON.parse(
+        fs.readFileSync(path.join(localesDir, localeFile), 'utf8')
+      ) as { developers?: { mcpTools?: Record<string, string> } };
+      const copy = messages.developers?.mcpTools?.match_shopping_intent ?? '';
+      assert.ok(copy.length > 0, `${localeFile} copy missing`);
+      assert.equal(/omnibus/i.test(copy), false);
+      assert.equal(/all-time low|đáy lịch sử/i.test(copy), false);
+    }
+
+    const baseItem = {
+      masterProductId: 'mp-low-1',
+      slug: 'budget-laptop-16gb',
+      name: 'Budget Laptop 16GB',
+      displayName: 'Budget Laptop 16GB',
+      brand: 'ASUS',
+      categorySlug: 'laptops' as const,
+      productHref: '/laptops/budget-laptop-16gb',
+      imageUrl: null,
+      currency: 'VND' as const,
+      lowestVerifiedPriceVnd: 15_990_000,
+      maxPriceVnd: 18_990_000,
+      ramGb: 16,
+      storageGb: 512,
+      ratingStars5: 4.5,
+      buyerStars5: 4.5,
+      reviewCount: 12,
+      expertStars5: null,
+      merchantCount: 4,
+      platformCount: 3,
+      bestOffer: null,
+      dealVerdict: 'all_time_low' as const,
+      savingsVsMedianPct: 8.5,
+      savingsVsMedianVnd: 1_500_000,
+      matchedTags: [],
+      matchScore: 88,
+      observedAt: FIXED_NOW_ISO,
+    };
+    const makePayload = (locale: 'vi' | 'en') => ({
+      locale,
+      criteria: {
+        categorySlug: 'laptops' as const,
+        minPriceVnd: null,
+        maxPriceVnd: 20_000_000,
+        minRamGb: 16,
+        minStorageGb: null,
+        brands: [],
+        trustedMerchantsOnly: false,
+        genuineDealsOnly: false,
+        minStars5: null,
+        keywords: [],
+      },
+      summaryChips: [],
+      totalCandidatesScanned: 1,
+      count: 1,
+      matches: [baseItem],
+      freshness: FIXED_NOW_ISO,
+    });
+
+    const enMd = formatShoppingIntentMarkdown(makePayload('en'), 'laptop');
+    assert.ok(enMd.includes('Lowest current price'));
+    assert.ok(enMd.includes('8.5% below current median'));
+    assert.equal(/all-time low|đáy lịch sử|omnibus/i.test(enMd), false);
+
+    const viMd = formatShoppingIntentMarkdown(makePayload('vi'), 'laptop');
+    assert.ok(viMd.includes('Thấp nhất hiện tại'));
+    assert.ok(viMd.includes('Thấp hơn trung vị hiện tại 8.5%'));
+    assert.equal(/all-time low|đáy lịch sử|omnibus/i.test(viMd), false);
+
+    // Runtime structured output with 3+ current offers triggering matcher all_time_low
+    const threeOffers: MerchantOffer[] = [
+      ...makeLaptopOffers(),
+      {
+        id: 'offer-laptop-1-tgdd',
+        product_id: 'mp-laptop-1',
+        master_product_id: 'mp-laptop-1',
+        platform: 'tgdd',
+        merchant_name: 'The Gioi Di Dong',
+        price_current: 24_990_000,
+        price_original: 25_990_000,
+        in_stock: true,
+        availability: 'in_stock',
+        is_official: true,
+        is_trusted: true,
+        verified_safe: true,
+        trust_score: 93,
+        url: 'https://thegioididong.com/asus-zenbook-14-oled',
+        observed_at: '2026-12-27T21:00:00.000Z',
+        updated_at: '2026-12-27T21:00:00.000Z',
+        merchant: {
+          id: 'merch-tgdd',
+          name: 'The Gioi Di Dong',
+          platform: 'tgdd',
+          is_official: true,
+          trust_score: 93,
+          risk_score: 4,
+          dosafe_risk_score: 4,
+          dosafe_risk_known: true,
+          review_risk_score: 7,
+        },
+      } as unknown as MerchantOffer,
+    ];
+    const execRes = await executeMatchShoppingIntent(
+      MatchShoppingIntentInputSchema.parse({
+        query: 'laptop 16GB RAM dưới 25tr',
+        locale: 'en',
+      }),
+      {
+        ...makeMockReaders(),
+        getMasterProductOffersBatch: async () =>
+          new Map([['mp-laptop-1', threeOffers]]),
+      }
+    );
+    const matches = execRes.structuredContent.matches as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0]!.deal_verdict, 'lowest_current_price');
+    assert.equal(matches[0]!.deal_verdict_label, 'Lowest current price');
+    assert.equal(matches[0]!.deal_comparison_scope, 'current_market_offers');
+    assert.equal(
+      /all_time_low|all-time low|đáy lịch sử|omnibus/i.test(
+        execRes.content[0]!.text
+      ),
+      false
+    );
   });
 
   it('exposes match-shopping-intent skill in agent-card.json and 21 tools + 4 prompts in mcp discovery docs', async () => {

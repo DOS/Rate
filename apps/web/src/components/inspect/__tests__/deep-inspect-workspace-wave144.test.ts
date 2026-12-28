@@ -965,19 +965,10 @@ describe('DeepInspectWorkspace Wave 144 hardening', () => {
       source,
       /copiedTimerRef\s*=\s*useRef<ReturnType<typeof setTimeout>\s*\|\s*null>\(null\)/
     );
-    assert.match(
-      source,
-      /copiedMdTimerRef\s*=\s*useRef<ReturnType<typeof setTimeout>\s*\|\s*null>\(null\)/
-    );
     assert.match(source, /clearInspectTimer\(copiedTimerRef\)/);
-    assert.match(source, /clearInspectTimer\(copiedMdTimerRef\)/);
     assert.match(
       source,
       /scheduleInspectClipboardReset\(copiedTimerRef,\s*mountedRef,\s*setCopied\)/
-    );
-    assert.match(
-      source,
-      /scheduleInspectClipboardReset\(copiedMdTimerRef,\s*mountedRef,\s*setCopiedMd\)/
     );
     assert.doesNotMatch(
       source,

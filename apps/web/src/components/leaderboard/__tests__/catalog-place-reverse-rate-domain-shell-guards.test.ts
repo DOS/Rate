@@ -34,7 +34,6 @@ const TARGET_FILES = [
     ],
     expectedRadarClientSymbols: [
       'RADAR_CSV_HEADERS',
-      'getRadarSignal',
       'radarCsvCells',
       'radarExportFields',
       'radarMarkdownCell',

@@ -338,14 +338,10 @@ describe('LazyCategoryCatalogToolbar code-splitting (DOS/Rate#3947)', () => {
       detectToolbarFocusTarget(makeEl({ 'data-testid': 'catalog-1v1-go-btn' })),
       'go-btn'
     );
-    assert.equal(
-      detectToolbarFocusTarget(makeEl({}, 'details.rate-export-menu summary')),
-      'export-summary'
-    );
     assert.equal(detectToolbarFocusTarget(null), null);
   });
 
-  it('replays pending export open, A/B select changes, and lost focus onto committed DOM', async () => {
+  it('replays pending A/B select changes and lost focus onto committed DOM', async () => {
     const selectA = createFakeSelect(
       ['iphone-16-pro-max-256gb', 'galaxy-s25-ultra-256gb'],
       'iphone-16-pro-max-256gb'
@@ -354,8 +350,7 @@ describe('LazyCategoryCatalogToolbar code-splitting (DOS/Rate#3947)', () => {
       ['galaxy-s25-ultra-256gb', 'xiaomi-15-ultra-256gb'],
       'galaxy-s25-ultra-256gb'
     );
-    const details = { open: false };
-    const summaryEl = {
+    const goBtnEl = {
       focused: false,
       focus() {
         this.focused = true;
@@ -367,8 +362,7 @@ describe('LazyCategoryCatalogToolbar code-splitting (DOS/Rate#3947)', () => {
         return selector === 'select' ? [selectA.select, selectB.select] : [];
       },
       querySelector(selector: string) {
-        if (selector === 'details.rate-export-menu') return details;
-        if (selector === 'details.rate-export-menu summary') return summaryEl;
+        if (selector === '[data-testid="catalog-1v1-go-btn"]') return goBtnEl;
         return null;
       },
       contains() {
@@ -394,10 +388,9 @@ describe('LazyCategoryCatalogToolbar code-splitting (DOS/Rate#3947)', () => {
 
     try {
       const pending = createEmptyPendingToolbarInteraction();
-      pending.exportMenuOpen = true;
       pending.selectA = 'galaxy-s25-ultra-256gb';
       pending.selectB = 'xiaomi-15-ultra-256gb';
-      pending.focusTarget = 'export-summary';
+      pending.focusTarget = 'go-btn';
 
       const cancelDeferred = replayPendingToolbarInteraction(
         fakeContainer,
@@ -406,10 +399,9 @@ describe('LazyCategoryCatalogToolbar code-splitting (DOS/Rate#3947)', () => {
 
       // Pending record is immediately cleared for idempotency.
       assert.deepEqual(pending, createEmptyPendingToolbarInteraction());
-      assert.equal(details.open, true);
       assert.equal(selectA.select.value, 'galaxy-s25-ultra-256gb');
       assert.deepEqual(selectA.dispatched, ['change']);
-      assert.equal(summaryEl.focused, true);
+      assert.equal(goBtnEl.focused, true);
 
       // Select B applies on macrotask after Select A when both changed.
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -428,12 +420,12 @@ describe('LazyCategoryCatalogToolbar code-splitting (DOS/Rate#3947)', () => {
           };
         }
       ).document.activeElement = externalInput;
-      summaryEl.focused = false;
+      goBtnEl.focused = false;
       const externalFocusPending = createEmptyPendingToolbarInteraction();
-      externalFocusPending.focusTarget = 'export-summary';
+      externalFocusPending.focusTarget = 'go-btn';
       replayPendingToolbarInteraction(fakeContainer, externalFocusPending);
       assert.equal(
-        summaryEl.focused,
+        goBtnEl.focused,
         false,
         'Must never hijack focus from an active element outside the toolbar'
       );
@@ -443,11 +435,12 @@ describe('LazyCategoryCatalogToolbar code-splitting (DOS/Rate#3947)', () => {
         ...fakeContainer,
         isConnected: false,
       } as unknown as HTMLElement;
-      details.open = false;
+      selectA.select.value = 'iphone-16-pro-max-256gb';
       const detachedPending = createEmptyPendingToolbarInteraction();
-      detachedPending.exportMenuOpen = true;
+      detachedPending.selectA = 'galaxy-s25-ultra-256gb';
       replayPendingToolbarInteraction(detachedContainer, detachedPending);
-      assert.equal(details.open, false);
+      assert.equal(selectA.select.value, 'iphone-16-pro-max-256gb');
+      selectA.select.value = 'galaxy-s25-ultra-256gb';
 
       const invalidPending = createEmptyPendingToolbarInteraction();
       invalidPending.selectA = 'non-existent-slug';
@@ -527,41 +520,29 @@ describe('LazyCategoryCatalogToolbar code-splitting (DOS/Rate#3947)', () => {
       dispatch('pointerdown', { pointerType: 'touch' });
       dispatch('focusin', {
         target: {
-          getAttribute: () => null,
-          closest: (sel: string) =>
-            sel === 'details.rate-export-menu summary' ? {} : null,
+          getAttribute: (name: string) =>
+            name === 'data-testid' ? 'catalog-1v1-go-btn' : null,
+          closest: () => null,
         },
       });
       assert.equal(preloads, 3);
       assert.equal(mounts, 0, 'focusin during pointerdown must preload only');
-      assert.equal(pending.focusTarget, 'export-summary');
+      assert.equal(pending.focusTarget, 'go-btn');
 
-      // Click completes the tap, records exportMenuOpen, and triggers mount.
-      const fakeDetails = { open: false };
-      const fakeSummary = {
-        closest: (sel: string) =>
-          sel === 'details.rate-export-menu' ? fakeDetails : null,
-      };
-      dispatch('click', {
-        target: {
-          closest: (sel: string) =>
-            sel === 'details.rate-export-menu summary' ? fakeSummary : null,
-        },
-      });
-      assert.equal(pending.exportMenuOpen, true);
-      assert.equal(mounts, 1);
-
-      // Escape key clears pending exportMenuOpen.
-      dispatch('keydown', { key: 'Escape' });
-      assert.equal(pending.exportMenuOpen, false);
-      assert.equal(mounts, 2);
-
-      // Non-summary click outside export menu also clears pending exportMenuOpen.
-      pending.exportMenuOpen = true;
+      // Click completes the tap and triggers mount.
       dispatch('click', {
         target: { closest: () => null },
       });
-      assert.equal(pending.exportMenuOpen, false);
+      assert.equal(mounts, 1);
+
+      // Escape key triggers mount.
+      dispatch('keydown', { key: 'Escape' });
+      assert.equal(mounts, 2);
+
+      // Non-summary click triggers mount.
+      dispatch('click', {
+        target: { closest: () => null },
+      });
 
       // Mouse pointerenter mounts eagerly before click.
       dispatch('pointerenter', { pointerType: 'mouse' });
