@@ -14,6 +14,7 @@
  * and zero secret/upstream error leakage.
  */
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import { NextRequest } from 'next/server';
 import { extractAssistantPageContext } from '@/components/assistant/assistant-context';
 import {
@@ -42,6 +43,7 @@ import {
   handleAssistantCreateSession,
   handleAssistantInterrupt,
   handleAssistantListEvents,
+  handleAssistantOptions,
   handleAssistantSendMessage,
   resolveAssistantConfig,
   resolveAssistantGlobalDailyLimit,
@@ -5117,6 +5119,188 @@ async function testControlMinuteRateLimitPolicyHeaders() {
   assert.equal(interrupt429.headers.get('ratelimit-policy'), '30;w=60');
 }
 
+async function withIsolatedRoute<T>(
+  routeRelPath: string,
+  mocks: Record<string, unknown>,
+  fn: (route: T) => Promise<void>
+): Promise<void> {
+  const modInternals = Module as unknown as {
+    _load: (
+      request: string,
+      parent: NodeModule | null,
+      isMain: boolean
+    ) => unknown;
+  };
+  const origLoad = modInternals._load;
+  const routePath = require.resolve(routeRelPath);
+  const prevEntry = require.cache[routePath];
+  delete require.cache[routePath];
+
+  modInternals._load = function patchedLoad(
+    req: string,
+    parent: NodeModule | null,
+    isMain: boolean
+  ): unknown {
+    if (Object.hasOwn(mocks, req)) {
+      return mocks[req];
+    }
+    return origLoad.call(this, req, parent, isMain);
+  };
+
+  try {
+    const isolated = require(routePath) as T;
+    await fn(isolated);
+  } finally {
+    modInternals._load = origLoad;
+    if (prevEntry) {
+      require.cache[routePath] = prevEntry;
+    } else {
+      delete require.cache[routePath];
+    }
+  }
+}
+
+async function testCatchFallbackSecurityHeaders() {
+  // 1. handleAssistantOptions catch fallback emits nosniff, Vary, Cache-Control, and Allow.
+  const origHeadersSet = Headers.prototype.set;
+  let injectedThrow = false;
+  Headers.prototype.set = function patchedHeadersSet(
+    name: string,
+    value: string
+  ): void {
+    if (
+      !injectedThrow &&
+      name.toLowerCase() === 'access-control-allow-methods'
+    ) {
+      injectedThrow = true;
+      throw new TypeError('Injected Headers.set failure');
+    }
+    return origHeadersSet.call(this, name, value);
+  };
+
+  let optFallbackRes: Response;
+  try {
+    optFallbackRes = handleAssistantOptions(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+        method: 'OPTIONS',
+        headers: { Origin: ORIGIN },
+      }),
+      'GET, POST, OPTIONS'
+    );
+  } finally {
+    Headers.prototype.set = origHeadersSet;
+  }
+
+  assert.equal(injectedThrow, true, 'Expected catch fallback to be triggered');
+  assert.equal(optFallbackRes.status, 204);
+  assertPrivateNoStore(optFallbackRes, 'handleAssistantOptions catch fallback');
+  assert.equal(
+    optFallbackRes.headers.get('vary'),
+    'Origin, Cookie, Authorization'
+  );
+  assert.equal(optFallbackRes.headers.get('allow'), 'GET, POST, OPTIONS');
+
+  // 2. All 3 route catch fallbacks return 500 with private, no-store, Vary, and nosniff.
+  const throwingAssistantModule = {
+    handleAssistantOptions,
+    handleAssistantInterrupt: async () => {
+      throw new Error('Injected interrupt failure');
+    },
+    handleAssistantSendMessage: async () => {
+      throw new Error('Injected messages failure');
+    },
+    handleAssistantListEvents: async () => {
+      throw new Error('Injected list events failure');
+    },
+    handleAssistantCreateSession: async () => {
+      throw new Error('Injected create session failure');
+    },
+  };
+  const moduleMocks = {
+    '@/server/rate/assistant-dosclaw': throwingAssistantModule,
+  };
+
+  await withIsolatedRoute<{ POST: (req: NextRequest) => Promise<Response> }>(
+    '../assistant/interrupt/route',
+    moduleMocks,
+    async (route) => {
+      const res = await route.POST(
+        new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
+          method: 'POST',
+          headers: { Origin: ORIGIN },
+        })
+      );
+      assert.equal(res.status, 500);
+      assertPrivateNoStore(res, 'interrupt POST catch fallback');
+      assert.equal(res.headers.get('vary'), 'Origin, Cookie, Authorization');
+      const body = (await res.json()) as {
+        ok: boolean;
+        error: { code: string; message: string };
+      };
+      assert.equal(body.ok, false);
+      assert.equal(body.error.code, 'INTERNAL_ERROR');
+    }
+  );
+
+  await withIsolatedRoute<{ POST: (req: NextRequest) => Promise<Response> }>(
+    '../assistant/messages/route',
+    moduleMocks,
+    async (route) => {
+      const res = await route.POST(
+        new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+          method: 'POST',
+          headers: { Origin: ORIGIN },
+        })
+      );
+      assert.equal(res.status, 500);
+      assertPrivateNoStore(res, 'messages POST catch fallback');
+      assert.equal(res.headers.get('vary'), 'Origin, Cookie, Authorization');
+      const body = (await res.json()) as {
+        ok: boolean;
+        error: { code: string; message: string };
+      };
+      assert.equal(body.ok, false);
+      assert.equal(body.error.code, 'INTERNAL_ERROR');
+    }
+  );
+
+  await withIsolatedRoute<{
+    GET: (req: NextRequest) => Promise<Response>;
+    POST: (req: NextRequest) => Promise<Response>;
+  }>('../assistant/sessions/route', moduleMocks, async (route) => {
+    const getRes = await route.GET(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+        method: 'GET',
+      })
+    );
+    assert.equal(getRes.status, 500);
+    assertPrivateNoStore(getRes, 'sessions GET catch fallback');
+    assert.equal(getRes.headers.get('vary'), 'Origin, Cookie, Authorization');
+    const getBody = (await getRes.json()) as {
+      ok: boolean;
+      error: { code: string; message: string };
+    };
+    assert.equal(getBody.ok, false);
+    assert.equal(getBody.error.code, 'INTERNAL_ERROR');
+
+    const postRes = await route.POST(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN },
+      })
+    );
+    assert.equal(postRes.status, 500);
+    assertPrivateNoStore(postRes, 'sessions POST catch fallback');
+    assert.equal(postRes.headers.get('vary'), 'Origin, Cookie, Authorization');
+    const postBody = (await postRes.json()) as {
+      ok: boolean;
+      error: { code: string; message: string };
+    };
+    assert.equal(postBody.ok, false);
+    assert.equal(postBody.error.code, 'INTERNAL_ERROR');
+  });
+}
+
 async function main() {
   await testRouteExportSurfaces();
   await testConfigAndBaseUrlValidation();
@@ -5136,6 +5320,7 @@ async function main() {
   await testQuotaOrderingTokenHygieneAndNonConsumingPeek();
   await testFailClosedProductionAndQuotaStoreErrors();
   await testControlMinuteRateLimitPolicyHeaders();
+  await testCatchFallbackSecurityHeaders();
   console.log('✅ assistant-dosclaw-routes suite passed');
 }
 

@@ -10,6 +10,7 @@ export const runtime = 'nodejs';
 const PRIVATE_NO_STORE_HEADERS = {
   'Cache-Control': 'private, no-store',
   Vary: 'Origin, Cookie, Authorization',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 export async function OPTIONS(request: NextRequest) {
