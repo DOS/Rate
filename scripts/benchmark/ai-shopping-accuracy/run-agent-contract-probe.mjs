@@ -480,22 +480,22 @@ function trimAsciiWs(str) {
   return str.slice(start, end);
 }
 
-function countLeadingIndentSpaces(str) {
-  let spaces = 0;
+function countLeadingIndentSpaces(str, startCol = 0) {
+  let col = startCol;
   let i = 0;
   while (i < str.length) {
     const ch = str[i];
     if (ch === ' ') {
-      spaces += 1;
+      col += 1;
       i += 1;
     } else if (ch === '\t') {
-      spaces += 4;
+      col += 4 - (col % 4);
       i += 1;
     } else {
       break;
     }
   }
-  return { spaces, offset: i };
+  return { spaces: col - startCol, offset: i };
 }
 
 function matchOpeningFence(afterIndent, indentSpaces) {
@@ -525,8 +525,24 @@ function isClosingFence(afterIndent, indentSpaces, openFence) {
   return true;
 }
 
-function parseListMarkerIndent(afterIndent, baseIndent) {
-  if (baseIndent > 3 || afterIndent.length < 2) return null;
+function isThematicBreak(afterIndent) {
+  if (afterIndent.length < 3) return false;
+  const marker = afterIndent[0];
+  if (marker !== '-' && marker !== '*' && marker !== '_') return false;
+  let count = 0;
+  for (let i = 0; i < afterIndent.length; i += 1) {
+    const ch = afterIndent[i];
+    if (ch === marker) {
+      count += 1;
+    } else if (ch !== ' ' && ch !== '\t') {
+      return false;
+    }
+  }
+  return count >= 3;
+}
+
+function parseListMarkerIndent(afterIndent, baseIndent, startCol = baseIndent) {
+  if (baseIndent > 3 || afterIndent.length < 2 || isThematicBreak(afterIndent)) return null;
   let i = 0;
   const ch = afterIndent[0];
   if (ch === '-' || ch === '*' || ch === '+') {
@@ -546,9 +562,12 @@ function parseListMarkerIndent(afterIndent, baseIndent) {
     return null;
   }
   const wsStart = i;
+  let col = startCol + wsStart;
   let wsWidth = 0;
   while (i < afterIndent.length && (afterIndent[i] === ' ' || afterIndent[i] === '\t')) {
-    wsWidth += afterIndent[i] === '\t' ? 4 : 1;
+    const step = afterIndent[i] === '\t' ? 4 - (col % 4) : 1;
+    wsWidth += step;
+    col += step;
     i += 1;
   }
   const usedWs = wsWidth > 4 ? 1 : wsWidth;
@@ -586,22 +605,58 @@ function getLineBounds(text, pos) {
   return { start, end: endRaw === -1 ? text.length : endRaw };
 }
 
-function parseBlockquotePrefix(text, start, end) {
+function parseBlockquotePrefix(text, start, end, { maxDepth = Infinity, listStacks = null } = {}) {
   let depth = 0;
+  let firstIndent = 0;
   let i = start;
-  while (i < end) {
+  let col = 0;
+  let virtualSpaces = 0;
+  while (i < end && depth < maxDepth) {
     let j = i;
-    while (j < end && (text[j] === ' ' || text[j] === '\t')) j += 1;
-    if (j < end && text[j] === '>') {
+    let c = col;
+    let v = virtualSpaces;
+    while (j < end || v > 0) {
+      if (v > 0) {
+        c += 1;
+        v -= 1;
+      } else if (text[j] === ' ') {
+        c += 1;
+        j += 1;
+      } else if (text[j] === '\t') {
+        c += 4 - (c % 4);
+        j += 1;
+      } else {
+        break;
+      }
+    }
+    const stack = listStacks?.get(depth);
+    const activeIndent = stack && stack.length > 0 ? stack[stack.length - 1] : 0;
+    const leadIndent = c - col;
+    if (j < end && text[j] === '>' && leadIndent - activeIndent <= 3) {
+      if (depth === 0) firstIndent = leadIndent;
       depth += 1;
-      i = j + 1;
+      c += 1;
+      j += 1;
+      if (j < end) {
+        if (text[j] === ' ') {
+          c += 1;
+          j += 1;
+        } else if (text[j] === '\t') {
+          const tabWidth = 4 - (c % 4);
+          c += 1;
+          j += 1;
+          v = tabWidth - 1;
+        }
+      }
+      i = j;
+      col = c;
+      virtualSpaces = v;
     } else {
       break;
     }
   }
-  if (depth === 0) return { depth: 0, length: 0 };
-  while (i < end && (text[i] === ' ' || text[i] === '\t')) i += 1;
-  return { depth, length: i - start };
+  if (depth === 0) return { depth: 0, length: 0, col: 0, virtualSpaces: 0, firstIndent: 0 };
+  return { depth, length: i - start, col, virtualSpaces, firstIndent };
 }
 
 function hasUnescapedPipe(text, start, end) {
@@ -646,6 +701,25 @@ function buildGfmTableLineStates(text) {
   let tableState = 'none';
   let tableBqDepth = -1;
   let pendingHeaderStart = -1;
+  const listStacks = new Map();
+  let prevBqDepth = 0;
+
+  function getListStack(depth) {
+    let stack = listStacks.get(depth);
+    if (!stack) {
+      stack = [];
+      listStacks.set(depth, stack);
+    }
+    return stack;
+  }
+
+  function clearDeeperListStacks(maxDepth) {
+    for (const d of listStacks.keys()) {
+      if (d > maxDepth) {
+        listStacks.delete(d);
+      }
+    }
+  }
 
   let lineStart = 0;
   const len = text.length;
@@ -654,25 +728,43 @@ function buildGfmTableLineStates(text) {
     const lineEnd = nextNl === -1 ? len : nextNl;
     const lineTextEnd = lineEnd > lineStart && text[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
 
-    const bq = parseBlockquotePrefix(text, lineStart, lineTextEnd);
-    const contentStart = lineStart + bq.length;
-    const rawContent = text.slice(contentStart, lineTextEnd);
-    const trimmedContent = trimAsciiWs(rawContent);
-    const indentInfo = countLeadingIndentSpaces(rawContent);
-    const afterIndent = rawContent.slice(indentInfo.offset);
+    let bq = parseBlockquotePrefix(
+      text,
+      lineStart,
+      lineTextEnd,
+      openFence !== null ? { maxDepth: openFence.bqDepth, listStacks } : { listStacks }
+    );
+    let contentStart = lineStart + bq.length;
+    let rawContent = text.slice(contentStart, lineTextEnd);
+    let trimmedContent = trimAsciiWs(rawContent);
+    let indentInfo = countLeadingIndentSpaces(rawContent, bq.col + bq.virtualSpaces);
+    let lineIndent = bq.virtualSpaces + indentInfo.spaces;
+    let contentStartCol = bq.col + lineIndent;
+    let afterIndent = rawContent.slice(indentInfo.offset);
 
     if (openFence !== null) {
       if (
         bq.depth < openFence.bqDepth ||
         (openFence.listIndent > 0 &&
           trimmedContent.length > 0 &&
-          indentInfo.spaces < openFence.listIndent)
+          lineIndent < openFence.listIndent)
       ) {
+        const exitedAtSameDepth = bq.depth === openFence.bqDepth;
         openFence = null;
+        if (exitedAtSameDepth) {
+          bq = parseBlockquotePrefix(text, lineStart, lineTextEnd, { listStacks });
+          contentStart = lineStart + bq.length;
+          rawContent = text.slice(contentStart, lineTextEnd);
+          trimmedContent = trimAsciiWs(rawContent);
+          indentInfo = countLeadingIndentSpaces(rawContent, bq.col + bq.virtualSpaces);
+          lineIndent = bq.virtualSpaces + indentInfo.spaces;
+          contentStartCol = bq.col + lineIndent;
+          afterIndent = rawContent.slice(indentInfo.offset);
+        }
       } else {
         if (
           bq.depth === openFence.bqDepth &&
-          isClosingFence(afterIndent, indentInfo.spaces - openFence.listIndent, openFence)
+          isClosingFence(afterIndent, lineIndent - openFence.listIndent, openFence)
         ) {
           openFence = null;
         }
@@ -692,18 +784,48 @@ function buildGfmTableLineStates(text) {
       }
     }
 
-    let opened = matchOpeningFence(afterIndent, indentInfo.spaces);
+    if (bq.depth < prevBqDepth) {
+      clearDeeperListStacks(bq.depth);
+    } else if (prevBqDepth === 0 && bq.depth > 0 && trimmedContent.length > 0) {
+      const outerStack = listStacks.get(0);
+      if (outerStack) {
+        while (outerStack.length > 0 && bq.firstIndent < outerStack[outerStack.length - 1]) {
+          outerStack.pop();
+        }
+      }
+    }
+    prevBqDepth = bq.depth;
+
+    const listStack = getListStack(bq.depth);
+    if (trimmedContent.length > 0) {
+      while (listStack.length > 0 && lineIndent < listStack[listStack.length - 1]) {
+        listStack.pop();
+      }
+    }
+    const baseListIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
+    const relIndent = lineIndent - baseListIndent;
+
+    let opened = null;
     let openedListIndent = 0;
-    if (opened === null) {
-      const listInfo = parseListMarkerIndent(afterIndent, indentInfo.spaces);
-      if (listInfo !== null) {
-        opened = matchOpeningFence(listInfo.rest, listInfo.extraSpaces);
-        if (opened !== null) {
-          openedListIndent = listInfo.listIndent;
+    let listInfo = null;
+    if (relIndent >= 0) {
+      opened = matchOpeningFence(afterIndent, relIndent);
+      if (opened !== null) {
+        openedListIndent = baseListIndent;
+      } else {
+        listInfo = parseListMarkerIndent(afterIndent, relIndent, contentStartCol);
+        if (listInfo !== null) {
+          opened = matchOpeningFence(listInfo.rest, listInfo.extraSpaces);
+          if (opened !== null) {
+            openedListIndent = baseListIndent + listInfo.listIndent;
+          }
         }
       }
     }
     if (opened !== null) {
+      if (listInfo !== null) {
+        listStack.push(openedListIndent);
+      }
       openFence = {
         char: opened.char,
         len: opened.len,
@@ -727,9 +849,15 @@ function buildGfmTableLineStates(text) {
 
     const isCandidate = isGfmTableCandidateContent(text, contentStart, lineTextEnd, trimmedContent);
     const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
+    const isTableBody = tableState === 'body' && bq.depth === tableBqDepth && isCandidate;
+    const isTableDelimiter =
+      tableState === 'pending-header' && bq.depth === tableBqDepth && isDelimiter;
+    if (listInfo !== null && !isTableBody && !isTableDelimiter) {
+      listStack.push(baseListIndent + listInfo.listIndent);
+    }
     const startsWithPipe = trimmedContent.startsWith('|');
 
-    if (tableState === 'body' && bq.depth === tableBqDepth && isCandidate) {
+    if (isTableBody) {
       states.set(lineStart, {
         state: 'body',
         inFence: false,
@@ -737,7 +865,7 @@ function buildGfmTableLineStates(text) {
         bqLen: bq.length,
         startsWithPipe,
       });
-    } else if (tableState === 'pending-header' && bq.depth === tableBqDepth && isDelimiter) {
+    } else if (isTableDelimiter) {
       const prevMeta = states.get(pendingHeaderStart);
       if (prevMeta) {
         prevMeta.state = 'header';
