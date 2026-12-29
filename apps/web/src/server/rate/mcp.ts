@@ -3784,6 +3784,8 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
 const MCP_RESOURCE_URI_MAX_LENGTH = 264;
 const MCP_RESOURCE_URI_SYNTAX_RE =
   /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
+const MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE =
+  /^rate:\/\/origin\/[a-zA-Z0-9._-](?:[a-zA-Z0-9._-]|%2[fF])*$/;
 const MCP_RESOURCE_READ_ALLOWED_PARAMS = new Set(['uri', '_meta']);
 const MCP_PROMPT_NAME_MAX_LENGTH = 64;
 const MCP_PROMPT_ARG_RAW_MAX_LENGTH = 512;
@@ -5559,10 +5561,17 @@ async function resolveDynamicOriginResourceRead(
         'Invalid params: rate://origin/{code} requires exactly one code segment',
     };
   }
-  const rawCode = segments[1]!;
+  const rawSegment = segments[1]!;
+  // Decode %2F once for brand MPNs containing "/" (e.g. MYX33VN%2FA -> MYX33VN/A)
+  // while blocking leading/trailing slashes and traversal sequences.
+  const rawCode = rawSegment.replace(/%2f/gi, '/');
   if (
     rawCode.length === 0 ||
     rawCode.length > 120 ||
+    rawCode.includes('..') ||
+    rawCode.startsWith('/') ||
+    rawCode.endsWith('/') ||
+    rawCode.includes('%') ||
     isUnsafeObjectKey(rawCode)
   ) {
     return {
@@ -5618,7 +5627,8 @@ async function resolveMcpResourceRead(
     /[\s\p{Cc}]/u.test(rawUri) ||
     rawUri.includes('..') ||
     rawUri.includes('\\') ||
-    !MCP_RESOURCE_URI_SYNTAX_RE.test(rawUri)
+    (!MCP_RESOURCE_URI_SYNTAX_RE.test(rawUri) &&
+      !MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE.test(rawUri))
   ) {
     return {
       kind: 'invalid_params',
@@ -6345,7 +6355,7 @@ function resolveMcpPromptGet(
         `- locale: ${JSON.stringify(locale)}`,
         '',
         'Workflow Steps:',
-        `1. Call \`verify_product_origin\` with \`code: ${JSON.stringify(code)}\` and \`locale: "${locale}"\` (or read MCP resource \`${MCP_RESOURCE_TEMPLATE_URI_ORIGIN}\`) to check GS1 prefix registration country, physical Country of Origin, brand MPN, market code, authorized distributor, regulatory certifications, and DOS Chain attestation.`,
+        `1. Call \`verify_product_origin\` with \`code: ${JSON.stringify(code)}\` and \`locale: "${locale}"\` (or read MCP resource \`${MCP_RESOURCE_TEMPLATE_URI_ORIGIN}\`, percent-encoding \`/\` as \`%2F\` for brand MPNs) to check GS1 prefix registration country, physical Country of Origin, brand MPN, market code, authorized distributor, regulatory certifications, and DOS Chain attestation.`,
         '2. Keep GS1 barcode registration country strictly separate from physical manufacturing Country of Origin; never treat a GS1 prefix alone as proof of where a product was manufactured, and report `conflicted` or `unknown` statuses honestly.',
         '3. Cross-check Vietnam Decree 43/2017/ND-CP and Decree 111/2021/ND-CP mandatory labeling disclosures, Vietnamese sub-label requirements for imported goods, and recorded regulatory certifications (CR, QCVN, MIC, FDA, etc.) with official issuing-authority links.',
         `4. If a DOS Chain attestation is present, cite the attestation UID, verifier tier, chain network, explorer link, and canonical evidence bundle URL (\`${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/{uid}.json\`).`,
@@ -13146,7 +13156,7 @@ const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 const ORIGIN_SERIAL_LABEL_RE =
   /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
 const ORIGIN_PII_LABEL_RE =
-  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
+  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[_-]\s*\+?\d[\d\s._-]{4,}$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
 const ORIGIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ORIGIN_INTL_PHONE_RE = /^\+\d[\d\s-]{6,18}$/;
 
@@ -16679,7 +16689,7 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 4. Price Truth & Fake-Discount Engine',
       '',
-      '- Live prices are audited against EU Omnibus 30-day rolling baselines, `historical_median_price`, and `lowestEverPrice` across 22 Vietnamese platforms; strikethrough "original" prices are never trusted.',
+      '- Live prices are audited against EU Omnibus-aligned 30-day rolling baselines, `historical_median_price`, and `lowestEverPrice` across 22 Vietnamese platforms; strikethrough "original" prices are never trusted.',
       '- Sold-out and accessory bait listings are excluded from market floor calculations.',
       '- Deal Radar classifies live offers into `genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap` across 19 retail/service categories.',
       '',

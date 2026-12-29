@@ -312,6 +312,11 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'CCCD001234567890',
       'CCCD-001234567890',
       'CMND-123456789',
+      'PHONE-0901234567',
+      'TEL-0901234567',
+      'INV-2026-001',
+      'INV_2026_001',
+      'ORDER_12345',
       'buyer@example.com',
       '+84901234567',
       INVALID_VN_EAN13,
@@ -375,13 +380,20 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
               masterProduct: sampleProduct,
             }
           : null,
-      lookupOriginByMpnOrCode: async () => null,
+      lookupOriginByMpnOrCode: async (code) =>
+        code === 'MYX33VN/A'
+          ? {
+              masterProduct: sampleProduct,
+              matchedIdentifier: sampleProfile.identifiers[1]!,
+            }
+          : null,
     };
 
     for (const uri of [
       `rate://origin/${VALID_VN_EAN13}`,
       `rate://origin/${sampleProduct.slug}`,
       `rate://origin/${VALID_ATT_UID}`,
+      'rate://origin/MYX33VN%2FA',
     ]) {
       const res = await handleMcpHttpPost(
         makeMcpRequest({
@@ -487,6 +499,13 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'rate://origin/CCCD001234567890',
       'rate://origin/CCCD-001234567890',
       'rate://origin/CMND-123456789',
+      'rate://origin/PHONE-0901234567',
+      'rate://origin/TEL-0901234567',
+      'rate://origin/INV-2026-001',
+      'rate://origin/INV_2026_001',
+      'rate://origin/MYX33VN%2F',
+      'rate://origin/MYX33VN%252FA',
+      'rate://origin/MYX33VN%20A',
       `rate://origin/${INVALID_VN_EAN13}`,
       'rate://origin/12345',
       'rate://origin/extra/segment',
@@ -549,6 +568,10 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         'SERIAL-ABC12345',
         'CCCD001234567890',
         'CCCD-001234567890',
+        'PHONE-0901234567',
+        'TEL-0901234567',
+        'INV-2026-001',
+        'INV_2026_001',
         'buyer@example.com',
         '+84901234567',
         '550e8400-e29b-41d4-a716-446655440000',
@@ -570,8 +593,13 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         );
       }
 
-      // Partial digits & valid GTIN return empty without querying DB
-      for (const digitInput of ['8934', VALID_VN_EAN13]) {
+      // Partial digits & valid GTIN (incl. UPC-A starting with 84) return empty without querying DB
+      for (const digitInput of [
+        '8934',
+        '8400000000',
+        '840000000002',
+        VALID_VN_EAN13,
+      ]) {
         const outcome = await resolveMcpCompletion(
           { ref, argument: { name: 'code', value: digitInput } },
           guardReaders

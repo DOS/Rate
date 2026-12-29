@@ -139,7 +139,7 @@ const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 const ORIGIN_SERIAL_LABEL_RE =
   /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
 const ORIGIN_PII_LABEL_RE =
-  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
+  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[_-]\s*\+?\d[\d\s._-]{4,}$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
 const ORIGIN_GTIN_COMPLETE_LENGTHS = new Set([8, 12, 13, 14]);
 
 const PROMPT_ALLOWED_ARGUMENTS: Readonly<Record<string, ReadonlySet<string>>> =
@@ -539,7 +539,6 @@ function classifyOriginCompletionCode(
   if (
     ORIGIN_PII_LABEL_RE.test(trimmed) ||
     trimmed.includes('@') ||
-    PHONE_LIKE_DIGITS_RE.test(compactAlnum) ||
     UUID_RE.test(trimmed)
   ) {
     return {
@@ -569,7 +568,17 @@ function classifyOriginCompletionCode(
         };
       }
     }
+    // Check GTIN validation/partial digits before phone-like checks so valid
+    // UPC-A barcodes starting with 84 (12 digits) and partial EAN-13 prefixes
+    // are never falsely rejected as phone numbers.
     return { kind: 'digits_only' };
+  }
+  if (PHONE_LIKE_DIGITS_RE.test(trimmed.replace(/[\s-]/g, ''))) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Zero-PII policy: personal emails, phone numbers, invoices, and identity numbers are never accepted by Rate servers.',
+    };
   }
   return { kind: 'ok' };
 }
