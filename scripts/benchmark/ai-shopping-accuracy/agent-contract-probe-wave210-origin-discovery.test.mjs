@@ -2869,3 +2869,98 @@ test('issue #6458: reject protocol-relative legacy origin-lookup URLs and tighte
     );
   }
 });
+
+test('issue #6473: catch scheme-less subdomain legacy origin URLs and enforce exact canonical paths in llms.txt', () => {
+  const dry = buildDryRunFixtures();
+
+  // Valid fixture still passes.
+  const okRes = evaluateLlmsTxt(dry.llmsTxt.body, {
+    httpStatus: 200,
+    latencyMs: dry.llmsTxt.latencyMs,
+    headers: dry.llmsTxt.headers,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(checkById(okRes, 'required_sections_present')?.pass, true);
+  assert.equal(checkById(okRes, 'no_legacy_origin_urls')?.pass, true);
+
+  // 1. Scheme-less subdomain legacy URLs in llms.txt must fail no_legacy_origin_urls.
+  const schemelessLegacyLlmsCases = [
+    ['schemeless-api-lookup', 'api.rate.vn/api/v1/rate/origin-lookup'],
+    ['schemeless-nested-sub-lookup', 'v1.api.rate.vn/api/v1/rate/origin-lookup?code=<gtin>'],
+    ['schemeless-api-evidence', 'api.rate.vn/api/v1/rate/origin-evidence/abc'],
+    ['schemeless-nested-sub-evidence', 'v1.api.rate.vn/api/v1/rate/origin-evidence/abc.json'],
+  ];
+  for (const [label, badRef] of schemelessLegacyLlmsCases) {
+    const mutated = `${dry.llmsTxt.body}\n- Legacy: ${badRef}\n`;
+    const res = evaluateLlmsTxt(mutated, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.llmsTxt.headers,
+    });
+    assert.equal(res.pass, false, `llms.txt should fail for ${label}`);
+    const legacyCheck = checkById(res, 'no_legacy_origin_urls');
+    assert.equal(legacyCheck?.pass, false, `no_legacy_origin_urls should fail for ${label}`);
+    assert.match(legacyCheck?.message ?? '', /must not reference legacy/, `message for ${label}`);
+  }
+
+  // 2. Scheme-less subdomain legacy origin-lookup URL in ai-plugin.json must fail.
+  const mutatedPlugin = JSON.parse(dry.wellKnownAiPlugin.body);
+  mutatedPlugin.description_for_model =
+    `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (legacy: api.rate.vn/api/v1/rate/origin-lookup).`;
+  const pluginRes = evaluateWellKnownAiPlugin(JSON.stringify(mutatedPlugin), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.wellKnownAiPlugin.headers,
+  });
+  assert.equal(pluginRes.pass, false);
+  const pluginSchemaCheck = checkById(pluginRes, 'schema_valid');
+  assert.equal(pluginSchemaCheck?.pass, false);
+  assert.match(pluginSchemaCheck?.message ?? '', /must not reference legacy/);
+
+  // 3. Raw substring spoofs without a parsed exact canonical URL must fail required_sections_present.
+  const spoofedCanonicalCases = [
+    [
+      'origin-lookup-path-suffix-evil',
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`,
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup-evil`,
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup`,
+    ],
+    [
+      'origin-lookup-query-embedded',
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`,
+      `https://evil.example/?next=${CANONICAL_API_ORIGIN}/v1/origin-lookup`,
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup`,
+    ],
+    [
+      'origin-lookup-non-default-port',
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`,
+      'https://api.rate.vn:8443/v1/origin-lookup?code=<gtin>',
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup`,
+    ],
+    [
+      'origin-lookup-with-credentials',
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`,
+      'https://user:pass@api.rate.vn/v1/origin-lookup?code=<gtin>',
+      `${CANONICAL_API_ORIGIN}/v1/origin-lookup`,
+    ],
+    [
+      'origin-evidence-query-embedded',
+      `${CANONICAL_API_ORIGIN}/v1/origin-evidence/<uid>.json`,
+      `https://evil.example/?next=${CANONICAL_API_ORIGIN}/v1/origin-evidence/<uid>.json`,
+      `${CANONICAL_API_ORIGIN}/v1/origin-evidence/`,
+    ],
+  ];
+  for (const [label, target, replacement, expectedSample] of spoofedCanonicalCases) {
+    const mutated = dry.llmsTxt.body.replace(target, replacement);
+    assert.notEqual(mutated, dry.llmsTxt.body, `replacement must apply for ${label}`);
+    const res = evaluateLlmsTxt(mutated, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.llmsTxt.headers,
+    });
+    assert.equal(res.pass, false, `llms.txt should fail for ${label}`);
+    const sectionsCheck = checkById(res, 'required_sections_present');
+    assert.equal(sectionsCheck?.pass, false, `required_sections_present should fail for ${label}`);
+    assert.equal(sectionsCheck?.sample, expectedSample, `sample for ${label}`);
+  }
+});
