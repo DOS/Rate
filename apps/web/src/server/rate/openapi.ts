@@ -3184,8 +3184,10 @@ function buildBaseRateOpenApiSpec(
             '413': errorResponse(
               'Request body exceeds 8,192 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
-            '429': rateLimitedResponse(
-              'More than 60 shopping intent parse requests per minute from this client IP.'
+            '429': publicRateLimitedResponse(
+              'More than 60 shopping intent parse requests per minute from this client IP.',
+              60,
+              60
             ),
             '500': errorResponse(
               'Internal error while parsing shopping intent.'
@@ -3300,8 +3302,10 @@ function buildBaseRateOpenApiSpec(
             '413': errorResponse(
               'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
-            '429': rateLimitedResponse(
-              'More than 20 shopping intent match requests per minute from this client IP, 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance.'
+            '429': publicRateLimitedResponse(
+              'More than 20 shopping intent match requests per minute from this client IP, 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance.',
+              60,
+              20
             ),
             '500': errorResponse(
               'Internal error while matching shopping intent against catalog.'
@@ -3418,8 +3422,10 @@ function buildBaseRateOpenApiSpec(
             '413': errorResponse(
               'Request body exceeds 32,768 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
-            '429': rateLimitedResponse(
-              'More than 20 shopping intent match units per minute from this client IP, 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance.'
+            '429': publicRateLimitedResponse(
+              'More than 20 shopping intent match units per minute from this client IP (`RateLimit-Policy: 20;w=60`), more than 60 check requests per minute at the separate per-instance ingress burst limit (`RateLimit-Policy: 60;w=60`), 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance.',
+              60,
+              20
             ),
             '500': errorResponse(
               'Internal error while batch-checking shopping intents against catalog.'
@@ -5104,8 +5110,10 @@ function buildBaseRateOpenApiSpec(
             '415': errorResponse(
               'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
-            '429': rateLimitedResponse(
-              'Per-IP (60/min) or DB per-submitter/per-network hourly observation limit exceeded.'
+            '429': publicRateLimitedResponse(
+              'Per-IP (60/min, `RateLimit-Policy: 60;w=60`) or DB per-submitter/per-network hourly observation limit exceeded (hourly DB-limit 429s return `Retry-After: 3600`, default `RateLimit-Limit: 60`, and omit `RateLimit-Policy`).',
+              60,
+              60
             ),
             '502': errorResponse(
               'Database RPC could not store the observation (`code: "PERSIST_FAILED"`).'
@@ -5143,8 +5151,10 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse(
               'Extension observations are not enabled (`code: "NOT_ENABLED"`).'
             ),
-            '429': rateLimitedResponse(
-              'Too many submitter registrations (max 10/min per IP or DB limit exceeded).'
+            '429': publicRateLimitedResponse(
+              'Too many submitter registrations (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB limit exceeded; DB-limit 429s return `Retry-After: 3600` for hourly limits or `60` for the per-minute global register brake, default `RateLimit-Limit: 60`, and omit `RateLimit-Policy`).',
+              60,
+              10
             ),
             '502': errorResponse(
               'Could not create or persist a submitter id (`code: "PERSIST_FAILED"`).'
@@ -5207,8 +5217,10 @@ function buildBaseRateOpenApiSpec(
             '415': errorResponse(
               'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
-            '429': rateLimitedResponse(
-              'Too many submitter delete requests (max 10/min per IP).'
+            '429': publicRateLimitedResponse(
+              'Too many submitter delete requests (max 10/min per IP).',
+              60,
+              10
             ),
             '502': errorResponse(
               'Database RPC failed (`code: "PERSIST_FAILED"`).'

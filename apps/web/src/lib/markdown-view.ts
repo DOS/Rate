@@ -1737,7 +1737,7 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
     `- Deals Radar JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/deals`,
     `- Multi-Platform Combo Cart JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
     `- Multi-Platform Combo Cart Markdown View: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/combo-cart`,
-    `- OpenAPI 3.1 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`
+    `- OpenAPI 3.1 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`
   );
 
   return finalizeMarkdown(lines);
@@ -2004,7 +2004,7 @@ export function renderComboCartMarkdown(
       `- Markdown Plan: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/combo-cart&items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&locale=en`,
       `- JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart?items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&locale=en`,
       `- Deals Radar Markdown: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/deals&locale=en`,
-      `- OpenAPI 3.1 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+      `- OpenAPI 3.1 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
     ]);
   }
 
@@ -3512,7 +3512,7 @@ export function renderDevelopersMarkdown(
     '## Public APIs & AI Discovery (Rate API & Rate MCP Server)',
     '',
     `- Rate API (REST v1 Base): ${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
-    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
     `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
     `- Rate MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
     `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
@@ -3576,7 +3576,7 @@ export function renderCompareHubMarkdown(
     '',
     '## AI Discovery & APIs',
     '',
-    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
     `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
@@ -4170,7 +4170,7 @@ export function renderNotFoundMarkdown(
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
     `- XML Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
     `- Rate API & MCP Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
-    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
     `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
     `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
     `- Verified Businesses Directory: ${CANONICAL_RATE_ORIGIN}/businesses`,
@@ -4256,7 +4256,7 @@ export function renderBusinessesDirectoryMarkdown(
     '',
     `- Public Businesses REST Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/businesses`,
     `- Business Detail REST Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/businesses/{slug}`,
-    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     ''
   );

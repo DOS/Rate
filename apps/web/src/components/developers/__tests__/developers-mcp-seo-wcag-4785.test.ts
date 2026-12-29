@@ -447,5 +447,22 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
       /id:\s*'openapi-spec',[\s\S]*?path:\s*'\/api\/v1\/rate\/openapi\.json',/,
       'ApiPlaygroundClient.tsx interactive openapi-spec preset path must stay relative same-origin'
     );
+
+    // Locale visible copy for developers.endpointsFullReference must match canonical href (DOS/Rate#6486)
+    for (const locale of ['en', 'vi'] as const) {
+      const devMessages = CATALOGS[locale].developers as Record<
+        string,
+        unknown
+      >;
+      const copy = String(devMessages.endpointsFullReference ?? '');
+      assert.ok(
+        copy.includes('https://api.rate.vn/v1/openapi.json'),
+        `${locale}: developers.endpointsFullReference must include canonical https://api.rate.vn/v1/openapi.json`
+      );
+      assert.ok(
+        !copy.includes('/api/v1/rate/openapi.json'),
+        `${locale}: developers.endpointsFullReference must not include relative /api/v1/rate/openapi.json`
+      );
+    }
   });
 });

@@ -21,6 +21,7 @@ import {
   renderCategoryMarkdown,
   renderChainBranchesMarkdown,
   renderChainsDirectoryMarkdown,
+  renderComboCartMarkdown,
   renderCompareHubMarkdown,
   renderContactUsMarkdown,
   renderDealsMarkdown,
@@ -742,6 +743,28 @@ async function runTests() {
   });
   assertCleanMarkdown(dealsMd, 'renderDealsMarkdown');
   assert.ok(dealsMd.includes('★ 4.6/5'));
+  assert.ok(
+    dealsMd.includes(
+      '- OpenAPI 3.1 Specification: https://api.rate.vn/v1/openapi.json (alias: https://rate.vn/api/v1/rate/openapi.json)'
+    )
+  );
+  const dealsUrls = extractMarkdownUrls(dealsMd);
+  assert.ok(dealsUrls.has('https://api.rate.vn/v1/openapi.json'));
+  assert.ok(dealsUrls.has('https://rate.vn/api/v1/rate/openapi.json'));
+
+  const comboGuideMd = renderComboCartMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+  });
+  assertCleanMarkdown(comboGuideMd, 'renderComboCartMarkdown');
+  assert.ok(
+    comboGuideMd.includes(
+      '- OpenAPI 3.1 Specification: https://api.rate.vn/v1/openapi.json (alias: https://rate.vn/api/v1/rate/openapi.json)'
+    )
+  );
+  const comboGuideUrls = extractMarkdownUrls(comboGuideMd);
+  assert.ok(comboGuideUrls.has('https://api.rate.vn/v1/openapi.json'));
+  assert.ok(comboGuideUrls.has('https://rate.vn/api/v1/rate/openapi.json'));
 
   const unanalyzedMerchant: MerchantProfileDetail = {
     id: 'm-unanalyzed',
@@ -1124,6 +1147,7 @@ async function runTests() {
   assert.ok(devMd.includes('/contact-us'));
   const devUrls = extractMarkdownUrls(devMd);
   for (const url of [
+    'https://api.rate.vn/v1/openapi.json',
     'https://rate.vn/api/v1/rate/openapi.json',
     'https://rate.vn/.well-known/api-catalog',
     'https://rate.vn/api/mcp',
@@ -1133,6 +1157,11 @@ async function runTests() {
   ]) {
     assert.ok(devUrls.has(url), `renderDevelopersMarkdown URL ${url}`);
   }
+  assert.ok(
+    devMd.includes(
+      '- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: https://rate.vn/api/v1/rate/openapi.json)'
+    )
+  );
 
   const compareHubMd = renderCompareHubMarkdown({
     locale: 'en',
@@ -1160,6 +1189,7 @@ async function runTests() {
     'https://rate.vn/compare/{slug-a}-vs-{slug-b}',
     'https://rate.vn/api/mcp',
     'https://rate.vn/.well-known/mcp.json',
+    'https://api.rate.vn/v1/openapi.json',
     'https://rate.vn/api/v1/rate/openapi.json',
     'https://rate.vn/.well-known/api-catalog',
     'https://rate.vn/llms.txt',
@@ -1170,6 +1200,11 @@ async function runTests() {
   ]) {
     assert.ok(compareHubUrls.has(url), `renderCompareHubMarkdown URL ${url}`);
   }
+  assert.ok(
+    compareHubMd.includes(
+      '- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: https://rate.vn/api/v1/rate/openapi.json)'
+    )
+  );
 
   const inspectMd = renderInspectMarkdown({
     locale: 'en',
@@ -1193,6 +1228,7 @@ async function runTests() {
     'https://rate.vn/api/v1/rate/inspect?url=<encoded_listing_url',
     'https://rate.vn/api/mcp',
     'https://rate.vn/.well-known/mcp.json',
+    'https://api.rate.vn/v1/openapi.json',
     'https://rate.vn/api/v1/rate/openapi.json',
     'https://rate.vn/.well-known/api-catalog',
     'https://rate.vn/llms.txt',
@@ -1202,6 +1238,11 @@ async function runTests() {
   ]) {
     assert.ok(inspectUrls.has(url), `renderInspectMarkdown URL ${url}`);
   }
+  assert.ok(
+    inspectMd.includes(
+      '- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: https://rate.vn/api/v1/rate/openapi.json)'
+    )
+  );
 
   const faqMd = renderFaqMarkdown({
     locale: 'vi',
@@ -1524,6 +1565,7 @@ async function runTests() {
         'Canonical URL: https://rate.vn/developers',
         [
           'https://rate.vn/api/v1/rate',
+          'https://api.rate.vn/v1/openapi.json',
           'https://rate.vn/api/v1/rate/openapi.json',
           'https://rate.vn/.well-known/api-catalog',
           'https://rate.vn/api/mcp',
@@ -1543,6 +1585,7 @@ async function runTests() {
           'https://rate.vn/compare/{slug-a}-vs-{slug-b}',
           'https://rate.vn/api/mcp',
           'https://rate.vn/.well-known/mcp.json',
+          'https://api.rate.vn/v1/openapi.json',
           'https://rate.vn/api/v1/rate/openapi.json',
           'https://rate.vn/.well-known/api-catalog',
           'https://rate.vn/llms.txt',
@@ -1568,6 +1611,7 @@ async function runTests() {
           'https://rate.vn/compare/{slug-a}-vs-{slug-b}',
           'https://rate.vn/api/mcp',
           'https://rate.vn/.well-known/mcp.json',
+          'https://api.rate.vn/v1/openapi.json',
           'https://rate.vn/api/v1/rate/openapi.json',
           'https://rate.vn/.well-known/api-catalog',
           'https://rate.vn/llms.txt',
@@ -1591,6 +1635,7 @@ async function runTests() {
           'https://rate.vn/api/v1/rate/inspect?url=<encoded_listing_url',
           'https://rate.vn/api/mcp',
           'https://rate.vn/.well-known/mcp.json',
+          'https://api.rate.vn/v1/openapi.json',
           'https://rate.vn/api/v1/rate/openapi.json',
           'https://rate.vn/.well-known/api-catalog',
           'https://rate.vn/llms.txt',
@@ -1611,6 +1656,7 @@ async function runTests() {
           'https://rate.vn/api/v1/rate/inspect?url=<encoded_listing_url',
           'https://rate.vn/api/mcp',
           'https://rate.vn/.well-known/mcp.json',
+          'https://api.rate.vn/v1/openapi.json',
           'https://rate.vn/api/v1/rate/openapi.json',
           'https://rate.vn/.well-known/api-catalog',
           'https://rate.vn/llms.txt',
@@ -1951,7 +1997,13 @@ async function runTests() {
     assert.ok(negNotFoundUrls.has('https://rate.vn/llms.txt'));
     assert.ok(negNotFoundUrls.has('https://rate.vn/sitemap.xml'));
     assert.ok(negNotFoundUrls.has('https://rate.vn/developers'));
+    assert.ok(negNotFoundUrls.has('https://api.rate.vn/v1/openapi.json'));
     assert.ok(negNotFoundUrls.has('https://rate.vn/api/v1/rate/openapi.json'));
+    assert.ok(
+      negNotFoundBody.includes(
+        '- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: https://rate.vn/api/v1/rate/openapi.json)'
+      )
+    );
     assert.ok(negNotFoundUrls.has('https://rate.vn/.well-known/mcp.json'));
 
     // Direct /api/v1/rate/markdown with spoofed '1', wrong-path, or wrong-locale
@@ -2527,6 +2579,13 @@ async function runTests() {
       const bizDirUrls = extractMarkdownUrls(bizDirMd);
       assert.ok(bizDirUrls.has('https://rate.vn/businesses'));
       assert.ok(bizDirUrls.has('https://rate.vn/businesses/cellphones-com-vn'));
+      assert.ok(bizDirUrls.has('https://api.rate.vn/v1/openapi.json'));
+      assert.ok(bizDirUrls.has('https://rate.vn/api/v1/rate/openapi.json'));
+      assert.ok(
+        bizDirMd.includes(
+          '- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: https://rate.vn/api/v1/rate/openapi.json)'
+        )
+      );
       assert.ok(bizDirMd.includes('CellphoneS Vietnam'));
       assert.equal(
         bizDirMd.includes('private-secret@cellphones.com.vn'),
@@ -2634,6 +2693,15 @@ async function runTests() {
         '404 path must strip backticks and lone surrogates inside inline code span'
       );
       const standalone404Urls = extractMarkdownUrls(standalone404Md);
+      assert.ok(standalone404Urls.has('https://api.rate.vn/v1/openapi.json'));
+      assert.ok(
+        standalone404Urls.has('https://rate.vn/api/v1/rate/openapi.json')
+      );
+      assert.ok(
+        standalone404Md.includes(
+          '- OpenAPI 3.1.0 Specification: https://api.rate.vn/v1/openapi.json (alias: https://rate.vn/api/v1/rate/openapi.json)'
+        )
+      );
       assert.ok(standalone404Urls.has('https://rate.vn/.well-known/mcp.json'));
 
       // Complete filesystem coverage guard: every App Router page under

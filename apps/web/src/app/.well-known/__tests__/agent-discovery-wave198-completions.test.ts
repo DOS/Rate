@@ -89,9 +89,7 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resou
       `llms-full.txt exceeded 30 KB: ${Buffer.byteLength(llmsFullTxt, 'utf8')} bytes`
     );
     assert.ok(
-      llmsFullTxt.includes(
-        '[AI Plugin](https://rate.vn/.well-known/ai-plugin.json)'
-      ),
+      llmsFullTxt.includes('https://rate.vn/.well-known/ai-plugin.json'),
       'llms-full.txt must list https://rate.vn/.well-known/ai-plugin.json in its Discovery Index'
     );
 

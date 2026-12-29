@@ -243,7 +243,11 @@ export async function POST(request: Request) {
       'Too many requests; try again in a minute.',
       observationHeaders(safeReq),
       rateLimit.resetSeconds,
-      { limit: rateLimit.limit, resetSeconds: rateLimit.resetSeconds }
+      {
+        limit: rateLimit.limit,
+        resetSeconds: rateLimit.resetSeconds,
+        windowSeconds: 60,
+      }
     );
   }
   try {
@@ -299,7 +303,11 @@ export async function DELETE(request: Request) {
       'Too many requests; try again in a minute.',
       observationHeaders(safeReq),
       rateLimit.resetSeconds,
-      { limit: rateLimit.limit, resetSeconds: rateLimit.resetSeconds }
+      {
+        limit: rateLimit.limit,
+        resetSeconds: rateLimit.resetSeconds,
+        windowSeconds: 60,
+      }
     );
   }
   const body = await readBoundedJsonBody(safeReq, 1024);
