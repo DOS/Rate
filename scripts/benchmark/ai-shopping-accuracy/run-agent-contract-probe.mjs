@@ -644,8 +644,17 @@ function parseBlockquotePrefix(text, start, end, { maxDepth = Infinity, listStac
     const stack = outerPopped ? null : listStacks?.get(depth);
     const activeIndent = stack && stack.length > 0 ? stack[stack.length - 1] : 0;
     const leadIndent = c - col;
-    if (j < end && text[j] === '>' && leadIndent - activeIndent <= 3) {
-      if (activeIndent > 0 && leadIndent < activeIndent) {
+    let effectiveIndent = 0;
+    if (stack) {
+      for (let s = stack.length - 1; s >= 0; s -= 1) {
+        if (stack[s] <= leadIndent) {
+          effectiveIndent = stack[s];
+          break;
+        }
+      }
+    }
+    if (j < end && text[j] === '>' && leadIndent - effectiveIndent <= 3) {
+      if (effectiveIndent < activeIndent) {
         outerPopped = true;
       }
       indents.push(leadIndent);

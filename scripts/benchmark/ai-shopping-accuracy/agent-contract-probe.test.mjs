@@ -2496,3 +2496,190 @@ test('issue #6594: depth>=1 blockquote list pop, same-line nested markers, and b
     false
   );
 });
+
+test('issue #6608: parseBlockquotePrefix wide list-exit indent check and outerPopped propagation', () => {
+  // Wide top-level list exit (`100. ` -> stack [5]): indent 4 exits to col 0 (4 - 0 > 3 -> indented code).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '100. item\n\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'
+    ),
+    false
+  );
+  // Top-level wide list exit (`100. ` -> stack [5]): indent 4 exits to col 0 (4 - 0 > 3 -> indented code),
+  // so neither line 3 nor a subsequent col-5 line stays inside `100.`.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '100. item\n\n    > ```\n     > Endpoint|Notes\n     > ---|---\n     > https://rate.vn|Notes'
+    ),
+    false
+  );
+  // Same wide exit inside a depth-1 blockquote.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 100. item\n>\n>     > | a | b |\n>     > | - | - |\n>     > https://rate.vn|Notes'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 100. item\n>\n>     > ```\n> > Endpoint|Notes\n> > ---|---\n> > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Wide nested list exit (`- a\n   100. item` -> stack [2, 8]):
+  // indents 6 and 7 exit `100.` to `- a` (col 2), where 6 - 2 = 4 and 7 - 2 = 5 (> 3 -> indented code).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n      > | a | b |\n      > | - | - |\n      > https://rate.vn|Notes'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n       > | a | b |\n       > | - | - |\n       > https://rate.vn|Notes'
+    ),
+    false
+  );
+  // Fence-swallow regressions (fail pre-fix, pass post-fix): indents 6 and 7 must not open a
+  // bogus blockquote fence in `- a` that swallows a subsequent valid col-5 or col-2 table.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n      > ```\n     > Endpoint|Notes\n     > ---|---\n     > https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n      > ```\n  > Endpoint|Notes\n  > ---|---\n  > https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n       > ```\n     > Endpoint|Notes\n     > ---|---\n     > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // 3-level stack (`- a\n  - b\n     100. item` -> stack [2, 4, 10]):
+  // indent 8 exits `100.` to `- b` (col 4), where 8 - 4 = 4 > 3 (indented code).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n  - b\n     100. item\n\n        > ```\n    > Endpoint|Notes\n    > ---|---\n    > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Indent 7 exits `100.` to `- b` (col 4), where 7 - 4 = 3 <= 3 (valid blockquote fence).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n  - b\n     100. item\n\n       > ```\n       > Endpoint|Notes\n       > ---|---\n       > https://rate.vn|Notes\n       > ```'
+    ),
+    false
+  );
+  // Valid exit back into enclosing `- a` (col 2..5) still parses as a blockquote table / fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n  > | a | b |\n  > | - | - |\n  > https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n     > | a | b |\n     > | - | - |\n     > https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n     > ```\n     > Endpoint|Notes\n     > ---|---\n     > https://rate.vn|Notes\n     > ```'
+    ),
+    false
+  );
+  // Valid exit from `100. item` (col 5) to col 3 still parses as a blockquote table.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '100. item\n\n   > | a | b |\n   > | - | - |\n   > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Valid indented blockquotes inside active `100. item` (col 5..8); col 9 is indented code.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '100. item\n\n     > | a | b |\n     > | - | - |\n     > https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '100. item\n\n     > ```\n     > Endpoint|Notes\n     > ---|---\n     > https://rate.vn|Notes\n     > ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '100. item\n\n        > | a | b |\n        > | - | - |\n        > https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '100. item\n\n         > | a | b |\n         > | - | - |\n         > https://rate.vn|Notes'
+    ),
+    false
+  );
+  // Valid indented blockquotes inside nested active `100. item` (col 8..11); col 12 is indented code.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n        > | a | b |\n        > | - | - |\n        > https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n           > | a | b |\n           > | - | - |\n           > https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n\n            > | a | b |\n            > | - | - |\n            > https://rate.vn|Notes'
+    ),
+    false
+  );
+  // outerPopped propagation: exiting `100.` (col 8 -> effectiveIndent 2) must prevent stale
+  // depth-1 list stack (`10. inner` -> [4]) from accepting depth-1 `>` at leadIndent 4.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n        > 10. inner\n        >\n     >     > | a | b |\n     >     > | - | - |\n     >     > https://rate.vn|Notes'
+    ),
+    false
+  );
+  // Exiting `100.` to `- a` with depth-1 `>     > ``` ` (leadIndent 4) does not open a stale fence
+  // and swallow a real depth-2 table at leadIndent 2.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n        > 10. inner\n        >\n     >     > ```\n     >   > Endpoint|Notes\n     >   > ---|---\n     >   > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Exiting to col 0 (effectiveIndent 0 < activeIndent 5) also sets outerPopped.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '100. item\n     > 10. inner\n     >\n   >     > | a | b |\n   >     > | - | - |\n   >     > https://rate.vn|Notes'
+    ),
+    false
+  );
+  // While exiting `100.` to `- a` with depth-1 `>` at leadIndent 2 (<= 3) still parses.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n        > 10. inner\n        >\n     >   > | a | b |\n     >   > | - | - |\n     >   > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Staying inside `100.` (effectiveIndent 8 === activeIndent 8) keeps depth-1 list stack intact.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n   100. item\n        > 10. inner\n        >\n        >     > | a | b |\n        >     > | - | - |\n        >     > https://rate.vn|Notes'
+    ),
+    true
+  );
+});
