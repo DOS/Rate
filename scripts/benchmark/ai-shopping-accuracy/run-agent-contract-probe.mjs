@@ -6927,9 +6927,13 @@ const WAVE210_LLMS_TXT_REQUIRED_MARKERS = Object.freeze([
   '## AI Discovery',
   '/llms-full.txt',
   '/.well-known/ai-plugin.json',
-  'origin-lookup',
-  'origin-evidence',
+  `${CANONICAL_API_ORIGIN}/v1/origin-lookup`,
+  `${CANONICAL_API_ORIGIN}/v1/origin-evidence/`,
 ]);
+const WAVE210_LEGACY_ORIGIN_LOOKUP_RE =
+  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:www\.)?rate\.vn)?\/api\/v1\/rate\/origin-lookup(?:[?#/\s>)`"',;.]|$)/i;
+const WAVE210_LEGACY_ORIGIN_EVIDENCE_RE =
+  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:www\.)?rate\.vn)?\/api\/v1\/rate\/origin-evidence(?:[?#/\s>)`"',;.]|$)/i;
 const WAVE210_LOCALE_PREFIX_RE = /^\/(?:vi|en|cs)(?:\/|$)/i;
 
 function readRawHeaderValue(headersLike, headerName) {
@@ -9292,10 +9296,7 @@ export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
         }
       }
       if (!hasLegacyOriginLookup) {
-        hasLegacyOriginLookup =
-          /(?:^|[\s(`"'[])(?:(?:https?:\/\/)?(?:www\.)?rate\.vn)?\/api\/v1\/rate\/origin-lookup(?:[?#/\s)`"',;.]|$)/i.test(
-            modelDesc
-          );
+        hasLegacyOriginLookup = WAVE210_LEGACY_ORIGIN_LOOKUP_RE.test(modelDesc);
       }
       if (!hasCanonicalOriginLookup) {
         schemaErrors.push(
@@ -9882,6 +9883,37 @@ export function evaluateLlmsTxt(rawBody, options = {}) {
   );
 
   const allUrls = extractHttpUrlsFromText(text);
+  let hasLegacyOriginLookup = WAVE210_LEGACY_ORIGIN_LOOKUP_RE.test(text);
+  let hasLegacyOriginEvidence = WAVE210_LEGACY_ORIGIN_EVIDENCE_RE.test(text);
+  for (const rawUrl of allUrls) {
+    try {
+      const pathname = new URL(rawUrl).pathname.toLowerCase().replace(/\/+$/, '');
+      if (pathname === '/api/v1/rate/origin-lookup') {
+        hasLegacyOriginLookup = true;
+      } else if (
+        pathname === '/api/v1/rate/origin-evidence' ||
+        pathname.startsWith('/api/v1/rate/origin-evidence/')
+      ) {
+        hasLegacyOriginEvidence = true;
+      }
+    } catch {
+      // Ignore unparseable URL candidate.
+    }
+  }
+  const legacyOriginPaths = [];
+  if (hasLegacyOriginLookup) legacyOriginPaths.push('/api/v1/rate/origin-lookup');
+  if (hasLegacyOriginEvidence) legacyOriginPaths.push('/api/v1/rate/origin-evidence');
+  checks.push(
+    makeCheck(
+      'no_legacy_origin_urls',
+      legacyOriginPaths.length === 0,
+      legacyOriginPaths.length === 0
+        ? 'llms.txt does not reference legacy /api/v1/rate/origin-* URLs.'
+        : `llms.txt must not reference legacy ${legacyOriginPaths.join(' or ')}.`,
+      legacyOriginPaths[0] ?? null
+    )
+  );
+
   const rateHostedUrls = allUrls.filter((u) => {
     try {
       return new URL(u).hostname.toLowerCase() === CANONICAL_RATE_HOST;
@@ -11453,7 +11485,7 @@ export function buildDryRunFixtures({
         '## When to Use Rate',
         '',
         `- Product Origin Lookup: ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`,
-        `- Product Origin Evidence: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/<uid>.json`,
+        `- Product Origin Evidence: ${CANONICAL_API_ORIGIN}/v1/origin-evidence/<uid>.json`,
         '',
         '## Model Context Protocol (MCP) Server',
         '',
