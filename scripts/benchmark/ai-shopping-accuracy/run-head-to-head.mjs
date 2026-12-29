@@ -828,9 +828,15 @@ export function resolveProviderEnv({
     }
     const val = env?.[name];
     if (typeof val === 'string' && val.trim()) {
+      const apiKey = val.trim();
+      if (/[^\x21-\x7E]/.test(apiKey)) {
+        throw new Error(
+          'Invalid API key format in environment (must contain only printable ASCII characters without whitespace)'
+        );
+      }
       const matchedDefault = defaultEnvNames.find((d) => d === name) ?? null;
       return {
-        apiKey: val.trim(),
+        apiKey,
         resolvedEnvName: matchedDefault ?? 'CUSTOM_ENV_VAR',
       };
     }
@@ -1149,10 +1155,13 @@ const CREDENTIAL_QUOTED_VALUE_SRC =
   '(?:\\\\+"(?:(?!\\\\+")[\\s\\S])*?(?:\\\\+"|$)|"(?:\\\\.|[^"\\\\])*(?:"|$)|\'(?:\\\\.|[^\'\\\\])*(?:\'|$))';
 const AUTH_PARAM_SRC = `[A-Za-z0-9_-]+=(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)`;
 const REDACT_AUTH_HEADER_RE = new RegExp(
-  `(?<![a-zA-Z0-9])(?:proxy[-_]?)?authorization(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|(?:[A-Za-z][A-Za-z0-9+._-]*\\s+)?(?:${AUTH_PARAM_SRC}|[^\\s"',;}\\\\]+)(?:\\s*,\\s*${AUTH_PARAM_SRC})*)`,
+  `(?<![a-zA-Z0-9])(?:proxy[-_]?)?authorization(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|(?:[A-Za-z][A-Za-z0-9+._-]*\\s+)?(?:${AUTH_PARAM_SRC}|${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)(?:\\s*,\\s*${AUTH_PARAM_SRC})*)`,
   'gi'
 );
-const REDACT_BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const REDACT_BEARER_RE = new RegExp(
+  `\\bBearer\\s+(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[A-Za-z0-9._~+/=-]+)`,
+  'gi'
+);
 const REDACT_API_KEY_HEADER_RE = new RegExp(
   `(?<![a-zA-Z0-9])(?:x[-_]?goog[-_]?api[-_]?key|x[-_]?api[-_]?key|api[-_]?key)(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)`,
   'gi'
