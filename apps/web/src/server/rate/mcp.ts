@@ -14391,6 +14391,12 @@ function mcpResponseHeaders(
   }
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Robots-Tag', 'noindex, nofollow');
+  setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
+  setOwnProperty(
+    headers,
+    'Content-Signal',
+    'ai-train=yes, search=yes, ai-input=yes'
+  );
   const safeVersion =
     safeSanitizeHeaderValue(protocolVersion) ?? MCP_LATEST_PROTOCOL_VERSION;
   setOwnProperty(headers, 'MCP-Protocol-Version', safeVersion);
@@ -14672,7 +14678,10 @@ export function buildMcpMethodNotAllowedResponse(): NextResponse {
     -32600,
     'Method Not Allowed: /api/mcp is a stateless Streamable HTTP MCP endpoint. Send JSON-RPC 2.0 requests via POST.',
     undefined,
-    { Allow: 'POST, OPTIONS' }
+    {
+      Allow: 'POST, OPTIONS',
+      'RateLimit-Policy': `${MCP_RATE_LIMIT_MAX_REQUESTS};w=${MCP_RATE_LIMIT_WINDOW_MS / 1000}`,
+    }
   );
 }
 
@@ -14681,6 +14690,7 @@ export function buildMcpCorsPreflightResponse(): NextResponse {
     status: 204,
     headers: mcpResponseHeaders(MCP_LATEST_PROTOCOL_VERSION, {
       Allow: 'POST, OPTIONS',
+      'RateLimit-Policy': `${MCP_RATE_LIMIT_MAX_REQUESTS};w=${MCP_RATE_LIMIT_WINDOW_MS / 1000}`,
     }),
   });
 }

@@ -1334,6 +1334,12 @@ async function main() {
     const getRes = await mcpRoute.GET(makeReq('https://rate.vn/api/mcp'));
     assert.equal(getRes.status, 405);
     assert.equal(getRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(getRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(
+      getRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(getRes.headers.get('ratelimit-policy'), '60;w=60');
     assertMcpExposeHeaders(getRes, 'GET /api/mcp');
 
     const deleteRes = await mcpRoute.DELETE(
@@ -1341,11 +1347,23 @@ async function main() {
     );
     assert.equal(deleteRes.status, 405);
     assert.equal(deleteRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(deleteRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(
+      deleteRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(deleteRes.headers.get('ratelimit-policy'), '60;w=60');
     assertMcpExposeHeaders(deleteRes, 'DELETE /api/mcp');
 
     const optionsRes = await mcpRoute.OPTIONS();
     assert.equal(optionsRes.status, 204);
     assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(optionsRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(
+      optionsRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(optionsRes.headers.get('ratelimit-policy'), '60;w=60');
     assertMcpExposeHeaders(optionsRes, 'OPTIONS /api/mcp');
 
     const pingPostRes = await mcpRoute.POST(
@@ -1360,6 +1378,11 @@ async function main() {
     );
     assert.equal(pingPostRes.status, 200);
     assert.equal(pingPostRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(pingPostRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(
+      pingPostRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
     assertMcpExposeHeaders(pingPostRes, 'POST /api/mcp (ping)');
 
     const malformedPostRes = await mcpRoute.POST(
@@ -1369,6 +1392,14 @@ async function main() {
     assert.equal(
       malformedPostRes.headers.get('x-robots-tag'),
       'noindex, nofollow'
+    );
+    assert.equal(
+      malformedPostRes.headers.get('x-content-type-options'),
+      'nosniff'
+    );
+    assert.equal(
+      malformedPostRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
     );
     assertMcpExposeHeaders(malformedPostRes, 'POST /api/mcp (malformed)');
 
