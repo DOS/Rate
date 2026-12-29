@@ -364,7 +364,10 @@ async function handleAiDigestGet(
         'Rate limit exceeded. Maximum 60 ai-digest requests per minute.',
         NO_STORE_CORS_HEADERS,
         RATE_LIMIT_WINDOW_SECONDS,
-        rateLimitCheck
+        {
+          ...rateLimitCheck,
+          windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
+        }
       );
     }
 
