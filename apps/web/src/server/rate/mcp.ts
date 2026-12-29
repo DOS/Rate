@@ -361,11 +361,11 @@ import {
 } from './mcp-buy-or-wait';
 import {
   MCP_COMPLETION_PERSONAS,
-  ORIGIN_INTL_PHONE_RE,
   ORIGIN_PII_LABEL_RE,
   ORIGIN_SERIAL_LABEL_RE,
   isSeparatedPhoneOrCccdPii,
   isUnprefixedVnMobilePhonePii,
+  matchesOriginIntlPhone,
   resolveMcpCompletion,
 } from './mcp-completions';
 import {
@@ -13236,7 +13236,7 @@ function detectOriginPiiRejection(rawCode: string): {
     isSeparatedPhoneOrCccdPii(rawCode) ||
     isUnprefixedVnMobilePhonePii(rawCode) ||
     ORIGIN_EMAIL_RE.test(rawCode) ||
-    ORIGIN_INTL_PHONE_RE.test(rawCode)
+    matchesOriginIntlPhone(rawCode)
   ) {
     return {
       reason: 'pii_rejected',
@@ -16856,6 +16856,9 @@ export function buildRateLlmsFullTxt(): string {
       '  `{"jsonrpc":"2.0","id":2,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"build-shopping-plan"},"argument":{"name":"goal","value":"laptop"},"context":{"arguments":{"locale":"en"}}}}`',
       '- Prompt with `context.arguments.category` (`advise-buy-or-wait` -> live `slug` prefix):',
       '  `{"jsonrpc":"2.0","id":3,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"advise-buy-or-wait"},"argument":{"name":"slug","value":"apple-iphone"},"context":{"arguments":{"category":"smartphones"}}}}`',
+      `- Resource template (\`${MCP_RESOURCE_TEMPLATE_URI_ORIGIN}\`, Zero-PII; autocomplete returns product slugs, percent-encode \`/\` as \`%2F\` for brand MPNs such as \`MYX33VN%2FA\` in \`resources/read\`):`,
+      '  `{"jsonrpc":"2.0","id":4,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"rate://origin/{code}"},"argument":{"name":"code","value":"apple-iphone"}}}`',
+      '  `{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"rate://origin/MYX33VN%2FA"}}`',
       '',
       '## 6. REST API v1 Endpoints & Localization (`?locale=vi|en`)',
       '',

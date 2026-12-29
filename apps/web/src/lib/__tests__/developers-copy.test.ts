@@ -215,6 +215,8 @@ const mcpFlatKeys = [
   'pgPreset28Desc',
   'pgPreset29Title',
   'pgPreset29Desc',
+  'pgPreset30Title',
+  'pgPreset30Desc',
   'pgCopyMarkdownBtn',
   'pgCopyMarkdownDone',
   'pgDownloadMarkdownBtn',
@@ -398,6 +400,8 @@ for (const locale of ['vi'] as const) {
     'pgPreset28Desc',
     'pgPreset29Title',
     'pgPreset29Desc',
+    'pgPreset30Title',
+    'pgPreset30Desc',
     'pgCopyMarkdownBtn',
     'pgCopyMarkdownDone',
     'pgDownloadMarkdownBtn',
@@ -477,6 +481,48 @@ assert.ok(
     playgroundSrc.includes("title: t('pgPreset29Title')") &&
     playgroundSrc.includes("description: t('pgPreset29Desc')"),
   'ApiPlaygroundClient.tsx must declare runnable mcp-origin-read preset for rate://origin/{code}'
+);
+
+// DOS/Rate#6404: pgPreset30 documents zero-PII verify_product_origin MCP tools/call preset with 5-star ratings.
+for (const locale of ['vi', 'en'] as const) {
+  const title = String(messages[locale]!.pgPreset30Title);
+  const desc = String(messages[locale]!.pgPreset30Desc);
+  assert.ok(
+    desc.includes('verify_product_origin'),
+    `${locale}.developers.pgPreset30Desc must reference verify_product_origin`
+  );
+  assert.ok(
+    desc.includes('tools/call'),
+    `${locale}.developers.pgPreset30Desc must reference tools/call`
+  );
+  assert.match(
+    desc,
+    /zero-pii/i,
+    `${locale}.developers.pgPreset30Desc must include zero-PII disclaimer`
+  );
+  assert.match(
+    desc,
+    /5-star|5 sao/i,
+    `${locale}.developers.pgPreset30Desc must note 5-star ratings`
+  );
+  assert.equal(
+    /\/10\b|thang 10|10 scale/i.test(`${title} ${desc}`),
+    false,
+    `${locale}.developers.pgPreset30 must not reference 10-point scores`
+  );
+  assert.equal(
+    /[\u2013\u2014]/.test(`${title} ${desc}`),
+    false,
+    `${locale}.developers.pgPreset30 must contain zero em/en-dashes`
+  );
+}
+assert.ok(
+  playgroundSrc.includes("id: 'mcp-origin-verify'") &&
+    playgroundSrc.includes("method: 'tools/call'") &&
+    playgroundSrc.includes("name: 'verify_product_origin'") &&
+    playgroundSrc.includes("title: t('pgPreset30Title')") &&
+    playgroundSrc.includes("description: t('pgPreset30Desc')"),
+  'ApiPlaygroundClient.tsx must declare runnable mcp-origin-verify preset for verify_product_origin'
 );
 
 // DOS/Rate#2080: developers.ep22Summary and MCP tool copy stay category-agnostic.

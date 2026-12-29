@@ -144,6 +144,10 @@ export const ORIGIN_PII_LABEL_RE =
 export const ORIGIN_INTL_PHONE_RE =
   /^(?:\+\s*(?:\(\s*)?|\(\s*\+\s*)\d[\d\s()._/-]{6,24}$/;
 
+export function matchesOriginIntlPhone(rawCode: string): boolean {
+  return ORIGIN_INTL_PHONE_RE.test(rawCode.trim().replace(/\s+/g, ' '));
+}
+
 const UNPREFIXED_VN_MOBILE_DIGITS_RE = /^\+?(?:0|84)[35789]\d{8}$/;
 const VN_MOBILE_TRUNK_ZERO_DIGITS_RE = /^\+?840[35789]\d{8}$/;
 const VN_PHONE_TRUNK_ZERO_DIGITS_RE = /^\+?840\d{9,10}$/;
@@ -572,7 +576,7 @@ function classifyOriginCompletionCode(
   }
   if (
     ORIGIN_PII_LABEL_RE.test(trimmed) ||
-    ORIGIN_INTL_PHONE_RE.test(trimmed) ||
+    matchesOriginIntlPhone(trimmed) ||
     isSeparatedPhoneOrCccdPii(trimmed) ||
     isUnprefixedVnMobilePhonePii(trimmed) ||
     trimmed.includes('@') ||

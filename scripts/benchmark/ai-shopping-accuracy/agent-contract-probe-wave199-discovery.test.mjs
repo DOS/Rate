@@ -14,6 +14,8 @@ import {
   EXPECTED_AGENT_COMPLETION_METHOD,
   EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
   MAX_MCP_COMPLETION_VALUES,
+  MAX_MCP_SERVER_CARD_DESCRIPTION_CHARS,
+  REQUIRED_AGENT_CARD_SKILLS,
   WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
   WAVE198_MCP_RESOURCE_TEMPLATES,
   WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
@@ -1271,6 +1273,67 @@ test('issue #6352: live and server-card template checks both fail when rate://or
   assert.ok(parityCheck);
   assert.equal(parityCheck.pass, false);
   assert.ok(parityCheck.message.includes('missing required template rate://origin/{code}'));
+});
+
+test('issue #6401: agent-card enforces verify-product-origin skill and server-card enforces bounded origin description', () => {
+  assert.equal(REQUIRED_AGENT_CARD_SKILLS.includes('verify-product-origin'), true);
+  assert.equal(MAX_MCP_SERVER_CARD_DESCRIPTION_CHARS, 100);
+
+  const fixtures = buildDryRunFixtures();
+  const agentHeaders = fixtures.wellKnownAgentCard.headers;
+  const serverHeaders = fixtures.wellKnownMcpServerCard.headers;
+
+  const missingOriginSkill = JSON.parse(fixtures.wellKnownAgentCard.body);
+  missingOriginSkill.skills = missingOriginSkill.skills.filter(
+    (s) => s.id !== 'verify-product-origin'
+  );
+  const missingSkillRes = evaluateWellKnownAgentCard(missingOriginSkill, {
+    headers: agentHeaders,
+    latencyMs: 10,
+  });
+  assert.equal(missingSkillRes.pass, false);
+  const skillCheck = missingSkillRes.checks.find((c) => c.id === 'required_skills_present');
+  assert.equal(skillCheck?.pass, false);
+  assert.match(skillCheck.message, /verify-product-origin/);
+
+  const baseServer = () => JSON.parse(fixtures.wellKnownMcpServerCard.body);
+  const okServerRes = evaluateWellKnownMcpServerCard(baseServer(), {
+    headers: serverHeaders,
+    latencyMs: 10,
+  });
+  assert.equal(okServerRes.checks.find((c) => c.id === 'description_valid')?.pass, true);
+  assert.equal(okServerRes.pass, true);
+
+  const exactMaxCard = baseServer();
+  exactMaxCard.description = `verify_product_origin ${'x'.repeat(MAX_MCP_SERVER_CARD_DESCRIPTION_CHARS - 22)}`;
+  assert.equal(exactMaxCard.description.length, MAX_MCP_SERVER_CARD_DESCRIPTION_CHARS);
+  const exactMaxRes = evaluateWellKnownMcpServerCard(exactMaxCard, {
+    headers: serverHeaders,
+    latencyMs: 10,
+  });
+  assert.equal(exactMaxRes.checks.find((c) => c.id === 'description_valid')?.pass, true);
+
+  const secret = 'alice@example.com 0912345678';
+  const badCases = [
+    ['missing', (c) => delete c.description],
+    ['empty', (c) => { c.description = '   '; }],
+    ['non-string', (c) => { c.description = 12345; }],
+    ['too-long', (c) => { c.description = `verify_product_origin ${secret} ${'a'.repeat(80)}`; }],
+    ['missing-tool', (c) => { c.description = `Rate MCP zero-PII ${secret}`; }],
+  ];
+  for (const [label, mutate] of badCases) {
+    const mutated = baseServer();
+    mutate(mutated);
+    const res = evaluateWellKnownMcpServerCard(mutated, {
+      headers: serverHeaders,
+      latencyMs: 10,
+    });
+    assert.equal(res.pass, false, `server-card should fail for ${label}`);
+    const descCheck = res.checks.find((c) => c.id === 'description_valid');
+    assert.equal(descCheck?.pass, false, `description_valid should fail for ${label}`);
+    assert.equal(JSON.stringify(res).includes('alice@example.com'), false, `leaked email for ${label}`);
+    assert.equal(JSON.stringify(res).includes('0912345678'), false, `leaked phone for ${label}`);
+  }
 });
 
 test('probe source preserves CodeQL URL substring safety and ASCII hyphen hygiene', () => {

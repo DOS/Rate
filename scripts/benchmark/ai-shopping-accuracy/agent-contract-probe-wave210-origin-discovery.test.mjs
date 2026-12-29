@@ -808,7 +808,7 @@ test('CLI --dry-run --wave210-origin-discovery exits 0 with 31 passing probes', 
     [PROBE_SCRIPT_PATH, '--dry-run', '--wave210-origin-discovery'],
     { encoding: 'utf8' }
   );
-  assert.match(stdout, /status=PASS checks=257\/257 \(100%\)/);
+  assert.match(stdout, /status=PASS checks=259\/259 \(100%\)/);
 });
 
 test('CI workflow wires agent-contract-probe-wave210-origin-discovery.test.mjs into node --test', () => {
@@ -2447,4 +2447,41 @@ test('issue #6371: (5) evaluateMcpOriginPromptGet and evaluateMcpOriginResourceR
   assert.equal(checkById(promptProbe, 'jsonrpc_valid')?.pass, false);
   assert.equal(resourceProbe?.pass, false);
   assert.equal(checkById(resourceProbe, 'jsonrpc_valid')?.pass, false);
+});
+
+test('issue #6401: evaluateWellKnownMcpJson enforces verify_product_origin and rate://origin/{code} description', () => {
+  const fixture = buildDryRunFixtures().wellKnownMcpJson;
+  const okRes = evaluateWellKnownMcpJson(fixture.body, {
+    httpStatus: 200,
+    latencyMs: fixture.latencyMs,
+    headers: fixture.headers,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(checkById(okRes, 'origin_description_valid')?.pass, true);
+
+  const secret = 'bob@example.com 0987654321';
+  const badCases = [
+    ['missing', (m) => delete m.description],
+    ['empty', (m) => { m.description = '   '; }],
+    ['non-string', (m) => { m.description = ['verify_product_origin', 'rate://origin/{code}']; }],
+    ['missing-tool', (m) => { m.description = `Read-only MCP with rate://origin/{code} ${secret}`; }],
+    ['missing-template', (m) => { m.description = `Read-only MCP with verify_product_origin ${secret}`; }],
+  ];
+  for (const [label, mutate] of badCases) {
+    const mutated = JSON.parse(fixture.body);
+    mutate(mutated);
+    const res = evaluateWellKnownMcpJson(JSON.stringify(mutated), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(res.pass, false, `mcp.json should fail for ${label}`);
+    assert.equal(
+      checkById(res, 'origin_description_valid')?.pass,
+      false,
+      `origin_description_valid should fail for ${label}`
+    );
+    assert.equal(JSON.stringify(res).includes('bob@example.com'), false, `leaked email for ${label}`);
+    assert.equal(JSON.stringify(res).includes('0987654321'), false, `leaked phone for ${label}`);
+  }
 });
