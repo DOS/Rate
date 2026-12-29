@@ -702,6 +702,8 @@ export const DEVELOPERS_CLIENT_KEYS: ReadonlySet<string> = new Set([
   'pgPreset27Title',
   'pgPreset28Desc',
   'pgPreset28Title',
+  'pgPreset29Desc',
+  'pgPreset29Title',
   'pgPreset2Desc',
   'pgPreset2Title',
   'pgPreset3Desc',

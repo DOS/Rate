@@ -2969,6 +2969,25 @@ export default function ApiPlaygroundClient({
           description: t('pgPreset23Desc'),
         },
         {
+          id: 'mcp-origin-read',
+          method: 'POST',
+          title: t('pgPreset29Title'),
+          path: '/api/mcp',
+          description: t('pgPreset29Desc'),
+          defaultBody: JSON.stringify(
+            {
+              jsonrpc: '2.0',
+              id: 4,
+              method: 'resources/read',
+              params: {
+                uri: 'rate://origin/8934563138165',
+              },
+            },
+            null,
+            2
+          ),
+        },
+        {
           id: 'mcp-resources-read',
           method: 'POST',
           title: t('pgPreset24Title'),

@@ -239,28 +239,50 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     assertHygiene(llmsFullTxt, 'llms-full.txt');
 
     const descriptor = buildRateWellKnownMcpDescriptor() as {
+      description: string;
       prompts: Array<{ name: string }>;
       resourceTemplates: Array<{ uriTemplate: string }>;
     };
     assert.equal(descriptor.prompts.length, 6);
     assert.equal(descriptor.resourceTemplates.length, 9);
+    assert.ok(descriptor.description.includes('verify_product_origin'));
+    assert.ok(descriptor.description.includes('rate://origin/{code}'));
+    assert.match(descriptor.description, /zero-pii/i);
+    assert.match(descriptor.description, /5-star/i);
+    assertHygiene(descriptor.description, 'descriptor.description');
 
     const serverCardText = await (await getServerCardRoute()).text();
     const serverCard = JSON.parse(serverCardText) as {
+      description: string;
       prompts: Array<{ name: string }>;
       resourceTemplates: Array<{ uriTemplate: string }>;
     };
     assert.equal(serverCard.prompts.length, 6);
     assert.equal(serverCard.resourceTemplates.length, 9);
+    assert.ok(
+      serverCard.description.length >= 1 &&
+        serverCard.description.length <= 100,
+      `server-card.json top-level description must stay <= 100 chars (got ${serverCard.description.length})`
+    );
+    assert.ok(serverCard.description.includes('verify_product_origin'));
+    assert.ok(serverCard.description.includes('rate://origin/{code}'));
+    assert.match(serverCard.description, /zero-pii/i);
+    assert.match(serverCard.description, /5-star/i);
     assertHygiene(serverCardText, 'server-card.json');
 
     const mcpJsonText = await (await getWellKnownMcpRoute()).text();
     const mcpJson = JSON.parse(mcpJsonText) as {
+      description: string;
       prompts: Array<{ name: string }>;
       resourceTemplates: Array<{ uriTemplate: string }>;
     };
     assert.equal(mcpJson.prompts.length, 6);
     assert.equal(mcpJson.resourceTemplates.length, 9);
+    assert.equal(mcpJson.description, descriptor.description);
+    assert.ok(mcpJson.description.includes('verify_product_origin'));
+    assert.ok(mcpJson.description.includes('rate://origin/{code}'));
+    assert.match(mcpJson.description, /zero-pii/i);
+    assert.match(mcpJson.description, /5-star/i);
     assertHygiene(mcpJsonText, 'mcp.json');
 
     const agentCardText = await (await getAgentCardRoute()).text();
