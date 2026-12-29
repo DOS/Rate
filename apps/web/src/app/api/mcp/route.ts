@@ -73,6 +73,7 @@ function buildSafeMcpHeaders(
     'Content-Signal',
     'ai-train=yes, search=yes, ai-input=yes'
   );
+  setOwnProperty(headers, 'RateLimit-Policy', resolveMcpRateLimitPolicy());
   setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   copyOwnStringHeaders(headers, extra);
   return headers;
@@ -135,7 +136,6 @@ export async function OPTIONS() {
       status: 204,
       headers: buildSafeMcpHeaders({
         Allow: 'POST, OPTIONS',
-        'RateLimit-Policy': resolveMcpRateLimitPolicy(),
       }),
     });
   }
@@ -168,7 +168,6 @@ export async function GET(request?: NextRequest) {
       'Method Not Allowed: /api/mcp is a stateless Streamable HTTP MCP endpoint. Send JSON-RPC 2.0 requests via POST.',
       {
         Allow: 'POST, OPTIONS',
-        'RateLimit-Policy': resolveMcpRateLimitPolicy(),
       }
     );
   }
@@ -201,7 +200,6 @@ export async function DELETE(request?: NextRequest) {
       'Method Not Allowed: /api/mcp is a stateless Streamable HTTP MCP endpoint. Send JSON-RPC 2.0 requests via POST.',
       {
         Allow: 'POST, OPTIONS',
-        'RateLimit-Policy': resolveMcpRateLimitPolicy(),
       }
     );
   }

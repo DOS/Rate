@@ -1316,7 +1316,10 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     malformedReqRes,
     'POST fallback (malformed request)'
   );
-  assert.equal(malformedReqRes.headers.get('ratelimit-policy'), null);
+  assert.equal(
+    malformedReqRes.headers.get('ratelimit-policy'),
+    expectedRateLimitPolicy
+  );
 
   const badProtoReq = {
     headers: {
@@ -1334,6 +1337,10 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     badProtoRes,
     'POST fallback (malformed MCP-Protocol-Version)'
   );
+  assert.equal(
+    badProtoRes.headers.get('ratelimit-policy'),
+    expectedRateLimitPolicy
+  );
 
   const badLenReq = {
     headers: {
@@ -1347,6 +1354,10 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
   assertBaseSecurityHeaders(
     badLenRes,
     'POST fallback (malformed Content-Length)'
+  );
+  assert.equal(
+    badLenRes.headers.get('ratelimit-policy'),
+    expectedRateLimitPolicy
   );
 
   // handleMcpHttpPost 200, 202, 400, 415, and 429 responses emit nosniff and Content-Signal
@@ -1430,7 +1441,7 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
   assert.equal(routeSrc.includes('\u2013'), false);
 });
 
-test('/api/mcp OPTIONS, GET, and DELETE catch fallbacks emit RateLimit-Policy and required headers', async () => {
+test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Policy and required headers', async () => {
   assert.equal(MCP_RATE_LIMIT_POLICY, '60;w=60');
 
   const localRequire = createRequire(import.meta.url);
@@ -1479,7 +1490,8 @@ test('/api/mcp OPTIONS, GET, and DELETE catch fallbacks emit RateLimit-Policy an
     res: Response,
     expectedStatus: number,
     expectedPolicy: string,
-    label: string
+    label: string,
+    expectAllow = true
   ) => {
     assert.equal(res.status, expectedStatus, `${label} status`);
     assert.equal(
@@ -1487,10 +1499,22 @@ test('/api/mcp OPTIONS, GET, and DELETE catch fallbacks emit RateLimit-Policy an
       expectedPolicy,
       `${label} must emit RateLimit-Policy`
     );
+    if (expectAllow) {
+      assert.equal(
+        res.headers.get('allow'),
+        'POST, OPTIONS',
+        `${label} must emit Allow: POST, OPTIONS`
+      );
+    }
     assert.equal(
-      res.headers.get('allow'),
-      'POST, OPTIONS',
-      `${label} must emit Allow: POST, OPTIONS`
+      res.headers.get('cache-control'),
+      'no-store',
+      `${label} must emit Cache-Control: no-store`
+    );
+    assert.equal(
+      res.headers.get('x-robots-tag'),
+      'noindex, nofollow',
+      `${label} must emit X-Robots-Tag: noindex, nofollow`
     );
     assert.equal(
       res.headers.get('x-content-type-options'),
@@ -1501,6 +1525,11 @@ test('/api/mcp OPTIONS, GET, and DELETE catch fallbacks emit RateLimit-Policy an
       res.headers.get('content-signal'),
       expectedContentSignal,
       `${label} must emit Content-Signal`
+    );
+    assert.equal(
+      res.headers.get('x-rate-data-freshness'),
+      'unknown',
+      `${label} must emit X-Rate-Data-Freshness: unknown`
     );
     for (const key of Object.keys(MCP_CORS_HEADERS)) {
       assert.equal(
@@ -1518,7 +1547,21 @@ test('/api/mcp OPTIONS, GET, and DELETE catch fallbacks emit RateLimit-Policy an
     buildMcpMethodNotAllowedResponse: () => {
       throw new Error('simulated method-not-allowed failure');
     },
+    handleMcpHttpPost: async () => {
+      throw new Error('simulated post handler failure');
+    },
   };
+
+  const throwingPolicyOverride = {
+    ...realMcp,
+    ...throwingBuilders,
+  } as Record<string, unknown>;
+  Object.defineProperty(throwingPolicyOverride, 'MCP_RATE_LIMIT_POLICY', {
+    enumerable: true,
+    get() {
+      throw new Error('simulated policy getter failure');
+    },
+  });
 
   const cases: ReadonlyArray<{
     name: string;
@@ -1548,6 +1591,11 @@ test('/api/mcp OPTIONS, GET, and DELETE catch fallbacks emit RateLimit-Policy an
       },
       expectedPolicy: '60;w=60',
     },
+    {
+      name: 'throwing mocked MCP_RATE_LIMIT_POLICY',
+      override: throwingPolicyOverride,
+      expectedPolicy: '60;w=60',
+    },
   ];
 
   for (const testCase of cases) {
@@ -1569,6 +1617,53 @@ test('/api/mcp OPTIONS, GET, and DELETE catch fallbacks emit RateLimit-Policy an
         405,
         testCase.expectedPolicy,
         `DELETE catch fallback (${testCase.name})`
+      );
+
+      assertFallbackHeaders(
+        await isolatedRoute.POST(
+          makeRevokedProxy<Record<string, unknown>>(
+            {}
+          ) as unknown as NextRequest
+        ),
+        400,
+        testCase.expectedPolicy,
+        `POST 400 malformed request (${testCase.name})`,
+        false
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.POST({
+          headers: {
+            get: (name: string) =>
+              name.toLowerCase() === 'mcp-protocol-version'
+                ? 'bad version'
+                : null,
+          },
+        } as unknown as NextRequest),
+        400,
+        testCase.expectedPolicy,
+        `POST 400 malformed MCP-Protocol-Version (${testCase.name})`,
+        false
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.POST({
+          headers: {
+            get: (name: string) =>
+              name.toLowerCase() === 'content-length' ? 'not-a-number' : null,
+          },
+        } as unknown as NextRequest),
+        400,
+        testCase.expectedPolicy,
+        `POST 400 malformed Content-Length (${testCase.name})`,
+        false
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.POST(
+          makeMcpPostRequest({ jsonrpc: '2.0', id: 'err-500', method: 'ping' })
+        ),
+        500,
+        testCase.expectedPolicy,
+        `POST 500 uncaught handleMcpHttpPost error (${testCase.name})`,
+        false
       );
     });
   }
