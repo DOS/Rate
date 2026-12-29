@@ -175,8 +175,8 @@ test('default and --wave200-vi dry-run parity remain untouched when wave205Rest 
     includeWave200ViProbes: true,
   });
   assert.equal(wave200Report.summary.allPassed, true);
-  assert.equal(wave200Report.summary.totalChecks, 198);
-  assert.equal(wave200Report.summary.passedChecks, 198);
+  assert.equal(wave200Report.summary.totalChecks, 199);
+  assert.equal(wave200Report.summary.passedChecks, 199);
   assert.equal(wave200Report.thresholds.wave205RestProbesEnabled, false);
 
   const wave205Report = await runAgentContractProbe({

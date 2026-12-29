@@ -153,7 +153,9 @@ export const FORBIDDEN_DIGEST_COMPLETION_CATEGORIES = Object.freeze([
 export const REQUIRED_AGENT_CARD_SKILLS = Object.freeze([
   'match-shopping-intent',
   'advise-buy-or-wait',
+  'verify-product-origin',
 ]);
+export const MAX_MCP_SERVER_CARD_DESCRIPTION_CHARS = 100;
 export const DEFAULT_FILTERED_CATEGORY = 'smartphones';
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 export const CANONICAL_RATE_HOST = 'rate.vn';
@@ -6428,6 +6430,34 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     )
   );
 
+  const descriptionErrors = [];
+  let descriptionLength = null;
+  if (!isPlainObject(parsed)) {
+    descriptionErrors.push('invalid server-card.json object');
+  } else if (typeof parsed.description !== 'string' || !parsed.description.trim()) {
+    descriptionErrors.push('description must be a non-empty string');
+  } else {
+    descriptionLength = parsed.description.length;
+    if (parsed.description.length > MAX_MCP_SERVER_CARD_DESCRIPTION_CHARS) {
+      descriptionErrors.push(
+        `description length ${parsed.description.length} exceeds max ${MAX_MCP_SERVER_CARD_DESCRIPTION_CHARS} chars`
+      );
+    }
+    if (!parsed.description.includes('verify_product_origin')) {
+      descriptionErrors.push('description must contain verify_product_origin');
+    }
+  }
+  checks.push(
+    makeCheck(
+      'description_valid',
+      descriptionErrors.length === 0,
+      descriptionErrors.length === 0
+        ? `server-card.json top-level description is ${descriptionLength} chars (<= ${MAX_MCP_SERVER_CARD_DESCRIPTION_CHARS}) and mentions verify_product_origin.`
+        : `server-card.json top-level description invalid: ${descriptionErrors.join('; ')}.`,
+      descriptionErrors[0] ?? `${descriptionLength} chars`
+    )
+  );
+
   const tools = schemaValid ? parsed.tools : [];
   const resources = schemaValid ? parsed.resources : [];
   const prompts = schemaValid ? parsed.prompts : [];
@@ -9448,6 +9478,30 @@ export function evaluateWellKnownMcpJson(rawBody, options = {}) {
     )
   );
 
+  const originDescriptionErrors = [];
+  if (!isPlainObject(parsed)) {
+    originDescriptionErrors.push('invalid mcp.json object');
+  } else if (typeof parsed.description !== 'string' || !parsed.description.trim()) {
+    originDescriptionErrors.push('description must be a non-empty string');
+  } else {
+    if (!parsed.description.includes('verify_product_origin')) {
+      originDescriptionErrors.push('description must mention verify_product_origin');
+    }
+    if (!parsed.description.includes(ORIGIN_URI_TEMPLATE)) {
+      originDescriptionErrors.push(`description must mention ${ORIGIN_URI_TEMPLATE}`);
+    }
+  }
+  checks.push(
+    makeCheck(
+      'origin_description_valid',
+      originDescriptionErrors.length === 0,
+      originDescriptionErrors.length === 0
+        ? `mcp.json top-level description mentions verify_product_origin and ${ORIGIN_URI_TEMPLATE}.`
+        : `mcp.json top-level description invalid: ${originDescriptionErrors.join('; ')}.`,
+      originDescriptionErrors[0] ?? `verify_product_origin, ${ORIGIN_URI_TEMPLATE}`
+    )
+  );
+
   const tools = isPlainObject(parsed) && Array.isArray(parsed.tools) ? parsed.tools : [];
   const resources =
     isPlainObject(parsed) && Array.isArray(parsed.resources) ? parsed.resources : [];
@@ -10237,12 +10291,15 @@ export function buildDryRunFixtures({
       { id: 'inspect-listing-and-merchant-trust', name: 'Inspect Listing Trust' },
       { id: 'match-shopping-intent', name: 'Match Natural-Language Shopping Intent' },
       { id: 'advise-buy-or-wait', name: 'Advise Buy or Wait Timing' },
+      { id: 'verify-product-origin', name: 'Verify Product Origin & GS1 Barcodes' },
     ],
   };
 
   const serverCardPayload = {
     version: '1.0',
     protocolVersion: MCP_PROTOCOL_VERSION,
+    description:
+      'Rate MCP: 22 VN stores, 5-star reviews, zero-PII verify_product_origin & rate://origin/{code}.',
     readOnly: true,
     serverInfo: {
       name: 'rate-vn-shopping-mcp',
@@ -11124,6 +11181,8 @@ export function buildDryRunFixtures({
         mcpVersion: '2025-06-18',
         supportedProtocolVersions: ['2025-06-18', '2025-03-26', '2024-11-05'],
         name: 'io.github.DOS/rate',
+        description:
+          'Stateless read-only Streamable HTTP MCP server for Rate with zero-PII product origin and barcode verification (verify_product_origin, rate://origin/{code}).',
         transport: 'streamable-http',
         url: CANONICAL_MCP_ORIGIN,
         endpoints: {
