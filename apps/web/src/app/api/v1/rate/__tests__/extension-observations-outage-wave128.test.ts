@@ -824,6 +824,7 @@ describe('extension-observations Wave 128 fail-closed & 429 headers (#5110)', ()
         assert.equal(limited.headers.get('ratelimit-limit'), '10');
         assert.equal(limited.headers.get('ratelimit-remaining'), '0');
         assert.equal(limited.headers.get('ratelimit-reset'), '37');
+        assert.equal(limited.headers.get('ratelimit-policy'), '10;w=60');
         assert.equal(limited.headers.get('retry-after'), '37');
         assert.equal(limited.headers.get('cache-control'), 'no-store');
         assert.equal(
@@ -835,6 +836,7 @@ describe('extension-observations Wave 128 fail-closed & 429 headers (#5110)', ()
         assert.match(expose, /Retry-After/);
         assert.match(expose, /RateLimit-Limit/);
         assert.match(expose, /RateLimit-Reset/);
+        assert.match(expose, /RateLimit-Policy/);
         const body = (await limited.json()) as { ok: boolean; code: string };
         assert.equal(body.ok, false);
         assert.equal(body.code, 'RATE_LIMIT_EXCEEDED');
@@ -888,12 +890,16 @@ describe('extension-observations Wave 128 fail-closed & 429 headers (#5110)', ()
         assert.equal(limited.headers.get('ratelimit-limit'), '10');
         assert.equal(limited.headers.get('ratelimit-remaining'), '0');
         assert.equal(limited.headers.get('ratelimit-reset'), '41');
+        assert.equal(limited.headers.get('ratelimit-policy'), '10;w=60');
         assert.equal(limited.headers.get('retry-after'), '41');
         assert.equal(limited.headers.get('cache-control'), 'no-store');
         assert.equal(
           limited.headers.get('access-control-allow-origin'),
           EXT_ORIGIN
         );
+        const expose =
+          limited.headers.get('access-control-expose-headers') ?? '';
+        assert.match(expose, /RateLimit-Policy/);
         const body = (await limited.json()) as { ok: boolean; code: string };
         assert.equal(body.ok, false);
         assert.equal(body.code, 'RATE_LIMIT_EXCEEDED');
@@ -954,12 +960,16 @@ describe('extension-observations Wave 128 fail-closed & 429 headers (#5110)', ()
         assert.equal(limited.headers.get('ratelimit-limit'), '60');
         assert.equal(limited.headers.get('ratelimit-remaining'), '0');
         assert.equal(limited.headers.get('ratelimit-reset'), '45');
+        assert.equal(limited.headers.get('ratelimit-policy'), '60;w=60');
         assert.equal(limited.headers.get('retry-after'), '45');
         assert.equal(limited.headers.get('cache-control'), 'no-store');
         assert.equal(
           limited.headers.get('access-control-allow-origin'),
           EXT_ORIGIN
         );
+        const expose =
+          limited.headers.get('access-control-expose-headers') ?? '';
+        assert.match(expose, /RateLimit-Policy/);
         const body = (await limited.json()) as { ok: boolean; code: string };
         assert.equal(body.ok, false);
         assert.equal(body.code, 'RATE_LIMIT_EXCEEDED');

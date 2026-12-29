@@ -242,7 +242,11 @@ export async function POST(request: Request) {
       'Too many observations; try again in a minute.',
       observationHeaders(safeReq),
       rateLimit.resetSeconds,
-      { limit: rateLimit.limit, resetSeconds: rateLimit.resetSeconds }
+      {
+        limit: rateLimit.limit,
+        resetSeconds: rateLimit.resetSeconds,
+        windowSeconds: 60,
+      }
     );
   }
   const body = await readBoundedJsonBody(safeReq, 8 * 1024);

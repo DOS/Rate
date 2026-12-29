@@ -5111,7 +5111,7 @@ function buildBaseRateOpenApiSpec(
               'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
             '429': publicRateLimitedResponse(
-              'Per-IP (60/min) or DB per-submitter/per-network hourly observation limit exceeded.',
+              'Per-IP (60/min, `RateLimit-Policy: 60;w=60`) or DB per-submitter/per-network hourly observation limit exceeded (hourly DB-limit 429s return `Retry-After: 3600`, default `RateLimit-Limit: 60`, and omit `RateLimit-Policy`).',
               60,
               60
             ),
@@ -5152,7 +5152,7 @@ function buildBaseRateOpenApiSpec(
               'Extension observations are not enabled (`code: "NOT_ENABLED"`).'
             ),
             '429': publicRateLimitedResponse(
-              'Too many submitter registrations (max 10/min per IP or DB limit exceeded).',
+              'Too many submitter registrations (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB limit exceeded; DB-limit 429s return `Retry-After: 3600` for hourly limits or `60` for the per-minute global register brake, default `RateLimit-Limit: 60`, and omit `RateLimit-Policy`).',
               60,
               10
             ),
