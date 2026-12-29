@@ -36,8 +36,10 @@ import {
   renderRequestsMarkdown,
   renderReviewerProfileMarkdown,
   renderVersusMarkdown,
+  safeMarkdownExternalUrl,
   safeRateCanonicalUrl,
 } from '../markdown-view';
+import { type ProductOriginProfile } from '../product-origin-profile';
 import { scoreMasterProductForLeaderboard } from '../leaderboard-engine';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
@@ -3554,6 +3556,102 @@ async function runTests() {
     }
   } finally {
     globalThis.fetch = prevFetch;
+  }
+
+  // Issue #6388: preserve valid 501-1000 char officialLookupUrl on product Markdown view
+  // while keeping the 500-char default for other safeMarkdownExternalUrl callers.
+  {
+    const baseLookup = 'https://registry.example.gov.vn/certs?q=';
+    const makeUrlOfLength = (len: number): string =>
+      `${baseLookup}${'a'.repeat(len - baseLookup.length)}`;
+    const url500 = makeUrlOfLength(500);
+    const url501 = makeUrlOfLength(501);
+    const url750 = makeUrlOfLength(750);
+    const url1000 = makeUrlOfLength(1000);
+    const url1001 = makeUrlOfLength(1001);
+
+    assert.equal(safeMarkdownExternalUrl(url500), url500);
+    assert.equal(
+      safeMarkdownExternalUrl(url501),
+      null,
+      'default safeMarkdownExternalUrl maxLen must stay 500'
+    );
+
+    const makeCertOriginProfile = (
+      officialLookupUrl: string | null
+    ): ProductOriginProfile => ({
+      identifiers: [],
+      certifications: [
+        {
+          id: 'cert-6388',
+          masterProductId: 'prod-6388',
+          itemId: null,
+          certType: 'vn_cr_ict',
+          certNumber: 'CR-6388-2026',
+          issuingAuthority: 'MIC Vietnam',
+          holderName: null,
+          holderBusinessId: null,
+          issuedAt: null,
+          expiresAt: null,
+          vietnameseSubLabelRequired: false,
+          officialLookupUrl,
+          verificationStatus: 'authority_matched',
+          provenance: 'regulatory_registry',
+          notes: null,
+        },
+      ],
+      originProfile: null,
+      attestation: null,
+      schemaReady: true,
+    });
+
+    const renderCertMd = (officialLookupUrl: string | null): string =>
+      renderProductMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        canonicalPath: '/smartphones/lookup-url-test-phone',
+        product: makeProduct({
+          id: 'prod-6388',
+          slug: 'lookup-url-test-phone',
+          name: 'Lookup URL Test Phone',
+        }),
+        categorySlug: 'smartphones',
+        offers: [],
+        originProfile: makeCertOriginProfile(officialLookupUrl),
+      });
+
+    for (const validUrl of [url750, url1000]) {
+      const md = renderCertMd(validUrl);
+      assertCleanMarkdown(
+        md,
+        `renderProductMarkdown cert URL len=${validUrl.length}`
+      );
+      assert.ok(
+        md.includes(`[Official Lookup](${validUrl})`),
+        `expected intact [Official Lookup] for len=${validUrl.length}`
+      );
+    }
+
+    const droppedLookupUrls = [
+      url1001,
+      'http://127.0.0.1/certs/lookup',
+      'https://10.0.0.1/certs/lookup',
+      'https://192.168.1.10/certs/lookup',
+      'https://172.16.0.5/certs/lookup',
+      'https://user:pass@registry.example.gov.vn/certs/lookup',
+      'https://registry.example.gov.vn/certs/lookup?a=1)[x](https://evil.test',
+      'https://registry.example.gov.vn/certs/lookup~~strike',
+      'javascript:alert(1)',
+    ];
+    for (const badUrl of droppedLookupUrls) {
+      const md = renderCertMd(badUrl);
+      assertCleanMarkdown(md, `renderProductMarkdown dropped cert URL`);
+      assert.equal(
+        md.includes('[Official Lookup]('),
+        false,
+        `expected [Official Lookup] to be dropped for ${badUrl.slice(0, 48)}`
+      );
+    }
   }
 
   console.warn(

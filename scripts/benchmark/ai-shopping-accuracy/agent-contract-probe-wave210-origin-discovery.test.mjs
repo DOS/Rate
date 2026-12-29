@@ -2068,6 +2068,54 @@ test('issue #6371: (1) negative completion scans original response header values
   assert.equal(plusParenEchoRes.details.echoedPii, true);
   assert.equal(plusParenEchoRes.safeHeaders['retry-after'], '[REDACTED:phone]');
   assert.equal(JSON.stringify(plusParenEchoRes).includes('84901234567'), false);
+
+  // Cases F & G: submitted "+(84) 901/234/567" and "+ (84) 901 234 567" emit
+  // compact echo variants and fail no_pii_echo when echoed in headers or body.
+  for (const [submitted, echoed] of [
+    ['+(84) 901/234/567', '+84901234567'],
+    ['+(84) 901/234/567', '84901234567'],
+    ['+ (84) 901 234 567', '+84901234567'],
+    ['+ (84) 901 234 567', '84901234567'],
+  ]) {
+    const headerRes = evaluateMcpOriginCompletionZeroPiiNegative(
+      dry.mcpCompletionOriginPhoneEncodedNegative.body,
+      {
+        probeId: 'mcp_completion_origin_phone_encoded_negative',
+        expectedId: 'dry-run-completion-origin-phone-encoded-negative',
+        submittedCode: submitted,
+        redactionTag: '[REDACTED:phone]',
+        headers: {
+          ...dry.mcpCompletionOriginPhoneEncodedNegative.headers,
+          'retry-after': echoed,
+        },
+      }
+    );
+    assert.equal(headerRes.pass, false, `${submitted} header echo ${echoed} must fail`);
+    assert.equal(checkById(headerRes, 'no_pii_echo')?.pass, false);
+    assert.equal(checkById(headerRes, 'no_pii_echo')?.sample, '[REDACTED:phone]');
+    assert.equal(headerRes.details.echoedPii, true);
+    assert.equal(headerRes.safeHeaders['retry-after'], '[REDACTED:phone]');
+    assert.equal(JSON.stringify(headerRes).includes('84901234567'), false);
+
+    const bodyEcho = JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'dry-run-completion-origin-phone-encoded-negative',
+      error: { code: -32602, message: `Zero-PII policy: rejected ${echoed}` },
+    });
+    const bodyRes = evaluateMcpOriginCompletionZeroPiiNegative(bodyEcho, {
+      probeId: 'mcp_completion_origin_phone_encoded_negative',
+      expectedId: 'dry-run-completion-origin-phone-encoded-negative',
+      submittedCode: submitted,
+      redactionTag: '[REDACTED:phone]',
+      headers: dry.mcpCompletionOriginPhoneEncodedNegative.headers,
+    });
+    assert.equal(bodyRes.pass, false, `${submitted} body echo ${echoed} must fail`);
+    assert.equal(checkById(bodyRes, 'no_pii_echo')?.pass, false);
+    assert.equal(checkById(bodyRes, 'no_pii_echo')?.sample, '[REDACTED:phone]');
+    assert.equal(bodyRes.details.echoedPii, true);
+    assert.equal(bodyRes.details.errorMessage, '[REDACTED:phone]');
+    assert.equal(JSON.stringify(bodyRes).includes('84901234567'), false);
+  }
 });
 
 test('issue #6371: (2) negative completion checks original JSON-RPC id before 120-char truncation', () => {

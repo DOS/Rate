@@ -361,6 +361,7 @@ import {
 } from './mcp-buy-or-wait';
 import {
   MCP_COMPLETION_PERSONAS,
+  ORIGIN_INTL_PHONE_RE,
   ORIGIN_PII_LABEL_RE,
   ORIGIN_SERIAL_LABEL_RE,
   isSeparatedPhoneOrCccdPii,
@@ -13203,7 +13204,6 @@ const ORIGIN_GTIN_TYPE_SET: ReadonlySet<string> = new Set(
 const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
 const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 const ORIGIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const ORIGIN_INTL_PHONE_RE = /^\+\d[\d\s-]{6,18}$/;
 
 function detectOriginPiiRejection(rawCode: string): {
   readonly reason: 'imei_rejected' | 'serial_rejected' | 'pii_rejected';
@@ -16470,7 +16470,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
     supportedProtocolVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
     name: MCP_REGISTRY_NAME,
     serverInfo: MCP_SERVER_INFO,
-    description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate: verified prices across 22 Vietnamese retail platforms and 38 categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 scores, multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
+    description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate: verified prices across 22 Vietnamese retail platforms and 38 categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 and 5-star ratings, zero-PII product origin and barcode verification (verify_product_origin, rate://origin/{code}), multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
     transport: 'streamable-http',
     url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
     endpoints: {

@@ -25,7 +25,11 @@ import {
   handleMcpHttpPost,
   type McpDataReaders,
 } from '../mcp';
-import { resolveMcpCompletion } from '../mcp-completions';
+import {
+  ORIGIN_INTL_PHONE_RE,
+  ORIGIN_PII_LABEL_RE,
+  resolveMcpCompletion,
+} from '../mcp-completions';
 import {
   buildDefaultPromptArgs,
   buildMcpResourceReadRequest,
@@ -239,28 +243,50 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     assertHygiene(llmsFullTxt, 'llms-full.txt');
 
     const descriptor = buildRateWellKnownMcpDescriptor() as {
+      description: string;
       prompts: Array<{ name: string }>;
       resourceTemplates: Array<{ uriTemplate: string }>;
     };
     assert.equal(descriptor.prompts.length, 6);
     assert.equal(descriptor.resourceTemplates.length, 9);
+    assert.ok(descriptor.description.includes('verify_product_origin'));
+    assert.ok(descriptor.description.includes('rate://origin/{code}'));
+    assert.match(descriptor.description, /zero-pii/i);
+    assert.match(descriptor.description, /5-star/i);
+    assertHygiene(descriptor.description, 'descriptor.description');
 
     const serverCardText = await (await getServerCardRoute()).text();
     const serverCard = JSON.parse(serverCardText) as {
+      description: string;
       prompts: Array<{ name: string }>;
       resourceTemplates: Array<{ uriTemplate: string }>;
     };
     assert.equal(serverCard.prompts.length, 6);
     assert.equal(serverCard.resourceTemplates.length, 9);
+    assert.ok(
+      serverCard.description.length >= 1 &&
+        serverCard.description.length <= 100,
+      `server-card.json top-level description must stay <= 100 chars (got ${serverCard.description.length})`
+    );
+    assert.ok(serverCard.description.includes('verify_product_origin'));
+    assert.ok(serverCard.description.includes('rate://origin/{code}'));
+    assert.match(serverCard.description, /zero-pii/i);
+    assert.match(serverCard.description, /5-star/i);
     assertHygiene(serverCardText, 'server-card.json');
 
     const mcpJsonText = await (await getWellKnownMcpRoute()).text();
     const mcpJson = JSON.parse(mcpJsonText) as {
+      description: string;
       prompts: Array<{ name: string }>;
       resourceTemplates: Array<{ uriTemplate: string }>;
     };
     assert.equal(mcpJson.prompts.length, 6);
     assert.equal(mcpJson.resourceTemplates.length, 9);
+    assert.equal(mcpJson.description, descriptor.description);
+    assert.ok(mcpJson.description.includes('verify_product_origin'));
+    assert.ok(mcpJson.description.includes('rate://origin/{code}'));
+    assert.match(mcpJson.description, /zero-pii/i);
+    assert.match(mcpJson.description, /5-star/i);
     assertHygiene(mcpJsonText, 'mcp.json');
 
     const agentCardText = await (await getAgentCardRoute()).text();
@@ -1597,8 +1623,100 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       '(+84) 0901 234 567',
       '(84) 0901 234 567',
       '84 (0901) 234 567',
+      '(024) 3825 1234',
+      '(028) 3822 1234',
+      '(024) 382 1234',
+      '(+84) 28 3822 1234',
+      '+(84) 28 3822 1234',
+      '+84 (28) 3822 1234',
+      '(+84) 024 3825 1234',
+      '+(84) 028 3822 1234',
+      '+84 (0) 28 3822 1234',
+      '84 (0) 28 3822 1234',
+      '(84) 28 3822 1234',
+      '(024) 3825.1234',
+      '(024)_3825_1234',
+      '(024)/3825/1234',
+      '(+84).28.3822.1234',
+      '+(84) 28/3822/1234',
+      '(024) ' + ' '.repeat(70) + '3825 1234',
+      '(+84) ' + ' '.repeat(70) + '28 3822 1234',
+      'Phone (024) 3825 1234',
+      'Tel (+84) 28 3822 1234',
+      'Tel +(84) 28 3822 1234',
+      'Tel + (84) 28 3822 1234',
+      'Tel +\u00A0(44) 20 7946 0958',
+      'Tel ( +84 ) 28 3822 1234',
+      'Tel (+ 84) 28 3822 1234',
+      'Mobile (+84) 901 234 567',
+      'Mobile + ( 84 ) 901 234 567',
+      'PHONE VN (+84) 28 3822 1234',
+      'PHONE VN + (84) 28 3822 1234',
+      '+1 415 555 2671',
+      '(+1) 415 555 2671',
+      '+(44) 20 7946 0958',
+      '+ (44) 20 7946 0958',
+      '+\u00A0(44) 20 7946 0958',
+      '+ ( 44 ) 20 7946 0958',
+      '+ (84) 901 234 567',
+      '( +84 ) 28 3822 1234',
+      '(+ 84) 28 3822 1234',
+      '( + 84 ) 28 3822 1234',
       `0${' '.repeat(70)}901234567`,
     ] as const;
+
+    // Directly assert the spaced-prefix regexes match (DOS/Rate#6397)
+    for (const labeled of [
+      'Tel + (84) 28 3822 1234',
+      'Tel +\u00A0(44) 20 7946 0958',
+      'Tel ( +84 ) 28 3822 1234',
+      'Tel (+ 84) 28 3822 1234',
+      'Mobile + ( 84 ) 901 234 567',
+      'PHONE VN + (84) 28 3822 1234',
+    ]) {
+      assert.equal(
+        ORIGIN_PII_LABEL_RE.test(labeled),
+        true,
+        `expected ORIGIN_PII_LABEL_RE to match "${labeled}"`
+      );
+    }
+    for (const intl of [
+      '+ (44) 20 7946 0958',
+      '+\u00A0(44) 20 7946 0958',
+      '+ ( 44 ) 20 7946 0958',
+      '+ (84) 901 234 567',
+      '( +84 ) 28 3822 1234',
+      '(+ 84) 28 3822 1234',
+      '( + 84 ) 28 3822 1234',
+    ]) {
+      assert.equal(
+        ORIGIN_INTL_PHONE_RE.test(intl),
+        true,
+        `expected ORIGIN_INTL_PHONE_RE to match "${intl}"`
+      );
+    }
+    for (const safe of [
+      'mobile-phone',
+      'order-status',
+      'phone-case-iphone-16',
+      'MYX33VN/A',
+      'MYX33VN%2FA',
+      'apple-iphone-16-pro-max-256gb',
+      '840000000002',
+      '849012345675',
+      VALID_VN_EAN13,
+    ]) {
+      assert.equal(
+        ORIGIN_PII_LABEL_RE.test(safe),
+        false,
+        `expected ORIGIN_PII_LABEL_RE to allow "${safe}"`
+      );
+      assert.equal(
+        ORIGIN_INTL_PHONE_RE.test(safe),
+        false,
+        `expected ORIGIN_INTL_PHONE_RE to allow "${safe}"`
+      );
+    }
 
     const refs = [
       { type: 'ref/prompt' as const, name: 'verify-product-origin' },
@@ -1652,6 +1770,10 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         promptJson.error?.code,
         -32602,
         `expected -32602 on prompts/get for "${phone}"`
+      );
+      assert.ok(
+        promptJson.error?.message.startsWith('Zero-PII policy:'),
+        `expected Zero-PII rejection message on prompts/get for "${phone}", got "${promptJson.error?.message}"`
       );
       assert.equal(
         promptJson.error?.message.includes(phone.trim()),
@@ -1713,7 +1835,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     }
 
     // 3. resources/read rate://origin/{code} for URI-safe phone inputs
-    for (const phone of [
+    //    (parenthesized forms are rejected earlier by MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE
+    //     with -32602, 0 DB reads, and 0 echo).
+    const uriSafePhones = [
       '0901234567',
       '090-123-4567',
       '84901234567',
@@ -1721,11 +1845,59 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       '0321234567',
       '070-123-4567',
       '0811234567',
-    ]) {
+      '024.3825.1234',
+      '024_3825_1234',
+    ] as const;
+    for (const phone of uriSafePhones) {
       const readRes = await handleMcpHttpPost(
         makeMcpRequest({
           jsonrpc: '2.0',
           id: `read-vn-phone-${phone}`,
+          method: 'resources/read',
+          params: { uri: `rate://origin/${phone}` },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(readRes.status, 200);
+      const readJson = (await readRes.json()) as {
+        error?: { code: number; message: string };
+      };
+      assert.equal(
+        readJson.error?.code,
+        -32602,
+        `expected -32602 on resources/read for "${phone}"`
+      );
+      assert.ok(
+        readJson.error?.message.startsWith('Zero-PII policy:'),
+        `expected Zero-PII rejection message on resources/read for "${phone}", got "${readJson.error?.message}"`
+      );
+      assert.equal(
+        readJson.error?.message.includes(phone),
+        false,
+        `must not echo "${phone}" in resources/read error`
+      );
+      assertHygiene(readJson.error?.message ?? '', 'resources/read vn phone');
+    }
+
+    for (const phone of [
+      '(024)38251234',
+      '(024)-3825-1234',
+      '(024).3825.1234',
+      '(024)_3825_1234',
+      '(+84)2838221234',
+      '(+84)-28-3822-1234',
+      '+(84)2838221234',
+      '+(84)-28-3822-1234',
+      '(+84)02438251234',
+    ]) {
+      const readRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `read-vn-paren-phone-${phone}`,
           method: 'resources/read',
           params: { uri: `rate://origin/${phone}` },
         }),
@@ -1749,7 +1921,10 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         false,
         `must not echo "${phone}" in resources/read error`
       );
-      assertHygiene(readJson.error?.message ?? '', 'resources/read vn phone');
+      assertHygiene(
+        readJson.error?.message ?? '',
+        'resources/read vn paren phone'
+      );
     }
 
     assert.equal(

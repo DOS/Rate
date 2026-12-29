@@ -419,7 +419,7 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     ]);
   });
 
-  it('completes all 8 resource templates and restricts rate://digest/deals/{category} to strictly 19 retail/service categories', async () => {
+  it('completes all 9 resource templates and restricts rate://digest/deals/{category} to strictly 19 retail/service categories', async () => {
     const templateReaders: Partial<McpDataReaders> = {
       getCachedMasterProducts: async (params) => {
         if (params?.categorySlug === 'chains') {
@@ -625,6 +625,58 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     assert.deepEqual(digestCat.json.result?.completion.values, [
       ...DEAL_RADAR_CATEGORY_SLUGS,
     ]);
+
+    // 9. rate://origin/{code}
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
+
+    const originSlug = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://origin/{code}' },
+        argument: { name: 'code', value: 'apple-i' },
+      },
+      { readers: templateReaders }
+    );
+    assert.equal(originSlug.status, 200);
+    assert.deepEqual(originSlug.json.result?.completion.values, [
+      'apple-iphone-16-pro-max-256gb',
+    ]);
+
+    let originGuardCalls = 0;
+    const originGuardReaders: Partial<McpDataReaders> = {
+      getCachedMasterProducts: async () => {
+        originGuardCalls += 1;
+        return [fakeProduct('apple-iphone-16-pro-max-256gb', 'smartphones')];
+      },
+    };
+
+    const originDigits = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://origin/{code}' },
+        argument: { name: 'code', value: '893' },
+      },
+      { readers: originGuardReaders }
+    );
+    assert.equal(originDigits.status, 200);
+    assert.deepEqual(originDigits.json.result?.completion, {
+      values: [],
+      total: 0,
+      hasMore: false,
+    });
+
+    const originImei = await callComplete(
+      {
+        ref: { type: 'ref/resource', uri: 'rate://origin/{code}' },
+        argument: { name: 'code', value: '356938035643809' },
+      },
+      { readers: originGuardReaders }
+    );
+    assert.equal(originImei.status, 200);
+    assert.equal(originImei.json.error?.code, -32602);
+    assert.equal(
+      originImei.json.error?.message.includes('356938035643809'),
+      false
+    );
+    assert.equal(originGuardCalls, 0);
   });
 
   it('caps completions at 100 values, omits total on truncated live reads, and drops PII, IMEI, emails, UUIDs, and unsafe slugs', async () => {
