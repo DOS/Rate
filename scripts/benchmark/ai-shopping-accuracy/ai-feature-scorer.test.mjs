@@ -1540,6 +1540,11 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     ['CCCD 001.234.567.890-1990.', '[redacted-id]-1990.'],
     ['CMND: 123456789-12-2020', '[redacted-id]-12-2020'],
     ['CCCD: 079203001-234-1990', '[redacted-id]-1990'],
+    ['CCCD: 001.234.567.890\nĐ/c: 12 Lê Lợi', '[redacted-id]\nĐ/c: 12 Lê Lợi'],
+    ['CCCD 079.203.001.234 Đ. Lê Lợi', '[redacted-id] Đ. Lê Lợi'],
+    ['CMND 025.123.456 Đ/c Hà Nội', '[redacted-id] Đ/c Hà Nội'],
+    ['CMND 123.456.789 Đ/c Hà Nội', '[redacted-id] Đ/c Hà Nội'],
+    ['CMND 123.456.789 Đ. Lê Lợi', '[redacted-id] Đ. Lê Lợi'],
   ];
   for (const [val, expectedRedacted] of positives) {
     const res = checkStructuredHygiene({ note: val });
@@ -1578,6 +1583,10 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     'CCCD 001.234.567.890-1990.5',
     'Cần CCCD. 100.000.000 VND',
     'CCCD (100.000.000đ)',
+    'Cần CCCD. 100 000 000 VND',
+    'CCCD (100000000 VND)',
+    'Cần CCCD. 100.000.000 đồng',
+    'Cần CCCD. 100.000.000 đồng'.normalize('NFD'),
   ];
   for (const safe of negatives) {
     assert.equal(
@@ -1591,5 +1600,6 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
   const start = Date.now();
   assert.equal(CCCD_PII_RE.test(`CCCD${'.('.repeat(20000)}`), false);
   assert.equal(CCCD_PII_RE.test(`CCCD ${'0-'.repeat(20000)}`), false);
+  assert.equal(CCCD_PII_RE.test(`CCCD ${'1'.repeat(20000)}X`), false);
   assert.ok(Date.now() - start < 250, `CCCD_PII_RE took too long: ${Date.now() - start}ms`);
 });
