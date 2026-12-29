@@ -173,7 +173,7 @@ async function withStubbedRoute(
 }
 
 describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#5967)', () => {
-  it('answers OPTIONS 204 with CORS and nosniff headers', async () => {
+  it('answers OPTIONS 204 with CORS, nosniff, and RateLimit-Policy headers', async () => {
     await withStubbedRoute(
       async () => HEALTHY_RESULT,
       async (route) => {
@@ -181,6 +181,10 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         assert.equal(res.status, 204);
         assert.equal(res.headers.get('access-control-allow-origin'), '*');
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.headers.get('ratelimit-limit'), '60');
+        assert.equal(res.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res.headers.get('ratelimit-reset'), '60');
+        assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
       }
     );
   });
@@ -297,9 +301,17 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           'public, s-maxage=300, stale-while-revalidate=600'
         );
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(
+          res.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
+        );
         assert.ok(res.headers.get('x-rate-data-freshness'));
 
         const md = await res.text();
+        assert.equal(
+          res.headers.get('x-markdown-tokens'),
+          String(Math.max(1, Math.ceil(md.length / 4)))
+        );
         assert.match(md, /^# Rate AI Deal Digest/m);
         assert.match(md, /https:\/\/rate\.vn\/smartphones\/iphone-16-256gb/);
         assert.match(md, /★ 4\.2/);
@@ -577,6 +589,27 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     assert.ok(op.responses['200']?.content?.['text/markdown']);
     assert.ok(op.responses['200']?.headers?.['X-Rate-Data-Freshness']);
     assert.ok(op.responses['200']?.headers?.['X-Content-Type-Options']);
+    assert.equal(
+      op.responses['200']?.headers?.['RateLimit-Limit']?.schema?.example,
+      60
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['RateLimit-Remaining']?.schema?.example,
+      60
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['RateLimit-Reset']?.schema?.example,
+      60
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['RateLimit-Policy']?.schema?.example,
+      '60;w=60'
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['Content-Signal']?.schema?.example,
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.ok(op.responses['200']?.headers?.['X-Markdown-Tokens']);
     const paramNames = new Set((op.parameters ?? []).map((p) => p.name));
     for (const p of ['officialOnly', 'platform', 'minTrust']) {
       assert.ok(paramNames.has(p), `Missing OpenAPI query param ${p}`);
