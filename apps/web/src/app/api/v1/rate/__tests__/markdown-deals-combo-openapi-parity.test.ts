@@ -501,6 +501,18 @@ async function main(): Promise<void> {
       assert.ok(
         guideBody.includes('# Rate - Multi-Platform Combo Cart Optimizer')
       );
+      assert.ok(
+        guideBody.includes('JSON API: https://api.rate.vn/v1/combo-cart')
+      );
+      assert.equal(
+        guideBody.includes('https://rate.vn/api/v1/rate/combo-cart'),
+        false
+      );
+      assert.ok(
+        guideBody.includes(
+          'https://rate.vn/api/v1/rate/markdown?path=/combo-cart&items='
+        )
+      );
     }
 
     // 3. /api/v1/rate/markdown?path=/combo-cart with invalid items returns 400 JSON no-store
@@ -573,6 +585,13 @@ async function main(): Promise<void> {
       assert.equal(TEN_POINT_RE.test(comboBody), false);
       assert.equal(LONE_SURROGATE_RE.test(comboBody), false);
       assert.ok(comboBody.includes('# Rate - Multi-Platform Combo Cart Plan'));
+      assert.ok(
+        comboBody.includes('JSON API: https://api.rate.vn/v1/combo-cart')
+      );
+      assert.equal(
+        comboBody.includes('https://rate.vn/api/v1/rate/combo-cart'),
+        false
+      );
       assert.ok(comboBody.includes('## Plan A - Single-Store Best'));
       assert.ok(comboBody.includes('## Plan B - Multi-Store Optimal'));
       assert.ok(comboBody.includes('CellphoneS Official'));
