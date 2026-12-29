@@ -361,11 +361,11 @@ import {
 } from './mcp-buy-or-wait';
 import {
   MCP_COMPLETION_PERSONAS,
-  ORIGIN_INTL_PHONE_RE,
   ORIGIN_PII_LABEL_RE,
   ORIGIN_SERIAL_LABEL_RE,
   isSeparatedPhoneOrCccdPii,
   isUnprefixedVnMobilePhonePii,
+  matchesOriginIntlPhone,
   resolveMcpCompletion,
 } from './mcp-completions';
 import {
@@ -13236,7 +13236,7 @@ function detectOriginPiiRejection(rawCode: string): {
     isSeparatedPhoneOrCccdPii(rawCode) ||
     isUnprefixedVnMobilePhonePii(rawCode) ||
     ORIGIN_EMAIL_RE.test(rawCode) ||
-    ORIGIN_INTL_PHONE_RE.test(rawCode)
+    matchesOriginIntlPhone(rawCode)
   ) {
     return {
       reason: 'pii_rejected',
