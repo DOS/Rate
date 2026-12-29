@@ -6685,7 +6685,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       promptCount: prompts.length,
       completionsCapabilityValid: completionsErrors.length === 0,
       resourceTemplateCount: cardTemplateUris.length,
-      resourceTemplateUris: cardTemplateUris.map((uri) => redactProbeText(uri, 200)),
+      resourceTemplateUris: cardTemplateUris.map((uri) => sanitizeDiscoveryUrl(uri, 200) ?? '[REDACTED]'),
       resourceTemplatesParityEvaluated: templateParityEvaluated,
       resourceTemplatesParityPassed: templateParityEvaluated && templateParityErrors.length === 0,
       parityEvaluated,
@@ -8064,7 +8064,11 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
   let sanitized = null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    if (
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'https:' ||
+      (parsed.protocol === 'rate:' && !parsed.host.includes('%'))
+    ) {
       if (
         hasAmbiguousSplitAuthority(
           parsed.pathname,
@@ -8075,7 +8079,7 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
       }
       const hasCredentials =
         Boolean(parsed.username || parsed.password) ||
-        /^https?:\/\/[^/?#]*@/i.test(trimmed);
+        /^(?:https?|rate):\/\/[^/?#]*@/i.test(trimmed);
       const decodedPathname = decodeDiscoveryPathForRedaction(parsed.pathname);
       if (decodedPathname === null) return '[REDACTED]';
       const cleanedPathname = stripDiscoveryCredentialsAndQuery(decodedPathname);

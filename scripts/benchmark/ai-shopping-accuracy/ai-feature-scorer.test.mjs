@@ -1467,6 +1467,7 @@ test('issue #6322: CCCD_PII_RE matches Vietnamese so/số qualifiers and grouped
     'CCCD: 079 203 001 2345',
     'CCCD: 079-203-001-2345',
     'CCCD: 079.203.001.2345',
+    'CCCD: 079203001234abc',
     'CCCD sốc 079203001234',
     'CCCD sống 079203001234',
     'CCCD soạn 079203001234',
@@ -1483,4 +1484,43 @@ test('issue #6322: CCCD_PII_RE matches Vietnamese so/số qualifiers and grouped
       `unexpected FP for ${safe}`
     );
   }
+});
+
+test('issue #6333: CCCD_PII_RE handles adjacent phone/year/count, mixed separators, and Vietnamese prose boundaries', () => {
+  const positives = [
+    'CMND 025 123 456 090 123 4567',
+    'CMND 025 123 456 1990',
+    'CMND: 025 123 456 1500 requests',
+    'CCCD: 079203001-234',
+    'CCCD: 079203001-2345',
+    'CMND: 123456789-1990',
+    'CMND: 123456789-12-2020',
+    'CMND: 123456789-123-4567',
+    'CMND: 123456789-2nd request',
+    'CMND 123456789.1500 requests',
+    'CCCD: 079 203 001 234-1990',
+    'CCCD: 079 203 001 234-01/01/1990',
+    'CCCD: 079203001234-1',
+    'CCCD: 079203001234.429',
+    'CCCD: 079203001234-01/01/1990',
+    'CMND 025123456-0901234567',
+    'CCCD: 079203001234đã được sử dụng',
+    'CCCD: 079203001234\u200bđã được sử dụng',
+    'CCCD: 079 203 001 234 requests',
+    'CCCD: 079 203 001 234 090 123 4567',
+    'CCCD: 079 203 001 234đã được sử dụng',
+  ];
+  for (const val of positives) {
+    const res = checkStructuredHygiene({ note: val });
+    assert.equal(res.pii.piiFree, false, `expected PII failure for ${val}`);
+    assert.equal(
+      res.pii.findings.includes('national_id_detected'),
+      true,
+      `expected national_id_detected for ${val}, got ${res.pii.findings.join(',')}`
+    );
+  }
+
+  const phoneAndCmnd = checkStructuredHygiene({ note: 'CMND 025 123 456 090 123 4567' });
+  assert.equal(phoneAndCmnd.pii.findings.includes('national_id_detected'), true);
+  assert.equal(phoneAndCmnd.pii.findings.includes('phone_detected'), true);
 });

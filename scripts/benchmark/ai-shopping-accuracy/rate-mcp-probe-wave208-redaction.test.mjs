@@ -2276,3 +2276,90 @@ test('issue #6322: raw JSON error scans detect double-spaced CCCD in duplicate k
   assert.equal(redactAndBoundErrorText('CCCD số 079203001234'.normalize('NFD')), '[redacted-id]');
   assert.equal(redactAndBoundErrorText('CCCD: 079 203 001 234 09:30'), '[redacted-id] 09:30');
 });
+
+test('issue #6333: redactAndBoundErrorText and raw JSON checks handle CMND+phone, CMND+year/count, mixed separators, and Vietnamese prose boundaries', () => {
+  assert.equal(
+    redactAndBoundErrorText('CMND 025 123 456 090 123 4567'),
+    '[redacted-id] [redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 025 123 456 1990'),
+    '[redacted-id] 1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 025 123 456 1500 requests'),
+    '[redacted-id] 1500 requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001-234'),
+    '[redacted-id]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234-1'),
+    '[redacted-id]-1'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234.429'),
+    '[redacted-id].429'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234-01/01/1990'),
+    '[redacted-id]-01/01/1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 025123456-0901234567'),
+    '[redacted-id]-[redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234đã được sử dụng'),
+    '[redacted-id]đã được sử dụng'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234\u200bđã được sử dụng'),
+    '[redacted-id]đã được sử dụng'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 requests'),
+    '[redacted-id] requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 090 123 4567'),
+    '[redacted-id] [redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001-2345'),
+    '[redacted-id]-2345'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-1990'),
+    '[redacted-id]-1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-12-2020'),
+    '[redacted-id]-12-2020'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-123-4567'),
+    '[redacted-id]-123-4567'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-2nd request'),
+    '[redacted-id]-2nd request'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 123456789.1500 requests'),
+    '[redacted-id].1500 requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234-1990'),
+    '[redacted-id]-1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234-01/01/1990'),
+    '[redacted-id]-01/01/1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD sốc 079203001234'),
+    'CCCD sốc 079203001234'
+  );
+});

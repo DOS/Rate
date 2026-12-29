@@ -1131,6 +1131,106 @@ test('issue #6323: agent-card and server-card redact bad URLs and completions me
   assert.equal(JSON.stringify(serverObjRes).includes(sampleEmail), false);
 });
 
+test('issue #6333: server-card resourceTemplateUris sanitize query/hash/credentials and percent-encoded emails while preserving raw parity checks', () => {
+  const fixtures = buildDryRunFixtures();
+  const baseCard = JSON.parse(fixtures.wellKnownMcpServerCard.body);
+  const baseLiveTemplates = JSON.parse(fixtures.mcpResourceTemplatesList.body).result.resourceTemplates.map(
+    (t) => t.uriTemplate
+  );
+
+  const queryTemplate = 'rate://extra/{slug}?access_token=sample_token';
+  const encodedEmailTemplate = 'rate://extra/alice%40example.com/{slug}';
+  const doubleEncodedEmailTemplate = 'rate://extra/alice%2540example.com/{slug}';
+  const credsTemplate = 'rate://user:secretpass@extra/{slug}';
+  const hashTemplate = 'rate://extra/{slug}#secret_fragment_token';
+  const encodedQueryTemplate = 'rate://extra/{slug}%3Faccess_token=encoded_token';
+  const overflowTemplate = 'rate://extra/alice%25252525252540example.com/{slug}';
+  const ambiguousSplitTemplate = 'rate://extra/a//b?x=@c/{slug}';
+  const authorityEmailTemplate = 'rate://alice%40example.com/{slug}';
+  const authorityDoubleEmailTemplate = 'rate://alice%2540example.com/{slug}';
+  const authorityCredsTemplate = 'rate://user%3Aencodedpass%40extra/{slug}';
+
+  const cardWithExtras = {
+    ...baseCard,
+    resourceTemplates: [
+      ...baseCard.resourceTemplates,
+      { uriTemplate: queryTemplate, name: 'query-extra' },
+      { uriTemplate: encodedEmailTemplate, name: 'encoded-email-extra' },
+      { uriTemplate: doubleEncodedEmailTemplate, name: 'double-encoded-email-extra' },
+      { uriTemplate: credsTemplate, name: 'creds-extra' },
+      { uriTemplate: hashTemplate, name: 'hash-extra' },
+      { uriTemplate: encodedQueryTemplate, name: 'encoded-query-extra' },
+      { uriTemplate: overflowTemplate, name: 'overflow-extra' },
+      { uriTemplate: ambiguousSplitTemplate, name: 'ambiguous-extra' },
+      { uriTemplate: authorityEmailTemplate, name: 'authority-email-extra' },
+      { uriTemplate: authorityDoubleEmailTemplate, name: 'authority-double-email-extra' },
+      { uriTemplate: authorityCredsTemplate, name: 'authority-creds-extra' },
+    ],
+  };
+
+  // Parity compares raw strings: mismatch when live omits the query string.
+  const driftRes = evaluateWellKnownMcpServerCard(JSON.stringify(cardWithExtras), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: fixtures.wellKnownMcpServerCard.headers,
+    mcpResourceTemplatesDetails: {
+      templateUris: [
+        ...baseLiveTemplates,
+        'rate://extra/{slug}',
+        encodedEmailTemplate,
+        doubleEncodedEmailTemplate,
+        credsTemplate,
+        hashTemplate,
+        encodedQueryTemplate,
+        overflowTemplate,
+        ambiguousSplitTemplate,
+        authorityEmailTemplate,
+        authorityDoubleEmailTemplate,
+        authorityCredsTemplate,
+      ],
+      templateCount: baseLiveTemplates.length + 11,
+      templatesWellFormed: true,
+    },
+  });
+
+  const parityCheck = driftRes.checks.find((c) => c.id === 'resource_templates_parity');
+  assert.equal(parityCheck.pass, false);
+  assert.equal(driftRes.details.resourceTemplatesParityPassed, false);
+
+  const serialized = JSON.stringify(driftRes);
+  for (const secret of [
+    'access_token',
+    'sample_token',
+    'alice%40example.com',
+    'alice%2540example.com',
+    'alice@example.com',
+    'alice',
+    'secretpass',
+    'encodedpass',
+    'secret_fragment_token',
+    'encoded_token',
+    '%25252525252540',
+    '%3A',
+    '%40',
+  ]) {
+    assert.equal(serialized.includes(secret), false, `serialized report leaked ${secret}`);
+  }
+  assert.equal(driftRes.details.resourceTemplateUris.includes('rate://extra/{slug}'), true);
+  assert.equal(
+    driftRes.details.resourceTemplateUris.includes('rate:[REDACTED:email]/{slug}'),
+    true
+  );
+  assert.equal(
+    driftRes.details.resourceTemplateUris.includes('rate://[REDACTED:credentials]@extra/{slug}'),
+    true
+  );
+  assert.equal(
+    driftRes.details.resourceTemplateUris.includes('rate://[REDACTED:credentials]@example.com/{slug}'),
+    true
+  );
+  assert.equal(driftRes.details.resourceTemplateUris.includes('[REDACTED]'), true);
+});
+
 test('probe source preserves CodeQL URL substring safety and ASCII hyphen hygiene', () => {
   const source = fs.readFileSync(PROBE_SOURCE_PATH, 'utf8');
   assert.equal(source.includes('.includes(CANONICAL_RATE_ORIGIN)'), false);
