@@ -10,8 +10,10 @@ import {
   LANGUAGE_MODES,
   aggregateAiFeatureResults,
   checkHygieneCompliance,
+  checkStructuredHygiene,
   computeBinaryClassificationMetrics,
   foldVietnameseText,
+  isStandaloneUrlString,
   roundPct,
   scoreAiFeatureCase,
   scoreBuyOrWaitCase,
@@ -1347,4 +1349,66 @@ test('scoreDigestMarkdownResource validates headings, 4 sections, freshness, 5-s
     }).pass,
     true
   );
+});
+
+test('issue #6318: isStandaloneUrlString rejects format chars, hardened CCCD/IMEI detection, and narrowed 84.XXX.000 phone check', () => {
+  // Opus/FC P2 #9: format/zero-width chars (\p{Cf}) must disqualify standalone URL exemption.
+  assert.equal(isStandaloneUrlString('https://rate.vn/products/84901234567'), true);
+  assert.equal(isStandaloneUrlString('https://example.com\u200b0901234567'), false);
+  assert.equal(isStandaloneUrlString('https://example.com\uFEFF0901234567'), false);
+  assert.equal(isStandaloneUrlString('https://example.com\u200d0901234567'), false);
+
+  const zwPhone = checkStructuredHygiene({ url: 'https://example.com\u200b0901234567' });
+  assert.equal(zwPhone.pii.piiFree, false);
+  assert.equal(zwPhone.pii.findings.includes('phone_detected'), true);
+
+  const zwSplitPhone = checkStructuredHygiene({ url: 'https://example.com\u200b0\u200b901234567' });
+  assert.equal(zwSplitPhone.pii.piiFree, false);
+  assert.equal(zwSplitPhone.pii.findings.includes('phone_detected'), true);
+
+  assert.equal(
+    checkStructuredHygiene({ url: 'https://rate.vn/products/84901234567' }).pii.piiFree,
+    true
+  );
+
+  // Opus/FC P2 #7: hardened CCCD & IMEI label regexes without false positives.
+  const cccd = '012345678901';
+  const imei = '356938035643809';
+  for (const val of [`cccd_number: ${cccd}`, `cccd_${cccd}`, `"cccd":"${cccd}"`, `cccd: 012345\u200b678901`]) {
+    const res = checkStructuredHygiene({ note: val });
+    assert.equal(res.pii.piiFree, false, `expected PII failure for ${val}`);
+    assert.equal(res.pii.findings.includes('national_id_detected'), true);
+  }
+  assert.equal(
+    checkStructuredHygiene({ note: 'user\u200b@example.com' }).pii.findings.includes('email_detected'),
+    true
+  );
+  for (const val of [`imei_number: ${imei}`, `imei_${imei}`, `"imei":"${imei}"`]) {
+    const res = checkStructuredHygiene({ note: val });
+    assert.equal(res.pii.piiFree, false, `expected PII failure for ${val}`);
+    assert.equal(res.pii.findings.includes('imei_detected'), true);
+  }
+  for (const safe of [`cccd_request_id: ${cccd}`, `mycccd_number: ${cccd}`, `order_id=${cccd}`]) {
+    assert.equal(checkStructuredHygiene({ note: safe }).pii.piiFree, true, `unexpected FP for ${safe}`);
+  }
+
+  // Codex P1 #3: mixed-separator VN phones detected while VND prices remain exempt.
+  for (const phone of ['84.901.000-567', '84.901.000 567', '84.901.000 - 567', '84.901.000.567']) {
+    const res = checkStructuredHygiene({ message: phone });
+    assert.equal(res.pii.piiFree, false, `expected phone_detected for ${phone}`);
+    assert.equal(res.pii.findings.includes('phone_detected'), true);
+  }
+  for (const price of [
+    '84.990.000',
+    '84.990.000 VND',
+    '84.990.000 - 104.990.000',
+    '84.990.000 512GB',
+    '84.990.000 512 GB',
+    '84.990.000 - 120 reviews',
+    '84.990.000 - 120 đánh giá',
+    '84.990.000 100% chính hãng',
+    '84.990.000 365 ngày',
+  ]) {
+    assert.equal(checkStructuredHygiene({ message: price }).pii.piiFree, true, `unexpected FP for ${price}`);
+  }
 });

@@ -1444,3 +1444,88 @@ test('issue #6309: isUrlKey grouped IMEI matching avoids random Luhn-15 FPs and 
   assert.equal(opaqueItemRes.pass, true, JSON.stringify(opaqueItemRes.checks));
   assert.equal(checkById(opaqueItemRes, 'pii_redaction')?.pass, true);
 });
+
+test('issue #6318: discovery URL redaction preserves credential boundaries and structured IMEI params are detected', () => {
+  const dry = buildDryRunFixtures();
+
+  // Codex P1 #2: %23 / literal # / nested double-encoding / double-slash inside userinfo must never leak.
+  const credCases = [
+    'https://user:my%23password@rate.vn',
+    'https://user:my%23password@rate.vn/openapi.json',
+    '//user:my%23password@rate.vn/logo.png',
+    'https://user:my#password@rate.vn/logo.png',
+    '/r/https%3A%2F%2Fuser:my%23password@evil.example',
+    'https://evil.example/r/https%3A%2F%2Fuser:my%23password@other.example',
+    '/r/https%253A%252F%252Fuser:my%23password@evil.example',
+    '/r/https%3A%2F%2Fuser:my%2F%2Fpassword@evil.example',
+    'https://evil.example/r/https%3A%2F%2Fuser:my#password@other.example',
+    '/r/https%3A%2F%2Fuser:my#password@evil.example',
+    '/r/https%3A%2F%2Fuser:my?password@evil.example',
+    'https://evil.example/r/https://user:my#password@other.example',
+    'https://evil.example/r/https://user:my?password@other.example',
+    '/r/https%3A/%2Fuser:my#password%40evil.example',
+    'https://evil.example/r/https%3A%2F%2Fuser:my#password%40other.example',
+    'https://user:123#password@rate.vn/logo.png',
+    'https://user:123?password@rate.vn/logo.png',
+    'https://user#password@rate.vn/logo.png',
+    'https://user?password@rate.vn/logo.png',
+    '//user:my pass@rate.vn/logo.png',
+    '/r/https:/%2Fuser:my%20pass@evil.example',
+  ];
+  for (const badLogo of credCases) {
+    const fx = JSON.parse(dry.wellKnownAiPlugin.body);
+    fx.logo_url = badLogo;
+    const res = evaluateWellKnownAiPlugin(JSON.stringify(fx), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownAiPlugin.headers,
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of ['user', 'my%23', 'my#', 'password']) {
+      assert.equal(serialized.includes(secret), false, `${badLogo} leaked "${secret}" in ${serialized}`);
+    }
+    const sample = checkById(res, 'canonical_rate_urls')?.sample;
+    assert.equal(typeof sample, 'string', `${badLogo} sample must be string`);
+    assert.equal(
+      sample === '[REDACTED]' || sample.includes('[REDACTED:credentials]'),
+      true,
+      `${badLogo} expected redacted marker, got ${sample}`
+    );
+    // Explicitly check "my" does not leak as part of a userinfo fragment.
+    assert.equal(sample.includes('my'), false, `${badLogo} leaked "my" in ${sample}`);
+  }
+
+  // Codex P2 #4: structured query parameter names with IMEI values must fail pii_redaction.
+  const fixture = buildDryRunFixtures().originLookup;
+  for (const url of [
+    'https://rate.vn/ref?device[imei]=35693-80356-43809',
+    'https://rate.vn/ref?device.imei=35693-80356-43809',
+    'https://rate.vn/ref?imei[]=35693-80356-43809',
+    'https://rate.vn/ref?a=1&device[0][imei]=35693-80356-43809',
+    'https://rate.vn/ref?device%5Bimei%5D=35693-80356-43809',
+  ]) {
+    const payload = JSON.parse(fixture.body);
+    payload.data.match.sourceUrl = url;
+    const res = evaluateOriginLookup(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(checkById(res, 'pii_redaction')?.pass, false, `${url} must fail pii_redaction`);
+  }
+
+  // Invalid Luhn and unrelated param names still pass.
+  for (const safeUrl of [
+    'https://rate.vn/ref?device[imei]=35693-80356-43800',
+    'https://rate.vn/search?q=imei&id=35693-80356-43809',
+  ]) {
+    const payload = JSON.parse(fixture.body);
+    payload.data.match.sourceUrl = safeUrl;
+    const res = evaluateOriginLookup(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(checkById(res, 'pii_redaction')?.pass, true, `${safeUrl} must pass pii_redaction`);
+  }
+});
