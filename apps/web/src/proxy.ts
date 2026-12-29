@@ -693,9 +693,9 @@ function enrichNotFoundMarkdownBody(baseBody: string): string {
       `- MCP Server Card (SEP-1649): ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`
     );
   }
-  if (!baseBody.includes('/api/v1/rate/lookup')) {
+  if (!baseBody.includes(`https://${API_SUBDOMAIN_HOST}/v1/lookup`)) {
     extraLines.push(
-      `- Search & Catalog Lookup Hint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q=<product-or-brand>`
+      `- Search & Catalog Lookup Hint: https://${API_SUBDOMAIN_HOST}/v1/lookup?q=<product-or-brand>`
     );
   }
   if (extraLines.length === 0) {
