@@ -838,8 +838,8 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
       `llms.txt must stay <= 20 KB (got ${Buffer.byteLength(llmsTxt, 'utf8')})`
     );
     assert.ok(
-      Buffer.byteLength(llmsFullTxt, 'utf8') <= 30 * 1024,
-      `llms-full.txt must stay <= 30 KB (got ${Buffer.byteLength(llmsFullTxt, 'utf8')})`
+      Buffer.byteLength(llmsFullTxt, 'utf8') <= 29 * 1024,
+      `llms-full.txt must stay <= 29 KB headroom guard (got ${Buffer.byteLength(llmsFullTxt, 'utf8')})`
     );
 
     for (const doc of [llmsTxt, llmsFullTxt]) {
