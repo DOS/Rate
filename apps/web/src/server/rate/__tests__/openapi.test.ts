@@ -3706,8 +3706,32 @@ async function main() {
     );
   }
 
+  // DOS/Rate#6585: both Markdown-emitting operations document the runtime Access-Control-Expose-Headers.
+  const baseExposeHeaders =
+    'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness';
+  const markdownExposeHeaders = `${baseExposeHeaders}, Content-Signal, X-Markdown-Tokens`;
+  for (const apiPath of ['/api/v1/rate/markdown', '/api/v1/rate/ai-digest']) {
+    const exposeHeader =
+      spec.paths[apiPath]?.get?.responses['200']?.headers?.[
+        'Access-Control-Expose-Headers'
+      ];
+    assert.ok(
+      exposeHeader,
+      `${apiPath} 200 must document Access-Control-Expose-Headers`
+    );
+    assert.equal(exposeHeader.schema?.type, 'string');
+    assert.equal(exposeHeader.schema?.example, markdownExposeHeaders);
+    assert.doesNotMatch(String(exposeHeader.description), /[\u2013\u2014]/);
+  }
+  assert.ok(
+    String(
+      aiDigest200Headers['Access-Control-Expose-Headers']?.description
+    ).includes(`base list \`${baseExposeHeaders}\``),
+    'ai-digest must document the base expose list of JSON responses'
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585)`
   );
 }
 

@@ -806,6 +806,12 @@ describe('Wave 185 OpenAPI parity for /api/v1/rate/og and /api/v1/rate/markdown 
         'ai-train=yes, search=yes, ai-input=yes'
       );
       assert.ok(Number(okRes.headers.get('x-markdown-tokens')) > 0);
+      const spec = buildRateOpenApiSpec() as unknown as OpenApiSpecShape;
+      assert.equal(
+        spec.paths?.['/api/v1/rate/markdown']?.get?.responses?.['200']
+          ?.headers?.['Access-Control-Expose-Headers']?.schema?.example,
+        okRes.headers.get('access-control-expose-headers')
+      );
 
       // 2. Fail-fast 400 INVALID_QUERY on malformed URL
       const badUrlRes = await markdownRoute.GET({

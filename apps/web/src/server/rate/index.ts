@@ -222,11 +222,12 @@ import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 const log = createLogger('server.rate');
 
 // Next skips Data Cache entries over 2 MB (it warns on each such write and
-// stores nothing; in dev it throws). JSON length is the unit Next measures,
-// and the unfiltered merchant directory is one entry shared by /, /merchants
-// and the APIs. Warn before it gets there, so the cutover to a split cache is
-// planned, not discovered as a full directory scan on every request
-// (DOS/Rate#488).
+// stores nothing; in dev it throws). We measure the UTF-8 byte length of the
+// serialized JSON so multibyte text (such as Vietnamese) cannot silently
+// exceed the 2 MB limit. The unfiltered merchant directory is one entry shared
+// by /, /merchants and the APIs. Warn before it gets there, so the cutover to
+// a split cache is planned, not discovered as a full directory scan on every
+// request (DOS/Rate#488).
 const MERCHANT_CACHE_WARN_BYTES = 1_500_000;
 
 export {
@@ -1683,7 +1684,7 @@ const _fetchMerchantsListDataCache = withRateDataCache(
   async (serializedParams: string) => {
     const parsed = JSON.parse(serializedParams) as MerchantListFilterParams;
     const merchants = await _getMerchantsList(parsed);
-    const bytes = JSON.stringify(merchants).length;
+    const bytes = Buffer.byteLength(JSON.stringify(merchants), 'utf8');
     if (bytes > MERCHANT_CACHE_WARN_BYTES) {
       log.warn('merchant directory cache entry near the 2 MB limit', {
         bytes,
@@ -2144,7 +2145,8 @@ const _getCachedInspectionByKey = cache(async (query: string) => {
   const cached = await withRateDataCache(
     async (q: string) => {
       const result = await inspectProductOrShopUrlWithRadar(q);
-      return JSON.stringify(result).length > INSPECT_CACHE_MAX_BYTES
+      return Buffer.byteLength(JSON.stringify(result), 'utf8') >
+        INSPECT_CACHE_MAX_BYTES
         ? { tooLarge: true as const }
         : result;
     },
@@ -2277,7 +2279,7 @@ const _getCachedSitemapRowsData = withRateDataCache(
       merchants: rows.merchants,
       categories: [...rows.categorySlugById],
     };
-    const bytes = JSON.stringify(data).length;
+    const bytes = Buffer.byteLength(JSON.stringify(data), 'utf8');
     if (bytes > SITEMAP_CACHE_WARN_BYTES) {
       log.warn('sitemap rows near the Data Cache entry limit', { bytes });
     }

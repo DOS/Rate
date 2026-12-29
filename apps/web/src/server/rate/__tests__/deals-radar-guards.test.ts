@@ -44,10 +44,9 @@ const { freshMarketStats, isOfferNonNew, productMarketStats } = loadModule(
 const { computeOffersPriceSpreadAudit } = loadModule(
   '@/components/leaderboard/ProductOffersExplorer'
 ) as typeof import('@/components/leaderboard/ProductOffersExplorer');
-const {
-  evaluateExtensionPriceVerdict,
-  lookupExtensionProduct,
-} = loadModule('../extension') as typeof import('../extension');
+const { evaluateExtensionPriceVerdict, lookupExtensionProduct } = loadModule(
+  '../extension'
+) as typeof import('../extension');
 const {
   resolveWatchlistMasterPriceBounds,
   selectBestOfferFromListings,
@@ -66,6 +65,7 @@ const {
   getCrossPlatformDealRadar,
   hasDeepDiscountSellerEvidence,
   normalizeDealRadarOptions,
+  trimDealRadarDatasetToBudgetForTests,
 } = loadModule('../deals') as typeof import('../deals');
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
@@ -3237,8 +3237,7 @@ test('getCrossPlatformDealRadar reuses a single unstable_cache entry across minT
           : input.url;
     const url = new URL(rawUrl);
     if (url.pathname.includes('/rest/v1/rpc/')) {
-      const bodyText =
-        typeof init?.body === 'string' ? init.body : '';
+      const bodyText = typeof init?.body === 'string' ? init.body : '';
       if (bodyText) {
         try {
           const parsed = JSON.parse(bodyText) as Record<string, unknown>;
@@ -3261,34 +3260,37 @@ test('getCrossPlatformDealRadar reuses a single unstable_cache entry across minT
       const select = url.searchParams.get('select') ?? '';
       if (select.includes('item_id')) {
         if (url.searchParams.get('item_id')) {
-          return jsonResp([
-            {
-              id: MASTER_PHONE_ID,
-              item_id: ITEM_PHONE_ID,
-              slug: 'cache-key-phone-official',
-              name: 'Cache Key Phone Official',
-              variant_key: '128gb',
-              variant_name: '128GB',
-              sort_order: 1,
-              storage_gb: 128,
-              min_price: 10_000_000,
-              max_price: 13_000_000,
-              merchant_count: 3,
-            },
-            {
-              id: MASTER_PHONE_256_ID,
-              item_id: ITEM_PHONE_ID,
-              slug: 'cache-key-phone-null-trust',
-              name: 'Cache Key Phone Null Trust',
-              variant_key: '256gb',
-              variant_name: '256GB',
-              sort_order: 2,
-              storage_gb: 256,
-              min_price: 9_000_000,
-              max_price: 12_500_000,
-              merchant_count: 3,
-            },
-          ], url);
+          return jsonResp(
+            [
+              {
+                id: MASTER_PHONE_ID,
+                item_id: ITEM_PHONE_ID,
+                slug: 'cache-key-phone-official',
+                name: 'Cache Key Phone Official',
+                variant_key: '128gb',
+                variant_name: '128GB',
+                sort_order: 1,
+                storage_gb: 128,
+                min_price: 10_000_000,
+                max_price: 13_000_000,
+                merchant_count: 3,
+              },
+              {
+                id: MASTER_PHONE_256_ID,
+                item_id: ITEM_PHONE_ID,
+                slug: 'cache-key-phone-null-trust',
+                name: 'Cache Key Phone Null Trust',
+                variant_key: '256gb',
+                variant_name: '256GB',
+                sort_order: 2,
+                storage_gb: 256,
+                min_price: 9_000_000,
+                max_price: 12_500_000,
+                merchant_count: 3,
+              },
+            ],
+            url
+          );
         }
         return jsonResp([{ id: MASTER_PHONE_ID, item_id: ITEM_PHONE_ID }], url);
       }
@@ -3299,25 +3301,28 @@ test('getCrossPlatformDealRadar reuses a single unstable_cache entry across minT
       return jsonResp([masterOfficial, masterNullTrust], url);
     }
     if (url.pathname.endsWith('/rest/v1/items')) {
-      return jsonResp([
-        {
-          id: ITEM_PHONE_ID,
-          item_key: 'guardbrand:cache-key-phone',
-          slug: 'cache-key-phone',
-          name: 'Cache Key Phone',
-          brand: 'GuardBrand',
-          model: 'Cache Key Phone',
-          category_id: CAT_TABLETS_ID,
-          default_variant_id: MASTER_PHONE_ID,
-          min_price: 9_000_000,
-          max_price: 13_000_000,
-          price_variant_count: 2,
-          merchant_count: 3,
-          listing_count: 6,
-          unknown_variant_listing_count: 0,
-          updated_at: null,
-        },
-      ], url);
+      return jsonResp(
+        [
+          {
+            id: ITEM_PHONE_ID,
+            item_key: 'guardbrand:cache-key-phone',
+            slug: 'cache-key-phone',
+            name: 'Cache Key Phone',
+            brand: 'GuardBrand',
+            model: 'Cache Key Phone',
+            category_id: CAT_TABLETS_ID,
+            default_variant_id: MASTER_PHONE_ID,
+            min_price: 9_000_000,
+            max_price: 13_000_000,
+            price_variant_count: 2,
+            merchant_count: 3,
+            listing_count: 6,
+            unknown_variant_listing_count: 0,
+            updated_at: null,
+          },
+        ],
+        url
+      );
     }
     if (url.pathname.endsWith('/rest/v1/v_products_with_merchant_trust')) {
       const offsetRaw = url.searchParams.get('offset');
@@ -3564,10 +3569,7 @@ test('getCrossPlatformDealRadar widens candidateFetchLimit for selective categor
   assert.equal(trust12.genuineDeals[0]?.productSlug, 'pool-phone-45');
 
   // Unfiltered limit=25 stays at Math.max(36, 25 * 2) = 50.
-  await getCrossPlatformDealRadar(
-    { categorySlug: 'all', limit: 25 },
-    poolDeps
-  );
+  await getCrossPlatformDealRadar({ categorySlug: 'all', limit: 25 }, poolDeps);
   assert.equal(capturedLimits.at(-1)?.limit, 50);
 
   // Selective filter with limit=50 widens to Math.min(Math.max(50 * 8, 200), 500) = 400.
@@ -3910,7 +3912,8 @@ test('getCrossPlatformDealRadar preserves offers with null observed_at and 30-da
           ],
         ]),
       getItemLinksForMasters: async () => new Map(),
-      getCategorySlugById: async () => new Map([[CAT_PHONES_ID, 'smartphones']]),
+      getCategorySlugById: async () =>
+        new Map([[CAT_PHONES_ID, 'smartphones']]),
     }
   );
 
@@ -3920,4 +3923,174 @@ test('getCrossPlatformDealRadar preserves offers with null observed_at and 30-da
   assert.equal(radar.genuineDeals[0]?.priceCurrent, 9_000_000);
   assert.equal(radar.genuineDeals[0]?.marketMedianPrice, 11_000_000);
   assert.equal(radar.genuineDeals[0]?.observed_at, staleUpdatedAt);
+});
+
+test('trimDealRadarDatasetToBudget enforces UTF-8 byte budget on multibyte Vietnamese payloads, remaps merchants, prunes maps, and falls back to keepCount=0 (DOS/Rate#6581)', () => {
+  const vnText =
+    'Điện thoại thông minh chính hãng giá tốt nhất Việt Nam - ưu đãi đặc biệt cuối tuần ';
+  const vnLong = vnText.repeat(12);
+  const merchantDropped = {
+    id: 'm-dropped',
+    name: `Cửa hàng bị cắt ${vnText}`,
+    platform: 'shopee',
+  };
+  const merchantKeptFirst = {
+    id: 'm-kept-1',
+    name: `Cửa hàng giữ lại 1 ${vnText}`,
+    platform: 'lazada',
+  };
+  const merchantKeptSecond = {
+    id: 'm-kept-2',
+    name: `Cửa hàng giữ lại 2 ${vnText}`,
+    platform: 'tiki',
+  };
+  const merchantUnused = {
+    id: 'm-unused',
+    name: 'Unused shop',
+    platform: 'shopee',
+  };
+
+  const makeCompactCluster = (
+    id: string,
+    slug: string,
+    merchantIdx: number,
+    offerId: string
+  ) => ({
+    m: makeMaster({
+      id,
+      slug,
+      name: `Sản phẩm ${vnLong}`,
+    }),
+    o: [
+      [
+        offerId,
+        'shopee',
+        `Ưu đãi ${vnLong}`,
+        `https://shop.example.test/${offerId}`,
+        10_000_000,
+        12_000_000,
+        10,
+        'in_stock',
+        '2026-12-01T00:00:00.000Z',
+        'VND',
+        merchantIdx,
+        'fresh',
+      ] as const,
+    ],
+  });
+
+  const itemId1 = '33333333-3333-4333-8333-000000000001';
+  const itemId2 = '33333333-3333-4333-8333-000000000002';
+  const itemId3 = '33333333-3333-4333-8333-000000000003';
+  const masterId1 = '22222222-2222-4222-8222-000000000001';
+  const masterId2 = '22222222-2222-4222-8222-000000000002';
+  const masterId3 = '22222222-2222-4222-8222-000000000003';
+  const slug1 = 'vn-phone-1';
+  const slug2 = 'vn-phone-2';
+  const slug3 = 'vn-phone-3';
+
+  const dataset = {
+    generatedAt: '2026-12-29T00:00:00.000Z',
+    merchants: [
+      merchantDropped,
+      merchantKeptFirst,
+      merchantKeptSecond,
+      merchantUnused,
+    ],
+    clusters: [
+      makeCompactCluster(masterId1, slug1, 1, 'offer-1'),
+      makeCompactCluster(masterId2, slug2, 2, 'offer-2'),
+      makeCompactCluster(masterId3, slug3, 0, 'offer-3'),
+    ],
+    itemsByIdEntries: [
+      [itemId1, makeItemLink(masterId1, slug1, CAT_PHONES_ID, [])] as const,
+      [itemId2, makeItemLink(masterId2, slug2, CAT_PHONES_ID, [])] as const,
+      [itemId3, makeItemLink(masterId3, slug3, CAT_PHONES_ID, [])] as const,
+    ],
+    masterToItemIdEntries: [
+      [masterId1, itemId1] as const,
+      [masterId2, itemId2] as const,
+      [masterId3, itemId3] as const,
+    ],
+    categorySlugEntries: [[CAT_PHONES_ID, 'smartphones']] as const,
+    displayNamesBySlugEntries: [
+      [
+        slug1,
+        { vi: `Tên hiển thị 1 ${vnText}`, en: 'Display Name 1' },
+      ] as const,
+      [
+        slug2,
+        { vi: `Tên hiển thị 2 ${vnText}`, en: 'Display Name 2' },
+      ] as const,
+      [
+        slug3,
+        { vi: `Tên hiển thị 3 ${vnText}`, en: 'Display Name 3' },
+      ] as const,
+    ],
+  };
+
+  const fullSerialized = JSON.stringify(dataset);
+  const fullUtf16Len = fullSerialized.length;
+  const fullUtf8Bytes = Buffer.byteLength(fullSerialized, 'utf8');
+  assert.ok(
+    fullUtf8Bytes > fullUtf16Len,
+    'expected Vietnamese payload UTF-8 byte length to exceed UTF-16 length'
+  );
+
+  // Pick a budget strictly above UTF-16 length (so .length would skip trimming)
+  // yet below full UTF-8 byte length (so Buffer.byteLength triggers trimming).
+  const maxBytes = fullUtf16Len + 256;
+  assert.ok(fullUtf16Len <= maxBytes);
+  assert.ok(fullUtf8Bytes > maxBytes);
+
+  const trimmed = trimDealRadarDatasetToBudgetForTests(dataset, maxBytes);
+  const trimmedUtf8Bytes = Buffer.byteLength(JSON.stringify(trimmed), 'utf8');
+  assert.ok(
+    trimmedUtf8Bytes <= maxBytes,
+    `expected trimmed UTF-8 bytes (${trimmedUtf8Bytes}) <= maxBytes (${maxBytes})`
+  );
+  assert.equal(trimmed.clusters.length, 2);
+  assert.deepEqual(trimmed.categorySlugEntries, dataset.categorySlugEntries);
+  assert.equal(trimmed.generatedAt, dataset.generatedAt);
+
+  // Verify merchant indexes were compacted and remap to original merchants
+  assert.deepEqual(trimmed.merchants, [merchantKeptFirst, merchantKeptSecond]);
+  assert.equal(trimmed.clusters[0]?.o[0]?.[10], 0);
+  assert.equal(trimmed.clusters[1]?.o[0]?.[10], 1);
+  for (let i = 0; i < trimmed.clusters.length; i += 1) {
+    const origCluster = dataset.clusters[i]!;
+    const trimmedCluster = trimmed.clusters[i]!;
+    for (let j = 0; j < trimmedCluster.o.length; j += 1) {
+      const origMerchantIdx = origCluster.o[j]![10];
+      const remappedMerchantIdx = trimmedCluster.o[j]![10];
+      assert.deepEqual(
+        trimmed.merchants[remappedMerchantIdx],
+        dataset.merchants[origMerchantIdx]
+      );
+    }
+  }
+
+  // Verify secondary maps are pruned to kept clusters only
+  assert.deepEqual(trimmed.masterToItemIdEntries, [
+    [masterId1, itemId1],
+    [masterId2, itemId2],
+  ]);
+  assert.deepEqual(
+    trimmed.itemsByIdEntries.map(([id]) => id),
+    [itemId1, itemId2]
+  );
+  assert.deepEqual(
+    trimmed.displayNamesBySlugEntries?.map(([slug]) => slug),
+    [slug1, slug2]
+  );
+
+  // Verify keepCount = 0 fallback when even an empty shell exceeds maxBytes
+  const fallback = trimDealRadarDatasetToBudgetForTests(dataset, 1);
+  assert.equal(fallback.clusters.length, 0);
+  assert.equal(fallback.merchants.length, 0);
+  assert.equal(fallback.itemsByIdEntries.length, 0);
+  assert.equal(fallback.masterToItemIdEntries.length, 0);
+  assert.equal(fallback.displayNamesBySlugEntries, undefined);
+  assert.deepEqual(fallback.categorySlugEntries, dataset.categorySlugEntries);
+  assert.equal(fallback.generatedAt, dataset.generatedAt);
 });
