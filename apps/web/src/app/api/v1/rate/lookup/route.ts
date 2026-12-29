@@ -97,6 +97,22 @@ const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
 };
 
+function withActiveRateLimitHeaders(
+  rateLimitCheck: RateLimitCheckResult | null
+): Record<string, string> {
+  if (rateLimitCheck) {
+    const rateLimitHeaders = buildRateLimitHeaders(rateLimitCheck);
+    return {
+      ...rateLimitHeaders,
+      'RateLimit-Policy': `${rateLimitHeaders['RateLimit-Limit']};w=${DEFAULT_LOOKUP_WINDOW_SECONDS}`,
+    };
+  }
+  return buildPublicPolicyRateLimitHeaders(
+    DEFAULT_LOOKUP_RATE_LIMIT,
+    DEFAULT_LOOKUP_WINDOW_SECONDS
+  );
+}
+
 function isUnsafeKey(key: string): boolean {
   return UNSAFE_KEYS.has(key.toLowerCase());
 }
@@ -887,7 +903,7 @@ async function handleLookupGet(
         undefined,
         {
           ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
+          ...withActiveRateLimitHeaders(rateLimitCheck),
         }
       );
     }
@@ -900,7 +916,7 @@ async function handleLookupGet(
         undefined,
         {
           ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
+          ...withActiveRateLimitHeaders(rateLimitCheck),
         }
       );
     }
@@ -1078,12 +1094,7 @@ async function handleLookupGet(
     }
     let rateLimitHeaders: Record<string, string>;
     try {
-      rateLimitHeaders = rateLimitCheck
-        ? buildRateLimitHeaders(rateLimitCheck)
-        : buildPublicPolicyRateLimitHeaders(
-            DEFAULT_LOOKUP_RATE_LIMIT,
-            DEFAULT_LOOKUP_WINDOW_SECONDS
-          );
+      rateLimitHeaders = withActiveRateLimitHeaders(rateLimitCheck);
     } catch {
       rateLimitHeaders = buildPublicPolicyRateLimitHeaders(
         DEFAULT_LOOKUP_RATE_LIMIT,

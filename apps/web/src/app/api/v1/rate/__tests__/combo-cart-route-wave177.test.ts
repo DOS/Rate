@@ -80,6 +80,11 @@ function assertErrorResponseInvariants(
     '60',
     `${label}: expected RateLimit-Limit: 60`
   );
+  assert.equal(
+    res.headers.get('ratelimit-policy'),
+    '60;w=60',
+    `${label}: expected RateLimit-Policy: 60;w=60`
+  );
   assert.ok(
     res.headers.get('ratelimit-remaining') !== null,
     `${label}: expected RateLimit-Remaining header`
