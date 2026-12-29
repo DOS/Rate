@@ -3561,12 +3561,71 @@ test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical 
   for (const row of [
     `|**${CANONICAL_RATE_ORIGIN}/deals**|http://rate.vn/x|`,
     `| ${CANONICAL_RATE_ORIGIN}/deals|http://rate.vn/x|`,
+    `col1 | ${CANONICAL_RATE_ORIGIN}/foo|http://rate.vn/x`,
+    `> | col1 | ${CANONICAL_RATE_ORIGIN}/foo|http://rate.vn/x |`,
+    `> col1 | ${CANONICAL_RATE_ORIGIN}/foo|http://rate.vn/x`,
+    `>> | ${CANONICAL_RATE_ORIGIN}/foo|http://rate.vn/x |`,
+    `col1 | **${CANONICAL_RATE_ORIGIN}/foo**|http://rate.vn/x`,
+    `${CANONICAL_RATE_ORIGIN}|http://rate.vn/x`,
+    `${CANONICAL_RATE_ORIGIN}|http://evil.example@rate.vn/`,
+    `${CANONICAL_RATE_ORIGIN}/foo|http://rate.vn/x`,
+    `> ${CANONICAL_RATE_ORIGIN}/foo|http://rate.vn/x`,
+    `${CANONICAL_RATE_ORIGIN}/foo|**http://rate.vn/x**`,
+    `${CANONICAL_RATE_ORIGIN}/foo|\`http://rate.vn/x\``,
+    `${CANONICAL_RATE_ORIGIN}/foo|col2|http://rate.vn/x`,
+    `https://a|b@rate.vn/|http://rate.vn/x`,
+    `col1 | https://a|b@rate.vn/|col3`,
+    `> | col1 | https://a|b@rate.vn/|col3 |`,
+    `> https://a|b@rate.vn/ | ${CANONICAL_RATE_ORIGIN}/foo|http://rate.vn/x`,
+    `Compare https://a|b@rate.vn/ with https://rate.vn|evil.example/`,
+    `foo \\\\| ${CANONICAL_RATE_ORIGIN}/foo|http://rate.vn/x`,
   ]) {
     const rowRes = evalLlms(`${dry.llmsTxt.body}\n${row}\n`);
     assert.equal(
       checkById(rowRes, 'canonical_rate_urls')?.pass,
       false,
       `canonical_rate_urls must catch non-canonical URL in table row: ${row}`
+    );
+  }
+
+  // Escaped pipe before an unparseable pipe-host URL must not split it into https://rate.vn.
+  const escapedPipeNoCanonRes = evalLlms(
+    `${dry.llmsTxt.body.replaceAll(CANONICAL_RATE_ORIGIN, 'https://example.invalid')}\nfoo \\| https://rate.vn|evil.example/\n`
+  );
+  assert.equal(
+    checkById(escapedPipeNoCanonRes, 'canonical_rate_urls')?.pass,
+    false,
+    'escaped pipe must not forge a canonical https://rate.vn URL from https://rate.vn|evil.example/'
+  );
+
+  for (const [label, rowReplacement] of [
+    ['pipe-less row', `\ncol1 | ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['blockquoted row', `\n> | col1 | ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo |\n`],
+    ['blockquoted pipe-less row', `\n> col1 | ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['nested blockquoted row', `\n> > | col1 | ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo |\n`],
+    ['escaped backslash before pipe', `\nfoo \\\\| ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['first-cell header above delimiter', `\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n---|---\n`],
+    ['first-cell body below delimiter', `\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['blockquoted first-cell body below delimiter', `\n> Endpoint|Label\n> ---|---\n> ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['first-cell second body row', `\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/openapi.json|Spec\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['first-cell third body row', `\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/openapi.json|Spec\n${CANONICAL_API_ORIGIN}/v1/health|Health\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['blockquoted first-cell third body row', `\n> Endpoint|Label\n> ---|---\n> ${CANONICAL_API_ORIGIN}/v1/openapi.json|Spec\n> ${CANONICAL_API_ORIGIN}/v1/health|Health\n> ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+  ]) {
+    const replaced = dry.llmsTxt.body.replace(
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+      rowReplacement
+    );
+    assert.notEqual(replaced, dry.llmsTxt.body, `${label} replacement must apply`);
+    const res = evalLlms(replaced);
+    assert.equal(
+      checkById(res, 'required_sections_present')?.pass,
+      true,
+      `${label} must preserve canonical combo-cart marker`
+    );
+    assert.equal(
+      checkById(res, 'canonical_rate_urls')?.pass,
+      true,
+      `${label} must not emit non-canonical URLs`
     );
   }
 });
