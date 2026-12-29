@@ -17,6 +17,7 @@ import {
   DEFAULT_ORIGIN_LOOKUP_GTIN,
   DEFAULT_ORIGIN_LOOKUP_IMEI,
   DEFAULT_ORIGIN_PROMPT_GTIN,
+  ORIGIN_EXPECTED_RATELIMIT_POLICY,
   ORIGIN_PROMPT_NAME,
   buildDryRunFixtures,
   evaluateLlmsTxt,
@@ -158,6 +159,7 @@ test('evaluateOriginLookup validates matched, unmatched, freshness, headers, rat
         'content-type': 'application/json; charset=utf-8',
         'x-content-type-options': 'nosniff',
         'x-rate-data-freshness': 'unknown',
+        'ratelimit-policy': ORIGIN_EXPECTED_RATELIMIT_POLICY,
       },
     }
   );
@@ -364,6 +366,7 @@ test('evaluateOriginEvidence validates X-Content-SHA256 integrity, immutable cac
     'cache-control': 'public, s-maxage=60, stale-while-revalidate=120',
     'x-content-type-options': 'nosniff',
     'x-rate-data-freshness': 'unknown',
+    'ratelimit-policy': ORIGIN_EXPECTED_RATELIMIT_POLICY,
   };
   assert.equal(
     evaluateOriginEvidence(notFoundBody, {
@@ -683,6 +686,7 @@ test('runAgentContractProbe live mode calls all 8 Wave 210 endpoints and permits
             'cache-control': 'public, s-maxage=60, stale-while-revalidate=120',
             'x-content-type-options': 'nosniff',
             'x-rate-data-freshness': 'unknown',
+            'ratelimit-policy': ORIGIN_EXPECTED_RATELIMIT_POLICY,
           },
         }
       );
@@ -761,6 +765,7 @@ test('runAgentContractProbe live mode calls all 8 Wave 210 endpoints and permits
             'cache-control': 'public, s-maxage=60, stale-while-revalidate=120',
             'x-content-type-options': 'nosniff',
             'x-rate-data-freshness': 'unknown',
+            'ratelimit-policy': ORIGIN_EXPECTED_RATELIMIT_POLICY,
           },
         }
       );
@@ -808,7 +813,7 @@ test('CLI --dry-run --wave210-origin-discovery exits 0 with 31 passing probes', 
     [PROBE_SCRIPT_PATH, '--dry-run', '--wave210-origin-discovery'],
     { encoding: 'utf8' }
   );
-  assert.match(stdout, /status=PASS checks=259\/259 \(100%\)/);
+  assert.match(stdout, /status=PASS checks=268\/268 \(100%\)/);
 });
 
 test('CI workflow wires agent-contract-probe-wave210-origin-discovery.test.mjs into node --test', () => {
@@ -2483,5 +2488,57 @@ test('issue #6401: evaluateWellKnownMcpJson enforces verify_product_origin and r
     );
     assert.equal(JSON.stringify(res).includes('bob@example.com'), false, `leaked email for ${label}`);
     assert.equal(JSON.stringify(res).includes('0987654321'), false, `leaked phone for ${label}`);
+  }
+});
+
+test('issue #6424: origin evaluators enforce RateLimit-Policy 30;w=60 without echoing untrusted header content', () => {
+  const dry = buildDryRunFixtures();
+  const sentinel = 'untrusted@example.com-0912345678';
+  const cases = [
+    [
+      'origin_lookup',
+      (headers) => evaluateOriginLookup(dry.originLookup.body, { httpStatus: 200, latencyMs: 10, headers }),
+      dry.originLookup.headers,
+    ],
+    [
+      'origin_lookup_imei_negative',
+      (headers) => evaluateOriginLookupImeiNegative(dry.originLookupImeiNegative.body, { httpStatus: 400, latencyMs: 5, headers }),
+      dry.originLookupImeiNegative.headers,
+    ],
+    [
+      'origin_evidence',
+      (headers) => evaluateOriginEvidence(dry.originEvidence.body, { httpStatus: 200, latencyMs: 10, headers }),
+      dry.originEvidence.headers,
+    ],
+    [
+      'origin_evidence_bad_uid_negative',
+      (headers) => evaluateOriginEvidenceBadUidNegative(dry.originEvidenceBadUidNegative.body, { httpStatus: 400, latencyMs: 5, headers }),
+      dry.originEvidenceBadUidNegative.headers,
+    ],
+  ];
+
+  for (const [label, run, baseHeaders] of cases) {
+    assert.equal(baseHeaders['ratelimit-policy'], '30;w=60', `${label} dry-run fixture must emit 30;w=60`);
+    const okRes = run(baseHeaders);
+    assert.equal(okRes.pass, true, `${label} valid fixture should pass`);
+    assert.equal(checkById(okRes, 'ratelimit_policy_valid')?.pass, true, `${label} valid check`);
+
+    const missingHeaders = { ...baseHeaders };
+    delete missingHeaders['ratelimit-policy'];
+    const missingRes = run(missingHeaders);
+    assert.equal(missingRes.pass, false, `${label} missing should fail`);
+    assert.equal(checkById(missingRes, 'ratelimit_policy_valid')?.pass, false, `${label} missing check`);
+
+    const malformedRes = run({ ...baseHeaders, 'ratelimit-policy': `30;w=60;bad=${sentinel}` });
+    const malformedCheck = checkById(malformedRes, 'ratelimit_policy_valid');
+    assert.equal(malformedRes.pass, false, `${label} malformed should fail`);
+    assert.equal(malformedCheck?.pass, false, `${label} malformed check`);
+    assert.equal(JSON.stringify(malformedCheck).includes(sentinel), false, `${label} malformed must not echo sentinel`);
+
+    const wrongRes = run({ ...baseHeaders, 'ratelimit-policy': '60;w=60' });
+    const wrongCheck = checkById(wrongRes, 'ratelimit_policy_valid');
+    assert.equal(wrongRes.pass, false, `${label} wrong quota should fail`);
+    assert.equal(wrongCheck?.pass, false, `${label} wrong quota check`);
+    assert.equal(JSON.stringify(wrongCheck).includes('60;w=60'), false, `${label} wrong quota must not echo observed policy`);
   }
 });
