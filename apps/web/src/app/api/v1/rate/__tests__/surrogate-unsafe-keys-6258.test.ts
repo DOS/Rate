@@ -196,10 +196,62 @@ describe('Re-check cleaned keys after sanitizeLoneSurrogates (DOS/Rate#6258)', (
     );
   });
 
-  it('merchants/route skips lone-surrogate unsafe keys before reading or setting own properties', async () => {
+  it('merchants/route fails closed on top-level merchant with lone-surrogate unsafe own keys without invoking getters', async () => {
     const realServerRate = require('@/server/rate') as Record<string, unknown>;
     const observedAt = '2026-12-28T10:00:00.000Z';
     const accessed: string[] = [];
+
+    const merchant = defineOwnProps([
+      ['id', '11111111-1111-4111-8111-000000006258'],
+      ['name', 'Hostile Merchant 6258'],
+      ['slug', 'hostile-merchant-6258'],
+      ['platform', 'shopee'],
+      ['shop_url', 'https://shopee.vn/hostile-merchant-6258'],
+      ['is_official', true],
+      ['trust_score', 90],
+      ['seeding_risk_score', 5],
+      ['dosafe_risk_score', 0],
+      ['dosafe_risk_known', false],
+      ['review_risk_score', 12],
+      ['review_risk_breakdown', defineOwnProps([['total_reviews', 4]])],
+      ['review_count', 10],
+      ['rating_star', 4.8],
+      ['follower_count', 500],
+      ['product_count', 8],
+      ['updated_at', observedAt],
+    ]);
+    attachSurrogateUnsafeGetters(merchant, SURROGATE_UNSAFE_KEYS, accessed);
+
+    await withPatchedModules<typeof MerchantsRouteModule>(
+      '../merchants/route',
+      {
+        '@/server/rate': {
+          ...realServerRate,
+          getCachedMerchantsList: async () => [merchant],
+        },
+      },
+      async (route) => {
+        const req = new NextRequest(
+          'https://rate.vn/api/v1/rate/merchants?platform=shopee',
+          { headers: { 'x-forwarded-for': nextTestIp() } }
+        );
+        const res = await route.GET(req);
+        assert.equal(res.status, 500, await res.clone().text());
+        assert.deepEqual(
+          accessed,
+          [],
+          'merchants/route validateMerchantsEnvelope should reject surrogate-unsafe top-level keys without invoking getters'
+        );
+        const body = (await res.json()) as { ok: boolean; error: string };
+        assert.equal(body.ok, false);
+        assert.equal(body.error, 'Failed to fetch merchants list');
+      }
+    );
+  });
+
+  it('merchants/route skips lone-surrogate unsafe keys in nested review_risk_breakdown before reading or setting own properties', async () => {
+    const realServerRate = require('@/server/rate') as Record<string, unknown>;
+    const observedAt = '2026-12-28T10:00:00.000Z';
 
     const breakdownAccessed: string[] = [];
     const breakdown = defineOwnProps([['total_reviews', 4]]);
@@ -228,7 +280,6 @@ describe('Re-check cleaned keys after sanitizeLoneSurrogates (DOS/Rate#6258)', (
       ['product_count', 8],
       ['updated_at', observedAt],
     ]);
-    attachSurrogateUnsafeGetters(merchant, SURROGATE_UNSAFE_KEYS, accessed);
 
     await withPatchedModules<typeof MerchantsRouteModule>(
       '../merchants/route',
