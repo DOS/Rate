@@ -357,12 +357,17 @@ describe('Wave 182: GET /api/v1/rate/origin-lookup 503 outages, URL bounds, nosn
             assert.equal(Object.getPrototypeOf(capturedBodies.at(-1)), null);
             assert.equal(res429Fresh.headers.get('ratelimit-limit'), '10');
             assert.equal(res429Fresh.headers.get('ratelimit-remaining'), '0');
-            assert.equal(res429Fresh.headers.get('ratelimit-policy'), null);
-            assert.ok(
-              res429Fresh.headers
-                .get('access-control-expose-headers')
-                ?.includes('Retry-After')
+            assert.equal(
+              res429Fresh.headers.get('ratelimit-policy'),
+              '10;w=60'
             );
+            const freshExposed = (
+              res429Fresh.headers.get('access-control-expose-headers') ?? ''
+            )
+              .split(',')
+              .map((token) => token.trim());
+            assert.ok(freshExposed.includes('Retry-After'));
+            assert.ok(freshExposed.includes('RateLimit-Policy'));
             assert.deepEqual(await res429Fresh.json(), {
               ok: false,
               code: 'RATE_LIMIT_EXCEEDED',
@@ -389,7 +394,17 @@ describe('Wave 182: GET /api/v1/rate/origin-lookup 503 outages, URL bounds, nosn
             assert.equal(Object.getPrototypeOf(capturedBodies.at(-1)), null);
             assert.equal(res429Inspect.headers.get('ratelimit-limit'), '30');
             assert.equal(res429Inspect.headers.get('ratelimit-remaining'), '0');
-            assert.equal(res429Inspect.headers.get('ratelimit-policy'), null);
+            assert.equal(
+              res429Inspect.headers.get('ratelimit-policy'),
+              '30;w=60'
+            );
+            const inspectExposed = (
+              res429Inspect.headers.get('access-control-expose-headers') ?? ''
+            )
+              .split(',')
+              .map((token) => token.trim());
+            assert.ok(inspectExposed.includes('Retry-After'));
+            assert.ok(inspectExposed.includes('RateLimit-Policy'));
             assert.deepEqual(await res429Inspect.json(), {
               ok: false,
               code: 'RATE_LIMIT_EXCEEDED',
