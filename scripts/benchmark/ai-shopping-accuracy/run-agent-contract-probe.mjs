@@ -3900,6 +3900,9 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     headers = {},
     minTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
     baselineTemplates = BASELINE_MCP_RESOURCE_TEMPLATES,
+    requiredTemplates = minTemplateCount >= WAVE215_MCP_RESOURCE_TEMPLATE_COUNT
+      ? [ORIGIN_URI_TEMPLATE]
+      : [],
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -4005,15 +4008,23 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     )
   );
 
-  const missingTemplates = baselineTemplates.filter((uri) => !templateSet.has(uri));
+  const requiredTemplateList = Array.isArray(requiredTemplates)
+    ? requiredTemplates.filter((uri) => typeof uri === 'string' && uri.length > 0)
+    : [];
+  const expectedTemplateList = Array.from(
+    new Set([...baselineTemplates, ...requiredTemplateList])
+  );
+  const missingTemplates = expectedTemplateList.filter((uri) => !templateSet.has(uri));
   checks.push(
     makeCheck(
       'baseline_templates_present',
       missingTemplates.length === 0,
       missingTemplates.length === 0
-        ? `All ${baselineTemplates.length} baseline resource URI templates are present.`
-        : `Missing baseline resource template(s): ${missingTemplates.join(', ')}.`,
-      missingTemplates[0] ?? `${baselineTemplates.length}/${baselineTemplates.length}`
+        ? requiredTemplateList.length > 0
+          ? `All ${baselineTemplates.length} baseline and required resource URI templates are present (${requiredTemplateList.join(', ')}).`
+          : `All ${baselineTemplates.length} baseline resource URI templates are present.`
+        : `Missing required resource template(s): ${missingTemplates.join(', ')}.`,
+      missingTemplates[0] ?? `${expectedTemplateList.length}/${expectedTemplateList.length}`
     )
   );
 
@@ -6346,6 +6357,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
     minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     requiredDigestTemplate = COMPLETION_DIGEST_URI_TEMPLATE,
+    requiredOriginTemplate = ORIGIN_URI_TEMPLATE,
     requiredTools = REQUIRED_MCP_TOOLS,
     requiredResources = REQUIRED_MCP_RESOURCES,
     requiredPrompts = REQUIRED_MCP_PROMPTS,
@@ -6580,6 +6592,9 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     if (requiredDigestTemplate && !cardTemplateUris.includes(requiredDigestTemplate)) {
       templateParityErrors.push(`missing required template ${requiredDigestTemplate}`);
     }
+    if (requiredOriginTemplate && !cardTemplateUris.includes(requiredOriginTemplate)) {
+      templateParityErrors.push(`missing required template ${requiredOriginTemplate}`);
+    }
     templateParityErrors.push(...liveTemplatesErrors);
     if (templateParityEvaluated && !sameStringSet(cardTemplateUris, liveTemplateUris)) {
       templateParityErrors.push(
@@ -6587,6 +6602,9 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       );
     }
   }
+  const requiredTemplatesSummary = [requiredDigestTemplate, requiredOriginTemplate]
+    .filter(Boolean)
+    .join(', ');
   checks.push(
     makeCheck(
       'resource_templates_parity',
@@ -6594,7 +6612,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       templateParityErrors.length === 0
         ? templateParityEvaluated
           ? `server-card.json exposes ${cardTemplateUris.length} resource templates matching live MCP resources/templates/list.`
-          : `server-card.json exposes ${cardTemplateUris.length} resource templates including ${requiredDigestTemplate}.`
+          : `server-card.json exposes ${cardTemplateUris.length} resource templates including ${requiredTemplatesSummary}.`
         : `server-card.json resourceTemplates check failed: ${templateParityErrors.join('; ')}.`,
       templateParityErrors[0] ?? String(cardTemplateUris.length)
     )
@@ -10883,6 +10901,10 @@ export async function runAgentContractProbe(options = {}) {
       latencyMs: res.latencyMs,
       headers: res.headers,
       minTemplateCount: minResourceTemplateCount,
+      requiredTemplates:
+        minResourceTemplateCount >= WAVE215_MCP_RESOURCE_TEMPLATE_COUNT
+          ? [ORIGIN_URI_TEMPLATE]
+          : [],
       maxLatencyMs,
     });
     mcpResourceTemplatesDetails = probe.details;

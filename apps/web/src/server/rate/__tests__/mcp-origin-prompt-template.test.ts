@@ -299,6 +299,13 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     assert.ok(text.includes('rate://origin/{code}'));
     assert.ok(text.includes('IMEI'));
     assert.ok(text.includes('CCCD'));
+    assert.ok(text.includes('evidence_url'));
+    assert.ok(text.includes('?chain=testnet'));
+    assert.equal(
+      text.includes('/api/v1/rate/origin-evidence/{uid}.json'),
+      false,
+      'prompt must instruct citing returned evidence_url instead of reconstructing URL'
+    );
     assert.ok(text.includes('https://rate.vn'));
     assert.ok(text.includes('★ X.X/5'));
     assertHygiene(text, 'verify-product-origin prompt');
@@ -316,13 +323,22 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'CCCD:001234567890',
       'CCCD001234567890',
       'CCCD-001234567890',
+      'CCCD.001234567890',
       'CMND-123456789',
+      'CMND.123456789',
+      'PASSPORT.B1234567',
+      'SSN.123-45-6789',
       'PHONE-0901234567',
+      'PHONE-0901/234/567',
+      'PHONE.0901.234.567',
       'TEL-0901234567',
+      'TEL-0901/234/567',
       'INV-2026-001',
       'INV_2026_001',
+      'INV.2026.001',
       'INVOICE-HD00123',
       'ORDER-AB12345',
+      'ORDER/AB12345',
       'INV-2026-A001',
       'ORDER_12345',
       'buyer@example.com',
@@ -573,11 +589,16 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'rate://origin/SERIAL-ABC12345',
       'rate://origin/CCCD001234567890',
       'rate://origin/CCCD-001234567890',
+      'rate://origin/CCCD.001234567890',
       'rate://origin/CMND-123456789',
+      'rate://origin/CMND.123456789',
       'rate://origin/PHONE-0901234567',
+      'rate://origin/PHONE-0901%2F234%2F567',
       'rate://origin/TEL-0901234567',
+      'rate://origin/TEL-0901%2F234%2F567',
       'rate://origin/INV-2026-001',
       'rate://origin/INV_2026_001',
+      'rate://origin/INV.2026.001',
       'rate://origin/INVOICE-HD00123',
       'rate://origin/ORDER-AB12345',
       'rate://origin/INV-2026-A001',
@@ -650,12 +671,21 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         'SERIAL-ABC12345',
         'CCCD001234567890',
         'CCCD-001234567890',
+        'CCCD.001234567890',
+        'CMND.123456789',
+        'PASSPORT.B1234567',
+        'SSN.123-45-6789',
         'PHONE-0901234567',
+        'PHONE-0901/234/567',
+        'PHONE.0901.234.567',
         'TEL-0901234567',
+        'TEL-0901/234/567',
         'INV-2026-001',
         'INV_2026_001',
+        'INV.2026.001',
         'INVOICE-HD00123',
         'ORDER-AB12345',
+        'ORDER/AB12345',
         'INV-2026-A001',
         'buyer@example.com',
         '+84901234567',
@@ -702,6 +732,40 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'blocked or digits-only completions must not touch DB'
     );
 
+    // Percent-encoded slashes (%2F) in rate://origin/{code} completions must be
+    // single-pass decoded and checked BEFORE readLiveProductSlugs is called.
+    for (const badEncoded of [
+      '0901%2F234%2F567',
+      'PHONE-0901%2F234%2F567',
+      'CCCD%2F001234567890',
+      '0901%252F234%252F567',
+      'MYX33VN%2F',
+      'MYX33VN%20A',
+    ]) {
+      const outcome = await resolveMcpCompletion(
+        {
+          ref: { type: 'ref/resource', uri: 'rate://origin/{code}' },
+          argument: { name: 'code', value: badEncoded },
+        },
+        guardReaders
+      );
+      assert.equal(
+        outcome.kind,
+        'invalid_params',
+        `expected invalid_params for "${badEncoded}" on rate://origin/{code}`
+      );
+      assert.equal(
+        outcome.message.includes(badEncoded),
+        false,
+        `must not echo "${badEncoded}"`
+      );
+    }
+    assert.equal(
+      readerCalls,
+      0,
+      'percent-encoded PII/invalid origin completions must never touch DB'
+    );
+
     // Legitimate slug prefix completes live products
     const slugOutcome = await resolveMcpCompletion(
       {
@@ -741,5 +805,197 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     );
     assert.equal(localeOutcome.kind, 'ok');
     assert.deepEqual(localeOutcome.result.completion.values, ['vi', 'en']);
+  });
+
+  it('derives origin min_price_vnd from plausible in-stock offers only and escapes hostile catalog Markdown', async () => {
+    const hostileProduct = {
+      ...makeSampleProduct(),
+      name: 'Phone [click](https://evil.test) ![x](https://evil.test/i.png) <script>alert(1)</script>',
+      brand: 'Brand|Pipe<img src=x>',
+      min_price: 29_990_000,
+    } as unknown as MasterProduct;
+    const baseProfile = makeSampleOriginProfile();
+    const hostileProfile: ProductOriginProfile = {
+      ...baseProfile,
+      identifiers: [
+        baseProfile.identifiers[0]!,
+        {
+          ...baseProfile.identifiers[1]!,
+          identifierValue: 'MPN`[x](https://evil.test)',
+          normalizedValue: 'MPN`[x](https://evil.test)',
+          authorizedDistributor: 'Dist | <script>bad</script>',
+        },
+      ],
+      certifications: [
+        {
+          ...baseProfile.certifications[0]!,
+          certType: 'cr|evil',
+          certNumber: 'CR-1<tag>[a](https://evil.test)',
+          issuingAuthority: 'VNTA | ![img](https://evil.test/x.png)',
+          verificationStatus: 'verified|injected',
+        },
+      ],
+    } as unknown as ProductOriginProfile;
+
+    const nowIso = new Date().toISOString();
+    const readersWithNoOffers: Partial<McpDataReaders> = {
+      lookupMasterProductByGtin: async () => makeGtinLookupResult(),
+      getCachedMasterProductBySlug: async () => hostileProduct,
+      getProductOriginProfile: async () => hostileProfile,
+      lookupOriginByAttestationUid: async () => ({
+        attestation: hostileProfile.attestation!,
+        masterProduct: hostileProduct,
+      }),
+      getCachedMasterProductOffers: async () => [],
+    };
+
+    // Stored master min_price (29.99M) must NEVER be reported when no plausible in-stock offer exists
+    for (const uri of [
+      `rate://origin/${VALID_VN_EAN13}`,
+      `rate://origin/${hostileProduct.slug}`,
+      `rate://origin/${VALID_ATT_UID}`,
+    ]) {
+      const res = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `origin-no-offers-${uri}`,
+          method: 'resources/read',
+          params: { uri },
+        }),
+        {
+          readers: readersWithNoOffers,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      const json = (await res.json()) as {
+        result: { contents: Array<{ text: string }> };
+      };
+      const md = json.result.contents[0]!.text;
+      assert.equal(md.includes('Verified Floor Price:'), false);
+      assert.equal(md.includes('29,990,000'), false);
+      assert.ok(md.includes('# Rate Product Origin Truth Card'));
+      assert.ok(md.includes('DOS Chain Attestation'));
+    }
+
+    // Also verify hostile Markdown injection is escaped in card prose & table cells
+    const hostileCardRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'origin-hostile-md',
+        method: 'resources/read',
+        params: { uri: `rate://origin/${hostileProduct.slug}` },
+      }),
+      {
+        readers: readersWithNoOffers,
+        rateLimiter: makeLimiter(),
+        auditUrlRateLimiter: makeLimiter(),
+      }
+    );
+    const hostileMd = (
+      (await hostileCardRes.json()) as {
+        result: { contents: Array<{ text: string }> };
+      }
+    ).result.contents[0]!.text;
+    assert.equal(hostileMd.includes('[click](https://evil.test)'), false);
+    assert.equal(hostileMd.includes('![x](https://evil.test/i.png)'), false);
+    assert.equal(hostileMd.includes('<script>'), false);
+    assert.equal(hostileMd.includes('<img src=x>'), false);
+    assert.equal(hostileMd.includes('<tag>'), false);
+    assert.ok(hostileMd.includes('\\[click\\]\\(https://evil.test\\)'));
+    assert.ok(hostileMd.includes('cr\\|evil'));
+    assertHygiene(hostileMd, 'hostile origin markdown');
+
+    // Out-of-stock offers and offer-read errors keep card available and omit floor price
+    const failingOfferReaders: Partial<McpDataReaders> = {
+      ...readersWithNoOffers,
+      getCachedMasterProductOffers: async () => {
+        throw new Error('temporary offers outage');
+      },
+    };
+    const outageToolRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'origin-offer-error',
+        method: 'tools/call',
+        params: {
+          name: 'verify_product_origin',
+          arguments: { code: hostileProduct.slug, locale: 'en' },
+        },
+      }),
+      {
+        readers: failingOfferReaders,
+        rateLimiter: makeLimiter(),
+        auditUrlRateLimiter: makeLimiter(),
+      }
+    );
+    const outageJson = (await outageToolRes.json()) as {
+      result: {
+        structuredContent: {
+          ok: boolean;
+          found: boolean;
+          product: { min_price_vnd: number | null };
+        };
+      };
+    };
+    assert.equal(outageJson.result.structuredContent.ok, true);
+    assert.equal(outageJson.result.structuredContent.found, true);
+    assert.equal(
+      outageJson.result.structuredContent.product.min_price_vnd,
+      null
+    );
+
+    // Plausible in-stock VND offer populates Verified Floor Price strictly from offer data
+    const liveOfferReaders: Partial<McpDataReaders> = {
+      ...readersWithNoOffers,
+      getCachedMasterProductOffers: async () =>
+        [
+          {
+            id: 'offer-1',
+            master_product_id: hostileProduct.id,
+            platform: 'shopee',
+            merchant_name: 'Shop A',
+            price_current: 28_500_000,
+            currency: 'VND',
+            availability: 'in_stock',
+            observed_at: nowIso,
+            updated_at: nowIso,
+          },
+          {
+            id: 'offer-2',
+            master_product_id: hostileProduct.id,
+            platform: 'lazada',
+            merchant_name: 'Shop B',
+            price_current: 27_100_000,
+            currency: 'VND',
+            availability: 'out_of_stock',
+            observed_at: nowIso,
+            updated_at: nowIso,
+          },
+        ] as unknown as Awaited<
+          ReturnType<McpDataReaders['getCachedMasterProductOffers']>
+        >,
+    };
+    const liveFloorRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'origin-live-floor',
+        method: 'resources/read',
+        params: { uri: `rate://origin/${VALID_VN_EAN13}` },
+      }),
+      {
+        readers: liveOfferReaders,
+        rateLimiter: makeLimiter(),
+        auditUrlRateLimiter: makeLimiter(),
+      }
+    );
+    const liveFloorMd = (
+      (await liveFloorRes.json()) as {
+        result: { contents: Array<{ text: string }> };
+      }
+    ).result.contents[0]!.text;
+    assert.ok(liveFloorMd.includes('- Verified Floor Price: 28,500,000 VND'));
+    assert.equal(liveFloorMd.includes('27,100,000'), false);
+    assert.equal(liveFloorMd.includes('29,990,000'), false);
   });
 });

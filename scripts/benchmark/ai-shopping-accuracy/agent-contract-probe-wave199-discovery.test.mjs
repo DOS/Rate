@@ -1233,6 +1233,46 @@ test('issue #6333: server-card resourceTemplateUris sanitize query/hash/credenti
   assert.equal(driftRes.details.resourceTemplateUris.includes('[REDACTED]'), true);
 });
 
+test('issue #6352: live and server-card template checks both fail when rate://origin/{code} is replaced', () => {
+  const fixtures = buildDryRunFixtures();
+  const headers = fixtures.wellKnownMcpServerCard.headers;
+  const replaceOrigin = (uriTemplate) =>
+    uriTemplate === 'rate://origin/{code}' ? 'rate://other/{code}' : uriTemplate;
+
+  const mutatedTemplates = JSON.parse(fixtures.mcpResourceTemplatesList.body);
+  mutatedTemplates.result.resourceTemplates = mutatedTemplates.result.resourceTemplates.map((t) => ({
+    ...t,
+    uriTemplate: replaceOrigin(t.uriTemplate),
+  }));
+
+  const liveRes = evaluateMcpResourceTemplatesList(mutatedTemplates, {
+    latencyMs: 5,
+    minTemplateCount: WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
+  });
+  assert.equal(liveRes.pass, false);
+  const reqCheck = liveRes.checks.find((c) => c.id === 'baseline_templates_present');
+  assert.ok(reqCheck);
+  assert.equal(reqCheck.pass, false);
+  assert.ok(reqCheck.message.includes('rate://origin/{code}'));
+
+  const mutatedCard = JSON.parse(fixtures.wellKnownMcpServerCard.body);
+  mutatedCard.resourceTemplates = mutatedCard.resourceTemplates.map((t) => ({
+    ...t,
+    uriTemplate: replaceOrigin(t.uriTemplate),
+  }));
+
+  const cardRes = evaluateWellKnownMcpServerCard(mutatedCard, {
+    headers,
+    latencyMs: 5,
+    mcpResourceTemplatesDetails: liveRes.details,
+  });
+  assert.equal(cardRes.pass, false);
+  const parityCheck = cardRes.checks.find((c) => c.id === 'resource_templates_parity');
+  assert.ok(parityCheck);
+  assert.equal(parityCheck.pass, false);
+  assert.ok(parityCheck.message.includes('missing required template rate://origin/{code}'));
+});
+
 test('probe source preserves CodeQL URL substring safety and ASCII hyphen hygiene', () => {
   const source = fs.readFileSync(PROBE_SOURCE_PATH, 'utf8');
   assert.equal(source.includes('.includes(CANONICAL_RATE_ORIGIN)'), false);

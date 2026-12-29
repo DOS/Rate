@@ -139,7 +139,7 @@ const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 const ORIGIN_SERIAL_LABEL_RE =
   /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
 export const ORIGIN_PII_LABEL_RE =
-  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE)\s*[_-]\s*\+?\d[\d\s._-]{4,}$|(?:INVOICE|INV|ORDER)\s*[_-]\s*(?=[^\s]*\d)[A-Za-z0-9._/-]+$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
+  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE)(?:\s*[._/-]\s*|\s+)\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:\s*[._/-]\s*|\s+)(?=[^\s]*\d)[A-Za-z0-9._/-]+$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s*\d))/i;
 
 export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
   if (!/[._/]/.test(rawCode)) return false;
@@ -1645,7 +1645,22 @@ export async function resolveMcpCompletion(
   }
 
   if (ref.uri === 'rate://origin/{code}') {
-    const codeCheck = classifyOriginCompletionCode(argument.value);
+    // Decode %2F once for brand MPNs containing "/" (e.g. MYX33VN%2FA -> MYX33VN/A)
+    // before PII checks and catalog reads so 0901%2F234%2F567 never reaches search.
+    const decodedCode = argument.value.replace(/%2f/gi, '/');
+    if (
+      decodedCode.includes('..') ||
+      decodedCode.startsWith('/') ||
+      decodedCode.endsWith('/') ||
+      decodedCode.includes('%') ||
+      isUnsafeCompletionKey(decodedCode)
+    ) {
+      return {
+        kind: 'invalid_params',
+        message: 'Invalid params: invalid code in rate://origin/{code} URI',
+      };
+    }
+    const codeCheck = classifyOriginCompletionCode(decodedCode);
     if (codeCheck.kind === 'invalid_params') {
       return codeCheck;
     }
@@ -1656,14 +1671,14 @@ export async function resolveMcpCompletion(
       };
     }
     const read = await readLiveProductSlugs(readers, {
-      prefix: argument.value,
+      prefix: decodedCode,
       categorySlug: resolveContextCategory(contextArgs),
     });
     return {
       kind: 'ok',
       result: buildCompletionPayload(
         read.slugs,
-        argument.value,
+        decodedCode,
         'prefix',
         undefined,
         read.truncated

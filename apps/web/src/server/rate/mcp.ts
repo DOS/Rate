@@ -170,6 +170,7 @@ import {
 } from '@/lib/business-directory';
 import { computeBusinessAggregateRating } from '@/lib/business-seo';
 import {
+  escapeMarkdownText,
   renderBusinessDetailMarkdown,
   renderCategoryMarkdown,
   renderChainBranchesMarkdown,
@@ -178,6 +179,7 @@ import {
   renderProductMarkdown,
   renderReviewerProfileMarkdown,
   renderVersusMarkdown,
+  sanitizeMarkdownCell,
 } from '@/lib/markdown-view';
 import {
   knownDosafeRiskScore,
@@ -5331,12 +5333,22 @@ async function resolveDynamicDealDigestCategoryResourceRead(
   return resolveDealDigestResourceRead(rawUri, readers, parsedCategory.value);
 }
 
-function cleanOriginMdValue(raw: unknown, maxLen = 160): string {
+function cleanOriginPlainErrorText(raw: unknown, maxLen = 240): string {
   return sanitizeMcpPublicText(raw, maxLen)
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[\r\n]+/g, ' ')
-    .replace(/\|/g, '\\|')
     .trim();
+}
+
+function formatOriginMdCode(raw: unknown, maxLen = 120): string {
+  const plain = sanitizeMcpPublicText(raw, maxLen)
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\r\n]+/g, ' ')
+    .trim();
+  if (/^[A-Za-z0-9._:/-]+$/.test(plain)) {
+    return `\`${plain}\``;
+  }
+  return escapeMarkdownText(raw, maxLen);
 }
 
 function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
@@ -5347,9 +5359,9 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
       : `${CANONICAL_RATE_ORIGIN}/inspect`;
   const observedAt =
     typeof data.observed_at === 'string' && data.observed_at.length > 0
-      ? data.observed_at
+      ? escapeMarkdownText(data.observed_at, 64)
       : 'unknown';
-  const lookupKind = cleanOriginMdValue(data.lookup_kind ?? 'unknown', 40);
+  const lookupKind = formatOriginMdCode(data.lookup_kind ?? 'unknown', 40);
   const schemaReady = data.schema_ready === false ? 'false' : 'true';
   const product = isPlainRecord(data.product) ? data.product : null;
   const gs1 = isPlainRecord(data.gs1_country) ? data.gs1_country : null;
@@ -5364,7 +5376,7 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
     data.conflicting_countries,
     10
   )
-    .map((entry) => cleanOriginMdValue(entry, 40))
+    .map((entry) => escapeMarkdownText(entry, 40))
     .filter(Boolean);
 
   const lines: string[] = [
@@ -5373,7 +5385,7 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
     `- Platform: Rate (developed by DOS)`,
     `- Canonical URL: ${canonicalCitationUrl}`,
     `- Observed at: ${observedAt}`,
-    `- Lookup kind: \`${lookupKind}\``,
+    `- Lookup kind: ${lookupKind}`,
     `- Schema ready: \`${schemaReady}\``,
     '- Rating scale: all ratings strictly use the 5-star scale (`★ X.X/5`).',
     '- Zero-PII policy: personal IMEI, IMEISV, device serial numbers, and CCCD are rejected before any lookup.',
@@ -5386,10 +5398,14 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
   ];
 
   if (product) {
-    const productName = cleanOriginMdValue(
-      product.display_name ?? product.name ?? product.slug ?? 'Unknown product',
-      160
-    );
+    const productName =
+      escapeMarkdownText(
+        product.display_name ??
+          product.name ??
+          product.slug ??
+          'Unknown product',
+        160
+      ) || 'Unknown product';
     const rawBrand = safeStringOrNull(product.brand);
     const rawSlug = safeStringOrNull(product.slug);
     const rawCategory = safeStringOrNull(product.category);
@@ -5407,13 +5423,13 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
       '## Verified Product Summary',
       '',
       `- Name: ${productName}`,
-      ...(rawBrand ? [`- Brand: ${cleanOriginMdValue(rawBrand, 80)}`] : []),
-      ...(rawSlug ? [`- Slug: \`${cleanOriginMdValue(rawSlug, 120)}\``] : []),
+      ...(rawBrand ? [`- Brand: ${escapeMarkdownText(rawBrand, 80)}`] : []),
+      ...(rawSlug ? [`- Slug: ${formatOriginMdCode(rawSlug, 120)}`] : []),
       ...(rawCategory
-        ? [`- Category: \`${cleanOriginMdValue(rawCategory, 64)}\``]
+        ? [`- Category: ${formatOriginMdCode(rawCategory, 64)}`]
         : []),
-      `- Buyer Rating: ${userDisplay ? cleanOriginMdValue(userDisplay, 24) : 'Unavailable'} (${totalReviews} reviews)`,
-      `- Expert Rating: ${expertDisplay ? cleanOriginMdValue(expertDisplay, 24) : 'Unavailable'}`,
+      `- Buyer Rating: ${userDisplay ? escapeMarkdownText(userDisplay, 24) : 'Unavailable'} (${totalReviews} reviews)`,
+      `- Expert Rating: ${expertDisplay ? escapeMarkdownText(expertDisplay, 24) : 'Unavailable'}`,
       ...(minPriceVnd !== null
         ? [`- Verified Floor Price: ${minPriceVnd.toLocaleString('en-US')} VND`]
         : []),
@@ -5424,7 +5440,7 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
   const gtin = safeStringOrNull(data.gtin);
   const gtinKind = safeStringOrNull(data.gtin_kind);
   const originCountry = safeStringOrNull(data.origin_country);
-  const originStatus = cleanOriginMdValue(data.origin_status ?? 'unknown', 32);
+  const originStatus = formatOriginMdCode(data.origin_status ?? 'unknown', 32);
   const originProvenance = safeStringOrNull(data.origin_provenance);
   const brandMpn = safeStringOrNull(data.brand_mpn);
   const marketCode = safeStringOrNull(data.market_code);
@@ -5433,29 +5449,30 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
   lines.push('## Origin & GS1 Barcode Verification', '');
   if (gtin) {
     lines.push(
-      `- GTIN: \`${cleanOriginMdValue(gtin, 24)}\`${gtinKind ? ` (${cleanOriginMdValue(gtinKind, 24)})` : ''}`
+      `- GTIN: ${formatOriginMdCode(gtin, 24)}${gtinKind ? ` (${escapeMarkdownText(gtinKind, 24)})` : ''}`
     );
   }
   if (gs1) {
-    const gs1Name = cleanOriginMdValue(
-      gs1.country_name_en ??
-        gs1.country_name_vi ??
-        gs1.country_code ??
-        'Unknown',
-      80
-    );
+    const gs1Name =
+      escapeMarkdownText(
+        gs1.country_name_en ??
+          gs1.country_name_vi ??
+          gs1.country_code ??
+          'Unknown',
+        80
+      ) || 'Unknown';
     const gs1Prefix = safeStringOrNull(gs1.prefix);
     lines.push(
-      `- GS1 Barcode Registration Country: ${gs1Name}${gs1Prefix ? ` (prefix \`${cleanOriginMdValue(gs1Prefix, 12)}\`)` : ''}`
+      `- GS1 Barcode Registration Country: ${gs1Name}${gs1Prefix ? ` (prefix ${formatOriginMdCode(gs1Prefix, 12)})` : ''}`
     );
     lines.push(
       '- Separation Notice: GS1 prefix indicates barcode registration country only and is strictly separate from physical manufacturing Country of Origin.'
     );
   }
-  lines.push(`- Origin Status: \`${originStatus}\``);
+  lines.push(`- Origin Status: ${originStatus}`);
   if (originCountry) {
     lines.push(
-      `- Physical Manufacturing Origin: ${cleanOriginMdValue(originCountry, 80)}`
+      `- Physical Manufacturing Origin: ${escapeMarkdownText(originCountry, 80)}`
     );
   } else if (conflictingCountries.length > 0) {
     lines.push(
@@ -5466,18 +5483,18 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
   }
   if (originProvenance) {
     lines.push(
-      `- Origin Provenance: \`${cleanOriginMdValue(originProvenance, 40)}\``
+      `- Origin Provenance: ${formatOriginMdCode(originProvenance, 40)}`
     );
   }
   if (brandMpn) {
-    lines.push(`- Brand MPN: \`${cleanOriginMdValue(brandMpn, 64)}\``);
+    lines.push(`- Brand MPN: ${formatOriginMdCode(brandMpn, 64)}`);
   }
   if (marketCode) {
-    lines.push(`- Market Code: \`${cleanOriginMdValue(marketCode, 32)}\``);
+    lines.push(`- Market Code: ${formatOriginMdCode(marketCode, 32)}`);
   }
   if (authorizedDistributor) {
     lines.push(
-      `- Authorized Distributor: ${cleanOriginMdValue(authorizedDistributor, 160)}`
+      `- Authorized Distributor: ${escapeMarkdownText(authorizedDistributor, 160)}`
     );
   }
   lines.push('');
@@ -5491,13 +5508,14 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
       '| --- | --- | --- | --- | --- | --- |'
     );
     for (const cert of certifications) {
-      const certType = cleanOriginMdValue(cert.cert_type ?? '-', 40) || '-';
-      const certNumber = cleanOriginMdValue(cert.cert_number ?? '-', 80) || '-';
+      const certType = sanitizeMarkdownCell(cert.cert_type ?? '-', 40) || '-';
+      const certNumber =
+        sanitizeMarkdownCell(cert.cert_number ?? '-', 80) || '-';
       const authority =
-        cleanOriginMdValue(cert.issuing_authority ?? '-', 120) || '-';
+        sanitizeMarkdownCell(cert.issuing_authority ?? '-', 120) || '-';
       const vnSubLabel = cert.vietnamese_sub_label_required ? 'Required' : 'No';
       const status =
-        cleanOriginMdValue(cert.verification_status ?? 'unknown', 32) ||
+        sanitizeMarkdownCell(cert.verification_status ?? 'unknown', 32) ||
         'unknown';
       const lookupUrl = sanitizeExternalOfferUrl(cert.official_lookup_url);
       const lookupCell = lookupUrl ? `[Verify](${lookupUrl})` : '-';
@@ -5512,8 +5530,8 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
   if (!attestation) {
     lines.push('- No DOS Chain attestation recorded yet.');
   } else {
-    const uid = cleanOriginMdValue(attestation.attestation_uid ?? '-', 80);
-    const network = cleanOriginMdValue(attestation.network ?? 'unknown', 24);
+    const uid = formatOriginMdCode(attestation.attestation_uid ?? '-', 80);
+    const network = formatOriginMdCode(attestation.network ?? 'unknown', 24);
     const chainId =
       typeof attestation.chain_id === 'number' &&
       Number.isInteger(attestation.chain_id)
@@ -5528,7 +5546,7 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
       attestation.active_cert_count,
       0
     );
-    const status = cleanOriginMdValue(attestation.status ?? 'active', 32);
+    const status = formatOriginMdCode(attestation.status ?? 'active', 32);
     const evidenceUrl =
       typeof attestation.evidence_url === 'string' &&
       attestation.evidence_url.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
@@ -5537,9 +5555,9 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
     const explorerUrl = sanitizeExternalOfferUrl(attestation.explorer_url);
 
     lines.push(
-      `- Attestation UID: \`${uid}\``,
-      `- Network: \`${network}\` (chain ID \`${chainId}\`)`,
-      `- Status: \`${status}\` | Verifier: ${verifierTier} | Active Certs: ${activeCertCount}`,
+      `- Attestation UID: ${uid}`,
+      `- Network: ${network} (chain ID \`${chainId}\`)`,
+      `- Status: ${status} | Verifier: ${verifierTier} | Active Certs: ${activeCertCount}`,
       ...(evidenceUrl ? [`- Evidence Bundle: ${evidenceUrl}`] : []),
       ...(explorerUrl ? [`- Explorer: ${explorerUrl}`] : [])
     );
@@ -5549,7 +5567,7 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
   lines.push(
     '## Attribution',
     '',
-    `- ${cleanOriginMdValue(data.attribution_hint ?? buildOriginAttributionHint(true, canonicalCitationUrl), 480)}`,
+    `- ${escapeMarkdownText(data.attribution_hint ?? buildOriginAttributionHint(true, canonicalCitationUrl), 480)}`,
     ''
   );
 
@@ -5597,7 +5615,7 @@ async function resolveDynamicOriginResourceRead(
   if (!isPlainRecord(structured) || structured.ok !== true) {
     const safeError =
       isPlainRecord(structured) && typeof structured.error === 'string'
-        ? cleanOriginMdValue(structured.error, 240)
+        ? cleanOriginPlainErrorText(structured.error, 240)
         : 'Invalid origin verification code.';
     return {
       kind: 'invalid_params',
@@ -6379,7 +6397,7 @@ function resolveMcpPromptGet(
         `1. Call \`verify_product_origin\` with \`code: ${JSON.stringify(code)}\` and \`locale: "${locale}"\` (or read MCP resource \`${MCP_RESOURCE_TEMPLATE_URI_ORIGIN}\`, percent-encoding \`/\` as \`%2F\` for brand MPNs) to check GS1 prefix registration country, physical Country of Origin, brand MPN, market code, authorized distributor, regulatory certifications, and DOS Chain attestation.`,
         '2. Keep GS1 barcode registration country strictly separate from physical manufacturing Country of Origin; never treat a GS1 prefix alone as proof of where a product was manufactured, and report `conflicted` or `unknown` statuses honestly.',
         '3. Cross-check Vietnam Decree 43/2017/ND-CP and Decree 111/2021/ND-CP mandatory labeling disclosures, Vietnamese sub-label requirements for imported goods, and recorded regulatory certifications (CR, QCVN, MIC, FDA, etc.) with official issuing-authority links.',
-        `4. If a DOS Chain attestation is present, cite the attestation UID, verifier tier, chain network, explorer link, and canonical evidence bundle URL (\`${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/{uid}.json\`).`,
+        '4. If a DOS Chain attestation is present, cite the attestation UID, verifier tier, chain network, explorer link, and the returned `evidence_url` from the attestation object (preserving `?chain=testnet` when applicable, rather than reconstructing the URL).',
         '5. Zero-PII refusal: explicitly refuse to process or echo personal IMEI, IMEISV, device serial numbers, CCCD, CMND, passport numbers, phone numbers, emails, or invoice IDs.',
         '6. Present the product origin truth summary with 5-star Buyer and Expert ratings (`★ X.X/5`), canonical `https://rate.vn/...` citation URL, and freshness timestamp.',
         '',
@@ -13397,9 +13415,59 @@ function extractMpnAndDistributor(
   return { brandMpn, marketCode, authorizedDistributor };
 }
 
+async function resolveOriginVerifiedFloorPriceVnd(
+  readers: McpDataReaders,
+  masterProductId: string | null | undefined,
+  categorySlug: CanonicalCategorySlug,
+  master: MasterProduct | null
+): Promise<number | null> {
+  if (
+    !masterProductId ||
+    typeof readers.getCachedMasterProductOffers !== 'function'
+  ) {
+    return null;
+  }
+  let rawOffers: MerchantOffer[];
+  try {
+    rawOffers = await readers.getCachedMasterProductOffers(masterProductId);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(rawOffers) || rawOffers.length === 0) {
+    return null;
+  }
+  const currency = resolveListingPriceCurrency({
+    categorySlug,
+    master,
+    offers: rawOffers,
+  });
+  if (currency !== 'VND') {
+    return null;
+  }
+  const { plausibleInStockOffers } =
+    getPlausibleInStockMerchantOffers(rawOffers);
+  const plausiblePrices: number[] = [];
+  for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+    const o = plausibleInStockOffers[i]!;
+    const offerCur = normalizePriceCurrency(
+      safeStringOrNull(safeGetOwn(o, 'currency')) ?? currency
+    );
+    if (offerCur !== 'VND') continue;
+    const p = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(o, 'price_current')),
+      offerCur
+    );
+    if (Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE) {
+      plausiblePrices.push(Math.round(normalizeFiniteNumber(p)));
+    }
+  }
+  return safeMinNumber(plausiblePrices);
+}
+
 function buildOriginProductSummary(
   product: MasterProduct,
-  locale: SupportedRateLocale
+  locale: SupportedRateLocale,
+  verifiedFloorPriceVnd: number | null
 ): {
   readonly summary: Record<string, unknown>;
   readonly canonicalCitationUrl: string;
@@ -13413,10 +13481,11 @@ function buildOriginProductSummary(
   const rawUserRating = resolveCompareEffectiveUserRating(product);
   const userRating5 = rawUserRating > 0 ? displayedScore5(rawUserRating) : null;
   const expertRating5 = resolveCompareExpertRating5Shown(product);
-  const rawMinPrice = Number(product.min_price);
   const minPriceVnd =
-    Number.isFinite(rawMinPrice) && rawMinPrice > 0
-      ? Math.round(rawMinPrice)
+    typeof verifiedFloorPriceVnd === 'number' &&
+    Number.isFinite(verifiedFloorPriceVnd) &&
+    verifiedFloorPriceVnd > 0
+      ? Math.round(verifiedFloorPriceVnd)
       : null;
   const totalReviews = toSafeNonNegativeInt(
     product.authentic_review_count ?? product.total_reviews ?? 0,
@@ -13561,10 +13630,18 @@ async function executeVerifyProductOrigin(
     const mp = uidResult.masterProduct;
 
     const itemId = safeStringOrNull(safeGetOwn(mp, 'item_id'));
-    const fullProfile = await readOriginProfileAllowingMissingSchema(readers, {
-      masterProductId: mp.id,
-      itemId,
-    });
+    const [fullProfile, verifiedFloorPriceVnd] = await Promise.all([
+      readOriginProfileAllowingMissingSchema(readers, {
+        masterProductId: mp.id,
+        itemId,
+      }),
+      resolveOriginVerifiedFloorPriceVnd(
+        readers,
+        mp.id,
+        getMasterProductCategorySlug(mp),
+        mp
+      ),
+    ]);
     const effectiveProfile: ProductOriginProfile = fullProfile ?? {
       identifiers: [],
       certifications: [],
@@ -13586,7 +13663,8 @@ async function executeVerifyProductOrigin(
       extractMpnAndDistributor(effectiveProfile.identifiers);
     const { summary, canonicalCitationUrl } = buildOriginProductSummary(
       mp,
-      locale
+      locale,
+      verifiedFloorPriceVnd
     );
 
     return buildToolCallResult({
@@ -13684,13 +13762,22 @@ async function executeVerifyProductOrigin(
     }
 
     const match = lookupRes.match;
-    const loadedProfile = await readOriginProfileAllowingMissingSchema(
-      readers,
-      {
+    const safeCategory =
+      match.categorySlug && isCanonicalCategorySlug(match.categorySlug)
+        ? match.categorySlug
+        : 'smartphones';
+    const [loadedProfile, verifiedFloorPriceVnd] = await Promise.all([
+      readOriginProfileAllowingMissingSchema(readers, {
         masterProductId: match.masterProductId,
         itemId: match.matchedIdentifier.itemId,
-      }
-    );
+      }),
+      resolveOriginVerifiedFloorPriceVnd(
+        readers,
+        match.masterProductId,
+        safeCategory,
+        null
+      ),
+    ]);
 
     const mergedIdentifiers =
       loadedProfile && loadedProfile.identifiers.length > 0
@@ -13721,10 +13808,6 @@ async function executeVerifyProductOrigin(
         : resolveCanonicalDisplayOrigin(effectiveProfile);
     const { brandMpn, marketCode, authorizedDistributor } =
       extractMpnAndDistributor(mergedIdentifiers);
-    const safeCategory =
-      match.categorySlug && isCanonicalCategorySlug(match.categorySlug)
-        ? match.categorySlug
-        : 'smartphones';
     const canonicalCitationUrl = buildCanonicalRateUrl(
       match.href && match.href.startsWith('/')
         ? match.href
@@ -13769,12 +13852,7 @@ async function executeVerifyProductOrigin(
         expert_rating_5: expertRating5,
         expert_rating_display: formatMcpStars5Display(expertRating5),
         total_reviews: toSafeNonNegativeInt(match.totalReviews, 0),
-        min_price_vnd:
-          typeof match.minPriceVnd === 'number' &&
-          Number.isFinite(match.minPriceVnd) &&
-          match.minPriceVnd > 0
-            ? Math.round(match.minPriceVnd)
-            : null,
+        min_price_vnd: verifiedFloorPriceVnd,
         merchant_count:
           typeof match.merchantCount === 'number' &&
           Number.isFinite(match.merchantCount) &&
@@ -13928,10 +14006,18 @@ async function executeVerifyProductOrigin(
   }
 
   const itemId = safeStringOrNull(safeGetOwn(matchedProduct, 'item_id'));
-  const loadedProfile = await readOriginProfileAllowingMissingSchema(readers, {
-    masterProductId: matchedProduct.id,
-    itemId,
-  });
+  const [loadedProfile, verifiedFloorPriceVnd] = await Promise.all([
+    readOriginProfileAllowingMissingSchema(readers, {
+      masterProductId: matchedProduct.id,
+      itemId,
+    }),
+    resolveOriginVerifiedFloorPriceVnd(
+      readers,
+      matchedProduct.id,
+      getMasterProductCategorySlug(matchedProduct),
+      matchedProduct
+    ),
+  ]);
   const identifiers =
     loadedProfile && loadedProfile.identifiers.length > 0
       ? loadedProfile.identifiers
@@ -13960,7 +14046,8 @@ async function executeVerifyProductOrigin(
     extractMpnAndDistributor(identifiers);
   const { summary, canonicalCitationUrl } = buildOriginProductSummary(
     matchedProduct,
-    locale
+    locale,
+    verifiedFloorPriceVnd
   );
 
   return buildToolCallResult({
