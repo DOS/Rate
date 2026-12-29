@@ -15,7 +15,7 @@ export const MCP_CANONICAL_PAGE_URL = `${MCP_CANONICAL_RATE_ORIGIN}/mcp`;
 
 export const MCP_REGISTRY_NAME = 'io.github.DOS/Rate';
 export const MCP_SERVER_TITLE = 'Rate MCP Server';
-export const MCP_SERVER_VERSION = '1.1.0';
+export const MCP_SERVER_VERSION = '1.1.1';
 // Shared <= 100-char description for root server.json and SEP-1649 server-card.json.
 export const MCP_SERVER_SHORT_DESCRIPTION =
   'Rate MCP: 22 VN stores, 5-star reviews, zero-PII verify_product_origin & rate://origin/{code}.';

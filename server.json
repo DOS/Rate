@@ -3,7 +3,7 @@
   "name": "io.github.DOS/Rate",
   "title": "Rate MCP Server",
   "description": "Rate MCP: 22 VN stores, 5-star reviews, zero-PII verify_product_origin & rate://origin/{code}.",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "websiteUrl": "https://rate.vn/mcp",
   "icons": [
     {

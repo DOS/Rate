@@ -604,8 +604,8 @@ async function runMcpTestSuite() {
     listChanged: false,
   });
   assert.equal(initBody.result.serverInfo.name, 'rate-vn-shopping-mcp');
-  assert.equal(initBody.result.serverInfo.version, '1.1.0');
-  assert.equal(MCP_SERVER_INFO.version, '1.1.0');
+  assert.equal(initBody.result.serverInfo.version, '1.1.1');
+  assert.equal(MCP_SERVER_INFO.version, '1.1.1');
 
   const initLegacyRes = await handleMcpHttpPost(
     makeMcpRequest(
@@ -1619,7 +1619,7 @@ async function runMcpTestSuite() {
   assert.match(llmsAllowHeaders, /Accept/);
   const llmsBody = await llmsRes.text();
   for (const expectedFragment of [
-    'Server Version: `1.1.0`',
+    'Server Version: `1.1.1`',
     'https://rate.vn/api/mcp',
     'https://rate.vn/.well-known/mcp.json',
     'https://rate.vn/api/v1/rate/openapi.json',
@@ -2165,7 +2165,7 @@ async function runMcpTestSuite() {
   );
   assert.match(wkJson.description, /empty results/);
   assert.equal(wkJson.mcpVersion, '2025-06-18');
-  assert.equal(wkJson.serverInfo.version, '1.1.0');
+  assert.equal(wkJson.serverInfo.version, '1.1.1');
   assert.equal(wkJson.transport, 'streamable-http');
   assert.equal(wkJson.url, 'https://mcp.rate.vn');
   assert.equal(wkJson.endpoints.mcp, 'https://mcp.rate.vn');
@@ -7959,7 +7959,7 @@ async function runMcpTestSuite() {
   }
 
   console.warn(
-    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729, #4107, #4555, #6336)'
+    '  ✅ Rate Shopping MCP Server v1.1.1 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729, #4107, #4555, #6336)'
   );
 }
 
