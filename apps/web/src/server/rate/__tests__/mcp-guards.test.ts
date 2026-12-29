@@ -1240,25 +1240,69 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     }
   };
 
+  const expectedContentSignal = 'ai-train=yes, search=yes, ai-input=yes';
+  const expectedRateLimitPolicy = '60;w=60';
+
+  const assertBaseSecurityHeaders = (res: Response, label: string) => {
+    assert.equal(
+      res.headers.get('x-content-type-options'),
+      'nosniff',
+      `${label} must emit X-Content-Type-Options: nosniff`
+    );
+    assert.equal(
+      res.headers.get('content-signal'),
+      expectedContentSignal,
+      `${label} must emit Content-Signal`
+    );
+  };
+
   const preflight = buildMcpCorsPreflightResponse();
   assert.equal(preflight.status, 204);
   assertCorsParity(preflight, 'buildMcpCorsPreflightResponse');
+  assertBaseSecurityHeaders(preflight, 'buildMcpCorsPreflightResponse');
+  assert.equal(
+    preflight.headers.get('ratelimit-policy'),
+    expectedRateLimitPolicy
+  );
 
   const methodNotAllowed = buildMcpMethodNotAllowedResponse();
   assert.equal(methodNotAllowed.status, 405);
   assertCorsParity(methodNotAllowed, 'buildMcpMethodNotAllowedResponse');
+  assertBaseSecurityHeaders(
+    methodNotAllowed,
+    'buildMcpMethodNotAllowedResponse'
+  );
+  assert.equal(
+    methodNotAllowed.headers.get('ratelimit-policy'),
+    expectedRateLimitPolicy
+  );
 
   const routeOptions = await mcpRoute.OPTIONS();
   assert.equal(routeOptions.status, 204);
   assertCorsParity(routeOptions, 'OPTIONS /api/mcp');
+  assertBaseSecurityHeaders(routeOptions, 'OPTIONS /api/mcp');
+  assert.equal(
+    routeOptions.headers.get('ratelimit-policy'),
+    expectedRateLimitPolicy
+  );
 
   const routeGet = await mcpRoute.GET();
   assert.equal(routeGet.status, 405);
   assertCorsParity(routeGet, 'GET /api/mcp');
+  assertBaseSecurityHeaders(routeGet, 'GET /api/mcp');
+  assert.equal(
+    routeGet.headers.get('ratelimit-policy'),
+    expectedRateLimitPolicy
+  );
 
   const routeDelete = await mcpRoute.DELETE();
   assert.equal(routeDelete.status, 405);
   assertCorsParity(routeDelete, 'DELETE /api/mcp');
+  assertBaseSecurityHeaders(routeDelete, 'DELETE /api/mcp');
+  assert.equal(
+    routeDelete.headers.get('ratelimit-policy'),
+    expectedRateLimitPolicy
+  );
 
   // Fallback POST 400 responses must match exact CORS headers including all RateLimit-* exposed headers
   const malformedReqRes = await mcpRoute.POST(
@@ -1266,6 +1310,11 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
   );
   assert.equal(malformedReqRes.status, 400);
   assertCorsParity(malformedReqRes, 'POST fallback (malformed request)');
+  assertBaseSecurityHeaders(
+    malformedReqRes,
+    'POST fallback (malformed request)'
+  );
+  assert.equal(malformedReqRes.headers.get('ratelimit-policy'), null);
 
   const badProtoReq = {
     headers: {
@@ -1279,6 +1328,10 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     badProtoRes,
     'POST fallback (malformed MCP-Protocol-Version)'
   );
+  assertBaseSecurityHeaders(
+    badProtoRes,
+    'POST fallback (malformed MCP-Protocol-Version)'
+  );
 
   const badLenReq = {
     headers: {
@@ -1289,6 +1342,65 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
   const badLenRes = await mcpRoute.POST(badLenReq);
   assert.equal(badLenRes.status, 400);
   assertCorsParity(badLenRes, 'POST fallback (malformed Content-Length)');
+  assertBaseSecurityHeaders(
+    badLenRes,
+    'POST fallback (malformed Content-Length)'
+  );
+
+  // handleMcpHttpPost 200, 202, 400, 415, and 429 responses emit nosniff and Content-Signal
+  const okPingRes = await handleMcpHttpPost(
+    makeMcpPostRequest({ jsonrpc: '2.0', id: 'hdr-200', method: 'ping' }),
+    { readers: makeBaseReaders(), rateLimiter: makeFreshLimiter() }
+  );
+  assert.equal(okPingRes.status, 200);
+  assertBaseSecurityHeaders(okPingRes, 'POST 200 (ping)');
+  assert.equal(okPingRes.headers.get('ratelimit-policy'), null);
+
+  const notifRes = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    }),
+    { readers: makeBaseReaders(), rateLimiter: makeFreshLimiter() }
+  );
+  assert.equal(notifRes.status, 202);
+  assertBaseSecurityHeaders(notifRes, 'POST 202 (notification)');
+
+  const badJsonRes = await handleMcpHttpPost(makeMcpPostRequest('{bad-json'), {
+    readers: makeBaseReaders(),
+    rateLimiter: makeFreshLimiter(),
+  });
+  assert.equal(badJsonRes.status, 400);
+  assertBaseSecurityHeaders(badJsonRes, 'POST 400 (invalid JSON)');
+
+  const badMediaRes = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      { jsonrpc: '2.0', id: 'hdr-415', method: 'ping' },
+      { 'content-type': 'text/plain' }
+    ),
+    { readers: makeBaseReaders(), rateLimiter: makeFreshLimiter() }
+  );
+  assert.equal(badMediaRes.status, 415);
+  assertBaseSecurityHeaders(badMediaRes, 'POST 415 (unsupported media type)');
+
+  const deniedLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 120_000,
+    maxRequests: 1,
+  });
+  deniedLimiter.check('203.0.113.55');
+  const limitedRes = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      { jsonrpc: '2.0', id: 'hdr-429', method: 'ping' },
+      { 'x-forwarded-for': '203.0.113.55' }
+    ),
+    { readers: makeBaseReaders(), rateLimiter: deniedLimiter }
+  );
+  assert.equal(limitedRes.status, 429);
+  assertBaseSecurityHeaders(limitedRes, 'POST 429 (rate limited)');
+  assert.equal(limitedRes.headers.get('ratelimit-limit'), '1');
+  assert.equal(limitedRes.headers.get('ratelimit-remaining'), '0');
+  assert.equal(limitedRes.headers.get('ratelimit-policy'), '1;w=120');
+  assert.ok(Number(limitedRes.headers.get('retry-after')) >= 1);
 
   // Prototype pollution must not inject headers or break fallback CORS copying
   await withPollutedObjectPrototype(['X-Polluted-Cors'], async () => {
@@ -1297,6 +1409,10 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     );
     assert.equal(pollutedFallback.status, 400);
     assertCorsParity(pollutedFallback, 'POST fallback (polluted prototype)');
+    assertBaseSecurityHeaders(
+      pollutedFallback,
+      'POST fallback (polluted prototype)'
+    );
     assert.equal(pollutedFallback.headers.get('x-polluted-cors'), null);
   });
 

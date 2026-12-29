@@ -53,6 +53,12 @@ function buildSafeMcpHeaders(
   copyOwnStringHeaders(headers, MCP_CORS_HEADERS);
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Robots-Tag', 'noindex, nofollow');
+  setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
+  setOwnProperty(
+    headers,
+    'Content-Signal',
+    'ai-train=yes, search=yes, ai-input=yes'
+  );
   setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   copyOwnStringHeaders(headers, extra);
   return headers;
