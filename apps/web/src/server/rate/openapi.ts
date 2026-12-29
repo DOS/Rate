@@ -325,11 +325,73 @@ function rateLimitedResponse(
 function publicRateLimitedResponse(
   description: string,
   retryAfterSeconds = 60,
-  maxRequests = 60
+  maxRequests = 60,
+  options?: {
+    deploymentScopedOmission?: boolean;
+    includesIngressScope?: boolean;
+  }
 ): OpenApiResponse {
-  return rateLimitedResponse(description, retryAfterSeconds, maxRequests, {
-    'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
-  });
+  const base = rateLimitedResponse(
+    description,
+    retryAfterSeconds,
+    maxRequests,
+    {
+      'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+    }
+  );
+  if (!options?.deploymentScopedOmission) {
+    return base;
+  }
+  const activeScopes = options.includesIngressScope
+    ? 'client-scope and ingress-scope'
+    : 'client-scope';
+  const omitNote = 'omitted on deployment-scope 429 denials';
+  return {
+    ...base,
+    headers: {
+      ...(base.headers ?? {}),
+      Vary: {
+        description: 'Indicates response CORS headers vary by `Origin`.',
+        schema: { type: 'string', example: 'Origin' },
+      },
+      'Retry-After': {
+        description: `Seconds to wait before retrying (clamped finite positive integer in \`[1, 3600]\`, defaulting to \`5\`). Always emitted on ${activeScopes} and deployment-scope 429 denials.`,
+        schema: { type: 'integer', example: retryAfterSeconds },
+      },
+      'RateLimit-Limit': {
+        description: `Maximum requests permitted in the active rate-limit window (${omitNote}).`,
+        schema: { type: 'integer', example: maxRequests },
+      },
+      'RateLimit-Remaining': {
+        description: `Remaining requests in the active rate-limit window (0 on ${activeScopes} 429s; ${omitNote}).`,
+        schema: { type: 'integer', example: 0 },
+      },
+      'RateLimit-Reset': {
+        description: `Seconds until the active rate-limit window resets (${omitNote}).`,
+        schema: { type: 'integer', example: retryAfterSeconds },
+      },
+      'RateLimit-Policy': {
+        description: `Structured RFC RateLimit-Policy header advertising quota and window duration in seconds (${omitNote}).`,
+        schema: {
+          type: 'string',
+          example: `${maxRequests};w=${retryAfterSeconds}`,
+        },
+      },
+      [DATA_FRESHNESS_HEADER]: {
+        ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+        description:
+          'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+        schema: { type: 'string', example: 'unknown' },
+      },
+      'Access-Control-Expose-Headers': {
+        description: `Exposes \`RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness\` on ${activeScopes} 429 denials, or \`Retry-After, X-Rate-Data-Freshness\` only on deployment-scope 429 denials.`,
+        schema: {
+          type: 'string',
+          example: 'Retry-After, X-Rate-Data-Freshness',
+        },
+      },
+    },
+  };
 }
 
 /**
@@ -3374,9 +3436,10 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': publicRateLimitedResponse(
-              'More than 20 shopping intent match requests per minute from this client IP, 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance.',
+              'More than 20 shopping intent match requests per minute from this client IP (`RateLimit-Policy: 20;w=60`), 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance. Deployment-scope 429 denials omit `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy`, expose `Retry-After, X-Rate-Data-Freshness` only, and return the neutral `error` message "Shopping intent matching is temporarily at deployment capacity. Please retry shortly." (no `scope` field is returned in the JSON body or headers). Always returns `Cache-Control: no-store`, `Vary: Origin`, and `X-Rate-Data-Freshness: unknown`.',
               60,
-              20
+              20,
+              { deploymentScopedOmission: true }
             ),
             '500': errorResponse(
               'Internal error while matching shopping intent against catalog.'
@@ -3494,9 +3557,10 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 32,768 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': publicRateLimitedResponse(
-              'More than 20 shopping intent match units per minute from this client IP (`RateLimit-Policy: 20;w=60`), more than 60 check requests per minute at the separate per-instance ingress burst limit (`RateLimit-Policy: 60;w=60`), 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance.',
+              'More than 20 shopping intent match units per minute from this client IP (`RateLimit-Policy: 20;w=60`), more than 60 check requests per minute at the separate per-instance ingress burst limit (`RateLimit-Policy: 60;w=60`), 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance. Deployment-scope 429 denials omit `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy`, expose `Retry-After, X-Rate-Data-Freshness` only, and return the neutral `error` message "Shopping intent checking is temporarily at deployment capacity. Please retry shortly." (no `scope` field is returned in the JSON body or headers). Always returns `Cache-Control: no-store`, `Vary: Origin`, and `X-Rate-Data-Freshness: unknown`.',
               60,
-              20
+              20,
+              { deploymentScopedOmission: true, includesIngressScope: true }
             ),
             '500': errorResponse(
               'Internal error while batch-checking shopping intents against catalog.'
