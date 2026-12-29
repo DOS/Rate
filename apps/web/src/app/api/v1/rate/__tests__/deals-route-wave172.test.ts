@@ -137,6 +137,11 @@ function assertErrorResponseInvariants(
     '*',
     `${label}: expected Access-Control-Allow-Origin: *`
   );
+  assert.equal(
+    res.headers.get('ratelimit-policy'),
+    '120;w=60',
+    `${label}: expected RateLimit-Policy: 120;w=60`
+  );
 }
 
 interface RouteModuleStubs {
@@ -304,6 +309,7 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
             '2026-12-27T10:30:00.000Z'
           );
           assert.equal(res.headers.get('access-control-allow-origin'), '*');
+          assert.equal(res.headers.get('ratelimit-policy'), '120;w=60');
 
           const rawText = await res.text();
           assert.equal(HAS_LONE_SURROGATE_RE.test(rawText), false);
@@ -357,6 +363,7 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
             assert.equal(res.headers.get('cache-control'), 'no-store');
             assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
             assert.equal(res.headers.get('access-control-allow-origin'), '*');
+            assert.equal(res.headers.get('ratelimit-policy'), '120;w=60');
           }
         );
       }

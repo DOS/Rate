@@ -1249,5 +1249,166 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
         }
       );
     });
+
+    it('falls back to active limiter RateLimit-Policy when RateLimit-Limit is missing/invalid or buildRateLimitHeaders throws (DOS/Rate#6546)', async () => {
+      const customLimiter = {
+        check: () => ({
+          allowed: true,
+          limit: 42,
+          remaining: 41,
+          resetSeconds: 55,
+        }),
+      };
+
+      const invalidHeaderCases: Array<{
+        label: string;
+        buildRateLimitHeaders: () => unknown;
+      }> = [
+        {
+          label: 'missing RateLimit-Limit',
+          buildRateLimitHeaders: () => ({
+            'RateLimit-Remaining': '41',
+            'RateLimit-Reset': '55',
+          }),
+        },
+        {
+          label: 'blank RateLimit-Limit',
+          buildRateLimitHeaders: () => ({
+            'RateLimit-Limit': '   ',
+            'RateLimit-Remaining': '41',
+            'RateLimit-Reset': '55',
+          }),
+        },
+        {
+          label: 'unsafe CRLF RateLimit-Limit',
+          buildRateLimitHeaders: () => ({
+            'RateLimit-Limit': '42\r\nX-Injected: 1',
+            'RateLimit-Remaining': '41',
+            'RateLimit-Reset': '55',
+          }),
+        },
+        {
+          label: 'non-positive RateLimit-Limit',
+          buildRateLimitHeaders: () => ({
+            'RateLimit-Limit': '0',
+            'RateLimit-Remaining': '0',
+            'RateLimit-Reset': '55',
+          }),
+        },
+        {
+          label: 'non-numeric RateLimit-Limit',
+          buildRateLimitHeaders: () => ({
+            'RateLimit-Limit': 'abc',
+            'RateLimit-Remaining': '41',
+            'RateLimit-Reset': '55',
+          }),
+        },
+        {
+          label: 'non-record headers return value',
+          buildRateLimitHeaders: () => null,
+        },
+        {
+          label: 'throwing buildRateLimitHeaders',
+          buildRateLimitHeaders: () => {
+            throw new Error('rate limit header builder exploded');
+          },
+        },
+      ];
+
+      for (const tc of invalidHeaderCases) {
+        await withStubbedProductsRoute(
+          {
+            apiHandler: {
+              productsCatalogRateLimiter: customLimiter,
+              buildRateLimitHeaders: tc.buildRateLimitHeaders,
+            },
+          },
+          async (route) => {
+            const res400 = await route.GET(
+              makeProductsRequest('category=not-a-real-category')
+            );
+            assert.equal(res400.status, 400, `${tc.label}: 400 status`);
+            assert.equal(
+              res400.headers.get('ratelimit-limit'),
+              '42',
+              `${tc.label}: 400 RateLimit-Limit`
+            );
+            assert.equal(
+              res400.headers.get('ratelimit-remaining'),
+              '42',
+              `${tc.label}: 400 RateLimit-Remaining`
+            );
+            assert.equal(
+              res400.headers.get('ratelimit-reset'),
+              '60',
+              `${tc.label}: 400 RateLimit-Reset`
+            );
+            assert.equal(
+              res400.headers.get('ratelimit-policy'),
+              '42;w=60',
+              `${tc.label}: 400 RateLimit-Policy`
+            );
+          }
+        );
+
+        await withStubbedProductsRoute(
+          {
+            apiHandler: {
+              productsCatalogRateLimiter: customLimiter,
+              buildRateLimitHeaders: tc.buildRateLimitHeaders,
+            },
+            serverRate: {
+              getMasterProducts: async () => {
+                throw new RateDataUnavailableError('products catalog', {
+                  message: '503',
+                });
+              },
+            },
+          },
+          async (route) => {
+            const res503 = await route.GET(makeProductsRequest());
+            assert.equal(res503.status, 503, `${tc.label}: 503 status`);
+            assert.equal(
+              res503.headers.get('ratelimit-limit'),
+              '42',
+              `${tc.label}: 503 RateLimit-Limit`
+            );
+            assert.equal(
+              res503.headers.get('ratelimit-policy'),
+              '42;w=60',
+              `${tc.label}: 503 RateLimit-Policy`
+            );
+          }
+        );
+
+        await withStubbedProductsRoute(
+          {
+            apiHandler: {
+              productsCatalogRateLimiter: customLimiter,
+              buildRateLimitHeaders: tc.buildRateLimitHeaders,
+            },
+            serverRate: {
+              getMasterProducts: async () => {
+                throw new Error('boom');
+              },
+            },
+          },
+          async (route) => {
+            const res500 = await route.GET(makeProductsRequest());
+            assert.equal(res500.status, 500, `${tc.label}: 500 status`);
+            assert.equal(
+              res500.headers.get('ratelimit-limit'),
+              '42',
+              `${tc.label}: 500 RateLimit-Limit`
+            );
+            assert.equal(
+              res500.headers.get('ratelimit-policy'),
+              '42;w=60',
+              `${tc.label}: 500 RateLimit-Policy`
+            );
+          }
+        );
+      }
+    });
   });
 });
