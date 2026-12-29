@@ -469,10 +469,96 @@ function stripTrailingUrlPunctuation(rawUrl) {
   return rawUrl.slice(0, end);
 }
 
-const BLOCKQUOTE_PREFIX_RE = /^(?:[ \t]*>)+[ \t]*/;
-const GFM_TABLE_DELIMITER_RE =
-  /^(?:[ \t]*>)*[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*\r?$/;
+const GFM_DELIMITER_CELL_RE = /^:?-+:?$/;
 const GFM_NON_TABLE_BLOCK_RE = /^(?:`{3}|~{3}|#{1,6}(?:[ \t]|$))/;
+
+function trimAsciiWs(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end && (str[start] === ' ' || str[start] === '\t')) start += 1;
+  while (end > start && (str[end - 1] === ' ' || str[end - 1] === '\t')) end -= 1;
+  return str.slice(start, end);
+}
+
+function countLeadingIndentSpaces(str) {
+  let spaces = 0;
+  let i = 0;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === ' ') {
+      spaces += 1;
+      i += 1;
+    } else if (ch === '\t') {
+      spaces += 4;
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return { spaces, offset: i };
+}
+
+function matchOpeningFence(afterIndent, indentSpaces) {
+  if (indentSpaces > 3 || afterIndent.length < 3) return null;
+  const ch = afterIndent[0];
+  if (ch !== '`' && ch !== '~') return null;
+  let runLen = 0;
+  while (runLen < afterIndent.length && afterIndent[runLen] === ch) {
+    runLen += 1;
+  }
+  if (runLen < 3) return null;
+  if (ch === '`' && afterIndent.indexOf('`', runLen) !== -1) return null;
+  return { char: ch, len: runLen };
+}
+
+function isClosingFence(afterIndent, indentSpaces, openFence) {
+  if (indentSpaces < 0 || indentSpaces > 3 || afterIndent.length < openFence.len) return false;
+  if (afterIndent[0] !== openFence.char) return false;
+  let runLen = 0;
+  while (runLen < afterIndent.length && afterIndent[runLen] === openFence.char) {
+    runLen += 1;
+  }
+  if (runLen < openFence.len) return false;
+  for (let i = runLen; i < afterIndent.length; i += 1) {
+    if (afterIndent[i] !== ' ' && afterIndent[i] !== '\t') return false;
+  }
+  return true;
+}
+
+function parseListMarkerIndent(afterIndent, baseIndent) {
+  if (baseIndent > 3 || afterIndent.length < 2) return null;
+  let i = 0;
+  const ch = afterIndent[0];
+  if (ch === '-' || ch === '*' || ch === '+') {
+    i = 1;
+  } else if (ch >= '0' && ch <= '9') {
+    while (i < afterIndent.length && i < 9 && afterIndent[i] >= '0' && afterIndent[i] <= '9') {
+      i += 1;
+    }
+    if (i === afterIndent.length || (afterIndent[i] !== '.' && afterIndent[i] !== ')')) {
+      return null;
+    }
+    i += 1;
+  } else {
+    return null;
+  }
+  if (i >= afterIndent.length || (afterIndent[i] !== ' ' && afterIndent[i] !== '\t')) {
+    return null;
+  }
+  const wsStart = i;
+  let wsWidth = 0;
+  while (i < afterIndent.length && (afterIndent[i] === ' ' || afterIndent[i] === '\t')) {
+    wsWidth += afterIndent[i] === '\t' ? 4 : 1;
+    i += 1;
+  }
+  const usedWs = wsWidth > 4 ? 1 : wsWidth;
+  const extraSpaces = wsWidth > 4 ? wsWidth - 1 : 0;
+  return {
+    listIndent: baseIndent + wsStart + usedWs,
+    extraSpaces,
+    rest: afterIndent.slice(i),
+  };
+}
 
 function hasEvenBackslashesBefore(text, index) {
   let backslashes = 0;
@@ -482,6 +568,18 @@ function hasEvenBackslashesBefore(text, index) {
   return backslashes % 2 === 0;
 }
 
+function isCellBoundaryMarker(ch) {
+  return ch === ' ' || ch === '\t' || ch === '*' || ch === '_' || ch === '~' || ch === '`';
+}
+
+function hasCellOpeningPipeBefore(text, gapStart, rawStart) {
+  let i = rawStart - 1;
+  while (i >= gapStart && isCellBoundaryMarker(text[i])) {
+    i -= 1;
+  }
+  return i >= gapStart && text[i] === '|' && hasEvenBackslashesBefore(text, i);
+}
+
 function getLineBounds(text, pos) {
   const start = text.lastIndexOf('\n', pos) + 1;
   const endRaw = text.indexOf('\n', start);
@@ -489,107 +587,207 @@ function getLineBounds(text, pos) {
 }
 
 function parseBlockquotePrefix(text, start, end) {
-  const m = BLOCKQUOTE_PREFIX_RE.exec(text.slice(start, end));
-  if (!m) return { depth: 0, length: 0 };
   let depth = 0;
-  for (let i = 0; i < m[0].length; i += 1) {
-    if (m[0][i] === '>') depth += 1;
+  let i = start;
+  while (i < end) {
+    let j = i;
+    while (j < end && (text[j] === ' ' || text[j] === '\t')) j += 1;
+    if (j < end && text[j] === '>') {
+      depth += 1;
+      i = j + 1;
+    } else {
+      break;
+    }
   }
-  return { depth, length: m[0].length };
+  if (depth === 0) return { depth: 0, length: 0 };
+  while (i < end && (text[i] === ' ' || text[i] === '\t')) i += 1;
+  return { depth, length: i - start };
 }
 
 function hasUnescapedPipe(text, start, end) {
+  let backslashes = 0;
   for (let i = start; i < end; i += 1) {
-    if (text[i] === '|' && hasEvenBackslashesBefore(text, i)) {
-      return true;
+    const ch = text[i];
+    if (ch === '\\') {
+      backslashes += 1;
+    } else {
+      if (ch === '|' && backslashes % 2 === 0) {
+        return true;
+      }
+      backslashes = 0;
     }
   }
   return false;
 }
 
-function isGfmTableCandidateLine(text, start, end, bqLen) {
-  const contentStart = start + bqLen;
-  const content = text.slice(contentStart, end).trimStart();
-  if (!content || GFM_NON_TABLE_BLOCK_RE.test(content)) return false;
-  return hasUnescapedPipe(text, contentStart, end);
+function isGfmTableDelimiterContent(trimmedContent) {
+  let s = trimmedContent;
+  if (!s) return false;
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  const cells = s.split('|');
+  if (cells.length < 2) return false;
+  for (let i = 0; i < cells.length; i += 1) {
+    if (!GFM_DELIMITER_CELL_RE.test(trimAsciiWs(cells[i]))) {
+      return false;
+    }
+  }
+  return true;
 }
 
-function getGfmTableLineState(text, lineStart, lineEnd, cache) {
-  if (cache.has(lineStart)) return cache.get(lineStart);
-  const bq = parseBlockquotePrefix(text, lineStart, lineEnd);
-  if (!isGfmTableCandidateLine(text, lineStart, lineEnd, bq.length)) {
-    cache.set(lineStart, 'none');
-    return 'none';
-  }
-  if (GFM_TABLE_DELIMITER_RE.test(text.slice(lineStart, lineEnd))) {
-    cache.set(lineStart, 'delimiter');
-    return 'delimiter';
-  }
-  // Check header row: immediately followed by a delimiter row at the same blockquote depth.
-  if (lineEnd < text.length) {
-    const nextStart = lineEnd + 1;
-    const nextEndRaw = text.indexOf('\n', nextStart);
-    const nextEnd = nextEndRaw === -1 ? text.length : nextEndRaw;
-    const nextBq = parseBlockquotePrefix(text, nextStart, nextEnd);
-    if (
-      nextBq.depth === bq.depth &&
-      GFM_TABLE_DELIMITER_RE.test(text.slice(nextStart, nextEnd))
-    ) {
-      cache.set(lineStart, 'header');
-      return 'header';
-    }
-  }
-  // Walk upward across contiguous table candidates at the same blockquote depth.
-  const visited = [lineStart];
-  let resolved = 'none';
-  let cursorStart = lineStart;
-  while (cursorStart > 0) {
-    const prevEnd = cursorStart - 1;
-    const prevStart = text.lastIndexOf('\n', prevEnd - 1) + 1;
-    const cachedPrev = cache.get(prevStart);
-    if (cachedPrev !== undefined) {
-      if (cachedPrev === 'body') {
-        const prevBq = parseBlockquotePrefix(text, prevStart, prevEnd);
-        if (prevBq.depth === bq.depth) {
-          resolved = 'body';
-          break;
-        }
-      }
-      if (cachedPrev !== 'delimiter') {
-        break;
-      }
-    }
-    const prevBq = parseBlockquotePrefix(text, prevStart, prevEnd);
-    if (prevBq.depth !== bq.depth) break;
-    if (GFM_TABLE_DELIMITER_RE.test(text.slice(prevStart, prevEnd))) {
-      cache.set(prevStart, 'delimiter');
-      if (prevStart > 0) {
-        const headerEnd = prevStart - 1;
-        const headerStart = text.lastIndexOf('\n', headerEnd - 1) + 1;
-        const headerBq = parseBlockquotePrefix(text, headerStart, headerEnd);
+function isGfmTableCandidateContent(text, contentStart, lineTextEnd, trimmedContent) {
+  if (!trimmedContent || GFM_NON_TABLE_BLOCK_RE.test(trimmedContent)) return false;
+  return hasUnescapedPipe(text, contentStart, lineTextEnd);
+}
+
+function buildGfmTableLineStates(text) {
+  const states = new Map();
+  let openFence = null;
+  let tableState = 'none';
+  let tableBqDepth = -1;
+  let pendingHeaderStart = -1;
+
+  let lineStart = 0;
+  const len = text.length;
+  while (lineStart <= len) {
+    const nextNl = text.indexOf('\n', lineStart);
+    const lineEnd = nextNl === -1 ? len : nextNl;
+    const lineTextEnd = lineEnd > lineStart && text[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
+
+    const bq = parseBlockquotePrefix(text, lineStart, lineTextEnd);
+    const contentStart = lineStart + bq.length;
+    const rawContent = text.slice(contentStart, lineTextEnd);
+    const trimmedContent = trimAsciiWs(rawContent);
+    const indentInfo = countLeadingIndentSpaces(rawContent);
+    const afterIndent = rawContent.slice(indentInfo.offset);
+
+    if (openFence !== null) {
+      if (
+        bq.depth < openFence.bqDepth ||
+        (openFence.listIndent > 0 &&
+          trimmedContent.length > 0 &&
+          indentInfo.spaces < openFence.listIndent)
+      ) {
+        openFence = null;
+      } else {
         if (
-          headerBq.depth === bq.depth &&
-          isGfmTableCandidateLine(text, headerStart, headerEnd, headerBq.length) &&
-          !GFM_TABLE_DELIMITER_RE.test(text.slice(headerStart, headerEnd))
+          bq.depth === openFence.bqDepth &&
+          isClosingFence(afterIndent, indentInfo.spaces - openFence.listIndent, openFence)
         ) {
-          resolved = 'body';
+          openFence = null;
+        }
+        states.set(lineStart, {
+          state: 'none',
+          inFence: true,
+          isCandidate: false,
+          bqLen: bq.length,
+          startsWithPipe: false,
+        });
+        tableState = 'none';
+        tableBqDepth = -1;
+        pendingHeaderStart = -1;
+        if (nextNl === -1) break;
+        lineStart = nextNl + 1;
+        continue;
+      }
+    }
+
+    let opened = matchOpeningFence(afterIndent, indentInfo.spaces);
+    let openedListIndent = 0;
+    if (opened === null) {
+      const listInfo = parseListMarkerIndent(afterIndent, indentInfo.spaces);
+      if (listInfo !== null) {
+        opened = matchOpeningFence(listInfo.rest, listInfo.extraSpaces);
+        if (opened !== null) {
+          openedListIndent = listInfo.listIndent;
         }
       }
-      break;
     }
-    if (!isGfmTableCandidateLine(text, prevStart, prevEnd, prevBq.length)) break;
-    visited.push(prevStart);
-    cursorStart = prevStart;
+    if (opened !== null) {
+      openFence = {
+        char: opened.char,
+        len: opened.len,
+        bqDepth: bq.depth,
+        listIndent: openedListIndent,
+      };
+      states.set(lineStart, {
+        state: 'none',
+        inFence: true,
+        isCandidate: false,
+        bqLen: bq.length,
+        startsWithPipe: false,
+      });
+      tableState = 'none';
+      tableBqDepth = -1;
+      pendingHeaderStart = -1;
+      if (nextNl === -1) break;
+      lineStart = nextNl + 1;
+      continue;
+    }
+
+    const isCandidate = isGfmTableCandidateContent(text, contentStart, lineTextEnd, trimmedContent);
+    const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
+    const startsWithPipe = trimmedContent.startsWith('|');
+
+    if (tableState === 'body' && bq.depth === tableBqDepth && isCandidate) {
+      states.set(lineStart, {
+        state: 'body',
+        inFence: false,
+        isCandidate: true,
+        bqLen: bq.length,
+        startsWithPipe,
+      });
+    } else if (tableState === 'pending-header' && bq.depth === tableBqDepth && isDelimiter) {
+      const prevMeta = states.get(pendingHeaderStart);
+      if (prevMeta) {
+        prevMeta.state = 'header';
+      }
+      states.set(lineStart, {
+        state: 'delimiter',
+        inFence: false,
+        isCandidate: true,
+        bqLen: bq.length,
+        startsWithPipe,
+      });
+      tableState = 'body';
+      pendingHeaderStart = -1;
+    } else if (isCandidate && !isDelimiter) {
+      states.set(lineStart, {
+        state: 'none',
+        inFence: false,
+        isCandidate: true,
+        bqLen: bq.length,
+        startsWithPipe,
+      });
+      tableState = 'pending-header';
+      tableBqDepth = bq.depth;
+      pendingHeaderStart = lineStart;
+    } else {
+      states.set(lineStart, {
+        state: 'none',
+        inFence: false,
+        isCandidate: false,
+        bqLen: bq.length,
+        startsWithPipe: false,
+      });
+      tableState = 'none';
+      tableBqDepth = -1;
+      pendingHeaderStart = -1;
+    }
+
+    if (nextNl === -1) break;
+    lineStart = nextNl + 1;
   }
-  for (const s of visited) {
-    cache.set(s, resolved);
-  }
-  return resolved;
+  return states;
 }
 
 function findSafePipeBoundary(
   rawUrl,
-  { requireFollowingUrl = false, allowGfmTablePipe = false } = {}
+  {
+    requireFollowingUrl = false,
+    allowGfmTablePipe = false,
+    allowBareOriginTablePipe = false,
+  } = {}
 ) {
   const schemeSep = rawUrl.indexOf('://');
   if (schemeSep === -1) return -1;
@@ -606,30 +804,36 @@ function findSafePipeBoundary(
       break;
     }
   }
-  let searchFrom = afterScheme;
-  while (searchFrom < rawUrl.length) {
-    const pipeIdx = rawUrl.indexOf('|', searchFrom);
-    if (pipeIdx === -1) return -1;
-    const inAuthority = pipeIdx < authEnd;
-    if (inAuthority) {
-      const atIdx = rawUrl.indexOf('@', pipeIdx + 1);
-      if (atIdx !== -1 && atIdx < authEnd) {
-        searchFrom = pipeIdx + 1;
-        continue;
-      }
-    }
-    if (requireFollowingUrl) {
-      const isUnescaped = hasEvenBackslashesBefore(rawUrl, pipeIdx);
-      if (isUnescaped) {
-        if (!inAuthority && allowGfmTablePipe) return pipeIdx;
-        if (pipeIdx < queryOrFragStart && /^\|[*`]*https?:\/\//i.test(rawUrl.slice(pipeIdx))) {
-          return pipeIdx;
-        }
-      }
-      searchFrom = pipeIdx + 1;
+  const atInAuthorityIdx = rawUrl.indexOf('@', afterScheme);
+  const hasAtInAuthority = atInAuthorityIdx !== -1 && atInAuthorityIdx < authEnd;
+  let backslashes = 0;
+  for (let i = afterScheme; i < rawUrl.length; i += 1) {
+    const ch = rawUrl[i];
+    if (ch === '\\') {
+      backslashes += 1;
       continue;
     }
-    return pipeIdx;
+    const isUnescaped = backslashes % 2 === 0;
+    backslashes = 0;
+    if (ch !== '|' || !isUnescaped) {
+      continue;
+    }
+    const inAuthority = i < authEnd;
+    if (inAuthority && hasAtInAuthority) {
+      continue;
+    }
+    if (requireFollowingUrl) {
+      if (inAuthority) {
+        if (allowBareOriginTablePipe) return i;
+      } else if (allowGfmTablePipe) {
+        return i;
+      }
+      if (i < queryOrFragStart && /^\|[*`]*https?:\/\//i.test(rawUrl.slice(i))) {
+        return i;
+      }
+      continue;
+    }
+    return i;
   }
   return -1;
 }
@@ -638,10 +842,11 @@ function extractBareUrls(text) {
   if (typeof text !== 'string' || text.length === 0) return [];
   const urls = [];
   const re = new RegExp(BARE_URL_RE.source, BARE_URL_RE.flags);
-  const tableLineCache = new Map();
+  let tableLineStates = null;
   let currentLineStart = -1;
+  let currentLineEnd = -1;
+  let currentLineMeta = null;
   let lineHasTablePipe = false;
-  let lineIsGfmTable = false;
   let gapStart = 0;
   let match;
   while ((match = re.exec(text)) !== null) {
@@ -649,23 +854,43 @@ function extractBareUrls(text) {
     const prefixLen = match[0].length - raw.length;
     const rawStart = match.index + prefixLen;
     let candidate = raw;
-    const { start: lineStart, end: lineEnd } = getLineBounds(text, match.index);
-    if (lineStart !== currentLineStart) {
-      currentLineStart = lineStart;
-      lineHasTablePipe = false;
-      const bq = parseBlockquotePrefix(text, lineStart, lineEnd);
-      const tableState = getGfmTableLineState(text, lineStart, lineEnd, tableLineCache);
-      lineIsGfmTable = tableState === 'header' || tableState === 'body';
-      gapStart = lineStart + Math.min(bq.length, rawStart - lineStart);
-    }
-    if (!lineHasTablePipe && gapStart < rawStart) {
-      if (hasUnescapedPipe(text, gapStart, rawStart)) {
-        lineHasTablePipe = true;
+    if (currentLineStart === -1 || rawStart < currentLineStart || rawStart > currentLineEnd) {
+      if (tableLineStates === null) {
+        tableLineStates = buildGfmTableLineStates(text);
       }
+      const bounds = getLineBounds(text, rawStart);
+      currentLineStart = bounds.start;
+      currentLineEnd = bounds.end;
+      currentLineMeta = tableLineStates.get(currentLineStart) ?? {
+        state: 'none',
+        inFence: false,
+        isCandidate: false,
+        bqLen: 0,
+        startsWithPipe: false,
+      };
+      lineHasTablePipe = false;
+      gapStart = currentLineStart + Math.min(currentLineMeta.bqLen, rawStart - currentLineStart);
+    }
+    const lineIsGfmTable =
+      currentLineMeta.state === 'header' || currentLineMeta.state === 'body';
+    const lineIsGfmBody = currentLineMeta.state === 'body';
+    let effectiveLineHasTablePipe = false;
+    if (lineIsGfmTable) {
+      if (!lineHasTablePipe && gapStart < rawStart) {
+        if (hasUnescapedPipe(text, gapStart, rawStart)) {
+          lineHasTablePipe = true;
+        }
+      }
+      effectiveLineHasTablePipe = lineHasTablePipe;
+    } else if (currentLineMeta.isCandidate && currentLineMeta.state === 'none') {
+      effectiveLineHasTablePipe = currentLineMeta.startsWithPipe
+        ? true
+        : gapStart < rawStart && hasCellOpeningPipeBefore(text, gapStart, rawStart);
     }
     const pipeCut = findSafePipeBoundary(raw, {
-      requireFollowingUrl: !lineHasTablePipe,
+      requireFollowingUrl: !effectiveLineHasTablePipe,
       allowGfmTablePipe: lineIsGfmTable,
+      allowBareOriginTablePipe: lineIsGfmBody,
     });
     if (pipeCut !== -1) {
       candidate = raw.slice(0, pipeCut);
