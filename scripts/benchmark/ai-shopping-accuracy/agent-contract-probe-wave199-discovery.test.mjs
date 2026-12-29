@@ -975,6 +975,162 @@ test('runAgentContractProbe dry-run passes all Wave 198 discovery and parity che
   assert.equal(prodProbe.details.categoryMemberMatchCount, 3);
 });
 
+test('issue #6323: agent-card and server-card redact bad URLs and completions metadata', () => {
+  const fixtures = buildDryRunFixtures();
+  const sampleEmail = 'alice.nguyen@example.com';
+  const samplePhone = '0912345678';
+  const sampleUuid = '12345678-1234-4234-8234-1234567890ab';
+  const badUrl = 'https://user:secretpass@evil.example/agent?token=tok123';
+  const overlongMethod = `bad-${sampleEmail}-${samplePhone}-${sampleUuid}-${'x'.repeat(80)}`;
+
+  // agent-card.json: bad URL sample and completions metadata redaction (string + non-string)
+  const agentCard = JSON.parse(fixtures.wellKnownAgentCard.body);
+  agentCard.url = badUrl;
+  const mcpExt = agentCard.capabilities.extensions.find(
+    (ext) => ext.uri === `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`
+  );
+  mcpExt.params.completions = { contact: sampleEmail };
+  mcpExt.params.completionMethod = overlongMethod;
+  mcpExt.params.resourceTemplateCount = { phone: samplePhone };
+  mcpExt.params.digestDealCategories = { id: sampleUuid };
+
+  const agentRes = evaluateWellKnownAgentCard(JSON.stringify(agentCard), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: fixtures.wellKnownAgentCard.headers,
+  });
+  const agentUrlCheck = agentRes.checks.find((c) => c.id === 'canonical_rate_urls');
+  assert.equal(agentUrlCheck.pass, false);
+  for (const secret of ['user', 'secretpass', 'tok123']) {
+    assert.equal(String(agentUrlCheck.sample ?? '').includes(secret), false);
+  }
+  assert.equal(
+    agentUrlCheck.sample === '[REDACTED]' ||
+      String(agentUrlCheck.sample ?? '').includes('[REDACTED:credentials]'),
+    true
+  );
+
+  const agentCompCheck = agentRes.checks.find((c) => c.id === 'mcp_completions_discovery');
+  assert.equal(agentCompCheck.pass, false);
+  const agentCompText = `${agentCompCheck.message} ${agentCompCheck.sample ?? ''}`;
+  for (const secret of [sampleEmail, samplePhone, sampleUuid]) {
+    assert.equal(agentCompText.includes(secret), false, `agent-card leaked ${secret}`);
+  }
+  const agentSerialized = JSON.stringify(agentRes);
+  for (const secret of [sampleEmail, samplePhone, sampleUuid, 'secretpass', 'tok123']) {
+    assert.equal(agentSerialized.includes(secret), false, `agentRes JSON leaked ${secret}`);
+  }
+  assert.equal(UNICODE_DASH_RE.test(agentCompText), false);
+  assert.equal(agentCompText.includes('[REDACTED:email]'), true);
+  assert.equal(agentCompText.includes('[REDACTED:phone]'), true);
+  assert.equal(agentCompText.includes('[REDACTED:uuid]'), true);
+
+  // Also test non-string completionMethod and numeric phone/IMEI counts on agent-card.json
+  const agentCardObjMethod = JSON.parse(fixtures.wellKnownAgentCard.body);
+  const mcpExt2 = agentCardObjMethod.capabilities.extensions.find(
+    (ext) => ext.uri === `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`
+  );
+  mcpExt2.params.completionMethod = { contact: sampleEmail };
+  mcpExt2.params.resourceTemplateCount = 912345678;
+  mcpExt2.params.digestDealCategories = 356938035643809;
+  const agentObjRes = evaluateWellKnownAgentCard(JSON.stringify(agentCardObjMethod), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: fixtures.wellKnownAgentCard.headers,
+  });
+  const agentObjCheck = agentObjRes.checks.find((c) => c.id === 'mcp_completions_discovery');
+  assert.equal(agentObjCheck.pass, false);
+  assert.equal(`${agentObjCheck.message} ${agentObjCheck.sample ?? ''}`.includes(sampleEmail), false);
+  assert.equal(`${agentObjCheck.message} ${agentObjCheck.sample ?? ''}`.includes('[REDACTED:email]'), true);
+  const agentObjSerialized = JSON.stringify(agentObjRes);
+  for (const secret of [sampleEmail, '912345678', '356938035643809']) {
+    assert.equal(agentObjSerialized.includes(secret), false, `agentObjRes JSON leaked ${secret}`);
+  }
+
+  // Passing branch of mcp_completions_discovery must still redact phone/IMEI-like resourceTemplateCount.
+  const agentCardBigCount = JSON.parse(fixtures.wellKnownAgentCard.body);
+  const mcpExtBig = agentCardBigCount.capabilities.extensions.find(
+    (ext) => ext.uri === `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`
+  );
+  mcpExtBig.params.resourceTemplateCount = 912345678;
+  agentCardBigCount.skills.push({
+    id: sampleEmail,
+    name: 'Extra skill',
+    description: 'Extra skill description',
+    tags: ['extra'],
+  });
+  const agentBigRes = evaluateWellKnownAgentCard(JSON.stringify(agentCardBigCount), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: fixtures.wellKnownAgentCard.headers,
+  });
+  assert.equal(agentBigRes.checks.find((c) => c.id === 'mcp_completions_discovery').pass, true);
+  const agentBigSerialized = JSON.stringify(agentBigRes);
+  assert.equal(agentBigSerialized.includes('912345678'), false);
+  assert.equal(agentBigSerialized.includes(sampleEmail), false);
+  assert.equal(agentBigRes.details.skillIds.includes('[REDACTED:email]'), true);
+
+  // server-card.json: bad URL sample and completions metadata redaction (string + non-string)
+  const serverCard = JSON.parse(fixtures.wellKnownMcpServerCard.body);
+  serverCard.documentationUrl = badUrl;
+  serverCard.completions.method = overlongMethod;
+  serverCard.completions.maxValues = { phone: samplePhone };
+  serverCard.completions.digestDealCategories = { id: sampleUuid };
+  serverCard.resourceTemplates.push({
+    uriTemplate: `rate://extra/${sampleEmail}/{slug}`,
+    name: 'extra',
+  });
+
+  const serverRes = evaluateWellKnownMcpServerCard(JSON.stringify(serverCard), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: fixtures.wellKnownMcpServerCard.headers,
+  });
+  const serverUrlCheck = serverRes.checks.find((c) => c.id === 'canonical_rate_urls');
+  assert.equal(serverUrlCheck.pass, false);
+  for (const secret of ['user', 'secretpass', 'tok123']) {
+    assert.equal(String(serverUrlCheck.sample ?? '').includes(secret), false);
+  }
+  assert.equal(
+    serverUrlCheck.sample === '[REDACTED]' ||
+      String(serverUrlCheck.sample ?? '').includes('[REDACTED:credentials]'),
+    true
+  );
+
+  const serverCompCheck = serverRes.checks.find((c) => c.id === 'completions_capability_valid');
+  assert.equal(serverCompCheck.pass, false);
+  const serverCompText = `${serverCompCheck.message} ${serverCompCheck.sample ?? ''}`;
+  for (const secret of [sampleEmail, samplePhone, sampleUuid]) {
+    assert.equal(serverCompText.includes(secret), false, `server-card leaked ${secret}`);
+  }
+  const serverSerialized = JSON.stringify(serverRes);
+  for (const secret of [sampleEmail, samplePhone, sampleUuid, 'secretpass', 'tok123']) {
+    assert.equal(serverSerialized.includes(secret), false, `serverRes JSON leaked ${secret}`);
+  }
+  assert.equal(
+    serverRes.details.resourceTemplateUris.some((uri) => uri.includes('[REDACTED:email]')),
+    true
+  );
+  assert.equal(UNICODE_DASH_RE.test(serverCompText), false);
+  assert.equal(serverCompText.includes('[REDACTED:email]'), true);
+  assert.equal(serverCompText.includes('[REDACTED:phone]'), true);
+  assert.equal(serverCompText.includes('[REDACTED:uuid]'), true);
+
+  // Also test non-string completions.method on server-card.json
+  const serverCardObjMethod = JSON.parse(fixtures.wellKnownMcpServerCard.body);
+  serverCardObjMethod.completions.method = { contact: sampleEmail };
+  const serverObjRes = evaluateWellKnownMcpServerCard(JSON.stringify(serverCardObjMethod), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: fixtures.wellKnownMcpServerCard.headers,
+  });
+  const serverObjCheck = serverObjRes.checks.find((c) => c.id === 'completions_capability_valid');
+  assert.equal(serverObjCheck.pass, false);
+  assert.equal(`${serverObjCheck.message} ${serverObjCheck.sample ?? ''}`.includes(sampleEmail), false);
+  assert.equal(`${serverObjCheck.message} ${serverObjCheck.sample ?? ''}`.includes('[REDACTED:email]'), true);
+  assert.equal(JSON.stringify(serverObjRes).includes(sampleEmail), false);
+});
+
 test('probe source preserves CodeQL URL substring safety and ASCII hyphen hygiene', () => {
   const source = fs.readFileSync(PROBE_SOURCE_PATH, 'utf8');
   assert.equal(source.includes('.includes(CANONICAL_RATE_ORIGIN)'), false);
