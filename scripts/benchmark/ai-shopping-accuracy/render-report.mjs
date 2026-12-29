@@ -742,7 +742,7 @@ export function renderPilotReportHtml(dataset, results) {
         <span><strong>Cửa sổ thu thập Ground Truth:</strong> ${escapeHtml(gtWindowLabel)}</span>
         <span><strong>Cửa sổ chạy MCP Probe:</strong> ${escapeHtml(s.startedAt)} -&gt; ${escapeHtml(s.finishedAt)}</span>
         <span><strong>Số lượng mẫu Pilot:</strong> ${toSafeNonNegativeInt(s.totalCases)} SKU công nghệ tiêu dùng</span>
-        <span><strong>MCP Server:</strong> <code>${escapeHtml(s.serverInfo?.name || 'rate-vn-shopping-mcp')} v${escapeHtml(s.serverInfo?.version || '1.1.0')}</code></span>
+        <span><strong>MCP Server:</strong> <code>${escapeHtml(s.serverInfo?.name || 'rate-vn-shopping-mcp')} v${escapeHtml(s.serverInfo?.version || '1.1.1')}</code></span>
       </div>
     </div>
 
