@@ -411,6 +411,7 @@ const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
 const MAX_MCP_CHAIN_BRANCH_OFFSET = 500;
 const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
 const MCP_RATE_LIMIT_MAX_REQUESTS = 60;
+export const MCP_RATE_LIMIT_POLICY = `${MCP_RATE_LIMIT_MAX_REQUESTS};w=${MCP_RATE_LIMIT_WINDOW_MS / 1000}`;
 const MCP_PRICE_HISTORY_RATE_LIMIT_MAX_REQUESTS = 20;
 const MCP_REVIEW_HIGHLIGHTS_RATE_LIMIT_MAX_REQUESTS = 20;
 export const MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS = 600;
@@ -14680,7 +14681,7 @@ export function buildMcpMethodNotAllowedResponse(): NextResponse {
     undefined,
     {
       Allow: 'POST, OPTIONS',
-      'RateLimit-Policy': `${MCP_RATE_LIMIT_MAX_REQUESTS};w=${MCP_RATE_LIMIT_WINDOW_MS / 1000}`,
+      'RateLimit-Policy': MCP_RATE_LIMIT_POLICY,
     }
   );
 }
@@ -14690,7 +14691,7 @@ export function buildMcpCorsPreflightResponse(): NextResponse {
     status: 204,
     headers: mcpResponseHeaders(MCP_LATEST_PROTOCOL_VERSION, {
       Allow: 'POST, OPTIONS',
-      'RateLimit-Policy': `${MCP_RATE_LIMIT_MAX_REQUESTS};w=${MCP_RATE_LIMIT_WINDOW_MS / 1000}`,
+      'RateLimit-Policy': MCP_RATE_LIMIT_POLICY,
     }),
   });
 }
