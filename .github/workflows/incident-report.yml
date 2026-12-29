@@ -1,14 +1,21 @@
 name: Incident report
 
-# The incident inbox for agents (DOS/Rate#1057). When CI fails on dev or main,
+# The incident inbox for agents (DOS/Rate#1057, #6358). When CI fails on dev
+# or main, or the scheduled Agent Contract Probe fails against https://rate.vn,
 # open an `incident` issue (or comment on the open one) with the run, commit
 # and failing jobs; when every failing job passes again, close that issue
 # (scripts/ops/incident-report.mjs). Agents treat an open `incident` issue
 # as their first priority (AGENTS.md).
 # workflow_run only fires for this file as it is on the default branch (dev).
+# GitHub also runs `schedule` events against the default branch (dev), so
+# workflow_run.head_branch for scheduled Agent Contract Probe runs is `dev`
+# even though that job checks out `ref: main`. Allowing both `dev` and `main`
+# handles today's default branch and stays valid if it ever changes to `main`.
 on:
   workflow_run:
-    workflows: ['Verify Build & Typecheck (Zero-Strapi 2026)']
+    workflows:
+      - 'Verify Build & Typecheck (Zero-Strapi 2026)'
+      - 'Agent Contract Probe'
     types: [completed]
     branches: [dev, main]
 
@@ -24,10 +31,17 @@ concurrency:
 jobs:
   report:
     name: Open or close the incident issue
-    # Only branch pushes: pull request runs are reported on the PR itself.
+    # - Verify CI: only branch pushes (PR runs report on the PR itself).
+    # - Agent Contract Probe: only scheduled runs (ignore manual/PR runs).
     # `cancelled` counts as a failure: CI never cancels a push run itself, so
     # it means a job hit its timeout (or someone stopped a hung run).
-    if: github.event.workflow_run.event == 'push' && contains(fromJSON('["success","failure","timed_out","cancelled"]'), github.event.workflow_run.conclusion)
+    if: >-
+      contains(fromJSON('["success","failure","timed_out","cancelled"]'), github.event.workflow_run.conclusion) &&
+      contains(fromJSON('["dev","main"]'), github.event.workflow_run.head_branch) &&
+      (
+        (github.event.workflow_run.name == 'Verify Build & Typecheck (Zero-Strapi 2026)' && github.event.workflow_run.event == 'push') ||
+        (github.event.workflow_run.name == 'Agent Contract Probe' && github.event.workflow_run.event == 'schedule')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -35,6 +49,7 @@ jobs:
       REPO: ${{ github.repository }}
       WORKFLOW: ${{ github.event.workflow_run.name }}
       BRANCH: ${{ github.event.workflow_run.head_branch }}
+      EVENT: ${{ github.event.workflow_run.event }}
       CONCLUSION: ${{ github.event.workflow_run.conclusion }}
       RUN_ID: ${{ github.event.workflow_run.id }}
       RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
