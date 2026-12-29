@@ -8,11 +8,25 @@ import {
 } from '@/server/rate/agent-telemetry';
 import {
   MCP_CORS_HEADERS,
+  MCP_RATE_LIMIT_POLICY,
   buildMcpCorsPreflightResponse,
   buildMcpMethodNotAllowedResponse,
   handleMcpHttpPost,
 } from '@/server/rate/mcp';
 import { setOwnProperty } from '@/lib/client-guards';
+
+const FALLBACK_MCP_RATE_LIMIT_POLICY = '60;w=60';
+
+function resolveMcpRateLimitPolicy(): string {
+  try {
+    return typeof MCP_RATE_LIMIT_POLICY === 'string' &&
+      MCP_RATE_LIMIT_POLICY.trim().length > 0
+      ? MCP_RATE_LIMIT_POLICY
+      : FALLBACK_MCP_RATE_LIMIT_POLICY;
+  } catch {
+    return FALLBACK_MCP_RATE_LIMIT_POLICY;
+  }
+}
 
 const MAX_PROTOCOL_VERSION_LENGTH = 64;
 const CONTENT_LENGTH_RE = /^\d+$/;
@@ -119,7 +133,10 @@ export async function OPTIONS() {
   } catch {
     return new NextResponse(null, {
       status: 204,
-      headers: buildSafeMcpHeaders({ Allow: 'POST, OPTIONS' }),
+      headers: buildSafeMcpHeaders({
+        Allow: 'POST, OPTIONS',
+        'RateLimit-Policy': resolveMcpRateLimitPolicy(),
+      }),
     });
   }
 }
@@ -149,7 +166,10 @@ export async function GET(request?: NextRequest) {
       405,
       -32600,
       'Method Not Allowed: /api/mcp is a stateless Streamable HTTP MCP endpoint. Send JSON-RPC 2.0 requests via POST.',
-      { Allow: 'POST, OPTIONS' }
+      {
+        Allow: 'POST, OPTIONS',
+        'RateLimit-Policy': resolveMcpRateLimitPolicy(),
+      }
     );
   }
 }
@@ -179,7 +199,10 @@ export async function DELETE(request?: NextRequest) {
       405,
       -32600,
       'Method Not Allowed: /api/mcp is a stateless Streamable HTTP MCP endpoint. Send JSON-RPC 2.0 requests via POST.',
-      { Allow: 'POST, OPTIONS' }
+      {
+        Allow: 'POST, OPTIONS',
+        'RateLimit-Policy': resolveMcpRateLimitPolicy(),
+      }
     );
   }
 }

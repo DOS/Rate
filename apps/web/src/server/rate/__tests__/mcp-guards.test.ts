@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import Module, { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { NextRequest } from 'next/server';
 import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
@@ -16,6 +17,7 @@ import {
   CANONICAL_RATE_ORIGIN,
   MCP_CORS_HEADERS,
   MCP_LATEST_PROTOCOL_VERSION,
+  MCP_RATE_LIMIT_POLICY,
   buildMcpCorsPreflightResponse,
   buildMcpMethodNotAllowedResponse,
   buildRateApiCatalogLinkset,
@@ -1416,13 +1418,158 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     assert.equal(pollutedFallback.headers.get('x-polluted-cors'), null);
   });
 
-  // route.ts must reuse MCP_CORS_HEADERS instead of hardcoding Access-Control-Expose-Headers
+  // route.ts must reuse MCP_CORS_HEADERS and MCP_RATE_LIMIT_POLICY instead of hardcoding Access-Control-Expose-Headers
   const routeSrc = readFileSync(
     new URL('../../../app/api/mcp/route.ts', import.meta.url),
     'utf8'
   );
   assert.equal(routeSrc.includes('MCP_CORS_HEADERS'), true);
+  assert.equal(routeSrc.includes('MCP_RATE_LIMIT_POLICY'), true);
   assert.equal(routeSrc.includes('Access-Control-Expose-Headers'), false);
   assert.equal(routeSrc.includes('\u2014'), false);
   assert.equal(routeSrc.includes('\u2013'), false);
+});
+
+test('/api/mcp OPTIONS, GET, and DELETE catch fallbacks emit RateLimit-Policy and required headers', async () => {
+  assert.equal(MCP_RATE_LIMIT_POLICY, '60;w=60');
+
+  const localRequire = createRequire(import.meta.url);
+  const modInternals = Module as unknown as {
+    _load: (
+      request: string,
+      parent: NodeModule | null,
+      isMain: boolean
+    ) => unknown;
+  };
+  const routePath = localRequire.resolve('../../../app/api/mcp/route');
+  const realMcp = localRequire('../mcp') as Record<string, unknown>;
+  const expectedContentSignal = 'ai-train=yes, search=yes, ai-input=yes';
+
+  const withMockedMcp = async (
+    mcpOverride: Record<string, unknown>,
+    fn: (route: typeof mcpRoute) => Promise<void>
+  ) => {
+    const origLoad = modInternals._load;
+    const prevEntry = localRequire.cache[routePath];
+    delete localRequire.cache[routePath];
+    modInternals._load = function patchedLoad(
+      req: string,
+      parent: NodeModule | null,
+      isMain: boolean
+    ): unknown {
+      if (req === '@/server/rate/mcp') {
+        return mcpOverride;
+      }
+      return origLoad.call(this, req, parent, isMain);
+    };
+    try {
+      const isolated = localRequire(routePath) as typeof mcpRoute;
+      await fn(isolated);
+    } finally {
+      modInternals._load = origLoad;
+      if (prevEntry) {
+        localRequire.cache[routePath] = prevEntry;
+      } else {
+        delete localRequire.cache[routePath];
+      }
+    }
+  };
+
+  const assertFallbackHeaders = (
+    res: Response,
+    expectedStatus: number,
+    expectedPolicy: string,
+    label: string
+  ) => {
+    assert.equal(res.status, expectedStatus, `${label} status`);
+    assert.equal(
+      res.headers.get('ratelimit-policy'),
+      expectedPolicy,
+      `${label} must emit RateLimit-Policy`
+    );
+    assert.equal(
+      res.headers.get('allow'),
+      'POST, OPTIONS',
+      `${label} must emit Allow: POST, OPTIONS`
+    );
+    assert.equal(
+      res.headers.get('x-content-type-options'),
+      'nosniff',
+      `${label} must emit X-Content-Type-Options: nosniff`
+    );
+    assert.equal(
+      res.headers.get('content-signal'),
+      expectedContentSignal,
+      `${label} must emit Content-Signal`
+    );
+    for (const key of Object.keys(MCP_CORS_HEADERS)) {
+      assert.equal(
+        res.headers.get(key.toLowerCase()),
+        MCP_CORS_HEADERS[key],
+        `${label} must match MCP_CORS_HEADERS[${key}]`
+      );
+    }
+  };
+
+  const throwingBuilders = {
+    buildMcpCorsPreflightResponse: () => {
+      throw new Error('simulated preflight failure');
+    },
+    buildMcpMethodNotAllowedResponse: () => {
+      throw new Error('simulated method-not-allowed failure');
+    },
+  };
+
+  const cases: ReadonlyArray<{
+    name: string;
+    override: Record<string, unknown>;
+    expectedPolicy: string;
+  }> = [
+    {
+      name: 'exported MCP_RATE_LIMIT_POLICY',
+      override: { ...realMcp, ...throwingBuilders },
+      expectedPolicy: MCP_RATE_LIMIT_POLICY,
+    },
+    {
+      name: 'custom mocked MCP_RATE_LIMIT_POLICY',
+      override: {
+        ...realMcp,
+        ...throwingBuilders,
+        MCP_RATE_LIMIT_POLICY: '90;w=60',
+      },
+      expectedPolicy: '90;w=60',
+    },
+    {
+      name: 'undefined mocked MCP_RATE_LIMIT_POLICY',
+      override: {
+        ...realMcp,
+        ...throwingBuilders,
+        MCP_RATE_LIMIT_POLICY: undefined,
+      },
+      expectedPolicy: '60;w=60',
+    },
+  ];
+
+  for (const testCase of cases) {
+    await withMockedMcp(testCase.override, async (isolatedRoute) => {
+      assertFallbackHeaders(
+        await isolatedRoute.OPTIONS(),
+        204,
+        testCase.expectedPolicy,
+        `OPTIONS catch fallback (${testCase.name})`
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.GET(),
+        405,
+        testCase.expectedPolicy,
+        `GET catch fallback (${testCase.name})`
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.DELETE(),
+        405,
+        testCase.expectedPolicy,
+        `DELETE catch fallback (${testCase.name})`
+      );
+    });
+  }
 });
