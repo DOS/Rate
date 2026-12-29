@@ -309,11 +309,11 @@ async function testRouteSpecAndHeaderParity() {
       60
     );
 
-    for (const [assistantPath, method, expectedLimit] of [
-      ['/api/v1/rate/assistant/sessions', 'post', 30],
-      ['/api/v1/rate/assistant/sessions', 'get', 30],
-      ['/api/v1/rate/assistant/messages', 'post', 10],
-      ['/api/v1/rate/assistant/interrupt', 'post', 30],
+    for (const [assistantPath, method, expectedLimit, expectedPolicy] of [
+      ['/api/v1/rate/assistant/sessions', 'post', 30, '30;w=60'],
+      ['/api/v1/rate/assistant/sessions', 'get', 30, '30;w=60'],
+      ['/api/v1/rate/assistant/messages', 'post', 10, '10;w=86400'],
+      ['/api/v1/rate/assistant/interrupt', 'post', 30, '30;w=60'],
     ] as const) {
       const op429 = (
         paths[assistantPath] as Record<
@@ -336,6 +336,10 @@ async function testRouteSpecAndHeaderParity() {
         op429.headers?.['Vary']?.schema?.example,
         'Origin, Cookie, Authorization'
       );
+      assert.equal(
+        op429.headers?.['X-Content-Type-Options']?.schema?.example,
+        'nosniff'
+      );
       assert.equal(op429.headers?.['Retry-After']?.schema?.example, 60);
       assert.equal(
         op429.headers?.['RateLimit-Limit']?.schema?.example,
@@ -343,7 +347,10 @@ async function testRouteSpecAndHeaderParity() {
       );
       assert.equal(op429.headers?.['RateLimit-Remaining']?.schema?.example, 0);
       assert.equal(op429.headers?.['RateLimit-Reset']?.schema?.example, 60);
-      assert.equal(op429.headers?.['RateLimit-Policy'], undefined);
+      assert.equal(
+        op429.headers?.['RateLimit-Policy']?.schema?.example,
+        expectedPolicy
+      );
     }
   }
 }
