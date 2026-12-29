@@ -2667,7 +2667,8 @@ function buildProductOriginMarkdownLines(options: {
     ).replace(/`/g, '');
     if (!certType || !certNumber) continue;
     const lookupUrl = safeMarkdownExternalUrl(
-      ownProp(cert, 'officialLookupUrl')
+      ownProp(cert, 'officialLookupUrl'),
+      { maxLen: 1000 }
     );
     const authorityPart = authority ? ` - ${authority}` : '';
     const statusPart = status ? ` (Status: \`${status}\`)` : '';
