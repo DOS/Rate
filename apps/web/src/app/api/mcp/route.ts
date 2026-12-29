@@ -7,6 +7,7 @@ import {
   startMonotonicTimer,
 } from '@/server/rate/agent-telemetry';
 import {
+  MCP_CORS_HEADERS,
   buildMcpCorsPreflightResponse,
   buildMcpMethodNotAllowedResponse,
   handleMcpHttpPost,
@@ -19,46 +20,41 @@ const WS_OR_CTRL_RE = /[\s\p{Cc}]/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
+function copyOwnStringHeaders(
+  target: Record<string, string>,
+  source?: Record<string, string>
+): void {
+  if (!source) return;
+  let keys: string[];
+  try {
+    keys = Object.keys(source);
+  } catch {
+    return;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (!key) continue;
+    try {
+      if (!Object.hasOwn(source, key)) continue;
+      const val = source[key];
+      if (typeof val === 'string') {
+        setOwnProperty(target, key, val);
+      }
+    } catch {
+      continue;
+    }
+  }
+}
+
 function buildSafeMcpHeaders(
   extra?: Record<string, string>
 ): Record<string, string> {
   const headers: Record<string, string> = {};
-  setOwnProperty(headers, 'Access-Control-Allow-Origin', '*');
-  setOwnProperty(headers, 'Access-Control-Allow-Methods', 'POST, OPTIONS');
-  setOwnProperty(
-    headers,
-    'Access-Control-Allow-Headers',
-    'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Authorization'
-  );
-  setOwnProperty(
-    headers,
-    'Access-Control-Expose-Headers',
-    'Retry-After, MCP-Protocol-Version, X-Rate-Data-Freshness'
-  );
+  copyOwnStringHeaders(headers, MCP_CORS_HEADERS);
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Robots-Tag', 'noindex, nofollow');
   setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
-  if (extra) {
-    let keys: string[];
-    try {
-      keys = Object.keys(extra);
-    } catch {
-      keys = [];
-    }
-    for (let i = 0; i < keys.length; i += 1) {
-      const key = keys[i];
-      if (!key) continue;
-      try {
-        if (!Object.hasOwn(extra, key)) continue;
-        const val = extra[key];
-        if (typeof val === 'string') {
-          setOwnProperty(headers, key, val);
-        }
-      } catch {
-        continue;
-      }
-    }
-  }
+  copyOwnStringHeaders(headers, extra);
   return headers;
 }
 

@@ -63,6 +63,12 @@ import {
   detectCategorySlug,
   type CanonicalCategorySlug,
 } from '../product-normalizer.js';
+import {
+  BROKER_SIGN_OUT_OPTIONS,
+  signInWithRateWorkerBroker,
+  takeRateWorkerBrokerConfig,
+  type RateWorkerBrokerAuthClient,
+} from '../rate-worker-broker.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('PriceAlertsDigestJob');
@@ -1467,10 +1473,13 @@ export async function getWorkerRateClient(
   ).trim();
   const email = ownStringProp(env, 'RATE_WORKER_EMAIL').trim();
   const password = ownStringProp(env, 'RATE_WORKER_PASSWORD');
+  const broker = takeRateWorkerBrokerConfig(env);
 
-  if (!rawUrl.trim() || !publishableKey || !email || !password) {
+  if (!rawUrl.trim() || !publishableKey || (!broker && (!email || !password))) {
     throw new Error(
-      'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL, or RATE_WORKER_PASSWORD in environment.'
+      broker
+        ? 'Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY in environment.'
+        : 'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL, or RATE_WORKER_PASSWORD in environment.'
     );
   }
 
@@ -1503,12 +1512,15 @@ export async function getWorkerRateClient(
   if (!signInFn) {
     throw new Error('Supabase auth.signInWithPassword method is not available.');
   }
-  const signOutFn = resolveObjectMethod<() => unknown>(authClient, 'signOut');
+  const signOutFn = resolveObjectMethod<(options?: { scope: 'local' }) => unknown>(
+    authClient,
+    'signOut'
+  );
 
   const signOut = async (): Promise<void> => {
     if (signOutFn) {
       try {
-        await awaitQueryResult(signOutFn());
+        await awaitQueryResult(signOutFn(broker ? BROKER_SIGN_OUT_OPTIONS : undefined));
       } catch {
         // Ignore best-effort signOut errors so the primary error is never masked.
       }
@@ -1516,10 +1528,12 @@ export async function getWorkerRateClient(
   };
 
   const { raw: authResponse } = await awaitQueryResult(
-    signInFn({
-      email,
-      password,
-    })
+    broker
+      ? signInWithRateWorkerBroker(client as unknown as RateWorkerBrokerAuthClient, broker)
+      : signInFn({
+          email,
+          password,
+        })
   );
 
   try {

@@ -1683,6 +1683,7 @@ async function runMcpTestSuite() {
     'rate://reviewers/{slug}',
     '38 Canonical Categories',
     'Wave E6',
+    'https://api.rate.vn/v1/chains/highlands-coffee/branches',
     '/api/v1/rate/chains/{slug}/branches',
     '6-axis Review Trust Model v2',
     'anphatpc',
@@ -1762,10 +1763,19 @@ async function runMcpTestSuite() {
     chainBranchesLine,
     '/llms.txt must include Chain Branches API line'
   );
+  assert.match(
+    chainBranchesLine,
+    /\(https:\/\/api\.rate\.vn\/v1\/chains\/highlands-coffee\/branches\)/
+  );
   assert.match(chainBranchesLine, /\?locale=vi\|en/);
   assert.match(chainBranchesLine, /display_name/);
   assert.match(chainBranchesLine, /`chain` and `data\.branches\[\]`/);
   assert.doesNotMatch(chainBranchesLine, /[\u2013\u2014]/);
+  assert.equal(
+    llmsBody.includes('https://rate.vn/api/v1/rate/chains/'),
+    false,
+    '/llms.txt must not advertise legacy rate.vn/api/v1/rate/chains/ links'
+  );
   const llmsTxtDirect = buildRateLlmsTxt();
   assert.equal(llmsTxtDirect, llmsBody);
   assert.equal(

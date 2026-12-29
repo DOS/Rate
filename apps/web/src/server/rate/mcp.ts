@@ -726,7 +726,7 @@ const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
 
 export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), zero-PII product origin/barcode/regulatory certification and DOS Chain attestation verification (verify_product_origin), 9 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}, rate://digest/deals/{category}, rate://origin/{code}), and completion/complete autocomplete for all 6 workflow prompts and 9 resource templates (bounded <= 100 values). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, origin/certification evidence, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
-const MCP_CORS_HEADERS: Record<string, string> = {
+export const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
@@ -16552,6 +16552,8 @@ export async function handleMcpHttpPost(
                     rawReset > 0
                       ? Math.min(3600, Math.max(1, Math.ceil(rawReset)))
                       : MCP_RETRY_AFTER_SECONDS;
+                  const isDeploymentScope =
+                    safeGetOwn(quotaResult, 'scope') === 'deployment';
                   const verifiedLimit = sanitizeRateLimitPositiveInt(
                     safeGetOwn(quotaResult, 'limit'),
                     100_000,
@@ -16567,7 +16569,7 @@ export async function handleMcpHttpPost(
                       ? MCP_RETRY_AFTER_SECONDS
                       : null);
                   const rateLimitState: McpRateLimitHeaderState | null =
-                    verifiedLimit !== null
+                    !isDeploymentScope && verifiedLimit !== null
                       ? {
                           limit: verifiedLimit,
                           resetSeconds: limitRetry,
@@ -17011,7 +17013,7 @@ export function buildRateLlmsTxt(): string {
       `- [OpenAPI 3.1.0 Specification](${CANONICAL_API_ORIGIN}/v1/openapi.json): Canonical spec (alias: https://rate.vn/api/v1/rate/openapi.json) covering \`/products\`, \`/products/{slug}\`, \`/item-size/{slug}\`, \`/chains/{slug}/branches\`, \`/businesses\`, \`/businesses/{slug}\`, \`/compare\`, \`/versus\`, \`/combo-cart\`, \`/deals\`, \`/inspect\`, \`/origin-lookup\`, \`/origin-evidence/{uid}\`, \`/lookup\`, \`/watchlist\`, \`/extension/lookup\`, \`/leaderboard\`, \`/merchants\`, \`/merchants/{id}\`, \`/stats\` (\`?locale=vi|en\` \`display_name\`; \`/stats\` \`recentReviewsSample\` & \`/merchants/{id}\` \`recent_reviews\` \`product_display_name\`).`,
       `- [Product Origin & GTIN Lookup API](${CANONICAL_API_ORIGIN}/v1/origin-lookup): Zero-PII barcode lookup (\`?code=<gtin>\`) + DOS Chain evidence (\`${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json\`).`,
       '- [Categories Directory](https://rate.vn/categories) | [Brand Chains Hub](https://rate.vn/chains) | [Verified Businesses](https://rate.vn/businesses) (`/api/v1/rate/businesses`) | [Deal Hub](https://rate.vn/deals) | [URL & Origin Inspector](https://rate.vn/inspect) | [Leaderboard](https://rate.vn/leaderboard)',
-      '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated `GET /api/v1/rate/chains/{slug}/branches` (`?locale=vi|en` adds `display_name` on `chain` and `data.branches[]`).',
+      `- [Chain Branches API](${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches): Paginated \`GET /api/v1/rate/chains/{slug}/branches\` (\`?locale=vi|en\` adds \`display_name\` on \`chain\` and \`data.branches[]\`).`,
       `- **Combo Cart Optimizer API** (\`GET ${CANONICAL_API_ORIGIN}/v1/combo-cart\`) | [Truth Card OG Image API](${CANONICAL_API_ORIGIN}/v1/og?type=deals) (\`type=product\`, \`type=versus\`, \`type=deals\`, \`type=combo\`, \`?locale=vi|en\`)`,
       `- AI & Watchlist APIs: [AI Deal Digest](${CANONICAL_RATE_ORIGIN}/api/v1/rate/ai-digest) (\`?format=json|markdown&category=<slug>&locale=vi|en\`), \`GET /api/v1/rate/buy-or-wait?slug=<slug>&locale=vi|en\`, \`POST /api/v1/rate/watchlist/intent-parse\`, \`POST /api/v1/rate/watchlist/intent-match\`, \`POST /api/v1/rate/watchlist/intent-check\`.`,
       '- [Open-Core Repository](https://github.com/DOS/Rate)',

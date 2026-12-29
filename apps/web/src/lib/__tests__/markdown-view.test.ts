@@ -2916,6 +2916,12 @@ async function runTests() {
       assert.ok(chainsDirMd.includes('Highlands Coffee'));
       assert.ok(hasCanonicalRateUrl(chainsDirMd, '/chains/highlands-coffee'));
       assert.ok(hasCanonicalRateUrl(chainsDirMd, '/chains', '?sector=fnb'));
+      assert.ok(
+        chainsDirMd.includes(
+          '[Chain Branches API Template](https://api.rate.vn/v1/chains/{slug}/branches)'
+        )
+      );
+      assert.equal(chainsDirMd.includes('rate.vn/api/v1/rate/chains/'), false);
       assert.ok(chainsDirMd.includes('2'));
       assert.ok(chainsDirMd.includes('★ 4.5/5'));
       assert.equal(/(?:\/\s?10(?:\.0)?\b|out of 10)/i.test(chainsDirMd), false);
@@ -2942,6 +2948,15 @@ async function runTests() {
           chainBranchesMd,
           '/cafes/highlands-coffee-dong-khoi'
         )
+      );
+      assert.ok(
+        chainBranchesMd.includes(
+          'Branches JSON API: https://api.rate.vn/v1/chains/highlands-coffee/branches'
+        )
+      );
+      assert.equal(
+        chainBranchesMd.includes('rate.vn/api/v1/rate/chains/'),
+        false
       );
       assert.ok(chainBranchesMd.includes('★ 4.6/5'));
       assert.ok(chainBranchesMd.includes('★ 4.2/5'));
@@ -3049,6 +3064,15 @@ async function runTests() {
       );
       assert.ok(
         hasCanonicalRateUrl(chainDetailMd, '/cafes/highlands-coffee-dong-khoi')
+      );
+      assert.ok(
+        chainDetailMd.includes(
+          '- Branches JSON API: https://api.rate.vn/v1/chains/highlands-coffee/branches'
+        )
+      );
+      assert.equal(
+        chainDetailMd.includes('rate.vn/api/v1/rate/chains/'),
+        false
       );
       assert.ok(chainDetailMd.includes('★ 4.5/5'));
       assert.equal(

@@ -269,6 +269,16 @@ const VERSIONING_POLICY_COPY: Readonly<
   },
 };
 
+interface ApiEndpointSpec {
+  readonly method: 'GET' | 'POST';
+  readonly path: string;
+  readonly displayPath?: string;
+  readonly auth: string;
+  readonly cache: string;
+  readonly queryParams: string;
+  readonly summary: string;
+}
+
 export default async function DevelopersPage({
   params,
 }: {
@@ -291,7 +301,7 @@ export default async function DevelopersPage({
     getTranslations({ locale: lang, namespace: 'rate.nav' }),
   ]);
 
-  const apiEndpointsSpec = [
+  const apiEndpointsSpec: ApiEndpointSpec[] = [
     {
       method: 'GET',
       path: '/api/v1/rate/products',
@@ -351,6 +361,7 @@ export default async function DevelopersPage({
     {
       method: 'GET',
       path: '/api/v1/rate/combo-cart',
+      displayPath: 'https://api.rate.vn/v1/combo-cart',
       auth: t('authPublic'),
       cache: 's-maxage=60, stale-while-revalidate=300',
       queryParams: t('ep23Params'),
@@ -455,6 +466,7 @@ export default async function DevelopersPage({
     {
       method: 'GET',
       path: '/api/v1/rate/og',
+      displayPath: 'https://api.rate.vn/v1/og',
       auth: t('authPublic'),
       cache: 's-maxage=3600, stale-while-revalidate=86400',
       queryParams: t('ep24Params'),
@@ -1142,7 +1154,7 @@ export default async function DevelopersPage({
                         data-label={t('thPath')}
                         className="overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] font-bold break-all text-fg-primary lg:overflow-visible"
                       >
-                        {ep.path}
+                        {ep.displayPath ?? ep.path}
                       </TableCell>
                       <TableCell
                         data-label={t('thQueryParams')}

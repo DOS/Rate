@@ -465,4 +465,58 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
       );
     }
   });
+
+  it('displays canonical api.rate.vn/v1/* labels for combo-cart and og while keeping same-origin playground fetches (DOS/Rate#6516)', () => {
+    const devSrc = readFileSync(
+      join(webSrcDir, 'app/[locale]/developers/page.tsx'),
+      'utf8'
+    );
+    const playgroundSrc = readFileSync(
+      join(webSrcDir, 'components/developers/ApiPlaygroundClient.tsx'),
+      'utf8'
+    );
+
+    assert.match(
+      devSrc,
+      /interface ApiEndpointSpec\s*\{[\s\S]*?readonly displayPath\?: string;/,
+      'developers/page.tsx must declare optional displayPath on ApiEndpointSpec'
+    );
+    assert.match(
+      devSrc,
+      /const apiEndpointsSpec: ApiEndpointSpec\[\] = \[/,
+      'developers/page.tsx must type apiEndpointsSpec as ApiEndpointSpec[]'
+    );
+    assert.match(
+      devSrc,
+      /path:\s*'\/api\/v1\/rate\/combo-cart',\s*displayPath:\s*'https:\/\/api\.rate\.vn\/v1\/combo-cart',/,
+      'combo-cart spec entry must keep same-origin path and display canonical https://api.rate.vn/v1/combo-cart'
+    );
+    assert.match(
+      devSrc,
+      /path:\s*'\/api\/v1\/rate\/og',\s*displayPath:\s*'https:\/\/api\.rate\.vn\/v1\/og',/,
+      'og spec entry must keep same-origin path and display canonical https://api.rate.vn/v1/og'
+    );
+    assert.match(
+      devSrc,
+      /data-label=\{t\('thPath'\)\}[\s\S]*?\{ep\.displayPath \?\? ep\.path\}/,
+      'developers/page.tsx endpoint table must render ep.displayPath ?? ep.path'
+    );
+
+    // Keep interactive playground fetching same-origin paths without cross-origin drift
+    assert.match(
+      playgroundSrc,
+      /id:\s*'combo-cart',[\s\S]*?path:\s*'\/api\/v1\/rate\/combo-cart\?/,
+      'ApiPlaygroundClient.tsx combo-cart preset must stay same-origin /api/v1/rate/combo-cart?...'
+    );
+    assert.match(
+      playgroundSrc,
+      /id:\s*'origin-lookup',[\s\S]*?path:\s*'\/api\/v1\/rate\/origin-lookup\?/,
+      'ApiPlaygroundClient.tsx origin-lookup preset must stay same-origin /api/v1/rate/origin-lookup?...'
+    );
+    assert.doesNotMatch(
+      playgroundSrc,
+      /path:\s*'https:\/\/api\.rate\.vn\/v1\/(?:combo-cart|og)/,
+      'ApiPlaygroundClient.tsx must not switch playground fetch paths cross-origin'
+    );
+  });
 });

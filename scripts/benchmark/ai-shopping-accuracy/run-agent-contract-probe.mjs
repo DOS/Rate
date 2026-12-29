@@ -12164,6 +12164,7 @@ export async function runAgentContractProbe(options = {}) {
     expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
+    expectedResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     knownProductCategories: callerKnownProductCategories = null,
     categoryMemberSlugs: callerCategoryMemberSlugs = null,
@@ -12219,6 +12220,9 @@ export async function runAgentContractProbe(options = {}) {
   }
   if (!Number.isInteger(expectedResourceCount) || expectedResourceCount < 1) {
     throw new Error(`Invalid expectedResourceCount "${expectedResourceCount}".`);
+  }
+  if (!Number.isInteger(expectedResourceTemplateCount) || expectedResourceTemplateCount < 1) {
+    throw new Error(`Invalid expectedResourceTemplateCount "${expectedResourceTemplateCount}".`);
   }
   if (!Number.isInteger(minResourceTemplateCount) || minResourceTemplateCount < 1) {
     throw new Error(`Invalid minResourceTemplateCount "${minResourceTemplateCount}".`);
@@ -13689,7 +13693,7 @@ export async function runAgentContractProbe(options = {}) {
             headers: res.headers,
             expectedToolCount,
             expectedResourceCount,
-            expectedResourceTemplateCount: minResourceTemplateCount,
+            expectedResourceTemplateCount,
             expectedPromptCount,
             maxLatencyMs,
           }),
@@ -13984,6 +13988,7 @@ export async function runAgentContractProbe(options = {}) {
       expectedToolCount,
       expectedPromptCount,
       expectedResourceCount,
+      expectedResourceTemplateCount,
       minResourceTemplateCount,
       wave200ViProbesEnabled: Boolean(includeWave200ViProbes),
       wave205RestProbesEnabled: Boolean(includeWave205RestProbes),
@@ -14068,6 +14073,7 @@ async function main() {
       'expected-tools': { type: 'string', default: String(EXPECTED_MCP_TOOL_COUNT) },
       'expected-prompts': { type: 'string', default: String(EXPECTED_MCP_PROMPT_COUNT) },
       'expected-resources': { type: 'string', default: String(EXPECTED_MCP_RESOURCE_COUNT) },
+      'expected-templates': { type: 'string', default: String(WAVE215_MCP_RESOURCE_TEMPLATE_COUNT) },
       'min-templates': { type: 'string', default: String(WAVE215_MCP_RESOURCE_TEMPLATE_COUNT) },
       'wave200-vi': { type: 'boolean', default: false },
       'wave205-rest': { type: 'boolean', default: false },
@@ -14105,6 +14111,7 @@ async function main() {
         `  --expected-tools <int>   Expected MCP tool count (default: ${EXPECTED_MCP_TOOL_COUNT})`,
         `  --expected-prompts <int> Expected MCP prompt count (default: ${EXPECTED_MCP_PROMPT_COUNT})`,
         `  --expected-resources <n> Expected MCP static resource count (default: ${EXPECTED_MCP_RESOURCE_COUNT})`,
+        `  --expected-templates <n> Expected MCP resource template count (default: ${WAVE215_MCP_RESOURCE_TEMPLATE_COUNT})`,
         `  --min-templates <int>    Minimum MCP resource template count (default: ${WAVE215_MCP_RESOURCE_TEMPLATE_COUNT})`,
         '  --wave200-vi             Include opt-in Wave 200 VI/business/versus/length probes',
         '  --wave205-rest           Include opt-in Wave 205 REST combo-cart/leaderboard/directory probes',
@@ -14149,6 +14156,11 @@ async function main() {
       values['expected-resources'],
       '--expected-resources',
       EXPECTED_MCP_RESOURCE_COUNT
+    ),
+    expectedResourceTemplateCount: parsePositiveInt(
+      values['expected-templates'],
+      '--expected-templates',
+      WAVE215_MCP_RESOURCE_TEMPLATE_COUNT
     ),
     minResourceTemplateCount: parsePositiveInt(
       values['min-templates'],

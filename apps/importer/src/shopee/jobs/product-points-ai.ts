@@ -23,6 +23,11 @@ import {
   STRICT_UUID_REGEX,
 } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
+import {
+  BROKER_SIGN_OUT_OPTIONS,
+  signInWithRateWorkerBroker,
+  takeRateWorkerBrokerConfig,
+} from '../rate-worker-broker.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import {
   DEFAULT_REVIEW_AI_MODEL,
@@ -1834,18 +1839,23 @@ if (isDirectExecution) {
     ).trim();
     const email = (process.env.RATE_WORKER_EMAIL || '').trim();
     const password = process.env.RATE_WORKER_PASSWORD || '';
-    if (!rawUrl.trim() || !key || !email || !password) {
+    const broker = takeRateWorkerBrokerConfig(process.env);
+    if (!rawUrl.trim() || !key || (!broker && (!email || !password))) {
       throw new Error(
-        'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL or RATE_WORKER_PASSWORD in environment.'
+        broker
+          ? 'Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY in environment.'
+          : 'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL or RATE_WORKER_PASSWORD in environment.'
       );
     }
     const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
     const client = createClient(url, key, { auth: { persistSession: false } });
     const { raw: authRes } = await awaitResolvedResult(
-      client.auth.signInWithPassword({
-        email,
-        password,
-      })
+      broker
+        ? signInWithRateWorkerBroker(client, broker)
+        : client.auth.signInWithPassword({
+            email,
+            password,
+          })
     );
     try {
       validateWorkerAuthResponse(authRes);
@@ -1867,7 +1877,9 @@ if (isDirectExecution) {
       const exitCode = productPointsAiExitCode(jobResult);
       if (exitCode !== 0) process.exitCode = exitCode;
     } finally {
-      await client.auth.signOut().catch(() => undefined);
+      await client.auth
+        .signOut(broker ? BROKER_SIGN_OUT_OPTIONS : undefined)
+        .catch(() => undefined);
     }
   })().catch((err: unknown) => {
     logger.error(

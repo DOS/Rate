@@ -819,7 +819,7 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
         },
       });
 
-    // 1. Quota exhausted -> HTTP 429, JSON-RPC -32029, Retry-After
+    // 1. Client-scope quota exhausted -> HTTP 429, JSON-RPC -32029, Retry-After + RateLimit-* headers
     const res429 = await handleMcpHttpPost(
       makeMcpRequest(makeCallBody(), '198.51.100.81'),
       {
@@ -830,18 +830,101 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
             limit: 20,
             remaining: 0,
             resetSeconds: 42,
+            scope: 'client',
           }),
         },
       }
     );
     assert.equal(res429.status, 429);
     assert.equal(res429.headers.get('Retry-After'), '42');
+    assert.equal(res429.headers.get('RateLimit-Limit'), '20');
+    assert.equal(res429.headers.get('RateLimit-Remaining'), '0');
+    assert.equal(res429.headers.get('RateLimit-Reset'), '42');
     const json429 = (await res429.json()) as {
       error?: { code: number; data?: { code?: string } };
     };
     assert.equal(json429.error?.code, -32029);
     assert.equal(json429.error?.data?.code, 'RATE_LIMIT_EXCEEDED');
     assert.equal(matcherCalls, 0);
+
+    // 1b. Deployment-scope quota exhausted -> HTTP 429, Retry-After only (omit client RateLimit-* / RateLimit-Policy)
+    const res429Deployment = await handleMcpHttpPost(
+      makeMcpRequest(makeCallBody(), '198.51.100.85'),
+      {
+        readers: {
+          ...baseReaders,
+          checkIntentMatchDeploymentQuota: async () =>
+            ({
+              allowed: false,
+              limit: 20,
+              remaining: 0,
+              resetSeconds: 31,
+              windowSeconds: 60,
+              scope: 'deployment',
+            }) as unknown as {
+              allowed: boolean;
+              limit: number;
+              remaining: number;
+              resetSeconds: number;
+              scope: 'deployment';
+            },
+        },
+      }
+    );
+    assert.equal(res429Deployment.status, 429);
+    assert.equal(res429Deployment.headers.get('Retry-After'), '31');
+    assert.equal(res429Deployment.headers.get('RateLimit-Limit'), null);
+    assert.equal(res429Deployment.headers.get('RateLimit-Remaining'), null);
+    assert.equal(res429Deployment.headers.get('RateLimit-Reset'), null);
+    assert.equal(res429Deployment.headers.get('RateLimit-Policy'), null);
+    const json429Deployment = (await res429Deployment.json()) as {
+      error?: {
+        code: number;
+        data?: { code?: string; retryAfterSeconds?: number };
+      };
+    };
+    assert.equal(json429Deployment.error?.code, -32029);
+    assert.equal(json429Deployment.error?.data?.code, 'RATE_LIMIT_EXCEEDED');
+    assert.equal(json429Deployment.error?.data?.retryAfterSeconds, 31);
+    assert.equal(matcherCalls, 0);
+
+    // 1c. Inherited Object.prototype.scope cannot suppress client-scope RateLimit-* headers
+    const proto = Object.prototype as Record<string, unknown>;
+    const hadScopeProp = Object.prototype.hasOwnProperty.call(proto, 'scope');
+    const prevScopeDesc = Object.getOwnPropertyDescriptor(proto, 'scope');
+    Object.defineProperty(proto, 'scope', {
+      value: 'deployment',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const res429Polluted = await handleMcpHttpPost(
+        makeMcpRequest(makeCallBody(), '198.51.100.86'),
+        {
+          readers: {
+            ...baseReaders,
+            checkIntentMatchDeploymentQuota: async () => ({
+              allowed: false,
+              limit: 20,
+              remaining: 0,
+              resetSeconds: 29,
+            }),
+          },
+        }
+      );
+      assert.equal(res429Polluted.status, 429);
+      assert.equal(res429Polluted.headers.get('Retry-After'), '29');
+      assert.equal(res429Polluted.headers.get('RateLimit-Limit'), '20');
+      assert.equal(res429Polluted.headers.get('RateLimit-Remaining'), '0');
+      assert.equal(res429Polluted.headers.get('RateLimit-Reset'), '29');
+      assert.equal(matcherCalls, 0);
+    } finally {
+      if (hadScopeProp && prevScopeDesc) {
+        Object.defineProperty(proto, 'scope', prevScopeDesc);
+      } else {
+        delete proto.scope;
+      }
+    }
 
     // 2. Shared quota store unavailable -> fail closed HTTP 503
     const res503Store = await handleMcpHttpPost(
