@@ -2041,4 +2041,323 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'valid GTIN completion and prompt checks must perform 0 DB reads'
     );
   });
+
+  it('rejects unparenthesized 10-11 digit VN landlines while preserving 12-digit UPC-A codes (DOS/Rate#6412)', async () => {
+    let readerCalls = 0;
+    const guardReaders: Partial<McpDataReaders> = {
+      lookupMasterProductByGtin: async () => {
+        readerCalls += 1;
+        return null;
+      },
+      getCachedMasterProductBySlug: async () => {
+        readerCalls += 1;
+        return null;
+      },
+      getProductOriginProfile: async () => {
+        readerCalls += 1;
+        return {
+          identifiers: [],
+          certifications: [],
+          attestation: null,
+          originProfile: null,
+          schemaReady: false,
+        };
+      },
+      lookupOriginByMpnOrCode: async () => {
+        readerCalls += 1;
+        return null;
+      },
+      lookupOriginByAttestationUid: async () => {
+        readerCalls += 1;
+        return null;
+      },
+    };
+    const guardCompletionReaders = {
+      getCachedMasterProducts: async () => {
+        readerCalls += 1;
+        return [makeSampleProduct()];
+      },
+    };
+
+    const unparenthesizedLandlines = [
+      '024 3825 1234',
+      '028-3822-1234',
+      '02438251234',
+      '024 382 1234',
+      '84243821234',
+      '84243825123',
+      '84 24 3825 1230',
+      '84-24-3825-1230',
+      '+84243821234',
+      '+842438251234',
+    ] as const;
+
+    const refs = [
+      { type: 'ref/prompt' as const, name: 'verify-product-origin' },
+      { type: 'ref/resource' as const, uri: 'rate://origin/{code}' },
+    ];
+
+    // 1. completion/complete (both refs, 0 DB reads, 0 PII echo)
+    for (const ref of refs) {
+      for (const phone of unparenthesizedLandlines) {
+        const outcome = await resolveMcpCompletion(
+          { ref, argument: { name: 'code', value: phone } },
+          guardCompletionReaders
+        );
+        assert.equal(
+          outcome.kind,
+          'invalid_params',
+          `expected invalid_params on completion (${ref.type}) for "${phone}"`
+        );
+        assert.equal(
+          outcome.message.includes(phone),
+          false,
+          `must not echo "${phone}"`
+        );
+        assertHygiene(outcome.message, `landline completion (${ref.type})`);
+      }
+    }
+
+    // 2. prompts/get and verify_product_origin tool (0 DB reads, 0 PII echo)
+    for (const phone of unparenthesizedLandlines) {
+      const promptRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `prompt-vn-landline-${phone}`,
+          method: 'prompts/get',
+          params: {
+            name: 'verify-product-origin',
+            arguments: { code: phone },
+          },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(promptRes.status, 200);
+      const promptJson = (await promptRes.json()) as {
+        error?: { code: number; message: string };
+      };
+      assert.equal(
+        promptJson.error?.code,
+        -32602,
+        `expected -32602 on prompts/get for "${phone}"`
+      );
+      assert.ok(
+        promptJson.error?.message.startsWith('Zero-PII policy:'),
+        `expected Zero-PII rejection message on prompts/get for "${phone}", got "${promptJson.error?.message}"`
+      );
+      assert.equal(
+        promptJson.error?.message.includes(phone),
+        false,
+        `must not echo "${phone}" in prompts/get error`
+      );
+      assertHygiene(promptJson.error?.message ?? '', 'prompts/get vn landline');
+
+      const toolRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `tool-vn-landline-${phone}`,
+          method: 'tools/call',
+          params: {
+            name: 'verify_product_origin',
+            arguments: { code: phone },
+          },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(toolRes.status, 200);
+      const toolJson = (await toolRes.json()) as {
+        result?: {
+          isError?: boolean;
+          content?: Array<{ type: string; text: string }>;
+          structuredContent?: {
+            ok?: boolean;
+            code?: string;
+            reason?: string;
+            error?: string;
+          };
+        };
+      };
+      assert.equal(toolJson.result?.isError, true);
+      assert.equal(toolJson.result?.structuredContent?.ok, false);
+      assert.equal(
+        toolJson.result?.structuredContent?.code,
+        'PII_IDENTIFIER_REJECTED',
+        `expected PII_IDENTIFIER_REJECTED for "${phone}"`
+      );
+      assert.equal(
+        toolJson.result?.structuredContent?.reason,
+        'pii_rejected',
+        `expected pii_rejected for "${phone}"`
+      );
+      assert.equal(
+        (toolJson.result?.content?.[0]?.text ?? '').includes(phone),
+        false,
+        `must not echo "${phone}" in verify_product_origin response`
+      );
+      assertHygiene(
+        toolJson.result?.structuredContent?.error ?? '',
+        'verify_product_origin vn landline'
+      );
+    }
+
+    // 3. resources/read rate://origin/{code} for URI-safe landline inputs
+    for (const phone of [
+      '02438251234',
+      '028-3822-1234',
+      '024-382-1234',
+      '84243821234',
+      '84243825123',
+      '84-24-3825-1230',
+    ]) {
+      const readRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `read-vn-landline-${phone}`,
+          method: 'resources/read',
+          params: { uri: `rate://origin/${phone}` },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(readRes.status, 200);
+      const readJson = (await readRes.json()) as {
+        error?: { code: number; message: string };
+      };
+      assert.equal(
+        readJson.error?.code,
+        -32602,
+        `expected -32602 on resources/read for "${phone}"`
+      );
+      assert.ok(
+        readJson.error?.message.startsWith('Zero-PII policy:'),
+        `expected Zero-PII rejection message on resources/read for "${phone}", got "${readJson.error?.message}"`
+      );
+      assert.equal(
+        readJson.error?.message.includes(phone),
+        false,
+        `must not echo "${phone}" in resources/read error`
+      );
+      assertHygiene(
+        readJson.error?.message ?? '',
+        'resources/read vn landline'
+      );
+    }
+
+    assert.equal(
+      readerCalls,
+      0,
+      'unparenthesized VN landline rejections must perform 0 DB reads'
+    );
+
+    // 4. Preserve valid 12-digit UPC-A codes starting with 842, 840, and 02
+    const upcaControls = [
+      '842000000006', // UPC-A starting with 842
+      '842438251230', // UPC-A sharing 11-digit prefix with 02438251234
+      '8 42438 25123 0', // Standard UPC-A grouping for the same code
+      '840000000002', // UPC-A starting with 840
+      '024382512340', // 12-digit in-store UPC-A starting with 02
+    ] as const;
+
+    for (const ref of refs) {
+      for (const upca of upcaControls) {
+        const outcome = await resolveMcpCompletion(
+          { ref, argument: { name: 'code', value: upca } },
+          guardCompletionReaders
+        );
+        assert.equal(
+          outcome.kind,
+          'ok',
+          `valid UPC-A "${upca}" must remain accepted on completion (${ref.type})`
+        );
+        assert.deepEqual(outcome.result.completion.values, []);
+      }
+    }
+
+    const unmatchedGtinReaders: Partial<McpDataReaders> = {
+      ...guardReaders,
+      lookupMasterProductByGtin: async (code) => ({
+        matched: false,
+        schemaReady: true,
+        gtin: code,
+        gtinKind: 'upc_a',
+        match: null,
+      }),
+    };
+
+    for (const upca of upcaControls) {
+      const promptRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `prompt-valid-upca-${upca}`,
+          method: 'prompts/get',
+          params: {
+            name: 'verify-product-origin',
+            arguments: { code: upca },
+          },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(promptRes.status, 200);
+      const promptJson = (await promptRes.json()) as {
+        error?: { code: number; message: string };
+        result?: { messages?: Array<{ content: { text: string } }> };
+      };
+      assert.equal(
+        promptJson.error,
+        undefined,
+        `valid UPC-A "${upca}" must remain accepted on prompts/get`
+      );
+
+      const toolRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `tool-valid-upca-${upca}`,
+          method: 'tools/call',
+          params: {
+            name: 'verify_product_origin',
+            arguments: { code: upca },
+          },
+        }),
+        {
+          readers: unmatchedGtinReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(toolRes.status, 200);
+      const toolJson = (await toolRes.json()) as {
+        result?: {
+          isError?: boolean;
+          structuredContent?: { ok?: boolean; code?: string };
+        };
+      };
+      assert.notEqual(
+        toolJson.result?.isError,
+        true,
+        `valid UPC-A "${upca}" must not be rejected by verify_product_origin`
+      );
+      assert.equal(toolJson.result?.structuredContent?.ok, true);
+    }
+
+    assert.equal(
+      readerCalls,
+      0,
+      'valid UPC-A completion and prompt checks must perform 0 DB reads'
+    );
+  });
 });
