@@ -220,15 +220,15 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
       assert.match(match[0], /\bsm:min-h-9\b/);
     }
 
-    // All 9 Discovery links have min-h-[44px] and sm:min-h-9
+    // All 12 Discovery links have min-h-[44px] and sm:min-h-9
     const discoverySection = src.slice(src.indexOf('id="discovery"'));
     const discoveryLinks = [
       ...discoverySection.matchAll(/<(?:a|IntentLink)\b[\s\S]*?>/g),
     ];
     assert.equal(
       discoveryLinks.length,
-      9,
-      'mcp/page.tsx discovery section should have 9 links'
+      12,
+      'mcp/page.tsx discovery section should have 12 links'
     );
     for (const match of discoveryLinks) {
       assert.match(match[0], /\bmin-h-\[44px\](?=[\s"])/);
