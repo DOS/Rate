@@ -382,6 +382,14 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
     );
     assert.equal(card.links.repository, serverJson.repository.url);
     assert.equal(card.links.mcpDocs, serverJson.websiteUrl);
+    assert.equal(
+      card.links.aiPlugin,
+      'https://rate.vn/.well-known/ai-plugin.json'
+    );
+    assert.equal(
+      card.links.agentCard,
+      'https://rate.vn/.well-known/agent-card.json'
+    );
     assert.equal(card.links.registryManifest, MCP_REGISTRY_MANIFEST_URL);
     assert.ok(
       card.supportedProtocolVersions.includes(card.protocolVersion),
