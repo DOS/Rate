@@ -471,21 +471,48 @@ function stripTrailingUrlPunctuation(rawUrl) {
 
 const GFM_DELIMITER_CELL_RE = /^:?-+:?$/;
 const GFM_NON_TABLE_BLOCK_RE = /^(?:`{3}|~{3}|#{1,6}(?:[ \t]|$))/;
-const COMMONMARK_HTML_BLOCK_TYPE1_RE = /^<(?:pre|script|style|textarea)(?:[ \t>]|$)/i;
+const COMMONMARK_HTML_BLOCK_TYPE1_RE = /^<(pre|script|style|textarea)(?:[ \t>]|$)/i;
+const COMMONMARK_HTML_BLOCK_TYPE1_END_RES = {
+  pre: /<\/pre>/i,
+  script: /<\/script>/i,
+  style: /<\/style>/i,
+  textarea: /<\/textarea>/i,
+};
 const COMMONMARK_HTML_BLOCK_TYPE4_RE = /^<![A-Za-z]/;
 const COMMONMARK_HTML_BLOCK_TYPE6_RE =
   /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
 
-function isCommonMarkHtmlBlockStart(line) {
-  if (typeof line !== 'string' || line.length < 2 || line[0] !== '<') return false;
-  if (line.startsWith('<!--') || line.startsWith('<?') || line.startsWith('<![CDATA[')) {
-    return true;
+function matchCommonMarkHtmlBlockStart(line) {
+  if (typeof line !== 'string' || line.length < 2 || line[0] !== '<') return null;
+  const type1Match = COMMONMARK_HTML_BLOCK_TYPE1_RE.exec(line);
+  if (type1Match) {
+    return { type: 1, tag: type1Match[1].toLowerCase() };
   }
-  return (
-    COMMONMARK_HTML_BLOCK_TYPE1_RE.test(line) ||
-    COMMONMARK_HTML_BLOCK_TYPE4_RE.test(line) ||
-    COMMONMARK_HTML_BLOCK_TYPE6_RE.test(line)
-  );
+  if (line.startsWith('<!--')) return { type: 2, tag: null };
+  if (line.startsWith('<?')) return { type: 3, tag: null };
+  if (COMMONMARK_HTML_BLOCK_TYPE4_RE.test(line)) return { type: 4, tag: null };
+  if (line.startsWith('<![CDATA[')) return { type: 5, tag: null };
+  if (COMMONMARK_HTML_BLOCK_TYPE6_RE.test(line)) return { type: 6, tag: null };
+  return null;
+}
+
+function isCommonMarkHtmlBlockEnd(openHtmlBlock, content) {
+  switch (openHtmlBlock.type) {
+    case 1:
+      return COMMONMARK_HTML_BLOCK_TYPE1_END_RES[openHtmlBlock.tag].test(content);
+    case 2:
+      return content.includes('-->');
+    case 3:
+      return content.includes('?>');
+    case 4:
+      return content.includes('>');
+    case 5:
+      return content.includes(']]>');
+    case 6:
+      return false;
+    default:
+      return false;
+  }
 }
 
 function trimAsciiWs(str) {
@@ -748,6 +775,7 @@ const MAX_SAME_LINE_LIST_DEPTH = 32;
 function buildGfmTableLineStates(text) {
   const states = new Map();
   let openFence = null;
+  let openHtmlBlock = null;
   let tableState = 'none';
   let tableBqDepth = -1;
   let pendingHeaderStart = -1;
@@ -780,11 +808,12 @@ function buildGfmTableLineStates(text) {
     const lineEnd = nextNl === -1 ? len : nextNl;
     const lineTextEnd = lineEnd > lineStart && text[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd;
 
+    const activeBlockBqDepth = openFence?.bqDepth ?? openHtmlBlock?.bqDepth ?? null;
     let bq = parseBlockquotePrefix(
       text,
       lineStart,
       lineTextEnd,
-      openFence !== null ? { maxDepth: openFence.bqDepth, listStacks } : { listStacks }
+      activeBlockBqDepth !== null ? { maxDepth: activeBlockBqDepth, listStacks } : { listStacks }
     );
     let contentStart = lineStart + bq.length;
     let rawContent = text.slice(contentStart, lineTextEnd);
@@ -837,6 +866,66 @@ function buildGfmTableLineStates(text) {
         states.set(lineStart, {
           state: 'none',
           inFence: true,
+          isCandidate: false,
+          bqLen: bq.length,
+          startsWithPipe: false,
+        });
+        tableState = 'none';
+        tableBqDepth = -1;
+        pendingHeaderStart = -1;
+        prevPara = null;
+        emptyListItemBqDepth = -1;
+        if (nextNl === -1) break;
+        lineStart = nextNl + 1;
+        continue;
+      }
+    }
+
+    if (openHtmlBlock !== null) {
+      let exitedOuterBqList = false;
+      const checkDepth = Math.min(bq.depth, openHtmlBlock.bqDepth);
+      for (let d = 0; d < checkDepth; d += 1) {
+        const outerStack = listStacks.get(d);
+        if (
+          outerStack &&
+          outerStack.length > 0 &&
+          bq.indents[d] < outerStack[outerStack.length - 1]
+        ) {
+          exitedOuterBqList = true;
+          break;
+        }
+      }
+      if (
+        bq.depth < openHtmlBlock.bqDepth ||
+        exitedOuterBqList ||
+        (openHtmlBlock.listIndent > 0 &&
+          trimmedContent.length > 0 &&
+          lineIndent < openHtmlBlock.listIndent)
+      ) {
+        const exitedAtSameDepth = bq.depth === openHtmlBlock.bqDepth;
+        openHtmlBlock = null;
+        if (exitedAtSameDepth) {
+          bq = parseBlockquotePrefix(text, lineStart, lineTextEnd, { listStacks });
+          contentStart = lineStart + bq.length;
+          rawContent = text.slice(contentStart, lineTextEnd);
+          trimmedContent = trimAsciiWs(rawContent);
+          indentInfo = countLeadingIndentSpaces(rawContent, bq.col + bq.virtualSpaces);
+          lineIndent = bq.virtualSpaces + indentInfo.spaces;
+          contentStartCol = bq.col + lineIndent;
+          afterIndent = rawContent.slice(indentInfo.offset);
+        }
+      } else if (openHtmlBlock.type === 6 && trimmedContent.length === 0) {
+        openHtmlBlock = null;
+      } else {
+        if (
+          bq.depth === openHtmlBlock.bqDepth &&
+          isCommonMarkHtmlBlockEnd(openHtmlBlock, trimmedContent)
+        ) {
+          openHtmlBlock = null;
+        }
+        states.set(lineStart, {
+          state: 'none',
+          inFence: false,
           isCandidate: false,
           bqLen: bq.length,
           startsWithPipe: false,
@@ -974,6 +1063,10 @@ function buildGfmTableLineStates(text) {
     }
 
     const hasPushedList = pushedListIndents.length > 0;
+    const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
+    const withinBlockIndent = hasPushedList ? lastListExtraSpaces <= 3 : relIndent <= 3;
+    const htmlBlockStart = withinBlockIndent ? matchCommonMarkHtmlBlockStart(paraText) : null;
+    const isHtmlBlockStart = htmlBlockStart !== null;
     const isIndentedCode = hasPushedList
       ? lastListExtraSpaces > 3
       : relIndent >= 4 && !sameBqAsPrevPara;
@@ -982,7 +1075,7 @@ function buildGfmTableLineStates(text) {
       contentStart,
       lineTextEnd,
       trimmedContent,
-      isIndentedCode
+      isIndentedCode || isHtmlBlockStart
     );
     const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
     const isTableBody = tableState === 'body' && bq.depth === tableBqDepth && isCandidate;
@@ -1044,13 +1137,9 @@ function buildGfmTableLineStates(text) {
       pendingHeaderStart = -1;
     }
 
-    const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
     const isSetextUnderline =
       sameContainerAsPrevPara && /^(?:=+|-+)$/.test(trimmedContent);
     const isEmptyListMarker = hasPushedList && lastListRestEmpty;
-    const withinBlockIndent = hasPushedList ? lastListExtraSpaces <= 3 : relIndent <= 3;
-    const isHtmlBlockStart =
-      withinBlockIndent && isCommonMarkHtmlBlockStart(paraText);
     const isNonParaBlock =
       trimmedContent.length === 0 ||
       isTableBody ||
@@ -1072,6 +1161,14 @@ function buildGfmTableLineStates(text) {
       : { bqDepth: bq.depth, listDepth: listStack.length };
     if (isEmptyListMarker) {
       emptyListItemBqDepth = bq.depth;
+    }
+    if (isHtmlBlockStart && !isCommonMarkHtmlBlockEnd(htmlBlockStart, paraText)) {
+      openHtmlBlock = {
+        type: htmlBlockStart.type,
+        tag: htmlBlockStart.tag,
+        bqDepth: bq.depth,
+        listIndent: listStack.length > 0 ? listStack[listStack.length - 1] : 0,
+      };
     }
 
     if (nextNl === -1) break;
