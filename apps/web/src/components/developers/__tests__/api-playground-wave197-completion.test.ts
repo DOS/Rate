@@ -157,11 +157,11 @@ const SHARED_MCP_PRESETS: readonly ApiPresetEndpoint[] = [
 ];
 
 describe('ApiPlaygroundClient Wave 197 completion/complete preset, Markdown controls & 21-tool/8-template copy (#6073)', () => {
-  test('ep20Summary and commercialFreePoint1 match live MCP counts (21 tools, 8 templates)', () => {
+  test('ep20Summary and commercialFreePoint1 match live MCP counts (21 tools, 9 templates)', () => {
     const liveTools = MCP_TOOL_DEFINITIONS.length;
     const liveTemplates = MCP_RESOURCE_TEMPLATE_DEFINITIONS.length;
     assert.equal(liveTools, 21);
-    assert.equal(liveTemplates, 8);
+    assert.equal(liveTemplates, 9);
 
     for (const locale of ['vi', 'en'] as const) {
       const dev = catalogs[locale]!.developers as Record<string, string>;

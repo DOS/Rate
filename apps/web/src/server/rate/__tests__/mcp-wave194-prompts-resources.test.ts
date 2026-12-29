@@ -187,7 +187,7 @@ function createSampleDealRadar(): CrossPlatformDealRadarResponse {
 
 describe('DOS/Rate#6019 Wave 194 MCP prompt #5 advise-buy-or-wait & static resource #4 rate://digest/deals', () => {
   it('registers prompt #5 advise-buy-or-wait and static resource #4 rate://digest/deals', () => {
-    assert.equal(MCP_PROMPT_DEFINITIONS.length, 5);
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 6);
     const prompt = MCP_PROMPT_DEFINITIONS.find(
       (def) => def.name === 'advise-buy-or-wait'
     );
@@ -516,16 +516,17 @@ describe('DOS/Rate#6019 Wave 194 MCP prompt #5 advise-buy-or-wait & static resou
     );
   });
 
-  it('keeps llms.txt, llms-full.txt, and well-known MCP descriptor synced to 4 static resources and 5 prompts', () => {
+  it('keeps llms.txt, llms-full.txt, and well-known MCP descriptor synced to 4 static resources and 6 prompts', () => {
     const llmsTxt = buildRateLlmsTxt();
     assert.ok(llmsTxt.includes(MCP_RESOURCE_URI_DIGEST_DEALS));
     assert.ok(llmsTxt.includes('advise-buy-or-wait'));
+    assert.ok(llmsTxt.includes('verify-product-origin'));
     assert.ok(
       llmsTxt.includes(`${MCP_RESOURCE_DEFINITIONS.length} static resources`)
     );
     assert.ok(llmsTxt.includes(`${MCP_PROMPT_DEFINITIONS.length} prompts`));
     assert.ok(llmsTxt.includes('4 static resources'));
-    assert.ok(llmsTxt.includes('5 prompts'));
+    assert.ok(llmsTxt.includes('6 prompts'));
     assert.ok(
       Buffer.byteLength(llmsTxt, 'utf8') <= 20 * 1024,
       `llms.txt must stay <= 20 KB (got ${Buffer.byteLength(llmsTxt, 'utf8')})`
@@ -536,12 +537,13 @@ describe('DOS/Rate#6019 Wave 194 MCP prompt #5 advise-buy-or-wait & static resou
     const llmsFullTxt = buildRateLlmsFullTxt();
     assert.ok(llmsFullTxt.includes(MCP_RESOURCE_URI_DIGEST_DEALS));
     assert.ok(llmsFullTxt.includes('advise-buy-or-wait'));
+    assert.ok(llmsFullTxt.includes('verify-product-origin'));
     assert.ok(
       llmsFullTxt.includes(
         `${MCP_TOOL_DEFINITIONS.length} tools, 4 static resources,`
       )
     );
-    assert.ok(llmsFullTxt.includes('5 workflow prompts.'));
+    assert.ok(llmsFullTxt.includes('6 workflow prompts.'));
     assert.ok(
       Buffer.byteLength(llmsFullTxt, 'utf8') <= 30 * 1024,
       `llms-full.txt must stay <= 30 KB (got ${Buffer.byteLength(llmsFullTxt, 'utf8')})`
@@ -557,7 +559,10 @@ describe('DOS/Rate#6019 Wave 194 MCP prompt #5 advise-buy-or-wait & static resou
     assert.ok(
       descriptor.resources.some((r) => r.uri === MCP_RESOURCE_URI_DIGEST_DEALS)
     );
-    assert.equal(descriptor.prompts.length, 5);
+    assert.equal(descriptor.prompts.length, 6);
     assert.ok(descriptor.prompts.some((p) => p.name === 'advise-buy-or-wait'));
+    assert.ok(
+      descriptor.prompts.some((p) => p.name === 'verify-product-origin')
+    );
   });
 });

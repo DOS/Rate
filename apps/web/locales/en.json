@@ -2917,7 +2917,7 @@
     "authPublicMcp": "Public read-only (per-IP rate limit)",
     "cacheNoStoreMcp": "no-store (withRateDataCache BFF)",
     "ep20Params": "Body JSON-RPC 2.0: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get, completion/complete (<= 16 KB)",
-    "ep20Summary": "Stateless streamable HTTP MCP server exposing 21 read-only tools and 8 dynamic resource templates across 22 stores in Vietnam with mandatory rate.vn citations.",
+    "ep20Summary": "Stateless streamable HTTP MCP server exposing 21 read-only tools and 9 dynamic resource templates across 22 stores in Vietnam with mandatory rate.vn citations.",
     "ep21Params": "No parameters",
     "ep21Summary": "Self-hosted MCP server discovery descriptor (protocol version 2025-06-18, streamable HTTP endpoint, rate limits, tools, resources, dynamic resource templates and prompts).",
     "ep22Params": "No parameters",

@@ -183,7 +183,7 @@ Read-only, SSRF-safe contract probe (`run-agent-contract-probe.mjs`) and self-co
 | #  | Probe ID                         | Endpoint / Method                                                           | Key Contract Assertions                                                                                           |
 | -- | -------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | 1  | `mcp_tools_list`                 | `POST /api/mcp` (`tools/list`)                                              | 21 read-only tools incl. `match_shopping_intent` & `advise_buy_or_wait`, schemas, hygiene, latency budget         |
-| 2  | `mcp_prompts_list`               | `POST /api/mcp` (`prompts/list`)                                            | 5 prompts incl. `advise-buy-or-wait` with required `slug` argument, hygiene, latency budget                       |
+| 2  | `mcp_prompts_list`               | `POST /api/mcp` (`prompts/list`)                                            | 6 prompts incl. `advise-buy-or-wait` & `verify-product-origin`, hygiene, latency budget                             |
 | 3  | `mcp_prompts_get`                | `POST /api/mcp` (`prompts/get` `advise-buy-or-wait`)                        | Renders default `slug` & `locale`, references `advise_buy_or_wait` and `https://rate.vn`, hygiene                 |
 | 4  | `mcp_resources_list`             | `POST /api/mcp` (`resources/list`)                                          | 4 static resources incl. `rate://digest/deals` and `rate://llms.txt`, hygiene                                     |
 | 5  | `mcp_resource_read_digest_deals` | `POST /api/mcp` (`resources/read` `rate://digest/deals`)                    | `text/markdown`, heading, 5-star policy, 4 sections, canonical `https://rate.vn` links, hygiene                   |
@@ -195,7 +195,7 @@ Read-only, SSRF-safe contract probe (`run-agent-contract-probe.mjs`) and self-co
 | 11 | `ai_digest_category_markdown`    | `GET /api/v1/rate/ai-digest?format=markdown&category=smartphones&limit=5`   | Exact parity with #10 plus strict zero cross-category leakage in Markdown header, links, and category bullets     |
 | 12 | `buy_or_wait`                    | `GET /api/v1/rate/buy-or-wait`                                              | Valid verdict/confidence/signals schema, `nosniff`, canonical URL, hygiene                                        |
 | 13 | `well_known_agent_card`          | `GET /.well-known/agent-card.json`                                          | A2A schema, `params.readOnly=true` extensions, `match-shopping-intent` & `advise-buy-or-wait` skills, hygiene     |
-| 14 | `well_known_mcp_server_card`     | `GET /.well-known/mcp/server-card.json`                                     | Read-only flags, 21 tools / 4 resources / 5 prompts, canonical links, live parity with #1/#2/#4, hygiene          |
+| 14 | `well_known_mcp_server_card`     | `GET /.well-known/mcp/server-card.json`                                     | Read-only flags, 21 tools / 4 resources / 6 prompts / 9 templates, canonical links, live parity, hygiene            |
 
 ### Execution Commands
 

@@ -20,6 +20,7 @@ import { isParseableVersusPair } from '@/lib/item-compare';
 import { splitModelKey } from '@repo/shared-data';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-api';
 import type { MasterProduct, MasterProductFilterParams } from '@/lib/rate-api';
+import { normalizeGtinQuery } from '@/lib/product-origin-profile';
 import { startMonotonicTimer } from './agent-telemetry';
 import { SUPPORTED_PLATFORM_SLUGS } from './api-handler';
 import type {
@@ -133,6 +134,19 @@ const UUID_RE =
 const IMEI_OR_SERIAL_DIGITS_RE = /^\d{14,17}$/;
 const PHONE_LIKE_DIGITS_RE = /^(?:\+?84|0)\d{8,10}$/;
 const LONG_NUMERIC_ID_RE = /^\d{9,}$/;
+const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
+const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
+const ORIGIN_SERIAL_LABEL_RE =
+  /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
+export const ORIGIN_PII_LABEL_RE =
+  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE)\s*[_-]\s*\+?\d[\d\s._-]{4,}$|(?:INVOICE|INV|ORDER)\s*[_-]\s*(?=[^\s]*\d)[A-Za-z0-9._/-]+$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
+
+export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
+  if (!/[._/]/.test(rawCode)) return false;
+  const compact = rawCode.replace(/[\s._/-]/g, '');
+  return /^\+?(?:(?:84|0)\d{8,10}|0\d{11})$/.test(compact);
+}
+const ORIGIN_GTIN_COMPLETE_LENGTHS = new Set([8, 12, 13, 14]);
 
 const PROMPT_ALLOWED_ARGUMENTS: Readonly<Record<string, ReadonlySet<string>>> =
   {
@@ -141,6 +155,7 @@ const PROMPT_ALLOWED_ARGUMENTS: Readonly<Record<string, ReadonlySet<string>>> =
     'audit-merchant-trust': new Set(['merchant_query', 'locale']),
     'build-shopping-plan': new Set(['goal', 'budget_vnd', 'locale']),
     'advise-buy-or-wait': new Set(['slug', 'locale']),
+    'verify-product-origin': new Set(['code', 'locale']),
   };
 
 const RESOURCE_TEMPLATE_ALLOWED_ARGUMENTS: Readonly<
@@ -154,6 +169,7 @@ const RESOURCE_TEMPLATE_ALLOWED_ARGUMENTS: Readonly<
   'rate://chains/{slug}/branches': new Set(['slug']),
   'rate://reviewers/{slug}': new Set(['slug']),
   'rate://digest/deals/{category}': new Set(['category']),
+  'rate://origin/{code}': new Set(['code']),
 };
 
 export interface McpCompletionPayload {
@@ -493,6 +509,85 @@ export function buildCompletionPayload(
       hasMore: total > values.length,
     },
   };
+}
+
+function classifyOriginCompletionCode(
+  rawValue: string
+):
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'digits_only' }
+  | { readonly kind: 'invalid_params'; readonly message: string } {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return { kind: 'ok' };
+
+  if (ORIGIN_IMEI_LABEL_RE.test(trimmed)) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Zero-PII policy: personal IMEI and IMEISV identifiers are never accepted by Rate servers.',
+    };
+  }
+  const compactAlnum = trimmed.replace(/[^A-Za-z0-9]/g, '');
+  if (/^\d{15,16}$/.test(compactAlnum)) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Zero-PII policy: personal 15-digit IMEI and 16-digit IMEISV identifiers are never accepted by Rate servers.',
+    };
+  }
+  if (ORIGIN_SERIAL_LABEL_RE.test(trimmed)) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Zero-PII policy: personal device serial numbers are never accepted by Rate servers.',
+    };
+  }
+  if (
+    ORIGIN_PII_LABEL_RE.test(trimmed) ||
+    isSeparatedPhoneOrCccdPii(trimmed) ||
+    trimmed.includes('@') ||
+    UUID_RE.test(trimmed)
+  ) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Zero-PII policy: personal emails, phone numbers, invoices, and identity numbers are never accepted by Rate servers.',
+    };
+  }
+  if (ORIGIN_DIGITS_AND_SEPARATORS_RE.test(trimmed)) {
+    const digitsOnly = trimmed.replace(/[\s-]/g, '');
+    if (digitsOnly.length >= 15) {
+      return {
+        kind: 'invalid_params',
+        message:
+          'Zero-PII policy: personal IMEI/IMEISV and overlong numeric identifiers are never accepted by Rate servers.',
+      };
+    }
+    if (ORIGIN_GTIN_COMPLETE_LENGTHS.has(digitsOnly.length)) {
+      const validation = normalizeGtinQuery(trimmed);
+      if (!validation.ok) {
+        return {
+          kind: 'invalid_params',
+          message:
+            validation.reason === 'imei_rejected'
+              ? 'Zero-PII policy: personal IMEI and IMEISV identifiers are never accepted by Rate servers.'
+              : 'Invalid GTIN barcode. Provide a valid 8, 12, 13, or 14-digit EAN/UPC/GTIN retail barcode with a valid GS1 Mod-10 check digit.',
+        };
+      }
+    }
+    // Check GTIN validation/partial digits before phone-like checks so valid
+    // UPC-A barcodes starting with 84 (12 digits) and partial EAN-13 prefixes
+    // are never falsely rejected as phone numbers.
+    return { kind: 'digits_only' };
+  }
+  if (PHONE_LIKE_DIGITS_RE.test(trimmed.replace(/[\s-]/g, ''))) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Zero-PII policy: personal emails, phone numbers, invoices, and identity numbers are never accepted by Rate servers.',
+    };
+  }
+  return { kind: 'ok' };
 }
 
 function emptyCompletionPayload(): McpCompletionPayload {
@@ -1390,6 +1485,33 @@ export async function resolveMcpCompletion(
       };
     }
 
+    if (ref.name === 'verify-product-origin') {
+      const codeCheck = classifyOriginCompletionCode(argument.value);
+      if (codeCheck.kind === 'invalid_params') {
+        return codeCheck;
+      }
+      if (codeCheck.kind === 'digits_only') {
+        return {
+          kind: 'ok',
+          result: emptyCompletionPayload(),
+        };
+      }
+      const read = await readLiveProductSlugs(readers, {
+        prefix: argument.value,
+        categorySlug: resolveContextCategory(contextArgs),
+      });
+      return {
+        kind: 'ok',
+        result: buildCompletionPayload(
+          read.slugs,
+          argument.value,
+          'prefix',
+          undefined,
+          read.truncated
+        ),
+      };
+    }
+
     // advise-buy-or-wait -> slug
     const read = await readLiveProductSlugs(readers, {
       prefix: argument.value,
@@ -1519,6 +1641,33 @@ export async function resolveMcpCompletion(
     return {
       kind: 'ok',
       result: emptyCompletionPayload(),
+    };
+  }
+
+  if (ref.uri === 'rate://origin/{code}') {
+    const codeCheck = classifyOriginCompletionCode(argument.value);
+    if (codeCheck.kind === 'invalid_params') {
+      return codeCheck;
+    }
+    if (codeCheck.kind === 'digits_only') {
+      return {
+        kind: 'ok',
+        result: emptyCompletionPayload(),
+      };
+    }
+    const read = await readLiveProductSlugs(readers, {
+      prefix: argument.value,
+      categorySlug: resolveContextCategory(contextArgs),
+    });
+    return {
+      kind: 'ok',
+      result: buildCompletionPayload(
+        read.slugs,
+        argument.value,
+        'prefix',
+        undefined,
+        read.truncated
+      ),
     };
   }
 

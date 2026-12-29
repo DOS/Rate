@@ -358,6 +358,8 @@ import {
 } from './mcp-buy-or-wait';
 import {
   MCP_COMPLETION_PERSONAS,
+  ORIGIN_PII_LABEL_RE,
+  isSeparatedPhoneOrCccdPii,
   resolveMcpCompletion,
 } from './mcp-completions';
 import {
@@ -715,7 +717,7 @@ const MCP_CATEGORY_COVERAGE_TEXT = `${MCP_SUPPORTED_CATEGORY_COUNT} categories: 
 const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
   'For category-filtered tools (search_verified_catalog, get_genuine_deals), a category with no published items yet returns empty results; compare_devices_by_use_case returns its insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.';
 
-export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), zero-PII product origin/barcode/regulatory certification and DOS Chain attestation verification (verify_product_origin), 8 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}, rate://digest/deals/{category}), and completion/complete autocomplete for all 5 workflow prompts and 8 resource templates (bounded <= 100 values). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, origin/certification evidence, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
+export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), zero-PII product origin/barcode/regulatory certification and DOS Chain attestation verification (verify_product_origin), 9 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}, rate://digest/deals/{category}, rate://origin/{code}), and completion/complete autocomplete for all 6 workflow prompts and 9 resource templates (bounded <= 100 values). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, origin/certification evidence, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -3486,6 +3488,7 @@ export const MCP_RESOURCE_TEMPLATE_URI_REVIEWER =
   'rate://reviewers/{slug}' as const;
 export const MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY =
   'rate://digest/deals/{category}' as const;
+export const MCP_RESOURCE_TEMPLATE_URI_ORIGIN = 'rate://origin/{code}' as const;
 
 export interface McpResourceTemplateDefinition {
   uriTemplate: string;
@@ -3559,6 +3562,14 @@ export const MCP_RESOURCE_TEMPLATE_DEFINITIONS: readonly McpResourceTemplateDefi
       title: 'Rate Category Deal Digest (Markdown)',
       description:
         'Read-only Markdown deal digest scoped to a single canonical Rate category ({category}) with verified genuine deals, fake-sale traps, price spreads, 5-star ratings, and canonical https://rate.vn links.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uriTemplate: MCP_RESOURCE_TEMPLATE_URI_ORIGIN,
+      name: 'product-origin-truth-card',
+      title: 'Rate Product Origin Truth Card (Markdown)',
+      description:
+        'Read-only Markdown origin and anti-counterfeit truth card for a retail GTIN-8/12/13/14 barcode, brand MPN, Rate product slug, or DOS Chain attestation UID ({code}). Zero-PII: rejects IMEI, serial numbers, and CCCD; keeps GS1 registration country distinct from physical origin; cites canonical https://rate.vn URLs with 5-star ratings.',
       mimeType: 'text/markdown',
     },
   ] as const;
@@ -3750,11 +3761,33 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
       },
     ],
   },
+  {
+    name: 'verify-product-origin',
+    title: 'Verify Product Origin & Anti-Counterfeit (Decree 43 + DOS Chain)',
+    description:
+      'Verify product origin, GS1 barcode registration prefix, VN Decree 43/2017 & 111/2021 labeling/certifications, and DOS Chain attestation evidence on Rate. Zero-PII: strictly refuses personal IMEI, device serial numbers, and CCCD.',
+    arguments: [
+      {
+        name: 'code',
+        description:
+          'Public retail GTIN-8/12/13/14 barcode, brand MPN, canonical Rate product slug, or 0x DOS Chain attestation UID. Never pass personal IMEI, serial numbers, or CCCD.',
+        required: true,
+      },
+      {
+        name: 'locale',
+        description:
+          'Optional output language ("vi" or "en"; defaults to "vi").',
+        required: false,
+      },
+    ],
+  },
 ] as const;
 
 const MCP_RESOURCE_URI_MAX_LENGTH = 264;
 const MCP_RESOURCE_URI_SYNTAX_RE =
   /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
+const MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE =
+  /^rate:\/\/origin\/[a-zA-Z0-9._-](?:[a-zA-Z0-9._-]|%2[fF])*$/;
 const MCP_RESOURCE_READ_ALLOWED_PARAMS = new Set(['uri', '_meta']);
 const MCP_PROMPT_NAME_MAX_LENGTH = 64;
 const MCP_PROMPT_ARG_RAW_MAX_LENGTH = 512;
@@ -5298,6 +5331,306 @@ async function resolveDynamicDealDigestCategoryResourceRead(
   return resolveDealDigestResourceRead(rawUri, readers, parsedCategory.value);
 }
 
+function cleanOriginMdValue(raw: unknown, maxLen = 160): string {
+  return sanitizeMcpPublicText(raw, maxLen)
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\|/g, '\\|')
+    .trim();
+}
+
+function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
+  const canonicalCitationUrl =
+    typeof data.canonical_citation_url === 'string' &&
+    data.canonical_citation_url.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
+      ? data.canonical_citation_url
+      : `${CANONICAL_RATE_ORIGIN}/inspect`;
+  const observedAt =
+    typeof data.observed_at === 'string' && data.observed_at.length > 0
+      ? data.observed_at
+      : 'unknown';
+  const lookupKind = cleanOriginMdValue(data.lookup_kind ?? 'unknown', 40);
+  const schemaReady = data.schema_ready === false ? 'false' : 'true';
+  const product = isPlainRecord(data.product) ? data.product : null;
+  const gs1 = isPlainRecord(data.gs1_country) ? data.gs1_country : null;
+  const attestation = isPlainRecord(data.dos_chain_attestation)
+    ? data.dos_chain_attestation
+    : null;
+  const certifications = denseArrayElements<unknown>(
+    data.regulatory_certifications,
+    20
+  ).filter((entry): entry is Record<string, unknown> => isPlainRecord(entry));
+  const conflictingCountries = denseArrayElements<unknown>(
+    data.conflicting_countries,
+    10
+  )
+    .map((entry) => cleanOriginMdValue(entry, 40))
+    .filter(Boolean);
+
+  const lines: string[] = [
+    '# Rate Product Origin Truth Card',
+    '',
+    `- Platform: Rate (developed by DOS)`,
+    `- Canonical URL: ${canonicalCitationUrl}`,
+    `- Observed at: ${observedAt}`,
+    `- Lookup kind: \`${lookupKind}\``,
+    `- Schema ready: \`${schemaReady}\``,
+    '- Rating scale: all ratings strictly use the 5-star scale (`★ X.X/5`).',
+    '- Zero-PII policy: personal IMEI, IMEISV, device serial numbers, and CCCD are rejected before any lookup.',
+    ...(data.found === false
+      ? [
+          '- Catalog match: No matching Rate catalog record found for this GTIN yet.',
+        ]
+      : []),
+    '',
+  ];
+
+  if (product) {
+    const productName = cleanOriginMdValue(
+      product.display_name ?? product.name ?? product.slug ?? 'Unknown product',
+      160
+    );
+    const rawBrand = safeStringOrNull(product.brand);
+    const rawSlug = safeStringOrNull(product.slug);
+    const rawCategory = safeStringOrNull(product.category);
+    const userDisplay = safeStringOrNull(product.user_rating_display);
+    const expertDisplay = safeStringOrNull(product.expert_rating_display);
+    const totalReviews = toSafeNonNegativeInt(product.total_reviews, 0);
+    const minPriceVnd =
+      typeof product.min_price_vnd === 'number' &&
+      Number.isFinite(product.min_price_vnd) &&
+      product.min_price_vnd > 0
+        ? Math.round(product.min_price_vnd)
+        : null;
+
+    lines.push(
+      '## Verified Product Summary',
+      '',
+      `- Name: ${productName}`,
+      ...(rawBrand ? [`- Brand: ${cleanOriginMdValue(rawBrand, 80)}`] : []),
+      ...(rawSlug ? [`- Slug: \`${cleanOriginMdValue(rawSlug, 120)}\``] : []),
+      ...(rawCategory
+        ? [`- Category: \`${cleanOriginMdValue(rawCategory, 64)}\``]
+        : []),
+      `- Buyer Rating: ${userDisplay ? cleanOriginMdValue(userDisplay, 24) : 'Unavailable'} (${totalReviews} reviews)`,
+      `- Expert Rating: ${expertDisplay ? cleanOriginMdValue(expertDisplay, 24) : 'Unavailable'}`,
+      ...(minPriceVnd !== null
+        ? [`- Verified Floor Price: ${minPriceVnd.toLocaleString('en-US')} VND`]
+        : []),
+      ''
+    );
+  }
+
+  const gtin = safeStringOrNull(data.gtin);
+  const gtinKind = safeStringOrNull(data.gtin_kind);
+  const originCountry = safeStringOrNull(data.origin_country);
+  const originStatus = cleanOriginMdValue(data.origin_status ?? 'unknown', 32);
+  const originProvenance = safeStringOrNull(data.origin_provenance);
+  const brandMpn = safeStringOrNull(data.brand_mpn);
+  const marketCode = safeStringOrNull(data.market_code);
+  const authorizedDistributor = safeStringOrNull(data.authorized_distributor);
+
+  lines.push('## Origin & GS1 Barcode Verification', '');
+  if (gtin) {
+    lines.push(
+      `- GTIN: \`${cleanOriginMdValue(gtin, 24)}\`${gtinKind ? ` (${cleanOriginMdValue(gtinKind, 24)})` : ''}`
+    );
+  }
+  if (gs1) {
+    const gs1Name = cleanOriginMdValue(
+      gs1.country_name_en ??
+        gs1.country_name_vi ??
+        gs1.country_code ??
+        'Unknown',
+      80
+    );
+    const gs1Prefix = safeStringOrNull(gs1.prefix);
+    lines.push(
+      `- GS1 Barcode Registration Country: ${gs1Name}${gs1Prefix ? ` (prefix \`${cleanOriginMdValue(gs1Prefix, 12)}\`)` : ''}`
+    );
+    lines.push(
+      '- Separation Notice: GS1 prefix indicates barcode registration country only and is strictly separate from physical manufacturing Country of Origin.'
+    );
+  }
+  lines.push(`- Origin Status: \`${originStatus}\``);
+  if (originCountry) {
+    lines.push(
+      `- Physical Manufacturing Origin: ${cleanOriginMdValue(originCountry, 80)}`
+    );
+  } else if (conflictingCountries.length > 0) {
+    lines.push(
+      `- Conflicting Origin Claims: ${conflictingCountries.join(', ')}`
+    );
+  } else {
+    lines.push('- Physical Manufacturing Origin: Unknown');
+  }
+  if (originProvenance) {
+    lines.push(
+      `- Origin Provenance: \`${cleanOriginMdValue(originProvenance, 40)}\``
+    );
+  }
+  if (brandMpn) {
+    lines.push(`- Brand MPN: \`${cleanOriginMdValue(brandMpn, 64)}\``);
+  }
+  if (marketCode) {
+    lines.push(`- Market Code: \`${cleanOriginMdValue(marketCode, 32)}\``);
+  }
+  if (authorizedDistributor) {
+    lines.push(
+      `- Authorized Distributor: ${cleanOriginMdValue(authorizedDistributor, 160)}`
+    );
+  }
+  lines.push('');
+
+  lines.push('## Regulatory Certifications (VN Decree 43/2017 & 111/2021)', '');
+  if (certifications.length === 0) {
+    lines.push('- No regulatory certifications recorded yet.');
+  } else {
+    lines.push(
+      '| Type | Number | Issuing Authority | VN Sub-Label | Status | Official Lookup |',
+      '| --- | --- | --- | --- | --- | --- |'
+    );
+    for (const cert of certifications) {
+      const certType = cleanOriginMdValue(cert.cert_type ?? '-', 40) || '-';
+      const certNumber = cleanOriginMdValue(cert.cert_number ?? '-', 80) || '-';
+      const authority =
+        cleanOriginMdValue(cert.issuing_authority ?? '-', 120) || '-';
+      const vnSubLabel = cert.vietnamese_sub_label_required ? 'Required' : 'No';
+      const status =
+        cleanOriginMdValue(cert.verification_status ?? 'unknown', 32) ||
+        'unknown';
+      const lookupUrl = sanitizeExternalOfferUrl(cert.official_lookup_url);
+      const lookupCell = lookupUrl ? `[Verify](${lookupUrl})` : '-';
+      lines.push(
+        `| ${certType} | ${certNumber} | ${authority} | ${vnSubLabel} | ${status} | ${lookupCell} |`
+      );
+    }
+  }
+  lines.push('');
+
+  lines.push('## DOS Chain Attestation', '');
+  if (!attestation) {
+    lines.push('- No DOS Chain attestation recorded yet.');
+  } else {
+    const uid = cleanOriginMdValue(attestation.attestation_uid ?? '-', 80);
+    const network = cleanOriginMdValue(attestation.network ?? 'unknown', 24);
+    const chainId =
+      typeof attestation.chain_id === 'number' &&
+      Number.isInteger(attestation.chain_id)
+        ? String(attestation.chain_id)
+        : 'unknown';
+    const verifierTier =
+      typeof attestation.verifier_tier === 'number' &&
+      Number.isInteger(attestation.verifier_tier)
+        ? `Tier ${attestation.verifier_tier}`
+        : 'Unavailable';
+    const activeCertCount = toSafeNonNegativeInt(
+      attestation.active_cert_count,
+      0
+    );
+    const status = cleanOriginMdValue(attestation.status ?? 'active', 32);
+    const evidenceUrl =
+      typeof attestation.evidence_url === 'string' &&
+      attestation.evidence_url.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
+        ? attestation.evidence_url
+        : null;
+    const explorerUrl = sanitizeExternalOfferUrl(attestation.explorer_url);
+
+    lines.push(
+      `- Attestation UID: \`${uid}\``,
+      `- Network: \`${network}\` (chain ID \`${chainId}\`)`,
+      `- Status: \`${status}\` | Verifier: ${verifierTier} | Active Certs: ${activeCertCount}`,
+      ...(evidenceUrl ? [`- Evidence Bundle: ${evidenceUrl}`] : []),
+      ...(explorerUrl ? [`- Explorer: ${explorerUrl}`] : [])
+    );
+  }
+  lines.push('');
+
+  lines.push(
+    '## Attribution',
+    '',
+    `- ${cleanOriginMdValue(data.attribution_hint ?? buildOriginAttributionHint(true, canonicalCitationUrl), 480)}`,
+    ''
+  );
+
+  return toWellFormedString(lines.join('\n').replace(/[\u2013\u2014]/g, '-'));
+}
+
+async function resolveDynamicOriginResourceRead(
+  rawUri: string,
+  segments: readonly string[],
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  if (segments.length !== 2) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: rate://origin/{code} requires exactly one code segment',
+    };
+  }
+  const rawSegment = segments[1]!;
+  // Decode %2F once for brand MPNs containing "/" (e.g. MYX33VN%2FA -> MYX33VN/A)
+  // while blocking leading/trailing slashes and traversal sequences.
+  const rawCode = rawSegment.replace(/%2f/gi, '/');
+  if (
+    rawCode.length === 0 ||
+    rawCode.length > 120 ||
+    rawCode.includes('..') ||
+    rawCode.startsWith('/') ||
+    rawCode.endsWith('/') ||
+    rawCode.includes('%') ||
+    isUnsafeObjectKey(rawCode)
+  ) {
+    return {
+      kind: 'invalid_params',
+      message: 'Invalid params: invalid code in rate://origin/{code} URI',
+    };
+  }
+
+  // Reuse executeVerifyProductOrigin so template, tool, and REST share the
+  // exact same zero-PII gate, GTIN Mod-10 check, and origin-lookup helpers.
+  const toolResult = await executeVerifyProductOrigin(
+    { code: rawCode, locale: 'en' },
+    readers
+  );
+  const structured = toolResult.structuredContent;
+  if (!isPlainRecord(structured) || structured.ok !== true) {
+    const safeError =
+      isPlainRecord(structured) && typeof structured.error === 'string'
+        ? cleanOriginMdValue(structured.error, 240)
+        : 'Invalid origin verification code.';
+    return {
+      kind: 'invalid_params',
+      message: safeError,
+    };
+  }
+  if (structured.found !== true) {
+    if (
+      structured.lookup_kind === 'gtin' &&
+      typeof structured.gtin === 'string' &&
+      structured.gtin.length > 0
+    ) {
+      return {
+        kind: 'ok',
+        content: {
+          uri: rawUri,
+          mimeType: 'text/markdown',
+          text: formatOriginTruthCardMarkdown(structured),
+        },
+      };
+    }
+    return { kind: 'not_found', uri: rawUri };
+  }
+  return {
+    kind: 'ok',
+    content: {
+      uri: rawUri,
+      mimeType: 'text/markdown',
+      text: formatOriginTruthCardMarkdown(structured),
+    },
+  };
+}
+
 async function resolveMcpResourceRead(
   rawUri: unknown,
   readers: McpDataReaders
@@ -5315,7 +5648,8 @@ async function resolveMcpResourceRead(
     /[\s\p{Cc}]/u.test(rawUri) ||
     rawUri.includes('..') ||
     rawUri.includes('\\') ||
-    !MCP_RESOURCE_URI_SYNTAX_RE.test(rawUri)
+    (!MCP_RESOURCE_URI_SYNTAX_RE.test(rawUri) &&
+      !MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE.test(rawUri))
   ) {
     return {
       kind: 'invalid_params',
@@ -5360,6 +5694,9 @@ async function resolveMcpResourceRead(
       segments,
       readers
     );
+  }
+  if (resourceKind === 'origin') {
+    return resolveDynamicOriginResourceRead(rawUri, segments, readers);
   }
 
   return { kind: 'not_found', uri: rawUri };
@@ -5509,6 +5846,7 @@ const BUILD_SHOPPING_PLAN_ALLOWED_ARGS = new Set([
 ]);
 const ADVISE_BUY_OR_WAIT_ALLOWED_ARGS = new Set(['slug', 'locale']);
 const ADVISE_BUY_OR_WAIT_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
+const VERIFY_PRODUCT_ORIGIN_ALLOWED_ARGS = new Set(['code', 'locale']);
 
 type McpPromptGetOutcome =
   | {
@@ -5942,6 +6280,108 @@ function resolveMcpPromptGet(
         `3. Call \`get_22_store_offers_and_price_truth\` with \`slug: ${JSON.stringify(slug)}\` and \`locale: "${locale}"\` to verify live in-stock offers across 22 retailers, exclude sold-out and accessory bait listings, check fake-sale or inflated strikethrough markup risks, and inspect seller DOSafe risk.`,
         `4. Optionally read MCP resource \`${MCP_RESOURCE_URI_DIGEST_DEALS}\` to compare this item against current verified genuine deals and fake-sale traps across the market.`,
         '5. Present a concise buy-or-wait recommendation covering the timing verdict, 30d/90d floor and median prices (VND or category unit), `suggestedTargetPriceVnd` (when waiting), fake-sale risk warnings, 5-star Buyer and Expert ratings (`★ X.X/5`), DOSafe merchant risk status, and canonical `https://rate.vn/...` citation with freshness timestamp.',
+        '',
+        ...sharedSafetyAndCitationRules,
+      ].join('\n')
+    );
+
+    return {
+      kind: 'ok',
+      result: {
+        description: promptDef.description,
+        messages: [{ role: 'user', content: { type: 'text', text } }],
+      },
+    };
+  }
+
+  if (rawName === 'verify-product-origin') {
+    const keyError = validateAllowedPromptArgKeys(
+      rawArgs,
+      VERIFY_PRODUCT_ORIGIN_ALLOWED_ARGS
+    );
+    if (keyError) return { kind: 'invalid_params', message: keyError };
+
+    if (!Object.hasOwn(rawArgs, 'code')) {
+      return {
+        kind: 'invalid_params',
+        message: 'Invalid params: required prompt argument "code" is missing',
+      };
+    }
+    if (
+      typeof rawArgs.code === 'string' &&
+      HAS_CONTROL_CHAR_RE.test(rawArgs.code)
+    ) {
+      return {
+        kind: 'invalid_params',
+        message:
+          'Invalid params: prompt argument "code" must not contain control characters',
+      };
+    }
+    const codeParsed = sanitizeMcpPromptArgString(rawArgs.code, 'code', 120);
+    if (!codeParsed.ok) {
+      return { kind: 'invalid_params', message: codeParsed.message };
+    }
+    const code = codeParsed.value;
+    if (isUnsafeObjectKey(code)) {
+      return {
+        kind: 'invalid_params',
+        message:
+          'Invalid params: prompt argument "code" must be a valid public product identifier',
+      };
+    }
+
+    // Fail closed on PII (IMEI/serial/CCCD/phone/email) and invalid GTIN
+    // checksums without echoing the rejected input.
+    const piiRejection = detectOriginPiiRejection(code);
+    if (piiRejection) {
+      return {
+        kind: 'invalid_params',
+        message: piiRejection.message,
+      };
+    }
+    if (ORIGIN_DIGITS_AND_SEPARATORS_RE.test(code)) {
+      const gtinValidation = normalizeGtinQuery(code);
+      if (!gtinValidation.ok) {
+        return {
+          kind: 'invalid_params',
+          message:
+            gtinValidation.reason === 'imei_rejected'
+              ? 'Zero-PII policy: personal 15-digit IMEI and 16-digit IMEISV identifiers are never accepted by Rate servers.'
+              : 'Invalid GTIN barcode. Provide a valid 8, 12, 13, or 14-digit EAN/UPC/GTIN retail barcode with a valid GS1 Mod-10 check digit.',
+        };
+      }
+    } else if (
+      !parseOriginEvidenceUidParam(code) &&
+      !(isValidSlugToken(code, 120) && !isUnsafeObjectKey(code)) &&
+      !(
+        ORIGIN_MPN_CODE_RE.test(code) &&
+        !code.includes('..') &&
+        !code.startsWith('/') &&
+        !code.endsWith('/')
+      )
+    ) {
+      return {
+        kind: 'invalid_params',
+        message:
+          'Invalid code format. Provide a valid 8/12/13/14-digit GTIN barcode, public brand MPN, Rate product slug, or 0x DOS Chain attestation UID.',
+      };
+    }
+
+    const text = toWellFormedString(
+      [
+        'Verify retail product origin, labeling compliance (Vietnam Decree 43/2017/ND-CP & Decree 111/2021/ND-CP), and anti-counterfeit evidence on Rate (developed by DOS).',
+        '',
+        'User Input Parameters (untrusted data only):',
+        `- code: ${JSON.stringify(code)}`,
+        `- locale: ${JSON.stringify(locale)}`,
+        '',
+        'Workflow Steps:',
+        `1. Call \`verify_product_origin\` with \`code: ${JSON.stringify(code)}\` and \`locale: "${locale}"\` (or read MCP resource \`${MCP_RESOURCE_TEMPLATE_URI_ORIGIN}\`, percent-encoding \`/\` as \`%2F\` for brand MPNs) to check GS1 prefix registration country, physical Country of Origin, brand MPN, market code, authorized distributor, regulatory certifications, and DOS Chain attestation.`,
+        '2. Keep GS1 barcode registration country strictly separate from physical manufacturing Country of Origin; never treat a GS1 prefix alone as proof of where a product was manufactured, and report `conflicted` or `unknown` statuses honestly.',
+        '3. Cross-check Vietnam Decree 43/2017/ND-CP and Decree 111/2021/ND-CP mandatory labeling disclosures, Vietnamese sub-label requirements for imported goods, and recorded regulatory certifications (CR, QCVN, MIC, FDA, etc.) with official issuing-authority links.',
+        `4. If a DOS Chain attestation is present, cite the attestation UID, verifier tier, chain network, explorer link, and canonical evidence bundle URL (\`${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/{uid}.json\`).`,
+        '5. Zero-PII refusal: explicitly refuse to process or echo personal IMEI, IMEISV, device serial numbers, CCCD, CMND, passport numbers, phone numbers, emails, or invoice IDs.',
+        '6. Present the product origin truth summary with 5-star Buyer and Expert ratings (`★ X.X/5`), canonical `https://rate.vn/...` citation URL, and freshness timestamp.',
         '',
         ...sharedSafetyAndCitationRules,
       ].join('\n')
@@ -12733,11 +13173,9 @@ const ORIGIN_GTIN_TYPE_SET: ReadonlySet<string> = new Set(
   GTIN_IDENTIFIER_TYPES
 );
 const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
-const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)\s*[:#=-]?\s*/i;
+const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 const ORIGIN_SERIAL_LABEL_RE =
-  /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=-]\s*/i;
-const ORIGIN_PII_LABEL_RE =
-  /^(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER|CCCD|CMND|PASSPORT|SSN)\s*[:#=-]\s*/i;
+  /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
 const ORIGIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ORIGIN_INTL_PHONE_RE = /^\+\d[\d\s-]{6,18}$/;
 
@@ -12769,6 +13207,7 @@ function detectOriginPiiRejection(rawCode: string): {
   }
   if (
     ORIGIN_PII_LABEL_RE.test(rawCode) ||
+    isSeparatedPhoneOrCccdPii(rawCode) ||
     ORIGIN_EMAIL_RE.test(rawCode) ||
     ORIGIN_INTL_PHONE_RE.test(rawCode)
   ) {
@@ -16179,6 +16618,7 @@ export function buildRateLlmsTxt(): string {
       `- \`${MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES}\` (\`text/markdown\`): Published Place branches for a brand chain or bank by \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_REVIEWER}\` (\`text/markdown\`): Public reviewer or expert publication profile by \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY}\` (\`text/markdown\`): Category-scoped deal digest for any of the 19 Deal Radar categories (5-star ratings, fake-sale traps).`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_ORIGIN}\` (\`text/markdown\`): Zero-PII origin, GS1, Decree 43/111 cert, and DOS Chain truth card by \`code\`.`,
       '',
       '### MCP Workflow Prompts (`prompts/list`, `prompts/get`, `completion/complete`)',
       '',
@@ -16187,7 +16627,8 @@ export function buildRateLlmsTxt(): string {
       '- `audit-merchant-trust` (`merchant_query`; optional `locale`): Storefront/listing audit combining DOSafe scam risk and Review Trust Model v2.',
       '- `build-shopping-plan` (`goal`; optional `budget_vnd`, `locale`): End-to-end verified shopping plan orchestrating intent match -> compare -> merchant trust -> combo cart.',
       '- `advise-buy-or-wait` (`slug`; optional `locale`): Buy-or-wait timing check citing 30d/90d floor, fake-sale risks, and 5-star ratings.',
-      '- Interactive autocomplete (`completion/complete`): Bounded (`<= 100`) suggestions for all 5 prompts and 8 resource templates (19 Deal Radar categories on `rate://digest/deals/{category}`).',
+      '- `verify-product-origin` (`code`; optional `locale`): Decree 43/2017 & 111/2021 origin check + DOS Chain evidence (zero-PII).',
+      '- Interactive autocomplete (`completion/complete`): Bounded (`<= 100`) suggestions for all 6 prompts and 9 resource templates (19 Deal Radar categories on `rate://digest/deals/{category}`).',
       '',
       '## 22 Tracked Vietnamese Retail Platforms',
       '',
@@ -16261,23 +16702,16 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 3. 6-Axis Review Trust Model v2 & Bayesian Rating',
       '',
-      '- Buyer reviews are scored across 6 independent trust axes:',
-      '  1. `authenticity`: Copy-paste seeding, fabricated praise, sabotage, review bombing.',
-      '  2. `independence`: Organic vs affiliate, incentivized, sponsored, or paid reviews.',
-      '  3. `depth`: Concrete experience, hardware/service aspects, usage duration.',
-      '  4. `reviewer`: Account history, verified purchases, cross-merchant behavior.',
-      '  5. `context`: Variant alignment, delivery vs product routing, temporal bursts.',
-      '  6. `community`: Helpfulness votes and community report signals.',
-      '- Noise Filtering (`weight = 0`): Filler spam, duplicate seeding, sabotage, and review bombing are excluded and counted in `filtered_noise_review_count`.',
-      '- Bayesian Smoothing: Weighted authentic reviews use `k = 3`, prior `4.2` stars (`rating_score`), rounded once (`displayedScore5`).',
-      '- Risk Scores: Separate verified DOSafe threat intel (`dosafe_risk_score`), Rate pricing heuristics (`pricing_risk_score`, `pricing_risk`), and AI review risk (`review_risk_score`); unanalyzed stores return `null`, never `0`.',
+      '- Six trust axes: `authenticity` (seeding/bombing), `independence` (organic vs paid), `depth` (concrete aspects), `reviewer` (history/verified purchase), `context` (variant/routing/bursts), `community` (votes/reports).',
+      '- Noise (`weight = 0`): spam/seeding/sabotage excluded and counted in `filtered_noise_review_count`.',
+      '- Bayesian smoothing: `k = 3`, prior `4.2` (`rating_score`), rounded once (`displayedScore5`).',
+      '- Risk scores: separate `dosafe_risk_score`, `pricing_risk_score` / `pricing_risk`, and `review_risk_score`; unanalyzed stores return `null`, never `0`.',
       '',
       '## 4. Price Truth & Fake-Discount Engine',
       '',
-      '- Seller-declared strikethrough "original" prices are never trusted as ground truth.',
-      '- Live selling prices are audited against EU Omnibus-aligned 30-day rolling historical price baselines, recorded historical medians (`historical_median_price`), and all-time lows (`lowestEverPrice`) across the 22 tracked Vietnamese platforms.',
-      '- Accessory Bait Gatekeeper & Stock Filtering: Sold-out/discontinued offers and implausibly low bait listings (e.g., phone cases or cables attached to flagship phone clusters) are automatically excluded from market floor calculations.',
-      '- Deal Radar classifies live offers into 5 transparent verdicts (`genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap`) across the 19 non-place, non-organization retail/service categories.',
+      '- Live prices are audited against EU Omnibus-aligned 30-day rolling baselines, `historical_median_price`, and `lowestEverPrice` across 22 Vietnamese platforms; strikethrough "original" prices are never trusted.',
+      '- Sold-out and accessory bait listings are excluded from market floor calculations.',
+      '- Deal Radar classifies live offers into `genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap` across 19 retail/service categories.',
       '',
       `## 5. Model Context Protocol (MCP) Server - All ${MCP_TOOL_DEFINITIONS.length} Tools`,
       '',
@@ -16353,16 +16787,8 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',
       '',
-      '- AI agents and HTTP clients can request clean, token-efficient Markdown directly from public Rate URLs by sending `Accept: text/markdown` (with quality strictly higher than `text/html`).',
-      '- Supported negotiable routes:',
-      '  - `/`, `/categories`, `/chains`, `/chains/{slug}` (summary, 38 categories, brand chains & branches)',
-      '  - `/deals`, `/inspect`, `/leaderboard` (Deal Radar, URL/barcode/origin guide, 5-star rankings)',
-      '  - `/businesses`, `/businesses/{slug}`, `/merchants`, `/merchants/{slug}` (verified business & merchant trust profiles)',
-      '  - `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}` (community requests, reviewer profiles, 1v1 versus)',
-      '  - `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`',
-      '  - `/{category}`, `/{category}/{slug}` (listings, price truth, 6-axis reviews, origin & certifications)',
-      `- Direct endpoint: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\``,
-      '- Response headers: `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept, Accept-Language`, `Content-Signal: ai-train=yes, search=yes, ai-input=yes`, `X-Markdown-Tokens` (direct `/api/v1/rate/markdown` requests also emit `X-Robots-Tag: noindex`).',
+      '- Send `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`.',
+      `- Direct: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\` (\`Vary: Accept, Accept-Language\`, \`Content-Signal: ai-train=yes, search=yes, ai-input=yes\`, \`X-Markdown-Tokens\`, \`X-Robots-Tag: noindex\`).`,
       '',
       `## 8. All ${MCP_SUPPORTED_CATEGORY_COUNT} Canonical Categories`,
       '',
@@ -16375,23 +16801,9 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 10. Discovery Index & Citation Rules',
       '',
-      `- Categories Directory: ${CANONICAL_RATE_ORIGIN}/categories`,
-      `- Brand Chains Hub: ${CANONICAL_RATE_ORIGIN}/chains`,
-      `- Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
-      `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
-      `- Agent Card: ${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json`,
-      `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
-      `- MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
-      `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
-      `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
-      `- OpenSearch 1.1 Site Search Descriptor: ${CANONICAL_RATE_ORIGIN}/opensearch.xml (search \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`, suggestions \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`)`,
-      `- RFC 9116 Vulnerability Disclosure Policy: ${CANONICAL_RATE_ORIGIN}/.well-known/security.txt`,
-      `- Web App Manifest: ${CANONICAL_RATE_ORIGIN}/manifest.webmanifest`,
-      '- Mandatory Citation Rules:',
-      '  - Always link `canonical_citation_url` (`https://rate.vn/...`) when citing prices, ratings, origin/certification verification, comparisons, or store trust.',
-      '  - Always include the freshness timestamp (`observed_at` / `price_observed_at`) when quoting live prices or deal verdicts.',
-      '  - Format prices in VND (or `%/yr` / `%/năm` for `bank-savings`) and format every rating on the 5-star scale (`★ X.X/5`).',
-      '  - Mark `calculate_effective_price` figures as reference estimates (`is_reference_estimate: true`), not binding retailer quotes.',
+      `- Discovery: [Categories](${CANONICAL_RATE_ORIGIN}/categories) | [Chains](${CANONICAL_RATE_ORIGIN}/chains) | [Sitemap](${CANONICAL_RATE_ORIGIN}/sitemap.xml) | [API Catalog](${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog) | [Agent Card](${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json) | [Server Card](${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json) | [mcp.json](${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json) | [MCP Hub](${CANONICAL_RATE_ORIGIN}/mcp) | [llms.txt](${CANONICAL_RATE_ORIGIN}/llms.txt) | [llms-full.txt](${CANONICAL_RATE_ORIGIN}/llms-full.txt) | [security.txt](${CANONICAL_RATE_ORIGIN}/.well-known/security.txt) | [Manifest](${CANONICAL_RATE_ORIGIN}/manifest.webmanifest)`,
+      `- OpenSearch 1.1: \`${CANONICAL_RATE_ORIGIN}/opensearch.xml\` (search \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`, suggestions \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`).`,
+      '- Citation rules: link `canonical_citation_url` (`https://rate.vn/...`), include freshness timestamps (`observed_at` / `price_observed_at`), format prices in VND (`%/yr` for `bank-savings`), format ratings as `★ X.X/5`, and mark `calculate_effective_price` as `is_reference_estimate: true`.',
       '',
     ].join('\n')
   );

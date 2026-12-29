@@ -682,17 +682,22 @@ describe('MCP Playground Wave 196 Completions (DOS/Rate#6058)', () => {
     assert.equal(explicitClearedQuery ?? lockedAfterFirstClick.queryValue, '');
   });
 
-  it('syncs README.md MCP counts to 21 tools, 8 resource templates, 5 prompts and passes hygiene checks', () => {
+  it('syncs README.md MCP counts to 21 tools, 9 resource templates, 6 prompts and passes hygiene checks', () => {
     const readme = readFileSync(join(repoRoot, 'README.md'), 'utf8');
     assert.equal(/19[ _](?:Tools|read-only|live)/i.test(readme), false);
     assert.equal(
       /7 (?:dynamic Markdown|resource templates)/i.test(readme),
       false
     );
+    assert.equal(
+      /8 (?:dynamic Markdown|resource templates)/i.test(readme),
+      false
+    );
+    assert.equal(/5 (?:workflow )?prompts/i.test(readme), false);
     assert.ok(readme.includes('MCP-21_Tools'));
     assert.ok(readme.includes('21 read-only tools'));
-    assert.ok(readme.includes('8 dynamic Markdown resource templates'));
-    assert.ok(readme.includes('5 workflow prompts'));
+    assert.ok(readme.includes('9 dynamic Markdown resource templates'));
+    assert.ok(readme.includes('6 workflow prompts'));
     assert.ok(readme.includes('match_shopping_intent'));
     assert.ok(readme.includes('advise_buy_or_wait'));
     assert.equal(DASH_RE.test(readme), false);

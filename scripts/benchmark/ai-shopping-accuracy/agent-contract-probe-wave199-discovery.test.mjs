@@ -16,6 +16,8 @@ import {
   MAX_MCP_COMPLETION_VALUES,
   WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
   WAVE198_MCP_RESOURCE_TEMPLATES,
+  WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
+  WAVE215_MCP_RESOURCE_TEMPLATES,
   buildDryRunFixtures,
   evaluateMcpContextCompletion,
   evaluateMcpPromptsList,
@@ -102,7 +104,7 @@ test('buildDryRunFixtures populates all Wave 198 agent-card, server-card, and te
   assert.ok(mcpExt);
   assert.equal(mcpExt.params.completions, true);
   assert.equal(mcpExt.params.completionMethod, EXPECTED_AGENT_COMPLETION_METHOD);
-  assert.equal(mcpExt.params.resourceTemplateCount, WAVE198_MCP_RESOURCE_TEMPLATE_COUNT);
+  assert.equal(mcpExt.params.resourceTemplateCount, WAVE215_MCP_RESOURCE_TEMPLATE_COUNT);
   assert.equal(mcpExt.params.digestDealCategories, EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT);
 
   const serverCard = JSON.parse(fixtures.wellKnownMcpServerCard.body);
@@ -110,10 +112,10 @@ test('buildDryRunFixtures populates all Wave 198 agent-card, server-card, and te
   assert.equal(serverCard.completions.method, EXPECTED_AGENT_COMPLETION_METHOD);
   assert.equal(serverCard.completions.maxValues, MAX_MCP_COMPLETION_VALUES);
   assert.equal(serverCard.completions.digestDealCategories, EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT);
-  assert.equal(serverCard.resourceTemplates.length, WAVE198_MCP_RESOURCE_TEMPLATE_COUNT);
+  assert.equal(serverCard.resourceTemplates.length, WAVE215_MCP_RESOURCE_TEMPLATE_COUNT);
 
   const tplPayload = JSON.parse(fixtures.mcpResourceTemplatesList.body);
-  assert.equal(tplPayload.result.resourceTemplates.length, WAVE198_MCP_RESOURCE_TEMPLATE_COUNT);
+  assert.equal(tplPayload.result.resourceTemplates.length, WAVE215_MCP_RESOURCE_TEMPLATE_COUNT);
   assert.deepEqual(
     serverCard.resourceTemplates.map((t) => t.uriTemplate),
     tplPayload.result.resourceTemplates.map((t) => t.uriTemplate)
@@ -130,7 +132,7 @@ test('evaluateWellKnownAgentCard enforces mcp_completions_discovery invariants',
   assert.equal(ok.checks.find((c) => c.id === 'mcp_completions_discovery').pass, true);
   assert.equal(ok.details.completionsDiscoveryValid, true);
   assert.equal(ok.details.completionMethod, 'completion/complete');
-  assert.equal(ok.details.resourceTemplateCount, 8);
+  assert.equal(ok.details.resourceTemplateCount, 9);
   assert.equal(ok.details.digestDealCategories, 19);
 
   // Missing completions flag
@@ -209,7 +211,7 @@ test('evaluateWellKnownMcpServerCard enforces completions_capability_valid and r
   assert.equal(ok.checks.find((c) => c.id === 'resource_templates_parity').pass, true);
   assert.equal(ok.checks.find((c) => c.id === 'live_mcp_parity').pass, true);
   assert.equal(ok.details.completionsCapabilityValid, true);
-  assert.equal(ok.details.resourceTemplateCount, 8);
+  assert.equal(ok.details.resourceTemplateCount, 9);
   assert.equal(ok.details.resourceTemplatesParityPassed, true);
   assert.equal(ok.details.parityPassed, true);
 
@@ -721,9 +723,9 @@ test('evaluateMcpResourceTemplatesList and server-card reject duplicate and malf
   assert.equal(liveEval.pass, false);
   assert.equal(liveEval.checks.find((c) => c.id === 'templates_valid_and_unique').pass, false);
   assert.equal(liveEval.details.templatesWellFormed, false);
-  assert.equal(liveEval.details.templateCount, 10);
-  assert.equal(liveEval.details.validTemplateCount, 9);
-  assert.equal(liveEval.details.uniqueTemplateCount, 8);
+  assert.equal(liveEval.details.templateCount, 11);
+  assert.equal(liveEval.details.validTemplateCount, 10);
+  assert.equal(liveEval.details.uniqueTemplateCount, 9);
   assert.equal(liveEval.details.malformedTemplateCount, 1);
   assert.deepEqual(liveEval.details.duplicateTemplateUris, [
     baseTplPayload.result.resourceTemplates[0].uriTemplate,

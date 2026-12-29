@@ -207,12 +207,12 @@ export function renderAgentContractReportHtml(report) {
 
   const discoveryRowDefs = [
     ['mcp_tools_list', 'MCP tools/list', `${probeById.get('mcp_tools_list')?.details?.toolCount ?? '-'} / ${thresholds.expectedToolCount ?? 21}`],
-    ['mcp_prompts_list', 'MCP prompts/list', `${probeById.get('mcp_prompts_list')?.details?.promptCount ?? '-'} / ${thresholds.expectedPromptCount ?? 5}`],
+    ['mcp_prompts_list', 'MCP prompts/list', `${probeById.get('mcp_prompts_list')?.details?.promptCount ?? '-'} / ${thresholds.expectedPromptCount ?? 6}`],
     ['mcp_prompts_get', 'MCP prompts/get (advise-buy-or-wait)', `${probeById.get('mcp_prompts_get')?.details?.messageCount ?? '-'} message`],
     ['mcp_resources_list', 'MCP resources/list', `${probeById.get('mcp_resources_list')?.details?.resourceCount ?? '-'} / ${thresholds.expectedResourceCount ?? 4}`],
     ['mcp_resource_read_digest_deals', 'MCP resources/read (rate://digest/deals)', `${probeById.get('mcp_resource_read_digest_deals')?.details?.linkCount ?? '-'} link`],
     ['mcp_resource_read_llms_txt', 'MCP resources/read (rate://llms.txt)', `${probeById.get('mcp_resource_read_llms_txt')?.details?.linkCount ?? '-'} link`],
-    ['mcp_resource_templates_list', 'MCP resources/templates/list', `${probeById.get('mcp_resource_templates_list')?.details?.templateCount ?? '-'} (>= ${thresholds.minResourceTemplateCount ?? 7})`],
+    ['mcp_resource_templates_list', 'MCP resources/templates/list', `${probeById.get('mcp_resource_templates_list')?.details?.templateCount ?? '-'} (>= ${thresholds.minResourceTemplateCount ?? 9})`],
     ['well_known_agent_card', 'Discovery agent-card.json', `${probeById.get('well_known_agent_card')?.details?.skillCount ?? '-'} skills`],
     ['well_known_mcp_server_card', 'Discovery server-card.json (parity)', probeById.get('well_known_mcp_server_card')?.details?.parityEvaluated ? (probeById.get('well_known_mcp_server_card')?.details?.parityPassed ? 'KHỚP LIVE MCP' : 'LỆCH LIVE MCP') : '-'],
   ];
@@ -647,9 +647,9 @@ export function renderAgentContractReportHtml(report) {
     <section class="callout callout-accent">
       <strong>Phạm vi bảo vệ:</strong>
       Kiểm tra chỉ đọc (zero write, không chạm database, không lộ bí mật), cưỡng chế HTTPS allowlist chống SSRF, chặn redirect ngoại vi,
-      xác minh đủ <strong>${escapeHtml(thresholds.expectedToolCount ?? 21)}</strong> công cụ MCP, <strong>${escapeHtml(thresholds.expectedPromptCount ?? 5)}</strong> prompts (gồm <code class="mono">advise-buy-or-wait</code>),
+      xác minh đủ <strong>${escapeHtml(thresholds.expectedToolCount ?? 21)}</strong> công cụ MCP, <strong>${escapeHtml(thresholds.expectedPromptCount ?? 6)}</strong> prompts (gồm <code class="mono">advise-buy-or-wait</code>),
       <strong>${escapeHtml(thresholds.expectedResourceCount ?? 4)}</strong> resources tĩnh (<code class="mono">rate://digest/deals</code>, <code class="mono">rate://llms.txt</code>),
-      <strong>&gt;= ${escapeHtml(thresholds.minResourceTemplateCount ?? 7)}</strong> templates, đồng bộ <code class="mono">.well-known</code>,
+      <strong>&gt;= ${escapeHtml(thresholds.minResourceTemplateCount ?? 9)}</strong> templates, đồng bộ <code class="mono">.well-known</code>,
       thang đánh giá 5 sao duy nhất, chỉ dùng gạch nối ASCII và chuẩn URL <code class="mono">https://rate.vn</code>.
     </section>
 

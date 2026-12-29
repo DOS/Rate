@@ -161,7 +161,7 @@ async function main() {
   const templatesPayload = (await templatesRes.json()) as {
     result: { resourceTemplates: Array<{ uriTemplate: string }> };
   };
-  assert.equal(templatesPayload.result.resourceTemplates.length, 8);
+  assert.equal(templatesPayload.result.resourceTemplates.length, 9);
   assert.ok(
     templatesPayload.result.resourceTemplates.some(
       (t) => t.uriTemplate === MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY
@@ -487,7 +487,7 @@ async function main() {
       }>;
     };
   };
-  assert.equal(promptsListJson.result.prompts.length, 5);
+  assert.equal(promptsListJson.result.prompts.length, 6);
   assert.deepEqual(
     promptsListJson.result.prompts.map((p) => p.name),
     [
@@ -496,6 +496,7 @@ async function main() {
       'audit-merchant-trust',
       'build-shopping-plan',
       'advise-buy-or-wait',
+      'verify-product-origin',
     ]
   );
   assert.deepEqual(
