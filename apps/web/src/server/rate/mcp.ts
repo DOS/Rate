@@ -5521,7 +5521,9 @@ export function formatOriginTruthCardMarkdown(
       const status =
         sanitizeMarkdownCell(cert.verification_status ?? 'unknown', 32) ||
         'unknown';
-      const lookupUrl = safeMarkdownExternalUrl(cert.official_lookup_url);
+      const lookupUrl = safeMarkdownExternalUrl(cert.official_lookup_url, {
+        maxLen: 1000,
+      });
       const lookupCell = lookupUrl ? `[Verify](${lookupUrl})` : '-';
       lines.push(
         `| ${certType} | ${certNumber} | ${authority} | ${vnSubLabel} | ${status} | ${lookupCell} |`
