@@ -1906,6 +1906,7 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
       false,
       '21st request from same client across two warm instances must be blocked by shared Runtime Cache quota'
     );
+    assert.equal(overClientQuota.scope, 'client');
 
     // Next 60s window: distribute 240 requests across 40 distinct client IPs (6 each < 20/min) across two instances
     const window2NowMs = window1NowMs + 60_000;
@@ -1932,6 +1933,7 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
       false,
       '241st request across distributed IPs must be blocked by deployment-wide shared Runtime Cache budget'
     );
+    assert.equal(overDeploymentQuota.scope, 'deployment');
 
     // 4. Concurrent Promise.all burst against an async yielding get/set sharedStore never loses increments
     const raceMap = new Map<string, unknown>();
@@ -2059,6 +2061,38 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
       }
     );
     assert.equal(overDegradedCap.allowed, false);
+    assert.equal(overDegradedCap.scope, 'deployment');
+
+    // 8. Local client limiter denial sets scope: 'client'
+    const localOnlyClientLimiter = new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1,
+      maxBuckets: 4,
+    });
+    const localWindowNowMs = window4NowMs + 60_000;
+    const firstLocal = await checkIntentMatchDeploymentQuota('192.0.2.250', {
+      nowMs: localWindowNowMs,
+      sharedStore: null,
+      clientLimiter: localOnlyClientLimiter,
+      deploymentLimiter: new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 10,
+        maxBuckets: 4,
+      }),
+    });
+    assert.equal(firstLocal.allowed, true);
+    const secondLocal = await checkIntentMatchDeploymentQuota('192.0.2.250', {
+      nowMs: localWindowNowMs,
+      sharedStore: null,
+      clientLimiter: localOnlyClientLimiter,
+      deploymentLimiter: new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 10,
+        maxBuckets: 4,
+      }),
+    });
+    assert.equal(secondLocal.allowed, false);
+    assert.equal(secondLocal.scope, 'client');
   });
 
   it('maintains OpenAPI schema parity with runtime 1B VND cap, active-filter anyOf requirement, baitPriceWarning, and 503 response', () => {
