@@ -162,6 +162,38 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
       );
     }
 
+    // #versioning-policy exposes plain AI discovery links alongside server-card.json
+    const versioningMatch = src.match(
+      /<section\s+id="versioning-policy"[\s\S]*?<\/section>/
+    );
+    assert.ok(
+      versioningMatch,
+      'developers/page.tsx must render <section id="versioning-policy">'
+    );
+    const versioningSection = versioningMatch[0];
+    for (const [href, labelProp] of [
+      ['/.well-known/mcp/server-card.json', 'mcpServerCardLabel'],
+      ['/.well-known/ai-plugin.json', 'aiPluginLabel'],
+      ['/.well-known/agent-card.json', 'agentCardLabel'],
+      ['/llms-full.txt', 'llmsFullLabel'],
+    ] as const) {
+      const escapedHref = href.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const linkRegex = new RegExp(
+        `<a\\b[^>]*href="${escapedHref}"[^>]*target="_blank"[^>]*rel="noopener noreferrer"[^>]*>\\s*\\{policyCopy\\.${labelProp}\\}\\s*<\\/a>`
+      );
+      assert.match(
+        versioningSection,
+        linkRegex,
+        `#versioning-policy must render plain <a> link to ${href} with policyCopy.${labelProp}`
+      );
+      const labelMatches = src.match(new RegExp(`\\b${labelProp}:`, 'g')) ?? [];
+      assert.equal(
+        labelMatches.length,
+        3,
+        `developers/page.tsx must declare ${labelProp} in interface, vi, and en copy`
+      );
+    }
+
     // Strict typography & brand guards
     assert.doesNotMatch(src, /[\u2013\u2014]|&[mn]dash;/i);
     assert.doesNotMatch(src, /\bDOS Labs\b/i);
