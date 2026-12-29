@@ -507,7 +507,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           devMsgs.seoDesc!.includes('Rate API') &&
           devMsgs.seoDesc!.includes('Rate MCP Server')
             ? devMsgs.seoDesc!
-            : `${devMsgs.seoDesc!} Rate API & Rate MCP Server (/api/mcp, /.well-known/mcp.json, /api/v1/rate/openapi.json).`;
+            : `${devMsgs.seoDesc!} Rate API & Rate MCP Server (/api/mcp, /.well-known/mcp.json, https://api.rate.vn/v1/openapi.json).`;
 
         const devMeta = await developersMod.generateMetadata({
           params: Promise.resolve({ locale }),
