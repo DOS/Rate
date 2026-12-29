@@ -279,7 +279,7 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
       );
     });
 
-    it('emits null-prototype envelopes and aligned RateLimit-Policy across 400, 404, 429 (omitted Policy + Retry-After), 500, and 503', async () => {
+    it('emits null-prototype envelopes and aligned RateLimit-Policy across 400, 404, 429 (Policy + Retry-After), 500, and 503', async () => {
       const capturedBodies: unknown[] = [];
       class CapturingNextResponse extends NextResponse {
         static override json<JsonBody>(
@@ -390,7 +390,7 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
               'INVALID_CHAIN_PARAM'
             );
 
-            // 429 RATE_LIMIT_EXCEEDED: null-proto, omits RateLimit-Policy, exposes Retry-After
+            // 429 RATE_LIMIT_EXCEEDED: null-proto, emits RateLimit-Policy, exposes Retry-After, RateLimit-Policy, and X-Rate-Data-Freshness
             const origNow = Date.now;
             const pinnedNow = origNow();
             Date.now = () => pinnedNow;
@@ -414,16 +414,27 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
               assert.equal(Object.getPrototypeOf(capturedBodies.at(-1)), null);
               assert.equal(res429.headers.get('ratelimit-limit'), '30');
               assert.equal(res429.headers.get('ratelimit-remaining'), '0');
-              assert.equal(res429.headers.get('ratelimit-policy'), null);
+              assert.equal(res429.headers.get('ratelimit-policy'), '30;w=60');
               assert.ok(
                 Number(res429.headers.get('retry-after')) >= 1,
                 'expected positive Retry-After header on 429'
               );
+              const exposed429 = (
+                res429.headers.get('access-control-expose-headers') ?? ''
+              )
+                .split(',')
+                .map((token) => token.trim());
               assert.ok(
-                res429.headers
-                  .get('access-control-expose-headers')
-                  ?.includes('Retry-After'),
+                exposed429.includes('Retry-After'),
                 'expected Retry-After in Access-Control-Expose-Headers on 429'
+              );
+              assert.ok(
+                exposed429.includes('RateLimit-Policy'),
+                'expected RateLimit-Policy in Access-Control-Expose-Headers on 429'
+              );
+              assert.ok(
+                exposed429.includes('X-Rate-Data-Freshness'),
+                'expected X-Rate-Data-Freshness in Access-Control-Expose-Headers on 429'
               );
               assert.deepEqual(await res429.json(), {
                 ok: false,

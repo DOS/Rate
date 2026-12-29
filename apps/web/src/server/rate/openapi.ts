@@ -3687,7 +3687,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Fetch immutable RFC 8785 (JCS) canonical evidence bundle for a DOS Chain product origin attestation',
           description:
-            'Returns the exact stored RFC 8785 (JCS) canonical UTF-8 JSON evidence bundle for a DOS Chain EAS attestation UID (`0x` + 64 lowercase or uppercase hex characters, with optional `.json` suffix; raw `uid` path parameter bounded to max 128 characters) verbatim without re-serialization. Fail-fast validates request URL bounds before charging the rate limiter (<= 8,192 characters, <= 64 query parameters, `http:`/`https:` scheme, no protocol-relative or backslash prefix, and no ASCII control characters or raw UTF-16 lone surrogates; returning HTTP 400 `INVALID_QUERY` with `Cache-Control: no-store`). Supports optional `?chain=mainnet|testnet` (or `7979`/`3939`), defaulting to DOS Chain Mainnet (`7979`) and returning HTTP 400 (`INVALID_CHAIN_PARAM`) for unknown or duplicate chain values. Limited to 30 requests per minute per client IP (shared with `/lookup`, `/inspect`, and `/origin-lookup`, counted on each server instance; advertises `RateLimit-Policy: 30;w=60` on 200, 400, 404, 500, and 503 responses, while 429 omits `RateLimit-Policy` and returns `Retry-After` with `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`). Recomputes SHA-256 over the exact response bytes and fails closed with HTTP 500 (`EVIDENCE_INTEGRITY_MISMATCH`) if the stored bytes do not match `evidence_bundle_hash`. Returns HTTP 503 (`SERVICE_UNAVAILABLE`) with `Cache-Control: no-store` when attestation storage or the Supabase client is temporarily unavailable, and returns HTTP 404 (`EVIDENCE_NOT_FOUND`) gracefully when the attestation does not exist or before `rate.product_attestations` rolls out. Every response includes `X-Content-Type-Options: nosniff`. Public evidence bundles contain zero PII (no IMEIs, device serials, user IPs, or 12-digit personal CCCD tax IDs).',
+            'Returns the exact stored RFC 8785 (JCS) canonical UTF-8 JSON evidence bundle for a DOS Chain EAS attestation UID (`0x` + 64 lowercase or uppercase hex characters, with optional `.json` suffix; raw `uid` path parameter bounded to max 128 characters) verbatim without re-serialization. Fail-fast validates request URL bounds before charging the rate limiter (<= 8,192 characters, <= 64 query parameters, `http:`/`https:` scheme, no protocol-relative or backslash prefix, and no ASCII control characters or raw UTF-16 lone surrogates; returning HTTP 400 `INVALID_QUERY` with `Cache-Control: no-store`). Supports optional `?chain=mainnet|testnet` (or `7979`/`3939`), defaulting to DOS Chain Mainnet (`7979`) and returning HTTP 400 (`INVALID_CHAIN_PARAM`) for unknown or duplicate chain values. Limited to 30 requests per minute per client IP (shared with `/lookup`, `/inspect`, and `/origin-lookup`, counted on each server instance; advertises `RateLimit-Policy: 30;w=60` on 200, 400, 404, 429, 500, and 503 responses, and 429 also returns `Retry-After` with `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `Access-Control-Expose-Headers` exposing `RateLimit-Policy`, `Retry-After`, and `X-Rate-Data-Freshness`). Recomputes SHA-256 over the exact response bytes and fails closed with HTTP 500 (`EVIDENCE_INTEGRITY_MISMATCH`) if the stored bytes do not match `evidence_bundle_hash`. Returns HTTP 503 (`SERVICE_UNAVAILABLE`) with `Cache-Control: no-store` when attestation storage or the Supabase client is temporarily unavailable, and returns HTTP 404 (`EVIDENCE_NOT_FOUND`) gracefully when the attestation does not exist or before `rate.product_attestations` rolls out. Every response includes `X-Content-Type-Options: nosniff`. Public evidence bundles contain zero PII (no IMEIs, device serials, user IPs, or 12-digit personal CCCD tax IDs).',
           tags: ['URL Inspector & Extension MV3'],
           parameters: [
             {
@@ -3826,7 +3826,7 @@ function buildBaseRateOpenApiSpec(
               }
             ),
             '429': errorResponse(
-              'More than 30 requests per minute from this client IP (shared by `/lookup`, `/inspect`, `/origin-lookup`, and `/origin-evidence/{uid}`, counted on each server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` (`RateLimit-Policy` is omitted on 429).',
+              'More than 30 requests per minute from this client IP (shared by `/lookup`, `/inspect`, `/origin-lookup`, and `/origin-evidence/{uid}`, counted on each server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy: 30;w=60` (all exposed alongside `X-Rate-Data-Freshness` in `Access-Control-Expose-Headers`).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -3851,6 +3851,11 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Seconds until the active rate-limit window resets.',
                   schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the shared 30 requests per minute inspect quota (`30;w=60`).',
+                  schema: { type: 'string', example: '30;w=60' },
                 },
               }
             ),
