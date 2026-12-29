@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   BUY_OR_WAIT_VERDICTS,
+  CCCD_PII_RE,
   LANGUAGE_MODES,
   aggregateAiFeatureResults,
   checkHygieneCompliance,
@@ -1523,4 +1524,70 @@ test('issue #6333: CCCD_PII_RE handles adjacent phone/year/count, mixed separato
   const phoneAndCmnd = checkStructuredHygiene({ note: 'CMND 025 123 456 090 123 4567' });
   assert.equal(phoneAndCmnd.pii.findings.includes('national_id_detected'), true);
   assert.equal(phoneAndCmnd.pii.findings.includes('phone_detected'), true);
+});
+
+test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year suffixes without false positives', () => {
+  const redactCccdRe = new RegExp(CCCD_PII_RE.source, `${CCCD_PII_RE.flags}g`);
+  const positives = [
+    ['CCCD số. 001234567890', '[redacted-id]'],
+    ['CCCD số (001234567890)', '[redacted-id])'],
+    ['CCCD số. (001234567890)', '[redacted-id])'],
+    ['CMND 025 123 456-1990', '[redacted-id]-1990'],
+    ['CMND 025 123 456.1990', '[redacted-id].1990'],
+    ['CCCD 001-234-567-890-1990', '[redacted-id]-1990'],
+    ['CCCD 001.234.567.890-1990', '[redacted-id]-1990'],
+    ['CCCD 001-234-567-890.2026', '[redacted-id].2026'],
+    ['CCCD 001.234.567.890-1990.', '[redacted-id]-1990.'],
+    ['CMND: 123456789-12-2020', '[redacted-id]-12-2020'],
+    ['CCCD: 079203001-234-1990', '[redacted-id]-1990'],
+  ];
+  for (const [val, expectedRedacted] of positives) {
+    const res = checkStructuredHygiene({ note: val });
+    assert.equal(res.pii.piiFree, false, `expected PII failure for ${val}`);
+    assert.equal(
+      res.pii.findings.includes('national_id_detected'),
+      true,
+      `expected national_id_detected for ${val}, got ${res.pii.findings.join(',')}`
+    );
+    assert.equal(
+      val.replace(redactCccdRe, '[redacted-id]'),
+      expectedRedacted,
+      `unexpected redaction for ${val}`
+    );
+  }
+
+  const negatives = [
+    'CCCD số. 2026-12-28',
+    'CCCD số (2026-12-28)',
+    'CCCD số. (28.12.2026)',
+    'CCCD số. Next sentence 001234567890',
+    'CCCD số (optional) 001234567890',
+    'CCCD số (12345678)',
+    'CCCD số (0012345678901)',
+    'CCCD.v2 001234567890',
+    'CCCD số. 001234567890abc',
+    'CMND 025 123 456-2345',
+    'CMND 025 123 456-19901',
+    'CMND 025 123 456-1990a',
+    'CMND 025 123 456-1990-01',
+    'CCCD 001-234-567-890-2345',
+    'CCCD 001-234-567-890-19901',
+    'CCCD 001-234-567-890-1990a',
+    'CCCD 001-234-567-890-1990-01',
+    'CCCD 001.234.567.890-1990/01',
+    'CCCD 001.234.567.890-1990.5',
+  ];
+  for (const safe of negatives) {
+    assert.equal(
+      checkStructuredHygiene({ note: safe }).pii.piiFree,
+      true,
+      `unexpected FP for ${safe}`
+    );
+  }
+
+  // ReDoS safety: pathological separator and grouped-digit payloads must resolve quickly.
+  const start = Date.now();
+  assert.equal(CCCD_PII_RE.test(`CCCD${'.('.repeat(20000)}`), false);
+  assert.equal(CCCD_PII_RE.test(`CCCD ${'0-'.repeat(20000)}`), false);
+  assert.ok(Date.now() - start < 250, `CCCD_PII_RE took too long: ${Date.now() - start}ms`);
 });
