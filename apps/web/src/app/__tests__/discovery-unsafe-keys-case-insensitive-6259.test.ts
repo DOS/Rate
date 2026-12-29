@@ -219,4 +219,58 @@ describe('Case-insensitive isUnsafeKey guards in discovery routes (DOS/Rate#6259
       'Object.prototype must not be polluted'
     );
   });
+
+  it('emits Content-Signal, Access-Control-Expose-Headers, and nosniff on OPTIONS (204) and GET (200) for llms.txt and llms-full.txt (DOS/Rate#6637)', async () => {
+    const llmsTargets = TARGET_ROUTES.filter(
+      (target) => target.name === 'llms.txt' || target.name === 'llms-full.txt'
+    );
+    assert.equal(llmsTargets.length, 2, 'expected both llms discovery routes');
+
+    const expectedContentSignal = 'ai-train=yes, search=yes, ai-input=yes';
+
+    for (const target of llmsTargets) {
+      const route = require(target.requirePath) as DiscoveryRouteModule;
+      const optionsRes = await route.OPTIONS();
+      const getRes = await route.GET();
+
+      assert.equal(
+        optionsRes.status,
+        204,
+        `${target.name} OPTIONS: expected 204`
+      );
+      assert.equal(getRes.status, 200, `${target.name} GET: expected 200`);
+
+      for (const [method, res] of [
+        ['OPTIONS', optionsRes],
+        ['GET', getRes],
+      ] as const) {
+        assert.equal(
+          res.headers.get('content-signal'),
+          expectedContentSignal,
+          `${target.name} ${method}: expected Content-Signal header`
+        );
+        assert.equal(
+          res.headers.get('access-control-expose-headers'),
+          'Content-Signal',
+          `${target.name} ${method}: expected Access-Control-Expose-Headers: Content-Signal`
+        );
+        assert.equal(
+          res.headers.get('x-content-type-options'),
+          'nosniff',
+          `${target.name} ${method}: expected X-Content-Type-Options: nosniff`
+        );
+      }
+
+      assert.equal(
+        getRes.headers.get('content-type'),
+        'text/plain; charset=utf-8',
+        `${target.name} GET: expected text/plain Content-Type`
+      );
+      assert.equal(
+        getRes.headers.get('cache-control'),
+        'public, s-maxage=3600, stale-while-revalidate=86400',
+        `${target.name} GET: expected unchanged Cache-Control`
+      );
+    }
+  });
 });

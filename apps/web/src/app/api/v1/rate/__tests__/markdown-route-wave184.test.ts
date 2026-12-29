@@ -16,6 +16,7 @@ import {
   type BusinessesClient,
 } from '@/server/rate/businesses';
 import { createMarkdownNegotiationProof } from '@/lib/markdown-view';
+import { PUBLIC_API_MARKDOWN_EXPOSE_HEADERS } from '@/server/rate/api-handler';
 import * as markdownRoute from '../markdown/route';
 
 Object.assign(globalThis, { AsyncLocalStorage });
@@ -343,6 +344,14 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
           assert.equal(
             res.headers.get('access-control-allow-methods'),
             'GET, OPTIONS'
+          );
+          assert.equal(
+            res.headers.get('access-control-expose-headers'),
+            PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+          );
+          assert.equal(
+            res.headers.get('content-signal'),
+            'ai-train=yes, search=yes, ai-input=yes'
           );
           assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
           assert.equal(res.headers.get('ratelimit-policy'), '120;w=60');
@@ -1517,6 +1526,14 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
 
           const optRes = await markdownRoute.OPTIONS();
           assert.equal(optRes.status, 204);
+          assert.equal(
+            optRes.headers.get('access-control-expose-headers'),
+            PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+          );
+          assert.equal(
+            optRes.headers.get('content-signal'),
+            'ai-train=yes, search=yes, ai-input=yes'
+          );
           assert.equal(optRes.headers.get('x-content-type-options'), 'nosniff');
           assert.equal(optRes.headers.get('x-injected'), null);
           assert.equal(optRes.headers.get('ratelimit-policy'), '120;w=60');

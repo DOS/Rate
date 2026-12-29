@@ -1015,6 +1015,8 @@ const STATIC_MARKDOWN_CACHE_CONTROL =
 
 const MARKDOWN_OPTIONS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
+  'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
+  'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
   ...buildPublicPolicyRateLimitHeaders(
     MARKDOWN_DIRECT_MAX_REQUESTS,
     MARKDOWN_DIRECT_WINDOW_SECONDS
