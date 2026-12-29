@@ -1545,6 +1545,9 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     ['CMND 025.123.456 Đ/c Hà Nội', '[redacted-id] Đ/c Hà Nội'],
     ['CMND 123.456.789 Đ/c Hà Nội', '[redacted-id] Đ/c Hà Nội'],
     ['CMND 123.456.789 Đ. Lê Lợi', '[redacted-id] Đ. Lê Lợi'],
+    ['CMND 123456789 Đ. 3/2, Q.10', '[redacted-id] Đ. 3/2, Q.10'],
+    ['CMND 234.567.890 Đ. 30/4', '[redacted-id] Đ. 30/4'],
+    ['CMND 123456789 Đ 3/2', '[redacted-id] Đ 3/2'],
   ];
   for (const [val, expectedRedacted] of positives) {
     const res = checkStructuredHygiene({ note: val });
@@ -1587,6 +1590,8 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     'CCCD (100000000 VND)',
     'Cần CCCD. 100.000.000 đồng',
     'Cần CCCD. 100.000.000 đồng'.normalize('NFD'),
+    'Cần CCCD. 100.000.000đ. Miễn phí hồ sơ',
+    'CCCD (100.000.000đ/chiếc)',
   ];
   for (const safe of negatives) {
     assert.equal(
