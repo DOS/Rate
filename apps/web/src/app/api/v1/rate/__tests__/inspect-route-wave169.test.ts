@@ -210,10 +210,14 @@ describe('GET / OPTIONS /api/v1/rate/inspect hardening (DOS/Rate#5648)', () => {
     assert.equal(typeof inspectRoute.GET, 'function');
   });
 
-  it('sets X-Content-Type-Options: nosniff on OPTIONS 204 without Cache-Control', async () => {
+  it('sets X-Content-Type-Options: nosniff and RateLimit-Policy: 30;w=60 on OPTIONS 204 without Cache-Control', async () => {
     const res = await inspectRoute.OPTIONS();
     assert.equal(res.status, 204);
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(res.headers.get('ratelimit-limit'), '30');
+    assert.equal(res.headers.get('ratelimit-remaining'), '30');
+    assert.equal(res.headers.get('ratelimit-reset'), '60');
+    assert.equal(res.headers.get('ratelimit-policy'), '30;w=60');
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('cache-control'), null);
   });

@@ -714,7 +714,13 @@ function buildOpenSearchSuggestionsTuple(
 export async function OPTIONS() {
   const response = new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: {
+      ...PUBLIC_API_CORS_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        DEFAULT_LOOKUP_RATE_LIMIT,
+        DEFAULT_LOOKUP_WINDOW_SECONDS
+      ),
+    },
   });
   try {
     response.headers.set('X-Content-Type-Options', 'nosniff');
