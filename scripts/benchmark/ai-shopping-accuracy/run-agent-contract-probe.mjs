@@ -7528,6 +7528,164 @@ function sanitizeSampleForSubmittedVariants(sample, variants, redactionTag) {
   return sample;
 }
 
+function scanHeadersForSubmittedVariants(headersLike, variants) {
+  const matchedNames = new Set();
+  const truncatedNames = new Set();
+  let matched = false;
+  let truncated = false;
+  if (!headersLike || !Array.isArray(variants) || variants.length === 0) {
+    return { matched, truncated, matchedNames, truncatedNames };
+  }
+
+  const scanEntry = (rawName, rawValue) => {
+    if (rawValue === null || rawValue === undefined) return;
+    const lowerName = String(rawName).toLowerCase();
+    const values = Array.isArray(rawValue) ? rawValue : [rawValue];
+    for (const value of values) {
+      if (value === null || value === undefined) continue;
+      const res = scanStringForSubmittedVariants(String(value), variants);
+      if (res.matched) {
+        matched = true;
+        matchedNames.add(lowerName);
+      }
+      if (res.truncated) {
+        truncated = true;
+        truncatedNames.add(lowerName);
+      }
+    }
+  };
+
+  if (typeof headersLike.entries === 'function') {
+    for (const [key, val] of headersLike.entries()) {
+      scanEntry(key, val);
+    }
+  } else if (typeof headersLike.forEach === 'function') {
+    headersLike.forEach((val, key) => {
+      scanEntry(key, val);
+    });
+  } else if (typeof headersLike.get === 'function') {
+    for (const name of SAFE_HEADER_ALLOWLIST) {
+      scanEntry(name, headersLike.get(name));
+    }
+  } else if (isPlainObject(headersLike)) {
+    for (const key of Object.keys(headersLike)) {
+      scanEntry(key, headersLike[key]);
+    }
+  }
+
+  return { matched, truncated, matchedNames, truncatedNames };
+}
+
+function formatRedactedJsonRpcIdForSubmittedVariants(id, variants, redactionTag) {
+  if (typeof id === 'string') {
+    const scan = scanStringForSubmittedVariants(id, variants);
+    if (scan.matched || scan.truncated) {
+      return redactionTag;
+    }
+  } else if (typeof id === 'number' && Number.isFinite(id)) {
+    const scan = scanStringForSubmittedVariants(String(id), variants);
+    if (scan.matched || scan.truncated) {
+      return redactionTag;
+    }
+  } else if (id !== null && typeof id === 'object') {
+    const scan = scanPayloadForSubmittedVariants(id, variants);
+    if (scan.echoed || scan.truncated) {
+      return redactionTag;
+    }
+  }
+  return sanitizeSampleForSubmittedVariants(formatRedactedJsonRpcId(id), variants, redactionTag);
+}
+
+const ORIGIN_TRUTH_CARD_RATING_LINE_RE = /^-\s*(Buyer|Expert)\s+Rating:\s*(.*)$/gim;
+const ORIGIN_TRUTH_CARD_BUYER_UNAVAILABLE_RE =
+  /^Unavailable(?:\s*\(\s*[\d,]+\s+reviews?\s*\))?$/i;
+const ORIGIN_TRUTH_CARD_BUYER_STAR_RE =
+  /^★\s*(\d+(?:\.\d+)?)(?:\s*\/\s*5)?(?:\s*\(\s*[\d,]+\s+reviews?\s*\))?$/;
+const ORIGIN_TRUTH_CARD_EXPERT_UNAVAILABLE_RE = /^Unavailable$/i;
+const ORIGIN_TRUTH_CARD_EXPERT_STAR_RE = /^★\s*(\d+(?:\.\d+)?)(?:\s*\/\s*5)?$/;
+
+function findInvalidOriginTruthCardRatingLines(text) {
+  if (typeof text !== 'string' || text.length === 0) return [];
+  const invalid = [];
+  ORIGIN_TRUTH_CARD_RATING_LINE_RE.lastIndex = 0;
+  let match;
+  while ((match = ORIGIN_TRUTH_CARD_RATING_LINE_RE.exec(text)) !== null) {
+    const kind = match[1];
+    const value = String(match[2] ?? '').trim();
+    const isBuyer = kind.toLowerCase() === 'buyer';
+    const unavailableRe = isBuyer
+      ? ORIGIN_TRUTH_CARD_BUYER_UNAVAILABLE_RE
+      : ORIGIN_TRUTH_CARD_EXPERT_UNAVAILABLE_RE;
+    if (unavailableRe.test(value)) {
+      continue;
+    }
+    const starRe = isBuyer ? ORIGIN_TRUTH_CARD_BUYER_STAR_RE : ORIGIN_TRUTH_CARD_EXPERT_STAR_RE;
+    const starMatch = starRe.exec(value);
+    if (!starMatch) {
+      invalid.push({ kind, line: match[0] });
+      continue;
+    }
+    const score = Number(starMatch[1]);
+    if (!Number.isFinite(score) || score < 0 || score > 5) {
+      invalid.push({ kind, line: match[0] });
+    }
+  }
+  return invalid;
+}
+
+function isNonGlobalIpv4Host(rawHost) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(rawHost);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const c = Number(match[3]);
+  const d = Number(match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && (b === 0 || b === 168)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+function isPublicOriginVerificationExternalUrl(parsedUrl) {
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    return false;
+  }
+  if (parsedUrl.username || parsedUrl.password) {
+    return false;
+  }
+  if (parsedUrl.port !== '' && parsedUrl.port !== '80' && parsedUrl.port !== '443') {
+    return false;
+  }
+  const host = parsedUrl.hostname.toLowerCase().replace(/\.+$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === 'localhost.localdomain' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home.arpa') ||
+    host.startsWith('[') ||
+    !host.includes('.') ||
+    isNonGlobalIpv4Host(host) ||
+    isBlockedIpLiteral(host)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 const ORIGIN_TRUTH_CARD_REQUIRED_PATTERNS = Object.freeze([
   ['heading', /^#\s+Rate Product Origin Truth Card\b/m],
   ['origin_section', /^##\s+Origin & GS1 Barcode Verification\b/m],
@@ -7549,6 +7707,7 @@ export function evaluateMcpOriginPromptGet(rawResult, options = {}) {
     httpStatus = 200,
     latencyMs = 0,
     headers = {},
+    expectedId = null,
     expectedCode = DEFAULT_ORIGIN_PROMPT_GTIN,
     expectedLocale = DEFAULT_LOCALE,
     promptName = ORIGIN_PROMPT_NAME,
@@ -7576,10 +7735,13 @@ export function evaluateMcpOriginPromptGet(rawResult, options = {}) {
     )
   );
 
+  const idMatch =
+    expectedId === null || (isPlainObject(parsed) && parsed.id === expectedId);
   const isJsonRpcOk =
     isPlainObject(parsed) &&
     parsed.jsonrpc === '2.0' &&
     !parsed.error &&
+    idMatch &&
     isPlainObject(parsed.result) &&
     typeof parsed.result.description === 'string' &&
     Array.isArray(parsed.result.messages) &&
@@ -7591,8 +7753,12 @@ export function evaluateMcpOriginPromptGet(rawResult, options = {}) {
       isJsonRpcOk,
       isJsonRpcOk
         ? `Valid JSON-RPC 2.0 prompts/get envelope for ${promptName}.`
-        : `Invalid JSON-RPC 2.0 prompts/get response or RPC error for ${promptName}.`,
-      redactJsonRpcErrorMessage(parsed)
+        : isPlainObject(parsed) && !idMatch
+          ? `JSON-RPC id mismatch for prompts/get (${promptName}).`
+          : `Invalid JSON-RPC 2.0 prompts/get response or RPC error for ${promptName}.`,
+      isPlainObject(parsed) && !idMatch
+        ? formatRedactedJsonRpcId(parsed.id)
+        : redactJsonRpcErrorMessage(parsed)
     )
   );
 
@@ -7635,8 +7801,9 @@ export function evaluateMcpOriginPromptGet(rawResult, options = {}) {
   const allUrls = extractHttpUrlsFromText(messageText);
   const badRateUrls = allUrls.filter((u) => {
     try {
+      const normalizedHost = new URL(u).hostname.toLowerCase().replace(/\.+$/, '');
       return (
-        new URL(u).hostname.toLowerCase() === CANONICAL_RATE_HOST &&
+        normalizedHost === CANONICAL_RATE_HOST &&
         (!isCanonicalRateUrl(u) || hasLocalePrefixOnCanonicalRateUrl(u))
       );
     } catch {
@@ -7690,6 +7857,7 @@ export function evaluateMcpOriginPromptGet(rawResult, options = {}) {
  */
 export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
   const {
+    expectedId = null,
     expectedCode = DEFAULT_ORIGIN_PROMPT_GTIN,
     uri = `rate://origin/${expectedCode}`,
     httpStatus = 200,
@@ -7727,8 +7895,11 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
       ? parsed.result.contents[0]
       : null;
 
+  const idMatch =
+    expectedId === null || (isPlainObject(parsed) && parsed.id === expectedId);
   const isJsonRpcOk =
     Boolean(firstContent) &&
+    idMatch &&
     firstContent.uri === uri &&
     firstContent.mimeType === 'text/markdown' &&
     typeof firstContent.text === 'string' &&
@@ -7740,11 +7911,15 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
       isJsonRpcOk,
       isJsonRpcOk
         ? `Valid text/markdown resource content for ${safeUri}.`
-        : `Invalid JSON-RPC 2.0 resources/read response for ${safeUri}.`,
-      redactJsonRpcErrorMessage(parsed) ??
-        (firstContent?.uri !== undefined && firstContent?.uri !== null
-          ? sanitizeDiscoveryUrl(String(firstContent.uri), 120)
-          : null)
+        : isPlainObject(parsed) && !idMatch
+          ? `JSON-RPC id mismatch for resources/read (${safeUri}).`
+          : `Invalid JSON-RPC 2.0 resources/read response for ${safeUri}.`,
+      isPlainObject(parsed) && !idMatch
+        ? formatRedactedJsonRpcId(parsed.id)
+        : (redactJsonRpcErrorMessage(parsed) ??
+          (firstContent?.uri !== undefined && firstContent?.uri !== null
+            ? sanitizeDiscoveryUrl(String(firstContent.uri), 120)
+            : null))
     )
   );
 
@@ -7752,9 +7927,11 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
   const missingSections = ORIGIN_TRUTH_CARD_REQUIRED_PATTERNS.filter(
     ([, re]) => !re.test(text)
   ).map(([name]) => name);
+  const invalidRatingLines = isJsonRpcOk ? findInvalidOriginTruthCardRatingLines(text) : [];
   const includesCode =
     typeof expectedCode === 'string' && expectedCode.length > 0 && text.includes(expectedCode);
-  const structureOk = isJsonRpcOk && missingSections.length === 0 && includesCode;
+  const structureOk =
+    isJsonRpcOk && missingSections.length === 0 && includesCode && invalidRatingLines.length === 0;
 
   checks.push(
     makeCheck(
@@ -7766,8 +7943,15 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
           ? `Origin truth card structure could not be verified for ${safeCode}.`
           : missingSections.length > 0
             ? `Origin truth card missing required marker(s): ${missingSections.join(', ')}.`
-            : `Origin truth card does not reference expected code ${safeCode}.`,
-      missingSections[0] ?? (includesCode ? null : safeCode)
+            : invalidRatingLines.length > 0
+              ? `Origin truth card contains invalid non-5-star rating line(s).`
+              : `Origin truth card does not reference expected code ${safeCode}.`,
+      missingSections[0] ??
+        (invalidRatingLines[0]
+          ? redactProbeText(invalidRatingLines[0].line, 80)
+          : includesCode
+            ? null
+            : safeCode)
     )
   );
 
@@ -7785,16 +7969,11 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
       if (parsedUrl.username || parsedUrl.password) {
         return true;
       }
-      if (parsedUrl.hostname.toLowerCase() === CANONICAL_RATE_HOST) {
+      const normalizedHost = parsedUrl.hostname.toLowerCase().replace(/\.+$/, '');
+      if (normalizedHost === CANONICAL_RATE_HOST) {
         return !isCanonicalRateUrl(rawLink) || hasLocalePrefixOnCanonicalRateUrl(rawLink);
       }
-      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-        return true;
-      }
-      if (parsedUrl.port !== '' && parsedUrl.port !== '80' && parsedUrl.port !== '443') {
-        return true;
-      }
-      return false;
+      return !isPublicOriginVerificationExternalUrl(parsedUrl);
     } catch {
       return true;
     }
@@ -7802,10 +7981,12 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
   const allUrls = extractHttpUrlsFromText(text);
   const badRateUrls = allUrls.filter((rawUrl) => {
     try {
-      return (
-        new URL(rawUrl).hostname.toLowerCase() === CANONICAL_RATE_HOST &&
-        (!isCanonicalRateUrl(rawUrl) || hasLocalePrefixOnCanonicalRateUrl(rawUrl))
-      );
+      const parsedUrl = new URL(rawUrl);
+      const normalizedHost = parsedUrl.hostname.toLowerCase().replace(/\.+$/, '');
+      if (normalizedHost === CANONICAL_RATE_HOST) {
+        return !isCanonicalRateUrl(rawUrl) || hasLocalePrefixOnCanonicalRateUrl(rawUrl);
+      }
+      return !isPublicOriginVerificationExternalUrl(parsedUrl);
     } catch {
       return false;
     }
@@ -7859,6 +8040,7 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
       foundCatalogMatch:
         isJsonRpcOk && !/Catalog match:\s*No matching Rate catalog record/i.test(text),
       missingSections,
+      invalidRatingLineCount: invalidRatingLines.length,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -7884,7 +8066,25 @@ export function evaluateMcpOriginCompletionZeroPiiNegative(rawResult, options = 
   } = options;
 
   const variants = buildOriginPiiEchoVariants(submittedCode);
+  const headerScan = scanHeadersForSubmittedVariants(headers, variants);
   const safeHeaders = extractSafeHeaders(headers);
+  for (const headerName of Object.keys(safeHeaders)) {
+    const safeValScan = scanStringForSubmittedVariants(safeHeaders[headerName], variants);
+    if (safeValScan.matched) {
+      headerScan.matched = true;
+    }
+    if (safeValScan.truncated) {
+      headerScan.truncated = true;
+    }
+    if (
+      headerScan.matchedNames.has(headerName) ||
+      headerScan.truncatedNames.has(headerName) ||
+      safeValScan.matched ||
+      safeValScan.truncated
+    ) {
+      safeHeaders[headerName] = redactionTag;
+    }
+  }
   const rawPayload = serializeRawPayloadForHygiene(rawResult);
   const parsed = parseJsonBodyForRestProbe(rawResult);
   const checks = [];
@@ -7910,11 +8110,7 @@ export function evaluateMcpOriginCompletionZeroPiiNegative(rawResult, options = 
         ? `JSON-RPC id matched expected request id.`
         : `JSON-RPC id did not match expected request id.`,
       isPlainObject(parsed)
-        ? sanitizeSampleForSubmittedVariants(
-            formatRedactedJsonRpcId(parsed.id),
-            variants,
-            redactionTag
-          )
+        ? formatRedactedJsonRpcIdForSubmittedVariants(parsed.id, variants, redactionTag)
         : null
     )
   );
@@ -7981,12 +8177,13 @@ export function evaluateMcpOriginCompletionZeroPiiNegative(rawResult, options = 
 
   const rawEchoScan = scanStringForSubmittedVariants(rawPayload.text, variants);
   const parsedEchoScan = scanPayloadForSubmittedVariants(parsed ?? rawPayload.text, variants);
-  const echoedPii = rawEchoScan.matched || parsedEchoScan.echoed;
+  const echoedPii = rawEchoScan.matched || parsedEchoScan.echoed || headerScan.matched;
   const scanTruncated =
     Boolean(rawPayload.error) ||
     parsed === null ||
     rawEchoScan.truncated ||
-    parsedEchoScan.truncated;
+    parsedEchoScan.truncated ||
+    headerScan.truncated;
   const noPiiEchoPass = !echoedPii && !scanTruncated;
 
   checks.push(
@@ -12865,11 +13062,12 @@ export async function runAgentContractProbe(options = {}) {
           name: ORIGIN_PROMPT_NAME,
           arguments: { code: DEFAULT_ORIGIN_PROMPT_GTIN, locale },
         },
-        evaluate: (res) =>
+        evaluate: (res, _reportPath, expectedId) =>
           evaluateMcpOriginPromptGet(res.body, {
             httpStatus: res.httpStatus,
             latencyMs: res.latencyMs,
             headers: res.headers,
+            expectedId,
             expectedCode: DEFAULT_ORIGIN_PROMPT_GTIN,
             expectedLocale: locale,
             promptName: ORIGIN_PROMPT_NAME,
@@ -12890,8 +13088,9 @@ export async function runAgentContractProbe(options = {}) {
         rpcParams: {
           uri: `rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN}`,
         },
-        evaluate: (res) =>
+        evaluate: (res, _reportPath, expectedId) =>
           evaluateMcpOriginResourceRead(res.body, {
+            expectedId,
             expectedCode: DEFAULT_ORIGIN_PROMPT_GTIN,
             uri: `rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN}`,
             httpStatus: res.httpStatus,
