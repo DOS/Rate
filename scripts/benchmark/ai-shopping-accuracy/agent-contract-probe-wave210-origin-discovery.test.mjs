@@ -3165,3 +3165,129 @@ test('evaluateLlmsFullTxt enforces headers, byte headroom, canonical API URLs, l
   assert.equal(checkById(badRes, 'hygiene_ascii_hyphens')?.pass, false);
   assert.equal(checkById(badRes, 'latency_within_threshold')?.pass, false);
 });
+
+test('minResourceTemplateCount is decoupled from llms_full_txt expectedResourceTemplateCount', async () => {
+  // Lower bound --min-templates 7 passes >= checks and llms_full_txt against a 9-template fixture.
+  const min7Report = await runAgentContractProbe({
+    dryRun: true,
+    includeWave210OriginDiscoveryProbes: true,
+    minResourceTemplateCount: 7,
+  });
+  assert.equal(min7Report.summary.allPassed, true, JSON.stringify(min7Report.violations));
+  assert.equal(min7Report.thresholds.minResourceTemplateCount, 7);
+  assert.equal(min7Report.thresholds.expectedResourceTemplateCount, 9);
+  for (const id of [
+    'mcp_resource_templates_list',
+    'well_known_mcp_server_card',
+    'well_known_mcp_json',
+    'llms_full_txt',
+  ]) {
+    const probe = min7Report.probes.find((p) => p.id === id);
+    assert.ok(probe, `Missing probe ${id}`);
+    assert.equal(probe.pass, true, `Probe ${id} failed: ${JSON.stringify(probe.checks)}`);
+  }
+  const min7LlmsFull = min7Report.probes.find((p) => p.id === 'llms_full_txt');
+  assert.equal(checkById(min7LlmsFull, 'mcp_surface_counts')?.pass, true);
+  assert.equal(min7LlmsFull.details.surfaceCounts.templates, 9);
+
+  // Explicit mismatched expectedResourceTemplateCount fails llms_full_txt while >= checks still pass.
+  const mismatchReport = await runAgentContractProbe({
+    dryRun: true,
+    includeWave210OriginDiscoveryProbes: true,
+    minResourceTemplateCount: 7,
+    expectedResourceTemplateCount: 8,
+  });
+  assert.equal(mismatchReport.summary.allPassed, false);
+  assert.equal(mismatchReport.thresholds.minResourceTemplateCount, 7);
+  assert.equal(mismatchReport.thresholds.expectedResourceTemplateCount, 8);
+  for (const id of [
+    'mcp_resource_templates_list',
+    'well_known_mcp_server_card',
+    'well_known_mcp_json',
+  ]) {
+    assert.equal(mismatchReport.probes.find((p) => p.id === id)?.pass, true);
+  }
+  const mismatchLlmsFull = mismatchReport.probes.find((p) => p.id === 'llms_full_txt');
+  assert.equal(mismatchLlmsFull?.pass, false);
+  const mismatchCountCheck = checkById(mismatchLlmsFull, 'mcp_surface_counts');
+  assert.equal(mismatchCountCheck?.pass, false);
+  assert.match(mismatchCountCheck?.message ?? '', /templates=9\/8/);
+
+  // Explicit expectedResourceTemplateCount mismatch fails even when minResourceTemplateCount stays default.
+  const expectedOnlyMismatch = await runAgentContractProbe({
+    dryRun: true,
+    includeWave210OriginDiscoveryProbes: true,
+    expectedResourceTemplateCount: 7,
+  });
+  assert.equal(expectedOnlyMismatch.summary.allPassed, false);
+  assert.equal(
+    checkById(expectedOnlyMismatch.probes.find((p) => p.id === 'llms_full_txt'), 'mcp_surface_counts')?.pass,
+    false
+  );
+  assert.match(
+    checkById(expectedOnlyMismatch.probes.find((p) => p.id === 'llms_full_txt'), 'mcp_surface_counts')?.message ?? '',
+    /templates=9\/7/
+  );
+
+  // Validation rejects invalid expectedResourceTemplateCount values.
+  for (const badValue of [0, -1, 1.5]) {
+    await assert.rejects(
+      () => runAgentContractProbe({ dryRun: true, expectedResourceTemplateCount: badValue }),
+      /Invalid expectedResourceTemplateCount/
+    );
+  }
+
+  // CLI: --min-templates 7 passes against the 9-template dry-run fixture.
+  const cliOk = execFileSync(
+    process.execPath,
+    [PROBE_SCRIPT_PATH, '--dry-run', '--wave210-origin-discovery', '--min-templates', '7'],
+    { encoding: 'utf8' }
+  );
+  assert.match(cliOk, /status=PASS/);
+
+  // CLI: --help documents --expected-templates alongside --min-templates.
+  const cliHelp = execFileSync(process.execPath, [PROBE_SCRIPT_PATH, '--help'], {
+    encoding: 'utf8',
+  });
+  assert.match(cliHelp, /--expected-templates <n>/);
+  assert.match(cliHelp, /--min-templates <int>/);
+
+  // CLI: mismatched --expected-templates exits non-zero and reports llms_full_txt mismatch.
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [
+          PROBE_SCRIPT_PATH,
+          '--dry-run',
+          '--wave210-origin-discovery',
+          '--min-templates',
+          '7',
+          '--expected-templates',
+          '8',
+        ],
+        { encoding: 'utf8', stdio: 'pipe' }
+      ),
+    (err) => {
+      assert.equal(err.status, 1);
+      assert.match(String(err.stdout ?? ''), /status=FAIL/);
+      assert.match(String(err.stderr ?? ''), /\[llms_full_txt\] mcp_surface_counts:.*templates=9\/8/);
+      return true;
+    }
+  );
+
+  // CLI: non-positive --expected-templates is rejected before running probes.
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [PROBE_SCRIPT_PATH, '--dry-run', '--wave210-origin-discovery', '--expected-templates', '0'],
+        { encoding: 'utf8', stdio: 'pipe' }
+      ),
+    (err) => {
+      assert.equal(err.status, 1);
+      assert.match(String(err.stderr ?? ''), /--expected-templates must be a positive integer/);
+      return true;
+    }
+  );
+});
