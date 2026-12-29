@@ -136,10 +136,10 @@ const PHONE_LIKE_DIGITS_RE = /^(?:\+?84|0)\d{8,10}$/;
 const LONG_NUMERIC_ID_RE = /^\d{9,}$/;
 const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
 const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
-const ORIGIN_SERIAL_LABEL_RE =
-  /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
+export const ORIGIN_SERIAL_LABEL_RE =
+  /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=._/-]\s*/i;
 export const ORIGIN_PII_LABEL_RE =
-  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE)(?:\s*[._/-]\s*|\s+)\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:\s*[._/-]\s*|\s+)(?=[^\s]*\d)[A-Za-z0-9._/-]+$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s*\d))/i;
+  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE)(?:\s*[._/-]\s*|\s+)?\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:\s*[._/-]\s*|\s+)(?=[^\s]*\d)[A-Za-z0-9._/-]+$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s*\d))/i;
 
 export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
   if (!/[._/]/.test(rawCode)) return false;

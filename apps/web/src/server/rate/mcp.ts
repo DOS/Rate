@@ -361,6 +361,7 @@ import {
 import {
   MCP_COMPLETION_PERSONAS,
   ORIGIN_PII_LABEL_RE,
+  ORIGIN_SERIAL_LABEL_RE,
   isSeparatedPhoneOrCccdPii,
   resolveMcpCompletion,
 } from './mcp-completions';
@@ -5567,7 +5568,7 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
   lines.push(
     '## Attribution',
     '',
-    `- ${escapeMarkdownText(data.attribution_hint ?? buildOriginAttributionHint(true, canonicalCitationUrl), 480)}`,
+    `- ${buildOriginAttributionHint(data.found !== false, canonicalCitationUrl)}`,
     ''
   );
 
@@ -13192,8 +13193,6 @@ const ORIGIN_GTIN_TYPE_SET: ReadonlySet<string> = new Set(
 );
 const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
 const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
-const ORIGIN_SERIAL_LABEL_RE =
-  /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
 const ORIGIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ORIGIN_INTL_PHONE_RE = /^\+\d[\d\s-]{6,18}$/;
 

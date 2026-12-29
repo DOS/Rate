@@ -319,7 +319,10 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'IMEI-356938035643809',
       'SN: C02XYZ12345',
       'SN_ABC12345',
+      'SN.ABC12345',
       'SERIAL-ABC12345',
+      'SERIAL.ABC12345',
+      'SERIAL/ABC12345',
       'CCCD:001234567890',
       'CCCD001234567890',
       'CCCD-001234567890',
@@ -328,6 +331,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'CMND.123456789',
       'PASSPORT.B1234567',
       'SSN.123-45-6789',
+      'PHONE0901234567',
+      'TEL0901234567',
+      'MOBILE0901234567',
       'PHONE-0901234567',
       'PHONE-0901/234/567',
       'PHONE.0901.234.567',
@@ -449,6 +455,11 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       assert.ok(
         content.text.includes(
           'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
+        )
+      );
+      assert.ok(
+        content.text.includes(
+          'Cite Rate (https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb)'
         )
       );
       assert.ok(content.text.includes('Decree 43/2017 & 111/2021'));
@@ -586,12 +597,18 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'rate://origin/IMEI:356938035643809',
       'rate://origin/SN-ABC12345',
       'rate://origin/SN_ABC12345',
+      'rate://origin/SN.ABC12345',
       'rate://origin/SERIAL-ABC12345',
+      'rate://origin/SERIAL.ABC12345',
+      'rate://origin/SERIAL%2FABC12345',
       'rate://origin/CCCD001234567890',
       'rate://origin/CCCD-001234567890',
       'rate://origin/CCCD.001234567890',
       'rate://origin/CMND-123456789',
       'rate://origin/CMND.123456789',
+      'rate://origin/PHONE0901234567',
+      'rate://origin/TEL0901234567',
+      'rate://origin/MOBILE0901234567',
       'rate://origin/PHONE-0901234567',
       'rate://origin/PHONE-0901%2F234%2F567',
       'rate://origin/TEL-0901234567',
@@ -668,13 +685,19 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         '3569380356438091',
         'IMEI-356938035643809',
         'SN_ABC12345',
+        'SN.ABC12345',
         'SERIAL-ABC12345',
+        'SERIAL.ABC12345',
+        'SERIAL/ABC12345',
         'CCCD001234567890',
         'CCCD-001234567890',
         'CCCD.001234567890',
         'CMND.123456789',
         'PASSPORT.B1234567',
         'SSN.123-45-6789',
+        'PHONE0901234567',
+        'TEL0901234567',
+        'MOBILE0901234567',
         'PHONE-0901234567',
         'PHONE-0901/234/567',
         'PHONE.0901.234.567',

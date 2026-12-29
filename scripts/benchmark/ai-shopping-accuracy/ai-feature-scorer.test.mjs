@@ -1601,6 +1601,8 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     'Cần CCCD. 100.000.000 đồng',
     'Cần CCCD. 100.000.000 đồng'.normalize('NFD'),
     'Cần CCCD. 100.000.000 đồng Việt Nam',
+    'Cần CCCD. 100.000.000 đồng đăng ký',
+    'Cần CCCD. 100.000.000 đồng đăng ký'.normalize('NFD'),
     'Cần CCCD. 100.000.000đ. Miễn phí hồ sơ',
     'CCCD (100.000.000đ/chiếc)',
   ];
