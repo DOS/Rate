@@ -1818,7 +1818,9 @@ export function normalizeDealRadarOptions(options?: {
     : undefined;
   const minTrust =
     typeof rawMinTrustValue === 'number' && Number.isFinite(rawMinTrustValue)
-      ? normalizeFiniteNumber(Math.min(100, Math.max(0, rawMinTrustValue)))
+      ? normalizeFiniteNumber(
+          Math.round(Math.min(100, Math.max(0, rawMinTrustValue)) * 10) / 10
+        )
       : 0;
 
   return { categoryFilter, platformFilter, limit, officialOnly, minTrust };

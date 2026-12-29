@@ -311,6 +311,8 @@ test('normalizeDealRadarOptions enforces plain-record, prototype-key, and Object
     true
   );
   assert.equal(normalizeDealRadarOptions({ minTrust: 85 }).minTrust, 85);
+  assert.equal(normalizeDealRadarOptions({ minTrust: 80.000001 }).minTrust, 80);
+  assert.equal(normalizeDealRadarOptions({ minTrust: 80.06 }).minTrust, 80.1);
   assert.equal(normalizeDealRadarOptions({ minTrust: -10 }).minTrust, 0);
   assert.equal(normalizeDealRadarOptions({ minTrust: 150 }).minTrust, 100);
   assert.equal(normalizeDealRadarOptions({ minTrust: Number.NaN }).minTrust, 0);

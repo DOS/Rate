@@ -370,6 +370,8 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           },
           { url: `${BASE_URL}?minTrust=-5`, code: 'INVALID_MIN_TRUST' },
           { url: `${BASE_URL}?minTrust=101`, code: 'INVALID_MIN_TRUST' },
+          { url: `${BASE_URL}?minTrust=80.01`, code: 'INVALID_MIN_TRUST' },
+          { url: `${BASE_URL}?minTrust=80.000001`, code: 'INVALID_MIN_TRUST' },
           { url: `${BASE_URL}?minTrust=NaN`, code: 'INVALID_MIN_TRUST' },
           {
             url: `${BASE_URL}?minTrust=80&minTrust=90`,

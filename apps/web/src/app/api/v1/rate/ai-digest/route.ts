@@ -511,7 +511,7 @@ async function handleAiDigestGet(
     if (minTrust === null) {
       return buildErrorResponse(
         400,
-        'Invalid minTrust parameter. Expected a finite number between 0 and 100.',
+        'Invalid minTrust parameter. Expected a finite number between 0 and 100 (up to 1 decimal place).',
         'INVALID_MIN_TRUST',
         rateLimitCheck
       );

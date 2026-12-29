@@ -595,6 +595,8 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
       '0x50',
       '080',
       '80abc',
+      '80.01',
+      '80.000001',
       '.5',
       '5.',
       '80\u0000',

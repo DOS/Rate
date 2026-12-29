@@ -72,7 +72,7 @@ const FORMAT_SET: ReadonlySet<string> = new Set(AI_DIGEST_FORMATS);
 const LOCALE_SET: ReadonlySet<string> = new Set(AI_DIGEST_LOCALES);
 const PLATFORM_SET: ReadonlySet<string> = new Set<string>(AI_DIGEST_PLATFORMS);
 const POSITIVE_INT_RE = /^[1-9]\d{0,2}$/;
-const TRUST_NUMBER_RE = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const TRUST_NUMBER_RE = /^(?:0|[1-9]\d{0,2})(?:\.\d)?$/;
 const RISK_SCALE_FACTOR = 1_000_000;
 const EM_EN_DASH_RE = /[\u2013\u2014]/g;
 const BIDI_OR_FORMAT_CHAR_RE =
@@ -468,8 +468,9 @@ export function parseAiDigestPlatformStrict(
 }
 
 /**
- * Strict parser for `minTrust=0..100` (finite number, defaults to `0`).
- * Maps to `merchantRiskScore <= 100 - minTrust`, failing closed on null/unknown
+ * Strict parser for `minTrust=0..100` (finite number with at most 1 decimal
+ * place, step `0.1`, defaults to `0`). Bounds cache-key cardinality and maps
+ * to `merchantRiskScore <= 100 - minTrust`, failing closed on null/unknown
  * merchant risk when `minTrust > 0`.
  */
 export function parseAiDigestMinTrustStrict(
@@ -962,9 +963,11 @@ function clampMinTrust(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
     return AI_DIGEST_DEFAULT_MIN_TRUST;
   }
-  return normalizeZero(
-    Math.min(AI_DIGEST_MAX_TRUST, Math.max(AI_DIGEST_MIN_TRUST, raw))
+  const clamped = Math.min(
+    AI_DIGEST_MAX_TRUST,
+    Math.max(AI_DIGEST_MIN_TRUST, raw)
   );
+  return normalizeZero(Math.round(clamped * 10) / 10);
 }
 
 function normalizePlatformFilter(raw: unknown): AiDigestPlatform {

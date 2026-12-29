@@ -46,6 +46,7 @@ export interface OpenApiParameter {
     default?: string | number | boolean;
     minimum?: number;
     maximum?: number;
+    multipleOf?: number;
     maxLength?: number;
     maxItems?: number;
     items?: {
@@ -7555,11 +7556,12 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Minimum merchant trust score (`0` to `100`, default `0`), mapped to `merchantRiskScore <= 100 - minTrust` (where `merchantRiskScore` is on the 0-100 risk scale, higher = riskier). When `minTrust > 0`, null/unknown `merchantRiskScore` fails closed and `priceSpreadLeaders` is omitted because spread entries lack per-merchant trust metadata.',
+                'Minimum merchant trust score (`0` to `100` in `0.1` increments, default `0`), mapped to `merchantRiskScore <= 100 - minTrust` (where `merchantRiskScore` is on the 0-100 risk scale, higher = riskier). When `minTrust > 0`, null/unknown `merchantRiskScore` fails closed and `priceSpreadLeaders` is omitted because spread entries lack per-merchant trust metadata.',
               schema: {
                 type: 'number',
                 minimum: 0,
                 maximum: 100,
+                multipleOf: 0.1,
                 default: 0,
               },
             },
@@ -12919,6 +12921,7 @@ function buildBaseRateOpenApiSpec(
               type: 'number',
               minimum: 0,
               maximum: 100,
+              multipleOf: 0.1,
               default: 0,
             },
             ratingScale: { type: 'string', enum: ['5-star'] },
