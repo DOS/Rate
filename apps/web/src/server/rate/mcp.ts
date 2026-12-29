@@ -246,6 +246,7 @@ import { formatBankTypeLabel, sanitizeBankType } from '@/lib/bank-directory';
 import {
   BoundedSlidingWindowRateLimiter,
   SUPPORTED_PLATFORM_SLUGS,
+  buildRateLimitHeaders,
   extractClientRateLimitKey,
   inspectRateLimiter,
   isSafeCrowdIngestHttpUrl,
@@ -731,7 +732,7 @@ const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers':
     'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Authorization',
   'Access-Control-Expose-Headers':
-    'Retry-After, MCP-Protocol-Version, X-Rate-Data-Freshness',
+    'Retry-After, MCP-Protocol-Version, X-Rate-Data-Freshness, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
 };
 
 export const MCP_DISCOVERY_CORS_HEADERS: Record<string, string> = {
@@ -15097,6 +15098,181 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
   return readers as unknown as McpDataReaders;
 }
 
+type McpRateLimitHeaderState = {
+  readonly limit: number;
+  readonly resetSeconds: number;
+  readonly windowSeconds: number | null;
+};
+
+type McpLimiterCheckOutcome =
+  | { readonly allowed: true }
+  | {
+      readonly allowed: false;
+      readonly retryAfterSeconds: number;
+      readonly rateLimit: McpRateLimitHeaderState | null;
+    };
+
+function sanitizeRateLimitPositiveInt(
+  value: unknown,
+  maxValue: number,
+  rounding: 'trunc' | 'ceil' = 'trunc'
+): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
+    return null;
+  }
+  const rounded = rounding === 'ceil' ? Math.ceil(value) : Math.trunc(value);
+  return rounded >= 1 ? Math.min(maxValue, rounded) : null;
+}
+
+function buildMcp429Headers(
+  retryAfterSeconds: number,
+  state?: McpRateLimitHeaderState | null
+): Record<string, string> {
+  const safeRetryAfter =
+    sanitizeRateLimitPositiveInt(retryAfterSeconds, 86_400, 'ceil') ??
+    MCP_RETRY_AFTER_SECONDS;
+  const headers: Record<string, string> = {};
+  setOwnProperty(headers, 'Retry-After', String(safeRetryAfter));
+  if (state) {
+    const safeLimit = sanitizeRateLimitPositiveInt(
+      state.limit,
+      100_000,
+      'trunc'
+    );
+    const safeReset = sanitizeRateLimitPositiveInt(
+      state.resetSeconds,
+      86_400,
+      'ceil'
+    );
+    if (safeLimit !== null && safeReset !== null) {
+      const rlHeaders = buildRateLimitHeaders({
+        limit: safeLimit,
+        remaining: 0,
+        resetSeconds: safeReset,
+      });
+      setOwnProperty(headers, 'RateLimit-Limit', rlHeaders['RateLimit-Limit']);
+      setOwnProperty(
+        headers,
+        'RateLimit-Remaining',
+        rlHeaders['RateLimit-Remaining']
+      );
+      setOwnProperty(headers, 'RateLimit-Reset', rlHeaders['RateLimit-Reset']);
+      const safeWindow = sanitizeRateLimitPositiveInt(
+        state.windowSeconds,
+        86_400,
+        'trunc'
+      );
+      if (safeWindow !== null) {
+        setOwnProperty(
+          headers,
+          'RateLimit-Policy',
+          `${safeLimit};w=${safeWindow}`
+        );
+      }
+    }
+  }
+  return headers;
+}
+
+function resolveLimiterWindowSeconds(
+  limiter: BoundedSlidingWindowRateLimiter,
+  defaultLimiter: BoundedSlidingWindowRateLimiter,
+  defaultWindowSeconds: number
+): number | null {
+  if (limiter === defaultLimiter) return defaultWindowSeconds;
+  if (limiter instanceof BoundedSlidingWindowRateLimiter) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(limiter, 'windowMs');
+      const rawWindowMs = desc && 'value' in desc ? desc.value : undefined;
+      if (
+        typeof rawWindowMs === 'number' &&
+        Number.isFinite(rawWindowMs) &&
+        rawWindowMs >= 1_000
+      ) {
+        return Math.min(86_400, Math.ceil(rawWindowMs / 1000));
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function checkMcpLimiter(
+  limiter: BoundedSlidingWindowRateLimiter,
+  clientKey: string,
+  defaultLimiter: BoundedSlidingWindowRateLimiter,
+  defaultWindowSeconds: number
+): McpLimiterCheckOutcome {
+  try {
+    const checkFn = (limiter as { check?: unknown }).check;
+    if (typeof checkFn === 'function') {
+      const raw: unknown = checkFn.call(limiter, clientKey);
+      if (isPlainRecord(raw)) {
+        if (safeGetOwn(raw, 'allowed') === true) {
+          return { allowed: true };
+        }
+        const safeLimit = sanitizeRateLimitPositiveInt(
+          safeGetOwn(raw, 'limit'),
+          100_000,
+          'trunc'
+        );
+        const safeReset = sanitizeRateLimitPositiveInt(
+          safeGetOwn(raw, 'resetSeconds'),
+          86_400,
+          'ceil'
+        );
+        const explicitWindow = sanitizeRateLimitPositiveInt(
+          safeGetOwn(raw, 'windowSeconds'),
+          86_400,
+          'trunc'
+        );
+        const windowSeconds =
+          explicitWindow ??
+          resolveLimiterWindowSeconds(
+            limiter,
+            defaultLimiter,
+            defaultWindowSeconds
+          );
+        const retryAfterSeconds = safeReset ?? defaultWindowSeconds;
+        return {
+          allowed: false,
+          retryAfterSeconds,
+          rateLimit:
+            safeLimit !== null && safeReset !== null
+              ? {
+                  limit: safeLimit,
+                  resetSeconds: safeReset,
+                  windowSeconds,
+                }
+              : null,
+        };
+      }
+      if (raw === true) {
+        return { allowed: true };
+      }
+      return {
+        allowed: false,
+        retryAfterSeconds: defaultWindowSeconds,
+        rateLimit: null,
+      };
+    }
+  } catch {
+    return {
+      allowed: false,
+      retryAfterSeconds: defaultWindowSeconds,
+      rateLimit: null,
+    };
+  }
+  return limiter.allow(clientKey)
+    ? { allowed: true }
+    : {
+        allowed: false,
+        retryAfterSeconds: defaultWindowSeconds,
+        rateLimit: null,
+      };
+}
+
 function resolveLimiterCandidate(
   candidate: unknown,
   fallback: BoundedSlidingWindowRateLimiter
@@ -15184,6 +15360,9 @@ export async function handleMcpHttpPost(
         : MCP_LATEST_PROTOCOL_VERSION;
 
       const activeLimiter = isInternalCaller ? internalLimiter : limiter;
+      const defaultActiveLimiter = isInternalCaller
+        ? mcpInternalRateLimiter
+        : mcpRateLimiter;
       const activeBucketKey = isInternalCaller
         ? MCP_INTERNAL_BUCKET_KEY
         : clientKey;
@@ -15191,7 +15370,13 @@ export async function handleMcpHttpPost(
         ? MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS
         : MCP_RATE_LIMIT_MAX_REQUESTS;
 
-      if (!activeLimiter.allow(activeBucketKey)) {
+      const overallLimit = checkMcpLimiter(
+        activeLimiter,
+        activeBucketKey,
+        defaultActiveLimiter,
+        MCP_RETRY_AFTER_SECONDS
+      );
+      if (!overallLimit.allowed) {
         return jsonRpcErrorResponse(
           429,
           null,
@@ -15199,9 +15384,12 @@ export async function handleMcpHttpPost(
           `Rate limit exceeded. Maximum ${activeRateLimitMax} MCP requests per minute.`,
           {
             code: 'RATE_LIMIT_EXCEEDED',
-            retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
+            retryAfterSeconds: overallLimit.retryAfterSeconds,
           },
-          { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
+          buildMcp429Headers(
+            overallLimit.retryAfterSeconds,
+            overallLimit.rateLimit
+          ),
           activeProtocolVersion
         );
       }
@@ -15842,7 +16030,13 @@ export async function handleMcpHttpPost(
                   activeProtocolVersion
                 );
               }
-              if (!auditLimiter.allow(clientKey)) {
+              const auditLimit = checkMcpLimiter(
+                auditLimiter,
+                clientKey,
+                inspectRateLimiter,
+                MCP_RETRY_AFTER_SECONDS
+              );
+              if (!auditLimit.allowed) {
                 return jsonRpcErrorResponse(
                   429,
                   requestId,
@@ -15850,9 +16044,12 @@ export async function handleMcpHttpPost(
                   'Rate limit exceeded. Maximum 30 listing URL audits per minute.',
                   {
                     code: 'RATE_LIMIT_EXCEEDED',
-                    retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
+                    retryAfterSeconds: auditLimit.retryAfterSeconds,
                   },
-                  { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
+                  buildMcp429Headers(
+                    auditLimit.retryAfterSeconds,
+                    auditLimit.rateLimit
+                  ),
                   activeProtocolVersion
                 );
               }
@@ -16171,19 +16368,30 @@ export async function handleMcpHttpPost(
                   activeProtocolVersion
                 );
               }
-              if (!isInternalCaller && !priceHistoryLimiter.allow(clientKey)) {
-                return jsonRpcErrorResponse(
-                  429,
-                  requestId,
-                  -32029,
-                  `Rate limit exceeded. Maximum ${MCP_PRICE_HISTORY_RATE_LIMIT_MAX_REQUESTS} price history summaries per minute.`,
-                  {
-                    code: 'RATE_LIMIT_EXCEEDED',
-                    retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
-                  },
-                  { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
-                  activeProtocolVersion
+              if (!isInternalCaller) {
+                const priceHistoryLimit = checkMcpLimiter(
+                  priceHistoryLimiter,
+                  clientKey,
+                  mcpPriceHistoryRateLimiter,
+                  MCP_RETRY_AFTER_SECONDS
                 );
+                if (!priceHistoryLimit.allowed) {
+                  return jsonRpcErrorResponse(
+                    429,
+                    requestId,
+                    -32029,
+                    `Rate limit exceeded. Maximum ${MCP_PRICE_HISTORY_RATE_LIMIT_MAX_REQUESTS} price history summaries per minute.`,
+                    {
+                      code: 'RATE_LIMIT_EXCEEDED',
+                      retryAfterSeconds: priceHistoryLimit.retryAfterSeconds,
+                    },
+                    buildMcp429Headers(
+                      priceHistoryLimit.retryAfterSeconds,
+                      priceHistoryLimit.rateLimit
+                    ),
+                    activeProtocolVersion
+                  );
+                }
               }
               const result = await executeGetPriceHistorySummary(
                 parsed.data,
@@ -16210,22 +16418,31 @@ export async function handleMcpHttpPost(
                   activeProtocolVersion
                 );
               }
-              if (
-                !isInternalCaller &&
-                !reviewHighlightsLimiter.allow(clientKey)
-              ) {
-                return jsonRpcErrorResponse(
-                  429,
-                  requestId,
-                  -32029,
-                  `Rate limit exceeded. Maximum ${MCP_REVIEW_HIGHLIGHTS_RATE_LIMIT_MAX_REQUESTS} review highlight lookups per minute.`,
-                  {
-                    code: 'RATE_LIMIT_EXCEEDED',
-                    retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
-                  },
-                  { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
-                  activeProtocolVersion
+              if (!isInternalCaller) {
+                const reviewHighlightsLimit = checkMcpLimiter(
+                  reviewHighlightsLimiter,
+                  clientKey,
+                  mcpReviewHighlightsRateLimiter,
+                  MCP_RETRY_AFTER_SECONDS
                 );
+                if (!reviewHighlightsLimit.allowed) {
+                  return jsonRpcErrorResponse(
+                    429,
+                    requestId,
+                    -32029,
+                    `Rate limit exceeded. Maximum ${MCP_REVIEW_HIGHLIGHTS_RATE_LIMIT_MAX_REQUESTS} review highlight lookups per minute.`,
+                    {
+                      code: 'RATE_LIMIT_EXCEEDED',
+                      retryAfterSeconds:
+                        reviewHighlightsLimit.retryAfterSeconds,
+                    },
+                    buildMcp429Headers(
+                      reviewHighlightsLimit.retryAfterSeconds,
+                      reviewHighlightsLimit.rateLimit
+                    ),
+                    activeProtocolVersion
+                  );
+                }
               }
               const result = await executeGetItemReviewHighlights(
                 parsed.data,
@@ -16335,6 +16552,28 @@ export async function handleMcpHttpPost(
                     rawReset > 0
                       ? Math.min(3600, Math.max(1, Math.ceil(rawReset)))
                       : MCP_RETRY_AFTER_SECONDS;
+                  const verifiedLimit = sanitizeRateLimitPositiveInt(
+                    safeGetOwn(quotaResult, 'limit'),
+                    100_000,
+                    'trunc'
+                  );
+                  const verifiedWindowSeconds =
+                    sanitizeRateLimitPositiveInt(
+                      safeGetOwn(quotaResult, 'windowSeconds'),
+                      86_400,
+                      'trunc'
+                    ) ??
+                    (quotaFn === checkIntentMatchDeploymentQuota
+                      ? MCP_RETRY_AFTER_SECONDS
+                      : null);
+                  const rateLimitState: McpRateLimitHeaderState | null =
+                    verifiedLimit !== null
+                      ? {
+                          limit: verifiedLimit,
+                          resetSeconds: limitRetry,
+                          windowSeconds: verifiedWindowSeconds,
+                        }
+                      : null;
                   return jsonRpcErrorResponse(
                     429,
                     requestId,
@@ -16344,7 +16583,7 @@ export async function handleMcpHttpPost(
                       code: 'RATE_LIMIT_EXCEEDED',
                       retryAfterSeconds: limitRetry,
                     },
-                    { 'Retry-After': String(limitRetry) },
+                    buildMcp429Headers(limitRetry, rateLimitState),
                     activeProtocolVersion
                   );
                 }
@@ -16373,19 +16612,30 @@ export async function handleMcpHttpPost(
                   activeProtocolVersion
                 );
               }
-              if (!isInternalCaller && !priceHistoryLimiter.allow(clientKey)) {
-                return jsonRpcErrorResponse(
-                  429,
-                  requestId,
-                  -32029,
-                  `Rate limit exceeded. Maximum ${MCP_PRICE_HISTORY_RATE_LIMIT_MAX_REQUESTS} buy-or-wait / price history queries per minute.`,
-                  {
-                    code: 'RATE_LIMIT_EXCEEDED',
-                    retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
-                  },
-                  { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
-                  activeProtocolVersion
+              if (!isInternalCaller) {
+                const buyOrWaitLimit = checkMcpLimiter(
+                  priceHistoryLimiter,
+                  clientKey,
+                  mcpPriceHistoryRateLimiter,
+                  MCP_RETRY_AFTER_SECONDS
                 );
+                if (!buyOrWaitLimit.allowed) {
+                  return jsonRpcErrorResponse(
+                    429,
+                    requestId,
+                    -32029,
+                    `Rate limit exceeded. Maximum ${MCP_PRICE_HISTORY_RATE_LIMIT_MAX_REQUESTS} buy-or-wait / price history queries per minute.`,
+                    {
+                      code: 'RATE_LIMIT_EXCEEDED',
+                      retryAfterSeconds: buyOrWaitLimit.retryAfterSeconds,
+                    },
+                    buildMcp429Headers(
+                      buyOrWaitLimit.retryAfterSeconds,
+                      buyOrWaitLimit.rateLimit
+                    ),
+                    activeProtocolVersion
+                  );
+                }
               }
               const result = await executeAdviseBuyOrWait(parsed.data, readers);
               return jsonRpcResultResponse(
