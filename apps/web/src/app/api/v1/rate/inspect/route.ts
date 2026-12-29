@@ -367,7 +367,7 @@ export async function OPTIONS() {
 /**
  * GET /api/v1/rate/inspect?q=<url_or_keyword>
  * Deep URL & Fake Discount Audit API v1 endpoint.
- * Combines getCachedInspectProductOrShopUrl with 5-level evidence-based price verdict
+ * Combines getCachedInspectProductOrShopUrl with 6-level evidence-based price verdict
  * and accessory gatekeeper check.
  */
 async function handleInspectGet(

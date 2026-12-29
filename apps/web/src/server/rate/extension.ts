@@ -2273,7 +2273,7 @@ function computeMedian(values: number[], currency?: string | null): number {
 }
 
 /**
- * Compute Evidence-Based 5-Level Price Verdict per Codex Review P2 refinement:
+ * Compute Evidence-Based 6-Level Price Verdict per Codex Review P2 refinement:
  * Distinguishes `inflated_fake_sale` (requires explicit strikethrough originalPrice inflation)
  * from `above_market` (higher than median without fake strikethrough claim),
  * `genuine_deal`, `fair_market_price`, `insufficient_data`, and `accessory_skip`.
@@ -3169,7 +3169,7 @@ export function resolveExtensionEntityType(
 }
 
 /**
- * Run gatekeeper and 5-level price verdict for inspect and MCP audit callers,
+ * Run gatekeeper and 6-level price verdict for inspect and MCP audit callers,
  * forwarding resolved entityType, categorySlug, and currency.
  */
 export function evaluateInspectListingVerdict(params: {

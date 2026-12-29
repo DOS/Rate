@@ -244,7 +244,7 @@ codex mcp add rate-vn --url https://mcp.rate.vn
 | `search_verified_catalog`             | Search normalized products, services, and places across all 38 categories with brand, price, location, sector, and bank-type filters       |
 | `get_22_store_offers_and_price_truth` | Fetch verified in-stock offers across 22 retail platforms, historical floor/median price truth, Deal Radar flags, and review trust summary |
 | `compare_devices_by_use_case`         | Compare 2 to 4 same-category items side-by-side across standardized specs, floor prices, and weighted 5-star criteria                      |
-| `audit_listing_url`                   | Inspect any marketplace or retail listing URL for catalog match, 5-level fake-discount verdict, and DOSafe + AI review seller risk         |
+| `audit_listing_url`                   | Inspect any marketplace or retail listing URL for catalog match, 6-level fake-discount verdict, and DOSafe + AI review seller risk         |
 | `get_genuine_deals`                   | List verified below-median and cross-platform floor deals while filtering out sold-out listings, bait traps, and inflated fake sales       |
 | `optimize_combo_cart`                 | Compute single-store and bounded multi-store purchase plans for 2 to 5 items while checking verified-safe merchant badges                  |
 | `calculate_effective_price`           | Estimate net payable cash, installment cost, and trade-in vs resale spread after vouchers and card fees                                    |
