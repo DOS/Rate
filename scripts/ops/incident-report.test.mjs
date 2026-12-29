@@ -402,11 +402,14 @@ test('scheduled Agent Contract Probe incidents skip head-sha gate and format tri
   const body = failureBody(probeRun, [PROBE_JOB]);
   assert.match(body, /\*\*Agent Contract Probe\*\* failure on `dev`\./);
   assert.match(body, /- Trigger: `schedule`/);
+  assert.match(body, /- Workflow ref commit \(not the probed code\): `11223344`/);
+  assert.equal(body.includes('- Commit:'), false);
   assert.match(body, /- Failing jobs: Agent Contract Probe \(Production\)/);
   assert.match(body, /next scheduled run/);
 
   const pushBody = failureBody({ ...run, event: 'push', conclusion: 'failure' }, [E2E]);
   assert.equal(pushBody.includes('- Trigger:'), false);
+  assert.match(pushBody, /- Commit: `abcdef12`/);
   assert.match(pushBody, /passes on `dev` again\./);
 
   const created = decide({
@@ -438,13 +441,21 @@ test('scheduled Agent Contract Probe incidents skip head-sha gate and format tri
     open: openIssue,
   });
   assert.deepEqual(closed, { action: 'close' });
-  assert.match(
+  assert.equal(
     recoveredBody({ ...probeRun, conclusion: 'success' }),
-    /\(scheduled run\)\.$/
+    'Recovered: https://github.com/DOS/Rate/actions/runs/42 passed (scheduled run).'
   );
   assert.equal(
     recoveredBody({ ...run, event: 'push' }).includes('(scheduled run)'),
     false
+  );
+  assert.match(
+    unverifiedBody(
+      { ...probeRun, conclusion: 'success' },
+      [job(PROBE_JOB, 'skipped')],
+      { pending: [PROBE_JOB], unverified: [PROBE_JOB] }
+    ),
+    /^https:\/\/github\.com\/DOS\/Rate\/actions\/runs\/42 passed \(scheduled run\), but it does not prove recovery/
   );
 });
 

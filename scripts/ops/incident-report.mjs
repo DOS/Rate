@@ -316,8 +316,12 @@ export function failureBody(run, failing) {
     `**${workflow}** ${conclusion} on \`${branch}\`.`,
     '',
     `- Run: ${url}`,
-    ...(isScheduled ? ['- Trigger: `schedule`'] : []),
-    `- Commit: \`${sha}\` ${codeSpan(commitTitle)}`,
+    ...(isScheduled
+      ? [
+          '- Trigger: `schedule`',
+          `- Workflow ref commit (not the probed code): \`${sha}\` ${codeSpan(commitTitle)}`,
+        ]
+      : [`- Commit: \`${sha}\` ${codeSpan(commitTitle)}`]),
     `- Failing jobs: ${safeFailing.join(', ') || 'unknown'}`,
     '',
     isScheduled
@@ -329,15 +333,18 @@ export function failureBody(run, failing) {
 export function recoveredBody(run) {
   const event = sanitizeInline(safeOwnGet(run, 'event'), 40);
   const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
+  if (event === 'schedule') {
+    return `Recovered: ${url} passed (scheduled run).`;
+  }
   const sha =
     sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
     'unknown';
   const commitTitle = safeOwnGet(run, 'commitTitle');
-  const suffix = event === 'schedule' ? ' (scheduled run)' : '';
-  return `Recovered: ${url} passed on \`${sha}\` (${codeSpan(commitTitle)})${suffix}.`;
+  return `Recovered: ${url} passed on \`${sha}\` (${codeSpan(commitTitle)}).`;
 }
 
 export function unverifiedBody(run, jobs, decision) {
+  const event = sanitizeInline(safeOwnGet(run, 'event'), 40);
   const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
   const sha =
     sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
@@ -348,7 +355,10 @@ export function unverifiedBody(run, jobs, decision) {
     safeOwnGet(decision, 'unverified'),
     MAX_PENDING_JOBS
   );
-  const head = `${url} passed on \`${sha}\` (${codeSpan(commitTitle)}), but it does not prove recovery`;
+  const head =
+    event === 'schedule'
+      ? `${url} passed (scheduled run), but it does not prove recovery`
+      : `${url} passed on \`${sha}\` (${codeSpan(commitTitle)}), but it does not prove recovery`;
   if (pending === null) {
     const which = unverified.length
       ? `: ${describe(jobs, unverified)} did not succeed`
