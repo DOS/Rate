@@ -20,6 +20,7 @@ import {
   ORIGIN_EXPECTED_RATELIMIT_POLICY,
   ORIGIN_PROMPT_NAME,
   buildDryRunFixtures,
+  evaluateLlmsFullTxt,
   evaluateLlmsTxt,
   evaluateMcpOriginCompletionZeroPiiNegative,
   evaluateMcpOriginPromptGet,
@@ -87,7 +88,7 @@ test('default, --wave200-vi, and --wave205-rest stay unchanged when wave210 is o
     includeWave210OriginDiscoveryProbes: true,
   });
   assert.equal(wave210Report.summary.allPassed, true);
-  assert.equal(wave210Report.summary.totalProbes, 31);
+  assert.equal(wave210Report.summary.totalProbes, 32);
   assert.equal(wave210Report.summary.hygienePassed, true);
   assert.equal(wave210Report.summary.canonicalUrlsPassed, true);
   assert.equal(wave210Report.summary.latencyWithinThreshold, true);
@@ -102,6 +103,7 @@ test('default, --wave200-vi, and --wave205-rest stay unchanged when wave210 is o
     'well_known_api_catalog',
     'well_known_mcp_json',
     'llms_txt',
+    'llms_full_txt',
     'mcp_prompts_get_verify_product_origin',
     'mcp_resource_read_origin',
     'mcp_completion_origin_phone_encoded_negative',
@@ -711,6 +713,10 @@ test('runAgentContractProbe live mode calls all 8 Wave 210 endpoints and permits
       const fx = dry.llmsTxt;
       return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
     }
+    if (parsed.pathname === '/llms-full.txt') {
+      const fx = dry.llmsFullTxt;
+      return new Response(fx.body, { status: fx.httpStatus, headers: fx.headers });
+    }
     throw new Error(`Unexpected live fetch path: ${parsed.pathname}${parsed.search}`);
   };
 
@@ -724,13 +730,17 @@ test('runAgentContractProbe live mode calls all 8 Wave 210 endpoints and permits
   });
 
   assert.equal(report.summary.allPassed, true, JSON.stringify(report.violations));
-  assert.equal(report.summary.totalProbes, 31);
+  assert.equal(report.summary.totalProbes, 32);
   assert.equal(
     seen.some((s) => s.pathname === '/.well-known/api-catalog' && s.accept?.includes('application/linkset+json')),
     true
   );
   assert.equal(
     seen.some((s) => s.pathname === '/llms.txt' && s.accept === 'text/plain'),
+    true
+  );
+  assert.equal(
+    seen.some((s) => s.pathname === '/llms-full.txt' && s.accept === 'text/plain'),
     true
   );
   assert.equal(
@@ -807,13 +817,13 @@ test('runAgentContractProbe rejects invalid origin override options', async () =
   );
 });
 
-test('CLI --dry-run --wave210-origin-discovery exits 0 with 31 passing probes', () => {
+test('CLI --dry-run --wave210-origin-discovery exits 0 with 32 passing probes', () => {
   const stdout = execFileSync(
     process.execPath,
     [PROBE_SCRIPT_PATH, '--dry-run', '--wave210-origin-discovery'],
     { encoding: 'utf8' }
   );
-  assert.match(stdout, /status=PASS checks=269\/269 \(100%\)/);
+  assert.match(stdout, /status=PASS checks=281\/281 \(100%\)/);
 });
 
 test('CI workflow wires agent-contract-probe-wave210-origin-discovery.test.mjs into node --test', () => {
@@ -3025,4 +3035,133 @@ test('issue #6487: catch scheme-less explicit-port legacy origin URLs in llms.tx
     assert.equal(pluginSchemaCheck?.pass, false, `schema_valid should fail for ${label}`);
     assert.match(pluginSchemaCheck?.message ?? '', /must not reference legacy/, `message for ${label}`);
   }
+});
+
+test('evaluateLlmsFullTxt enforces headers, byte headroom, canonical API URLs, legacy absence, MCP counts, and hygiene', () => {
+  const fixture = buildDryRunFixtures().llmsFullTxt;
+  const evalFull = (body, extra = {}) =>
+    evaluateLlmsFullTxt(body, {
+      httpStatus: 200,
+      latencyMs: fixture.latencyMs,
+      headers: fixture.headers,
+      ...extra,
+    });
+
+  // 1. Happy path
+  const okRes = evalFull(fixture.body);
+  assert.equal(okRes.pass, true, JSON.stringify(okRes.checks));
+  assert.equal(okRes.id, 'llms_full_txt');
+  assert.equal(okRes.path, '/llms-full.txt');
+  assert.deepEqual(okRes.details.missingApiUrls, []);
+  assert.deepEqual(okRes.details.surfaceCounts, {
+    tools: 21,
+    resources: 4,
+    templates: 9,
+    prompts: 6,
+  });
+  assert.equal(okRes.details.byteLength, Buffer.byteLength(fixture.body, 'utf8'));
+
+  // 2. HTTP status, nosniff, and Content-Type checks
+  const badMeta = evalFull(fixture.body, {
+    httpStatus: 503,
+    headers: { 'content-type': 'text/plain' },
+  });
+  assert.equal(badMeta.pass, false);
+  assert.equal(checkById(badMeta, 'http_200')?.pass, false);
+  assert.equal(checkById(badMeta, 'nosniff_header')?.pass, false);
+  assert.equal(checkById(badMeta, 'content_type_text_plain')?.pass, false);
+
+  // 3. UTF-8 byte headroom guard (29696) and hard limit (30720)
+  const baseBytes = Buffer.byteLength(fixture.body, 'utf8');
+  const exactHeadroom = `${fixture.body}${'a'.repeat(29696 - baseBytes)}`;
+  assert.equal(Buffer.byteLength(exactHeadroom, 'utf8'), 29696);
+  assert.equal(checkById(evalFull(exactHeadroom), 'utf8_byte_headroom')?.pass, true);
+
+  const overHeadroom = `${exactHeadroom}a`;
+  const overHeadroomRes = evalFull(overHeadroom);
+  assert.equal(overHeadroomRes.pass, false);
+  assert.equal(checkById(overHeadroomRes, 'utf8_byte_headroom')?.pass, false);
+  assert.match(checkById(overHeadroomRes, 'utf8_byte_headroom')?.message ?? '', /29696-byte headroom guard/);
+
+  const multiByteOverHeadroom = `${fixture.body}${'é'.repeat(Math.ceil((29697 - baseBytes) / 2))}`;
+  assert.ok(multiByteOverHeadroom.length < 29696, 'JS length must stay below headroom limit');
+  assert.ok(Buffer.byteLength(multiByteOverHeadroom, 'utf8') > 29696);
+  assert.equal(checkById(evalFull(multiByteOverHeadroom), 'utf8_byte_headroom')?.pass, false);
+
+  const overHardLimit = `${fixture.body}${'a'.repeat(30721 - baseBytes)}`;
+  const overHardLimitRes = evalFull(overHardLimit);
+  assert.equal(checkById(overHardLimitRes, 'utf8_byte_headroom')?.pass, false);
+  assert.match(checkById(overHardLimitRes, 'utf8_byte_headroom')?.message ?? '', /exceeds hard limit 30720/);
+
+  // 4. Required canonical https://api.rate.vn/v1/ URLs
+  for (const [label, target, expectedSample] of [
+    ['openapi.json', `${CANONICAL_API_ORIGIN}/v1/openapi.json`, `${CANONICAL_API_ORIGIN}/v1/openapi.json`],
+    ['origin-lookup', `${CANONICAL_API_ORIGIN}/v1/origin-lookup`, `${CANONICAL_API_ORIGIN}/v1/origin-lookup`],
+    ['origin-evidence/', `${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json`, `${CANONICAL_API_ORIGIN}/v1/origin-evidence/`],
+    ['combo-cart', `${CANONICAL_API_ORIGIN}/v1/combo-cart`, `${CANONICAL_API_ORIGIN}/v1/combo-cart`],
+    ['og', `${CANONICAL_API_ORIGIN}/v1/og`, `${CANONICAL_API_ORIGIN}/v1/og`],
+  ]) {
+    const missing = fixture.body.replace(target, '');
+    assert.notEqual(missing, fixture.body, `expected target ${label} in fixture`);
+    const res = evalFull(missing);
+    assert.equal(res.pass, false, `expected failure when missing ${label}`);
+    assert.equal(checkById(res, 'canonical_api_urls')?.pass, false);
+    assert.equal(checkById(res, 'canonical_api_urls')?.sample, expectedSample);
+  }
+
+  // Spoofed canonical API URLs must not satisfy canonical_api_urls
+  for (const [label, replacement] of [
+    ['http-combo-cart', 'http://api.rate.vn/v1/combo-cart'],
+    ['port-combo-cart', 'https://api.rate.vn:8443/v1/combo-cart'],
+    ['creds-combo-cart', 'https://user:pass@api.rate.vn/v1/combo-cart'],
+    ['suffix-combo-cart', `${CANONICAL_API_ORIGIN}/v1/combo-cart-evil`],
+    ['query-embedded-og', `https://evil.example/?next=${CANONICAL_API_ORIGIN}/v1/combo-cart`],
+  ]) {
+    const mutated = fixture.body.replace(`${CANONICAL_API_ORIGIN}/v1/combo-cart`, replacement);
+    const res = evalFull(mutated);
+    assert.equal(checkById(res, 'canonical_api_urls')?.pass, false, `spoof should fail: ${label}`);
+  }
+
+  // 5. Legacy /api/v1/rate/origin-* URLs must fail without echoing untrusted hosts
+  for (const [label, badRef] of [
+    ['https-lookup', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin>`],
+    ['proto-rel-lookup', '//rate.vn/api/v1/rate/origin-lookup'],
+    ['port-lookup', 'api.rate.vn:8443/api/v1/rate/origin-lookup'],
+    ['relative-lookup', '/api/v1/rate/origin-lookup'],
+    ['evil-lookup', 'https://evil.example/api/v1/rate/origin-lookup'],
+    ['https-evidence', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/abc.json`],
+    ['proto-rel-evidence', '//www.rate.vn/api/v1/rate/origin-evidence/abc.json'],
+    ['schemeless-evidence', 'api.rate.vn/api/v1/rate/origin-evidence/abc'],
+    ['relative-evidence', '/api/v1/rate/origin-evidence/{uid}.json'],
+  ]) {
+    const res = evalFull(`${fixture.body}\n- Legacy: ${badRef}\n`);
+    assert.equal(res.pass, false, `expected legacy failure for ${label}`);
+    const legacyCheck = checkById(res, 'no_legacy_origin_urls');
+    assert.equal(legacyCheck?.pass, false, `no_legacy_origin_urls should fail for ${label}`);
+    assert.equal(legacyCheck?.message?.includes('evil.example'), false);
+  }
+
+  // 6. MCP surface counts parity (21 tools, 4 resources, 9 templates, 6 prompts)
+  for (const [label, wrongLine] of [
+    ['wrong-tools', '- Surface Counts: 20 tools, 4 static resources, 9 dynamic templates, 6 workflow prompts.'],
+    ['wrong-resources', '- Surface Counts: 21 tools, 3 static resources, 9 dynamic templates, 6 workflow prompts.'],
+    ['wrong-templates', '- Surface Counts: 21 tools, 4 static resources, 8 dynamic templates, 6 workflow prompts.'],
+    ['wrong-prompts', '- Surface Counts: 21 tools, 4 static resources, 9 dynamic templates, 5 workflow prompts.'],
+    ['missing-counts', '- Surface Counts unavailable.'],
+  ]) {
+    const mutated = fixture.body.replace(/- Surface Counts:[^\n]+/, wrongLine);
+    const res = evalFull(mutated);
+    assert.equal(res.pass, false, `expected count failure for ${label}`);
+    assert.equal(checkById(res, 'mcp_surface_counts')?.pass, false);
+  }
+
+  // 7. Non-empty, canonical rate.vn URLs, hygiene, and latency threshold
+  const badBody = `# Other\n\nSee ${CANONICAL_RATE_ORIGIN}/vi/deals and score 7/10 \u2014 bad.`;
+  const badRes = evalFull(badBody, { latencyMs: 5000, maxLatencyMs: 2500 });
+  assert.equal(badRes.pass, false);
+  assert.equal(checkById(badRes, 'content_non_empty')?.pass, false);
+  assert.equal(checkById(badRes, 'canonical_rate_urls')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_5star_only')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_ascii_hyphens')?.pass, false);
+  assert.equal(checkById(badRes, 'latency_within_threshold')?.pass, false);
 });
