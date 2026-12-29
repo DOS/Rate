@@ -6768,6 +6768,8 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     )
   );
 
+  const canonicalAiPluginUrl = `${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json`;
+  const canonicalAgentCardUrl = `${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json`;
   const links = isPlainObject(parsed?.links) ? parsed.links : {};
   const urlsToCheck = isPlainObject(parsed)
     ? [
@@ -6780,17 +6782,32 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
         links.openApiAlias,
         links.legacyMcpJson,
         links.apiCatalog,
+        links.aiPlugin,
+        links.agentCard,
       ]
     : [];
   const badUrls = findNonCanonicalUrls(urlsToCheck);
+  const crossLinkErrors = [];
+  if (isPlainObject(parsed)) {
+    if (links.aiPlugin !== canonicalAiPluginUrl) {
+      crossLinkErrors.push(`links.aiPlugin must equal ${canonicalAiPluginUrl}`);
+    }
+    if (links.agentCard !== canonicalAgentCardUrl) {
+      crossLinkErrors.push(`links.agentCard must equal ${canonicalAgentCardUrl}`);
+    }
+  }
   checks.push(
     makeCheck(
       'canonical_rate_urls',
-      isPlainObject(parsed) && badUrls.length === 0,
-      isPlainObject(parsed) && badUrls.length === 0
+      isPlainObject(parsed) && badUrls.length === 0 && crossLinkErrors.length === 0,
+      isPlainObject(parsed) && badUrls.length === 0 && crossLinkErrors.length === 0
         ? `All ${urlsToCheck.length} canonical server-card URLs resolve to https://rate.vn.`
-        : 'Found non-canonical URL(s) in server-card.json.',
-      sanitizeBadUrlSample(badUrls[0], 120)
+        : badUrls.length > 0
+          ? 'Found non-canonical URL(s) in server-card.json.'
+          : `server-card.json cross-link check failed: ${crossLinkErrors.join('; ')}.`,
+      badUrls.length > 0
+        ? sanitizeBadUrlSample(badUrls[0], 120) ?? crossLinkErrors[0] ?? null
+        : crossLinkErrors[0] ?? null
     )
   );
 
@@ -9227,6 +9244,8 @@ export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
   );
 
   const canonicalOpenApiUrl = `${CANONICAL_API_ORIGIN}/v1/openapi.json`;
+  const canonicalOriginLookupUrl = `${CANONICAL_API_ORIGIN}/v1/origin-lookup`;
+  const legacyOriginLookupUrl = `${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup`;
   const schemaErrors = [];
   if (!isPlainObject(parsed)) {
     schemaErrors.push('body must be JSON object');
@@ -9239,6 +9258,55 @@ export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
     }
     if (typeof parsed.description_for_model !== 'string' || !parsed.description_for_model.trim()) {
       schemaErrors.push('missing description_for_model');
+    } else {
+      const modelDesc = parsed.description_for_model;
+      let hasCanonicalOriginLookup = false;
+      let hasLegacyOriginLookup = false;
+      BARE_URL_RE.lastIndex = 0;
+      let urlMatch;
+      while ((urlMatch = BARE_URL_RE.exec(modelDesc)) !== null) {
+        const candidate = stripTrailingUrlPunctuation(urlMatch[1]);
+        try {
+          const parsedUrl = new URL(candidate);
+          const host = parsedUrl.hostname.toLowerCase();
+          const hasNoCreds = !parsedUrl.username && !parsedUrl.password;
+          const isHttps443 =
+            parsedUrl.protocol === 'https:' &&
+            (parsedUrl.port === '' || parsedUrl.port === '443');
+          if (
+            isHttps443 &&
+            hasNoCreds &&
+            host === 'api.rate.vn' &&
+            parsedUrl.pathname === '/v1/origin-lookup'
+          ) {
+            hasCanonicalOriginLookup = true;
+          }
+          if (
+            parsedUrl.pathname.toLowerCase().replace(/\/+$/, '') ===
+            '/api/v1/rate/origin-lookup'
+          ) {
+            hasLegacyOriginLookup = true;
+          }
+        } catch {
+          // Ignore unparseable URL candidate.
+        }
+      }
+      if (!hasLegacyOriginLookup) {
+        hasLegacyOriginLookup =
+          /(?:^|[\s(`"'[])(?:(?:https?:\/\/)?(?:www\.)?rate\.vn)?\/api\/v1\/rate\/origin-lookup(?:[?#/\s)`"',;.]|$)/i.test(
+            modelDesc
+          );
+      }
+      if (!hasCanonicalOriginLookup) {
+        schemaErrors.push(
+          `description_for_model must reference canonical ${canonicalOriginLookupUrl}`
+        );
+      }
+      if (hasLegacyOriginLookup) {
+        schemaErrors.push(
+          `description_for_model must not reference legacy ${legacyOriginLookupUrl}`
+        );
+      }
     }
     if (!isPlainObject(parsed.auth) || parsed.auth.type !== 'none') {
       schemaErrors.push('auth.type must be "none"');
@@ -9558,8 +9626,8 @@ export function evaluateWellKnownMcpJson(rawBody, options = {}) {
     ) {
       schemaErrors.push('missing supportedProtocolVersions');
     }
-    if (typeof parsed.name !== 'string' || !parsed.name.trim()) {
-      schemaErrors.push('missing name');
+    if (parsed.name !== 'io.github.DOS/Rate') {
+      schemaErrors.push('name must be "io.github.DOS/Rate"');
     }
     if (parsed.transport !== 'streamable-http') {
       schemaErrors.push('transport must be "streamable-http"');
@@ -10461,6 +10529,8 @@ export function buildDryRunFixtures({
       openApiAlias: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
       legacyMcpJson: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       apiCatalog: `${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+      aiPlugin: `${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json`,
+      agentCard: `${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json`,
     },
     capabilities: {
       tools: { listChanged: false },
@@ -11233,7 +11303,7 @@ export function buildDryRunFixtures({
         name_for_model: 'rate_vn',
         description_for_human:
           'Verified Vietnamese product prices, 5-star reviews, fake-discount audits, and comparisons.',
-        description_for_model: `Strictly read-only Vietnamese consumer shopping and review intelligence from Rate across 22 retail platforms. Query ${CANONICAL_API_ORIGIN}/v1 or ${CANONICAL_MCP_ORIGIN} and always display ratings on a 5-star scale.`,
+        description_for_model: `Strictly read-only Vietnamese consumer shopping and review intelligence from Rate across 22 retail platforms. Query ${CANONICAL_API_ORIGIN}/v1 or ${CANONICAL_MCP_ORIGIN}, call GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> for GTIN origin checks, and always display ratings on a 5-star scale.`,
         auth: { type: 'none' },
         api: {
           type: 'openapi',
@@ -11325,7 +11395,7 @@ export function buildDryRunFixtures({
       body: JSON.stringify({
         mcpVersion: '2025-06-18',
         supportedProtocolVersions: ['2025-06-18', '2025-03-26', '2024-11-05'],
-        name: 'io.github.DOS/rate',
+        name: 'io.github.DOS/Rate',
         description:
           'Stateless read-only Streamable HTTP MCP server for Rate with zero-PII product origin and barcode verification (verify_product_origin, rate://origin/{code}).',
         transport: 'streamable-http',
@@ -11382,7 +11452,7 @@ export function buildDryRunFixtures({
         '',
         '## When to Use Rate',
         '',
-        `- Product Origin Lookup: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin>`,
+        `- Product Origin Lookup: ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`,
         `- Product Origin Evidence: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/<uid>.json`,
         '',
         '## Model Context Protocol (MCP) Server',
