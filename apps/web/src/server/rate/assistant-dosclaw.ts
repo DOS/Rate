@@ -2705,6 +2705,8 @@ export function handleAssistantOptions(
       status: 204,
       headers: {
         'Cache-Control': 'private, no-store',
+        Vary: 'Origin, Cookie, Authorization',
+        'X-Content-Type-Options': 'nosniff',
         Allow: allowMethods,
       },
     });
