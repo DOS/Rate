@@ -60,6 +60,7 @@ function collectApiV1RateRoutes(
 // DOS/Rate#2041: OpenAPI ReviewItem schema documents edited_at, seller_reply,
 // and seller_reply_at, and review endpoints reference ReviewItem cleanly.
 async function main() {
+  const { parseAiDigestMinTrustStrict } = await import('@/lib/ai-digest');
   const { buildRateOpenApiSpec } = await import('@/server/rate/openapi');
   const { toReviewItem } = await import('@/server/rate/review-v2');
   const { getCategoryFilterSchema } = await import('@/lib/category-filters');
@@ -3574,8 +3575,25 @@ async function main() {
   assert.equal(aiDigestMinTrust?.schema?.type, 'number');
   assert.equal(aiDigestMinTrust?.schema?.minimum, 0);
   assert.equal(aiDigestMinTrust?.schema?.maximum, 100);
-  assert.equal(aiDigestMinTrust?.schema?.multipleOf, 0.1);
   assert.equal(aiDigestMinTrust?.schema?.default, 0);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      aiDigestMinTrust?.schema ?? {},
+      'multipleOf'
+    ),
+    false,
+    'ai-digest minTrust query schema must omit multipleOf to avoid IEEE-754 strict-Ajv failures'
+  );
+  assert.match(
+    aiDigestMinTrust?.description ?? '',
+    /1 decimal place/i,
+    'ai-digest minTrust query description must document 1-decimal-place precision'
+  );
+  assert.doesNotMatch(
+    aiDigestMinTrust?.description ?? '',
+    /[\u2013\u2014]/,
+    'ai-digest minTrust query description must use ASCII hyphens only'
+  );
   for (const code of [
     'INVALID_OFFICIAL_ONLY',
     'INVALID_PLATFORM',
@@ -3610,10 +3628,51 @@ async function main() {
   assert.equal(aiDigestPayloadSchema.properties?.minTrust?.minimum, 0);
   assert.equal(aiDigestPayloadSchema.properties?.minTrust?.maximum, 100);
   assert.equal(
-    (aiDigestPayloadSchema.properties?.minTrust as { multipleOf?: unknown })
-      ?.multipleOf,
-    0.1
+    (aiDigestPayloadSchema.properties?.minTrust as { default?: unknown })
+      ?.default,
+    0
   );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      aiDigestPayloadSchema.properties?.minTrust ?? {},
+      'multipleOf'
+    ),
+    false,
+    'AiDigestPayload.minTrust schema must omit multipleOf to avoid IEEE-754 strict-Ajv failures'
+  );
+  assert.match(
+    String(aiDigestPayloadSchema.properties?.minTrust?.description ?? ''),
+    /1 decimal place/i,
+    'AiDigestPayload.minTrust description must document 1-decimal-place precision'
+  );
+  assert.doesNotMatch(
+    String(aiDigestPayloadSchema.properties?.minTrust?.description ?? ''),
+    /[\u2013\u2014]/,
+    'AiDigestPayload.minTrust description must use ASCII hyphens only'
+  );
+
+  // DOS/Rate#6571: non-dyadic 1-decimal values pass both OpenAPI bounds and server parser without IEEE-754 multipleOf hazards.
+  const minTrustSamples = [0, 0.1, 0.3, 1.4, 85.7, 100];
+  const minTrustSchemas = [
+    aiDigestMinTrust?.schema,
+    aiDigestPayloadSchema.properties?.minTrust,
+  ];
+  for (const sample of minTrustSamples) {
+    assert.equal(
+      parseAiDigestMinTrustStrict(String(sample)),
+      sample,
+      `parseAiDigestMinTrustStrict must accept ${sample}`
+    );
+    for (const schema of minTrustSchemas) {
+      assert.equal(typeof sample, schema?.type);
+      assert.ok(sample >= Number(schema?.minimum));
+      assert.ok(sample <= Number(schema?.maximum));
+      assert.equal(
+        (schema as { multipleOf?: unknown } | undefined)?.multipleOf,
+        undefined
+      );
+    }
+  }
 
   // DOS/Rate#6558: /api/v1/rate/ai-digest 200 headers include RateLimit-*, Content-Signal, and X-Markdown-Tokens.
   const aiDigest200Headers = aiDigestGet.responses['200']?.headers ?? {};
@@ -3648,7 +3707,7 @@ async function main() {
   }
 
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571)`
   );
 }
 
