@@ -266,13 +266,18 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       'https://rate.vn/developers',
       'https://rate.vn/api/v1/rate/openapi.json',
       'https://rate.vn/.well-known/mcp/server-card.json',
-      'https://rate.vn/api/v1/rate/lookup?q=',
+      'https://api.rate.vn/v1/lookup?q=<product-or-brand>',
     ]) {
       assert.ok(
         probeBody.includes(token),
         `Markdown 404 body must include ${token}`
       );
     }
+    assert.equal(
+      probeBody.includes('https://rate.vn/api/v1/rate/lookup?q='),
+      false,
+      'Markdown 404 body must not advertise legacy /api/v1/rate/lookup hint'
+    );
   });
 
   it('/[locale]/mcp/page.tsx and /[locale]/developers/page.tsx satisfy discoverability, policy, and a11y guards', async () => {
