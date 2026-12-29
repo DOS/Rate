@@ -4713,7 +4713,7 @@ function buildChainBranchesSummaryLines(
       : []),
     ...(chainSlug && isValidMarkdownSlug(chainSlug, 120)
       ? [
-          `- Branches JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/${encodeURIComponent(chainSlug)}/branches`,
+          `- Branches JSON API: ${CANONICAL_API_ORIGIN}/v1/chains/${encodeURIComponent(chainSlug)}/branches`,
         ]
       : []),
     '',
@@ -5065,7 +5065,7 @@ export function renderChainsDirectoryMarkdown(
     `- [Leaderboard](${CANONICAL_RATE_ORIGIN}/leaderboard)`,
     `- [Verified Businesses](${CANONICAL_RATE_ORIGIN}/businesses)`,
     `- [Verified Merchants](${CANONICAL_RATE_ORIGIN}/merchants)`,
-    `- [Chain Branches API Template](${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/{slug}/branches)`,
+    `- [Chain Branches API Template](${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches)`,
     `- [Concise AI Guide](${CANONICAL_RATE_ORIGIN}/llms.txt)`,
     ''
   );
@@ -5223,7 +5223,7 @@ export function renderChainBranchesMarkdown(
     `Total Published Branches: ${formatRatingCount(totalBranches, locale)}`,
     ...(safeSlug
       ? [
-          `Branches JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/${encodeURIComponent(safeSlug)}/branches`,
+          `Branches JSON API: ${CANONICAL_API_ORIGIN}/v1/chains/${encodeURIComponent(safeSlug)}/branches`,
         ]
       : []),
     '',

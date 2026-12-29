@@ -884,6 +884,13 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     );
     assert.equal(llmsFullTxt.includes('/api/v1/rate/origin-lookup'), false);
     assert.equal(llmsFullTxt.includes('/api/v1/rate/origin-evidence'), false);
+    assert.ok(
+      llmsTxt.includes(
+        'https://api.rate.vn/v1/chains/highlands-coffee/branches'
+      )
+    );
+    assert.equal(llmsTxt.includes('rate.vn/api/v1/rate/chains/'), false);
+    assert.equal(llmsFullTxt.includes('rate.vn/api/v1/rate/chains/'), false);
 
     assert.ok(llmsTxt.includes('## When to Use Rate'));
     assert.ok(llmsTxt.includes('https://rate.vn/<category>/<slug>'));
