@@ -987,7 +987,10 @@ function buildGfmTableLineStates(text) {
     const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
     const isTableBody = tableState === 'body' && bq.depth === tableBqDepth && isCandidate;
     const isTableDelimiter =
-      tableState === 'pending-header' && bq.depth === tableBqDepth && isDelimiter;
+      tableState === 'pending-header' &&
+      bq.depth === tableBqDepth &&
+      isDelimiter &&
+      relIndent < 4;
     if (!isTableBody && !isTableDelimiter) {
       for (const indent of pushedListIndents) {
         listStack.push(indent);
