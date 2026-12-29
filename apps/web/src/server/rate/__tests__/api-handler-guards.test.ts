@@ -289,6 +289,90 @@ test('jsonApiError, payloadTooLargeResponse, and rateLimitExceededResponse sanit
         999_999
       );
       assert.equal(clamped429.headers.get('retry-after'), '86400');
+      assert.equal(clamped429.headers.get('ratelimit-policy'), null);
+      assert.equal(
+        clamped429.headers.get('access-control-expose-headers'),
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
+      );
+
+      // Opt-in windowSeconds emits accurate RateLimit-Policy even when resetSeconds shrinks mid-window
+      const midWindow429 = rateLimitExceededResponse(
+        'Rate limited',
+        PUBLIC_API_CORS_HEADERS,
+        86_400,
+        { limit: 10, resetSeconds: 17, windowSeconds: 86_400 }
+      );
+      assert.equal(midWindow429.headers.get('ratelimit-limit'), '10');
+      assert.equal(midWindow429.headers.get('ratelimit-remaining'), '0');
+      assert.equal(midWindow429.headers.get('ratelimit-reset'), '17');
+      assert.equal(midWindow429.headers.get('retry-after'), '17');
+      assert.equal(midWindow429.headers.get('ratelimit-policy'), '10;w=86400');
+      assert.equal(
+        midWindow429.headers.get('access-control-expose-headers'),
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+      );
+
+      // Fractional and oversized windowSeconds are truncated and clamped to 86400
+      const fractionalWindow429 = rateLimitExceededResponse(
+        'Rate limited',
+        PUBLIC_API_CORS_HEADERS,
+        60,
+        { limit: 15.9, resetSeconds: 20, windowSeconds: 120.9 }
+      );
+      assert.equal(fractionalWindow429.headers.get('ratelimit-limit'), '15');
+      assert.equal(
+        fractionalWindow429.headers.get('ratelimit-policy'),
+        '15;w=120'
+      );
+
+      const oversizedWindow429 = rateLimitExceededResponse(
+        'Rate limited',
+        PUBLIC_API_CORS_HEADERS,
+        60,
+        { limit: 30, resetSeconds: 60, windowSeconds: 999_999 }
+      );
+      assert.equal(
+        oversizedWindow429.headers.get('ratelimit-policy'),
+        '30;w=86400'
+      );
+
+      // Omitted or invalid windowSeconds preserves existing behavior (no RateLimit-Policy leaked)
+      for (const badWindow of [
+        undefined,
+        0,
+        0.9,
+        -60,
+        Number.NaN,
+        Infinity,
+        -Infinity,
+      ]) {
+        const res429 = rateLimitExceededResponse(
+          'Rate limited',
+          PUBLIC_API_CORS_HEADERS,
+          60,
+          { limit: 25, resetSeconds: 45, windowSeconds: badWindow }
+        );
+        assert.equal(res429.headers.get('ratelimit-policy'), null);
+        assert.equal(
+          res429.headers.get('access-control-expose-headers'),
+          'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
+        );
+      }
+
+      // Inherited Object.prototype.windowSeconds must not leak RateLimit-Policy
+      await withPollutedObjectPrototype({ windowSeconds: 300 }, () => {
+        const res429 = rateLimitExceededResponse(
+          'Rate limited',
+          PUBLIC_API_CORS_HEADERS,
+          60,
+          { limit: 25, resetSeconds: 45 }
+        );
+        assert.equal(res429.headers.get('ratelimit-policy'), null);
+        assert.equal(
+          res429.headers.get('access-control-expose-headers'),
+          'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
+        );
+      });
     }
   );
 });
