@@ -1,0 +1,65 @@
+name: Agent Contract Probe
+
+# Scheduled and on-demand read-only verification of Rate's public AI, MCP,
+# REST, and discovery contracts on https://rate.vn (DOS/Rate#6342).
+# Runs an offline --dry-run self-check first, then probes live read-only
+# GET/discovery/MCP endpoints with Wave 200/205/210 checks and uploads the
+# redacted JSON report artifact. Zero mutating requests, secrets, or deploys.
+on:
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-contract-probe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  agent-contract-probe:
+    name: Agent Contract Probe (Production)
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      # Check out main so strict MCP/REST contract counts match https://rate.vn
+      # (Production builds exclusively from main, while default branch is dev).
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Run offline dry-run self-check
+        timeout-minutes: 2
+        run: |
+          node scripts/benchmark/ai-shopping-accuracy/run-agent-contract-probe.mjs \
+            --dry-run \
+            --wave200-vi \
+            --wave205-rest \
+            --wave210-origin-discovery
+
+      - name: Run read-only live probe against https://rate.vn
+        timeout-minutes: 7
+        run: |
+          node scripts/benchmark/ai-shopping-accuracy/run-agent-contract-probe.mjs \
+            --base-url https://rate.vn \
+            --wave200-vi \
+            --wave205-rest \
+            --wave210-origin-discovery \
+            --out agent-contract-probe-report.json
+
+      - name: Upload redacted JSON probe report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-contract-probe-report
+          path: agent-contract-probe-report.json
+          if-no-files-found: ignore
+          retention-days: 14
