@@ -167,6 +167,11 @@ function assertErrorResponseInvariants(
     '*',
     `${label}: expected Access-Control-Allow-Origin: *`
   );
+  assert.equal(
+    res.headers.get('ratelimit-policy'),
+    '120;w=60',
+    `${label}: expected RateLimit-Policy: 120;w=60`
+  );
   const exposeHeaders = res.headers.get('access-control-expose-headers') ?? '';
   assert.ok(
     exposeHeaders.includes(DATA_FRESHNESS_HEADER),
@@ -422,6 +427,7 @@ describe('Wave 175: /api/v1/rate/versus 503 outages, URL bounds, nosniff, and te
             '2026-12-27T11:45:00.000Z'
           );
           assert.equal(res.headers.get('access-control-allow-origin'), '*');
+          assert.equal(res.headers.get('ratelimit-policy'), '120;w=60');
           const exposeHeaders =
             res.headers.get('access-control-expose-headers') ?? '';
           assert.ok(exposeHeaders.includes(DATA_FRESHNESS_HEADER));
@@ -468,6 +474,7 @@ describe('Wave 175: /api/v1/rate/versus 503 outages, URL bounds, nosniff, and te
           assert.equal(res.status, 200);
           assert.equal(res.headers.get('cache-control'), 'no-store');
           assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(res.headers.get('ratelimit-policy'), '120;w=60');
           assert.equal(
             res.headers.get(DATA_FRESHNESS_HEADER),
             '2026-12-27T11:45:00.000Z'

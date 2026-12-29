@@ -482,7 +482,13 @@ function safeBuildPublicPolicyRateLimitHeaders(
 function withActiveRateLimitHeaders(
   rateLimitCheck: RateLimitCheckResult | null
 ): Record<string, string> | undefined {
+  let fallbackLimit: unknown = DEFAULT_PRODUCTS_RATE_LIMIT;
   if (rateLimitCheck) {
+    try {
+      fallbackLimit = rateLimitCheck.limit ?? DEFAULT_PRODUCTS_RATE_LIMIT;
+    } catch {
+      fallbackLimit = DEFAULT_PRODUCTS_RATE_LIMIT;
+    }
     try {
       const headers = buildRateLimitHeaders(rateLimitCheck);
       if (isPlainRecord(headers)) {
@@ -491,7 +497,7 @@ function withActiveRateLimitHeaders(
         const limitHeader = safeGetOwn(out, 'RateLimit-Limit');
         if (typeof limitHeader === 'string' && isSafeHeaderValue(limitHeader)) {
           const cleanLimit = limitHeader.trim();
-          if (cleanLimit.length > 0) {
+          if (/^[1-9]\d*$/.test(cleanLimit)) {
             setOwnProperty(
               out,
               'RateLimit-Policy',
@@ -500,13 +506,13 @@ function withActiveRateLimitHeaders(
             return out;
           }
         }
-        return out;
+        return safeBuildPublicPolicyRateLimitHeaders(fallbackLimit);
       }
     } catch {
-      // Fall back to default public policy headers below.
+      // Fall back to active limiter policy headers below.
     }
   }
-  return safeBuildPublicPolicyRateLimitHeaders(DEFAULT_PRODUCTS_RATE_LIMIT);
+  return safeBuildPublicPolicyRateLimitHeaders(fallbackLimit);
 }
 
 function safeExtractRecordsFreshness(
