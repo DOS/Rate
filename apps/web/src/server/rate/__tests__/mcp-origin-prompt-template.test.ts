@@ -24,6 +24,10 @@ import {
   type McpDataReaders,
 } from '../mcp';
 import { resolveMcpCompletion } from '../mcp-completions';
+import {
+  buildMcpResourceReadRequest,
+  validateMcpResourceUriInput,
+} from '@/components/mcp/mcp-playground-config';
 
 Object.assign(globalThis, { AsyncLocalStorage });
 
@@ -316,6 +320,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'TEL-0901234567',
       'INV-2026-001',
       'INV_2026_001',
+      'INVOICE-HD00123',
+      'ORDER-AB12345',
+      'INV-2026-A001',
       'ORDER_12345',
       'buyer@example.com',
       '+84901234567',
@@ -455,6 +462,53 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       error?: { code: number };
     };
     assert.equal(notFoundJson.error?.code, -32002);
+
+    // Unmatched valid GTIN -> Markdown truth card with GS1 prefix & /inspect citation
+    const unmatchedGtinReaders: Partial<McpDataReaders> = {
+      ...readers,
+      lookupMasterProductByGtin: async (code) => ({
+        matched: false,
+        schemaReady: true,
+        gtin: code,
+        gtinKind: 'ean13',
+        match: null,
+      }),
+    };
+    const unmatchedGtinRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'read-origin-unmatched-gtin',
+        method: 'resources/read',
+        params: { uri: `rate://origin/${VALID_VN_EAN13}` },
+      }),
+      {
+        readers: unmatchedGtinReaders,
+        rateLimiter: makeLimiter(),
+        auditUrlRateLimiter: makeLimiter(),
+      }
+    );
+    const unmatchedGtinJson = (await unmatchedGtinRes.json()) as {
+      result: {
+        contents: Array<{ uri: string; mimeType: string; text: string }>;
+      };
+    };
+    const unmatchedText = unmatchedGtinJson.result.contents[0]!.text;
+    assert.ok(unmatchedText.includes('No matching Rate catalog record'));
+    assert.ok(
+      unmatchedText.includes(
+        `https://rate.vn/inspect?tab=origin&q=${VALID_VN_EAN13}`
+      )
+    );
+    assert.ok(unmatchedText.includes('Vietnam'));
+    assertHygiene(unmatchedText, 'unmatched GTIN origin card');
+
+    // Playground accepts %2F-encoded brand MPN URIs without falling back
+    const mpnUri = 'rate://origin/MYX33VN%2FA';
+    const pgValid = validateMcpResourceUriInput(mpnUri, 'en');
+    assert.equal(pgValid.ok, true);
+    if (pgValid.ok) assert.equal(pgValid.uri, mpnUri);
+    const pgReq = buildMcpResourceReadRequest(mpnUri, 7);
+    assert.equal((pgReq.params as { uri?: string }).uri, mpnUri);
   });
 
   it('rejects PII and invalid GTIN checksums on rate://origin/{code} BEFORE any DB/network query', async () => {
@@ -503,6 +557,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'rate://origin/TEL-0901234567',
       'rate://origin/INV-2026-001',
       'rate://origin/INV_2026_001',
+      'rate://origin/INVOICE-HD00123',
+      'rate://origin/ORDER-AB12345',
+      'rate://origin/INV-2026-A001',
       'rate://origin/MYX33VN%2F',
       'rate://origin/MYX33VN%252FA',
       'rate://origin/MYX33VN%20A',
@@ -572,6 +629,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         'TEL-0901234567',
         'INV-2026-001',
         'INV_2026_001',
+        'INVOICE-HD00123',
+        'ORDER-AB12345',
+        'INV-2026-A001',
         'buyer@example.com',
         '+84901234567',
         '550e8400-e29b-41d4-a716-446655440000',

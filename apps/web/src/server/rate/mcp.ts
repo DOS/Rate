@@ -358,6 +358,7 @@ import {
 } from './mcp-buy-or-wait';
 import {
   MCP_COMPLETION_PERSONAS,
+  ORIGIN_PII_LABEL_RE,
   resolveMcpCompletion,
 } from './mcp-completions';
 import {
@@ -5375,6 +5376,11 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
     `- Schema ready: \`${schemaReady}\``,
     '- Rating scale: all ratings strictly use the 5-star scale (`★ X.X/5`).',
     '- Zero-PII policy: personal IMEI, IMEISV, device serial numbers, and CCCD are rejected before any lookup.',
+    ...(data.found === false
+      ? [
+          '- Catalog match: No matching Rate catalog record found for this GTIN yet.',
+        ]
+      : []),
     '',
   ];
 
@@ -5598,6 +5604,20 @@ async function resolveDynamicOriginResourceRead(
     };
   }
   if (structured.found !== true) {
+    if (
+      structured.lookup_kind === 'gtin' &&
+      typeof structured.gtin === 'string' &&
+      structured.gtin.length > 0
+    ) {
+      return {
+        kind: 'ok',
+        content: {
+          uri: rawUri,
+          mimeType: 'text/markdown',
+          text: formatOriginTruthCardMarkdown(structured),
+        },
+      };
+    }
     return { kind: 'not_found', uri: rawUri };
   }
   return {
@@ -13155,8 +13175,6 @@ const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
 const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 const ORIGIN_SERIAL_LABEL_RE =
   /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
-const ORIGIN_PII_LABEL_RE =
-  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[_-]\s*\+?\d[\d\s._-]{4,}$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
 const ORIGIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ORIGIN_INTL_PHONE_RE = /^\+\d[\d\s-]{6,18}$/;
 

@@ -138,8 +138,8 @@ const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
 const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 const ORIGIN_SERIAL_LABEL_RE =
   /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
-const ORIGIN_PII_LABEL_RE =
-  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[_-]\s*\+?\d[\d\s._-]{4,}$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
+export const ORIGIN_PII_LABEL_RE =
+  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE)\s*[_-]\s*\+?\d[\d\s._-]{4,}$|(?:INVOICE|INV|ORDER)\s*[_-]\s*(?=[^\s]*\d)[A-Za-z0-9._/-]+$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
 const ORIGIN_GTIN_COMPLETE_LENGTHS = new Set([8, 12, 13, 14]);
 
 const PROMPT_ALLOWED_ARGUMENTS: Readonly<Record<string, ReadonlySet<string>>> =
