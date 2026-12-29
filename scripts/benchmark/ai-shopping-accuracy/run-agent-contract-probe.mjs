@@ -892,6 +892,85 @@ export function buildGfmTableLineStates(text) {
     }
   }
 
+  function parseListOpenedBlockquote(rest, startCol) {
+    let count = 0;
+    let i = 0;
+    let col = startCol;
+    let virtualSpaces = 0;
+    let nestedListDepth = 0;
+    const len = rest.length;
+    while (i < len) {
+      let j = i;
+      let c = col;
+      let v = virtualSpaces;
+      while (j < len || v > 0) {
+        if (v > 0) {
+          c += 1;
+          v -= 1;
+        } else if (rest[j] === ' ') {
+          c += 1;
+          j += 1;
+        } else if (rest[j] === '\t') {
+          c += 4 - (c % 4);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      const leadIndent = c - col;
+      if (j < len && rest[j] === '>' && leadIndent <= 3) {
+        count += 1;
+        c += 1;
+        j += 1;
+        if (j < len) {
+          if (rest[j] === ' ') {
+            c += 1;
+            j += 1;
+          } else if (rest[j] === '\t') {
+            const tabWidth = 4 - (c % 4);
+            c += 1;
+            j += 1;
+            v = tabWidth - 1;
+          }
+        }
+        i = j;
+        col = c;
+        virtualSpaces = v;
+        continue;
+      }
+      if (nestedListDepth < MAX_SAME_LINE_LIST_DEPTH && leadIndent <= 3) {
+        const nextList = parseListMarkerIndent(rest.slice(j), leadIndent, c);
+        if (nextList !== null) {
+          nestedListDepth += 1;
+          if (nextList.rest.length === 0 || nextList.extraSpaces > 3) {
+            return { count, isNonPara: true };
+          }
+          i = len - nextList.rest.length;
+          col = nextList.endCol;
+          virtualSpaces = 0;
+          continue;
+        }
+      }
+      break;
+    }
+    const trailing = rest.slice(i);
+    const trimmedTrailing = trimAsciiWs(trailing);
+    const indent = countLeadingIndentSpaces(trailing, col + virtualSpaces);
+    const innerIndent = virtualSpaces + indent.spaces;
+    const afterInnerIndent = trailing.slice(indent.offset);
+    const isEmpty = count > 0 && trimmedTrailing.length === 0;
+    const isIndentedCode = count > 0 && trimmedTrailing.length > 0 && innerIndent >= 4;
+    const isNonPara =
+      count > 0 &&
+      (isEmpty ||
+        isIndentedCode ||
+        isThematicBreak(trimmedTrailing) ||
+        matchOpeningFence(afterInnerIndent, innerIndent) !== null ||
+        /^#{1,6}(?:[ \t]|$)/.test(trimmedTrailing) ||
+        matchCommonMarkHtmlBlockStart(trimmedTrailing, { allowType7: true }) !== null);
+    return { count, isNonPara };
+  }
+
   let lineStart = 0;
   const len = text.length;
   while (lineStart <= len) {
@@ -1079,6 +1158,7 @@ export function buildGfmTableLineStates(text) {
       }
     }
     const sameBqAsPrevPara = prevPara !== null && prevPara.bqDepth === bq.depth;
+    const isLazyParaContinuation = prevPara !== null && bq.depth <= prevPara.bqDepth;
     const sameContainerAsPrevPara =
       sameBqAsPrevPara &&
       prevPara.listDepth === listStack.length &&
@@ -1091,6 +1171,7 @@ export function buildGfmTableLineStates(text) {
     let lastListRest = '';
     let lastListExtraSpaces = 0;
     let lastListRestEmpty = false;
+    let lastListEndCol = contentStartCol;
     const pushedListIndents = [];
     if (relIndent >= 0) {
       opened = matchOpeningFence(afterIndent, relIndent);
@@ -1118,6 +1199,7 @@ export function buildGfmTableLineStates(text) {
           lastListRest = nextList.rest;
           lastListExtraSpaces = nextList.extraSpaces;
           lastListRestEmpty = nextList.rest.length === 0;
+          lastListEndCol = nextList.endCol;
           opened = matchOpeningFence(nextList.rest, nextList.extraSpaces);
           if (opened !== null) {
             openedListIndent = baseListIndent + accumListIndent;
@@ -1167,7 +1249,7 @@ export function buildGfmTableLineStates(text) {
     const isHtmlBlockStart = htmlBlockType !== null;
     const isIndentedCode = hasPushedList
       ? lastListExtraSpaces > 3
-      : relIndent >= 4 && !sameBqAsPrevPara;
+      : relIndent >= 4 && !isLazyParaContinuation;
     const isCandidate = isGfmTableCandidateContent(
       text,
       contentStart,
@@ -1177,12 +1259,17 @@ export function buildGfmTableLineStates(text) {
     );
     const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
     const isTableBody =
-      tableState === 'body' && bq.depth === tableBqDepth && isCandidate && !hasPushedList;
+      tableState === 'body' &&
+      bq.depth === tableBqDepth &&
+      isCandidate &&
+      !hasPushedList &&
+      poppedIndents.length === 0;
     const isTableDelimiter =
       tableState === 'pending-header' &&
       bq.depth === tableBqDepth &&
       isDelimiter &&
-      relIndent < 4;
+      relIndent < 4 &&
+      poppedIndents.length === 0;
     if (!isTableBody && !isTableDelimiter) {
       for (const indent of pushedListIndents) {
         listStack.push(indent);
@@ -1236,6 +1323,10 @@ export function buildGfmTableLineStates(text) {
       pendingHeaderStart = -1;
     }
 
+    const listOpenedBq =
+      hasPushedList && !isIndentedCode && lastListRest[0] === '>'
+        ? parseListOpenedBlockquote(lastListRest, lastListEndCol)
+        : null;
     const isSetextUnderline =
       sameContainerAsPrevPara && /^(?:=+|-+)$/.test(trimmedContent);
     const isEmptyListMarker = hasPushedList && lastListRestEmpty;
@@ -1248,16 +1339,27 @@ export function buildGfmTableLineStates(text) {
       GFM_NON_TABLE_BLOCK_RE.test(paraText) ||
       isHtmlBlockStart ||
       isEmptyListMarker ||
-      isIndentedCode;
-    if (!isNonParaBlock && !hasPushedList && sameBqAsPrevPara && poppedIndents.length > 0) {
+      isIndentedCode ||
+      listOpenedBq?.isNonPara === true;
+    if (!isNonParaBlock && !hasPushedList && isLazyParaContinuation && poppedIndents.length > 0) {
       // Lazy paragraph continuation keeps enclosing list items open (CommonMark 4.8).
       for (let i = poppedIndents.length - 1; i >= 0; i -= 1) {
         listStack.push(poppedIndents[i]);
       }
     }
+    const isLazyExit =
+      !isNonParaBlock && !hasPushedList && prevPara !== null && bq.depth < prevPara.bqDepth;
+    const effectiveBqDepth = listOpenedBq ? bq.depth + listOpenedBq.count : bq.depth;
     prevPara = isNonParaBlock
       ? null
-      : { bqDepth: bq.depth, listDepth: listStack.length };
+      : isLazyExit
+        ? prevPara
+        : {
+            bqDepth: effectiveBqDepth,
+            listDepth: listOpenedBq
+              ? (listStacks.get(effectiveBqDepth)?.length ?? 0)
+              : listStack.length,
+          };
     if (isEmptyListMarker) {
       emptyListItemBqDepth = bq.depth;
     }
