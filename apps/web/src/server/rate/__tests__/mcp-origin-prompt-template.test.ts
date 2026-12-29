@@ -10,6 +10,7 @@ import { GET as getAgentCardRoute } from '@/app/.well-known/agent-card.json/rout
 import { GET as getWellKnownMcpRoute } from '@/app/.well-known/mcp.json/route';
 import { GET as getServerCardRoute } from '@/app/.well-known/mcp/server-card.json/route';
 import { BoundedSlidingWindowRateLimiter } from '../api-handler';
+import { safeMarkdownExternalUrl } from '@/lib/markdown-view';
 import {
   MCP_PROMPT_DEFINITIONS,
   MCP_RESOURCE_DEFINITIONS,
@@ -20,6 +21,7 @@ import {
   buildRateLlmsFullTxt,
   buildRateLlmsTxt,
   buildRateWellKnownMcpDescriptor,
+  formatOriginTruthCardMarkdown,
   handleMcpHttpPost,
   type McpDataReaders,
 } from '../mcp';
@@ -1020,5 +1022,212 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     assert.ok(liveFloorMd.includes('- Verified Floor Price: 28,500,000 VND'));
     assert.equal(liveFloorMd.includes('27,100,000'), false);
     assert.equal(liveFloorMd.includes('29,990,000'), false);
+  });
+
+  it('sanitizes origin truth-card Markdown links with safeMarkdownExternalUrl (DOS/Rate#6356)', async () => {
+    const maliciousLookupUrls = [
+      'https://vnta.gov.vn/lookup/a)injected',
+      'https://vnta.gov.vn/lookup/a|injected',
+      'https://vnta.gov.vn/lookup/a\ninjected',
+      'https://vnta.gov.vn/lookup/a\r\n- Evil: injected',
+      'https://vnta.gov.vn/lookup/a~~strike~~',
+      'https://vnta.gov.vn/lookup/a<script>',
+      'https://vnta.gov.vn/lookup/a[b]',
+      'https://vnta.gov.vn/lookup/a`code`',
+      'https://vnta.gov.vn/lookup/a*em*',
+      'https://vnta.gov.vn/lookup/a\\b',
+      'https://vnta.gov.vn/lookup/a\u200Bb',
+      'https://127.0.0.1/lookup',
+      'https://10.0.0.1/lookup',
+      'https://172.16.0.1/lookup',
+      'https://192.168.1.1/lookup',
+      'https://169.254.169.254/latest/meta-data',
+      'https://100.64.0.1/lookup',
+      'https://0.0.0.0/lookup',
+    ];
+    for (const badUrl of maliciousLookupUrls) {
+      assert.equal(
+        safeMarkdownExternalUrl(badUrl),
+        null,
+        `expected safeMarkdownExternalUrl to reject ${JSON.stringify(badUrl)}`
+      );
+    }
+
+    const validLookupUrl = 'https://vnta.gov.vn/lookup/cr-vn-2026-0099';
+    const validEvidenceUrl = `https://rate.vn/api/v1/rate/origin/evidence/${VALID_ATT_UID}?chain=testnet`;
+    const validExplorerUrl = `https://doschain.org/attestation/${VALID_ATT_UID}`;
+    assert.equal(safeMarkdownExternalUrl(validLookupUrl), validLookupUrl);
+    assert.equal(safeMarkdownExternalUrl(validEvidenceUrl), validEvidenceUrl);
+    assert.equal(safeMarkdownExternalUrl(validExplorerUrl), validExplorerUrl);
+
+    // Direct formatter check for lookupUrl, evidenceUrl, and explorerUrl
+    const hostileMd = formatOriginTruthCardMarkdown({
+      found: true,
+      canonical_citation_url: 'https://rate.vn/smartphones/sample',
+      observed_at: '2026-12-29T00:00:00.000Z',
+      lookup_kind: 'gtin',
+      schema_ready: true,
+      regulatory_certifications: [
+        ...maliciousLookupUrls.map((url, idx) => ({
+          cert_type: 'cr_qcvn',
+          cert_number: `CR-BAD-${idx}`,
+          issuing_authority: 'VNTA MIC',
+          vietnamese_sub_label_required: true,
+          verification_status: 'verified',
+          official_lookup_url: url,
+        })),
+        {
+          cert_type: 'cr_qcvn',
+          cert_number: 'CR-GOOD-1',
+          issuing_authority: 'VNTA MIC',
+          vietnamese_sub_label_required: true,
+          verification_status: 'verified',
+          official_lookup_url: validLookupUrl,
+        },
+      ],
+      dos_chain_attestation: {
+        attestation_uid: VALID_ATT_UID,
+        network: 'testnet',
+        chain_id: 3939,
+        verifier_tier: 2,
+        active_cert_count: 1,
+        status: 'active',
+        evidence_url: `https://rate.vn/api/v1/rate/origin/evidence/${VALID_ATT_UID})|injected\n- Fake: true`,
+        explorer_url: 'https://192.168.1.1/attestation/injected~~x',
+      },
+    });
+
+    assert.equal(hostileMd.includes('injected'), false);
+    assert.equal(hostileMd.includes('Fake: true'), false);
+    assert.equal(hostileMd.includes('~~'), false);
+    assert.equal(hostileMd.includes('- Evidence Bundle:'), false);
+    assert.equal(hostileMd.includes('- Explorer:'), false);
+    assert.equal(hostileMd.includes('192.168.1.1'), false);
+    assert.equal(hostileMd.includes('127.0.0.1'), false);
+    assert.equal(hostileMd.includes('169.254.169.254'), false);
+
+    // Every bad certification row must keep exactly 6 columns with '-' in Official Lookup
+    const certRows = hostileMd
+      .split('\n')
+      .filter((line) => line.startsWith('| cr\\_qcvn |'));
+    assert.equal(certRows.length, maliciousLookupUrls.length + 1);
+    for (const row of certRows.slice(0, maliciousLookupUrls.length)) {
+      const cols = row.split('|').map((c) => c.trim());
+      assert.equal(cols.length, 8, `unexpected table column count: ${row}`);
+      assert.equal(cols[6], '-');
+    }
+    assert.ok(
+      certRows[maliciousLookupUrls.length]!.endsWith(
+        `| [Verify](${validLookupUrl}) |`
+      )
+    );
+    assertHygiene(hostileMd, 'sanitized hostile origin links markdown');
+
+    // Valid evidence_url and explorer_url continue rendering intact
+    const validMd = formatOriginTruthCardMarkdown({
+      found: true,
+      canonical_citation_url: 'https://rate.vn/smartphones/sample',
+      observed_at: '2026-12-29T00:00:00.000Z',
+      lookup_kind: 'gtin',
+      schema_ready: true,
+      regulatory_certifications: [
+        {
+          cert_type: 'cr_qcvn',
+          cert_number: 'CR-GOOD-1',
+          issuing_authority: 'VNTA MIC',
+          vietnamese_sub_label_required: true,
+          verification_status: 'verified',
+          official_lookup_url: validLookupUrl,
+        },
+      ],
+      dos_chain_attestation: {
+        attestation_uid: VALID_ATT_UID,
+        network: 'testnet',
+        chain_id: 3939,
+        verifier_tier: 2,
+        active_cert_count: 1,
+        status: 'active',
+        evidence_url: validEvidenceUrl,
+        explorer_url: validExplorerUrl,
+      },
+    });
+    assert.ok(validMd.includes(`| [Verify](${validLookupUrl}) |`));
+    assert.ok(validMd.includes(`- Evidence Bundle: ${validEvidenceUrl}`));
+    assert.ok(validMd.includes(`- Explorer: ${validExplorerUrl}`));
+    assertHygiene(validMd, 'valid origin links markdown');
+
+    // End-to-end resources/read check: malicious officialLookupUrl dropped, valid kept
+    const baseProfile = makeSampleOriginProfile();
+    const readers: Partial<McpDataReaders> = {
+      getCachedMasterProductBySlug: async () => makeSampleProduct(),
+      getCachedMasterProductOffers: async () => [],
+      getProductOriginProfile: async () => ({
+        ...baseProfile,
+        certifications: [
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-BAD-PAREN',
+            officialLookupUrl: 'https://vnta.gov.vn/lookup/a)b',
+          },
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-BAD-PIPE',
+            officialLookupUrl: 'https://vnta.gov.vn/lookup/a|b',
+          },
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-BAD-CRLF',
+            officialLookupUrl: 'https://vnta.gov.vn/lookup/a\nb',
+          },
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-BAD-TILDE',
+            officialLookupUrl: 'https://vnta.gov.vn/lookup/a~~b',
+          },
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-BAD-IPV4',
+            officialLookupUrl: 'https://127.0.0.1/lookup',
+          },
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-GOOD',
+            officialLookupUrl: validLookupUrl,
+          },
+        ],
+      }),
+    };
+
+    const e2eRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'origin-safe-links-e2e',
+        method: 'resources/read',
+        params: { uri: 'rate://origin/apple-iphone-16-pro-max-256gb' },
+      }),
+      {
+        readers,
+        rateLimiter: makeLimiter(),
+        auditUrlRateLimiter: makeLimiter(),
+      }
+    );
+    const e2eMd = (
+      (await e2eRes.json()) as {
+        result: { contents: Array<{ text: string }> };
+      }
+    ).result.contents[0]!.text;
+    assert.equal(e2eMd.includes('127.0.0.1'), false);
+    assert.equal(e2eMd.includes('~~'), false);
+    assert.equal(e2eMd.includes('a)b'), false);
+    assert.equal(e2eMd.includes('a|b'), false);
+    assert.ok(e2eMd.includes(`| [Verify](${validLookupUrl}) |`));
+    const e2eBadRows = e2eMd
+      .split('\n')
+      .filter((line) => line.includes('CR-E2E-BAD-'));
+    assert.equal(e2eBadRows.length, 5);
+    for (const row of e2eBadRows) {
+      assert.ok(row.endsWith('| - |'), `expected '-' cell for ${row}`);
+    }
+    assertHygiene(e2eMd, 'e2e origin safe links markdown');
   });
 });
