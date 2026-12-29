@@ -46,6 +46,7 @@ import {
 import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
+  PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
   SUPPORTED_PLATFORM_SLUGS,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
@@ -1023,6 +1024,7 @@ const MARKDOWN_OPTIONS_HEADERS: Record<string, string> = {
 
 const MARKDOWN_BASE_SUCCESS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
+  'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
   'Content-Type': 'text/markdown; charset=utf-8',
   'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
   Vary: 'Accept, Accept-Language',
@@ -1159,6 +1161,11 @@ function notFoundResponse(
     })
   );
   const headers = buildNullProtoHeaders(MARKDOWN_ERROR_HEADERS);
+  setHeaderCaseInsensitive(
+    headers,
+    'Access-Control-Expose-Headers',
+    PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+  );
   setHeaderCaseInsensitive(
     headers,
     'Content-Type',

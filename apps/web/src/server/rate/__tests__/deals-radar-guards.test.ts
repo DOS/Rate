@@ -1,31 +1,59 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { createClient } from '@supabase/supabase-js';
-import {
-  RateDataUnavailableError,
-  selectOfferForUrlInspection,
-  type MasterItemLink,
-  type MasterProduct,
-  type MerchantOffer,
-  type RateItem,
-  type RateItemVariant,
+import type {
+  MasterItemLink,
+  MasterProduct,
+  MerchantOffer,
+  RateItem,
+  RateItemVariant,
 } from '@/lib/rate-api';
-import { sanitizeJsonLdOffers } from '@/lib/seo';
-import { optimizeComboCart } from '@/lib/combo-cart-optimizer';
-import { selectEffectivePriceBaseOffers } from '@/lib/effective-price';
-import { resolveHeroInspectBestPriceVnd } from '@/components/home/HeroInspectPanel';
-import { resolveInspectMasterMinPriceVnd } from '@/components/inspect/DeepInspectWorkspace';
-import {
+import type { DealRadarDeps, DealRadarSupabaseClient } from '../deals';
+
+// Install AsyncLocalStorage before loading modules that transitively import
+// next/cache or next/navigation so unstable_cache works against
+// globalThis.__incrementalCache.
+Object.assign(globalThis, { AsyncLocalStorage });
+const loadModule = createRequire(import.meta.url);
+const { RateDataUnavailableError, selectOfferForUrlInspection } = loadModule(
+  '@/lib/rate-api'
+) as typeof import('@/lib/rate-api');
+const { sanitizeJsonLdOffers } = loadModule(
+  '@/lib/seo'
+) as typeof import('@/lib/seo');
+const { optimizeComboCart } = loadModule(
+  '@/lib/combo-cart-optimizer'
+) as typeof import('@/lib/combo-cart-optimizer');
+const { selectEffectivePriceBaseOffers } = loadModule(
+  '@/lib/effective-price'
+) as typeof import('@/lib/effective-price');
+const { resolveHeroInspectBestPriceVnd } = loadModule(
+  '@/components/home/HeroInspectPanel'
+) as typeof import('@/components/home/HeroInspectPanel');
+const { resolveInspectMasterMinPriceVnd } = loadModule(
+  '@/components/inspect/DeepInspectWorkspace'
+) as typeof import('@/components/inspect/DeepInspectWorkspace');
+const { EMPTY_RADAR_SIGNAL } = loadModule(
+  '@/lib/deal-radar'
+) as typeof import('@/lib/deal-radar');
+const { freshMarketStats, isOfferNonNew, productMarketStats } = loadModule(
+  '@/lib/product-market-stats'
+) as typeof import('@/lib/product-market-stats');
+const { computeOffersPriceSpreadAudit } = loadModule(
+  '@/components/leaderboard/ProductOffersExplorer'
+) as typeof import('@/components/leaderboard/ProductOffersExplorer');
+const {
   evaluateExtensionPriceVerdict,
   lookupExtensionProduct,
-} from '../extension';
-import {
+} = loadModule('../extension') as typeof import('../extension');
+const {
   resolveWatchlistMasterPriceBounds,
   selectBestOfferFromListings,
   withPlausibleMinPrice,
-} from '../api-handler';
-import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
-import {
+} = loadModule('../api-handler') as typeof import('../api-handler');
+const {
   DEEP_DISCOUNT_EVIDENCE_THRESHOLD_PCT,
   MIN_DEEP_DISCOUNT_MERCHANT_REVIEWS,
   MIN_DEEP_DISCOUNT_SELLER_FOLLOWERS,
@@ -38,15 +66,7 @@ import {
   getCrossPlatformDealRadar,
   hasDeepDiscountSellerEvidence,
   normalizeDealRadarOptions,
-  type DealRadarDeps,
-  type DealRadarSupabaseClient,
-} from '../deals';
-import {
-  freshMarketStats,
-  isOfferNonNew,
-  productMarketStats,
-} from '@/lib/product-market-stats';
-import { computeOffersPriceSpreadAudit } from '@/components/leaderboard/ProductOffersExplorer';
+} = loadModule('../deals') as typeof import('../deals');
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -2988,4 +3008,916 @@ test('DOS/Rate#4818 enforces seller-evidence gate on deep-discount outliers and 
     clientEstablishedRes.priceSpreadLeaders[0]?.cheapestMerchantName,
     'Client Shopee Seller'
   );
+});
+
+test('getCrossPlatformDealRadar reuses a single unstable_cache entry across minTrust, officialOnly, and platform filters without extra reads (DOS/Rate#6570)', async () => {
+  const globalRecord = globalThis as unknown as Record<string, unknown>;
+  const hadOwnCache = Object.prototype.hasOwnProperty.call(
+    globalRecord,
+    '__incrementalCache'
+  );
+  const previousCache = globalRecord.__incrementalCache;
+  const previousFetch = globalThis.fetch;
+
+  const store = new Map<string, string>();
+  const cacheGets: string[] = [];
+  const cacheSets: string[] = [];
+  const masterFetchLimits: number[] = [];
+  let offersViewFetches = 0;
+
+  const masterOfficial = makeMaster({
+    id: MASTER_PHONE_ID,
+    slug: 'cache-key-phone-official',
+    name: 'Cache Key Phone Official',
+    category_id: CAT_PHONES_ID,
+    min_price: 10_000_000,
+    max_price: 14_000_000,
+    merchant_count: 3,
+    metadata: { category_slug: 'smartphones' },
+  });
+  const masterNullTrust = makeMaster({
+    id: MASTER_PHONE_256_ID,
+    slug: 'cache-key-phone-null-trust',
+    name: 'Cache Key Phone Null Trust',
+    category_id: CAT_PHONES_ID,
+    min_price: 9_000_000,
+    max_price: 13_000_000,
+    merchant_count: 3,
+    metadata: { category_slug: 'smartphones' },
+  });
+
+  const nowIso = new Date().toISOString();
+  const rawTrustRows = [
+    {
+      id: 'row-off-lazada',
+      cluster_id: MASTER_PHONE_ID,
+      merchant_id: 'm-lazada-off',
+      merchant_name: 'Lazada Official Store',
+      platform: 'lazada',
+      url: 'https://lazada.vn/item/off-1',
+      title: 'Cache Key Phone Official 128GB',
+      price_current: 10_000_000,
+      price_original: 12_000_000,
+      currency: 'VND',
+      is_official: true,
+      merchant_is_official: true,
+      risk_score: 8,
+      threat_risk_score: 8,
+      dosafe_risk_score: 8,
+      review_risk_score: 0,
+      threat_source: 'dosafe',
+      observed_at: nowIso,
+      rating_count: 100,
+    },
+    {
+      id: 'row-off-shopee',
+      cluster_id: MASTER_PHONE_ID,
+      merchant_id: 'm-shopee-nonoff',
+      merchant_name: 'Shopee Regular Shop',
+      platform: 'shopee',
+      url: 'https://shopee.vn/item/nonoff-1',
+      title: 'Cache Key Phone Official 128GB',
+      price_current: 11_000_000,
+      price_original: 12_500_000,
+      currency: 'VND',
+      is_official: false,
+      merchant_is_official: false,
+      risk_score: 20,
+      threat_risk_score: 20,
+      dosafe_risk_score: 20,
+      review_risk_score: 0,
+      threat_source: 'dosafe',
+      observed_at: nowIso,
+      rating_count: 50,
+    },
+    {
+      id: 'row-off-tiki',
+      cluster_id: MASTER_PHONE_ID,
+      merchant_id: 'm-tiki-off',
+      merchant_name: 'Tiki Trading',
+      platform: 'tiki',
+      url: 'https://tiki.vn/item/tiki-1',
+      title: 'Cache Key Phone Official 128GB',
+      price_current: 13_000_000,
+      price_original: 14_000_000,
+      currency: 'VND',
+      is_official: true,
+      merchant_is_official: true,
+      risk_score: 5,
+      threat_risk_score: 5,
+      dosafe_risk_score: 5,
+      review_risk_score: 0,
+      threat_source: 'dosafe',
+      observed_at: nowIso,
+      rating_count: 80,
+    },
+    {
+      id: 'row-null-shopee',
+      cluster_id: MASTER_PHONE_256_ID,
+      merchant_id: 'm-shopee-null-risk',
+      merchant_name: 'Unscored Shopee Seller',
+      platform: 'shopee',
+      url: 'https://shopee.vn/item/null-1',
+      title: 'Cache Key Phone Null Trust 256GB',
+      price_current: 9_000_000,
+      price_original: null,
+      currency: 'VND',
+      is_official: false,
+      merchant_is_official: false,
+      risk_score: null,
+      threat_risk_score: null,
+      dosafe_risk_score: null,
+      review_risk_score: null,
+      threat_source: null,
+      observed_at: nowIso,
+      rating_count: 40,
+    },
+    {
+      id: 'row-null-lazada',
+      cluster_id: MASTER_PHONE_256_ID,
+      merchant_id: 'm-lazada-peer',
+      merchant_name: 'Lazada Peer Store',
+      platform: 'lazada',
+      url: 'https://lazada.vn/item/peer-2',
+      title: 'Cache Key Phone Null Trust 256GB',
+      price_current: 11_500_000,
+      price_original: null,
+      currency: 'VND',
+      is_official: false,
+      merchant_is_official: false,
+      risk_score: 25,
+      threat_risk_score: 25,
+      dosafe_risk_score: 25,
+      review_risk_score: 0,
+      threat_source: 'dosafe',
+      observed_at: nowIso,
+      rating_count: 40,
+    },
+    {
+      id: 'row-null-tiki',
+      cluster_id: MASTER_PHONE_256_ID,
+      merchant_id: 'm-tiki-peer',
+      merchant_name: 'Tiki Peer Store',
+      platform: 'tiki',
+      url: 'https://tiki.vn/item/peer-3',
+      title: 'Cache Key Phone Null Trust 256GB',
+      price_current: 12_500_000,
+      price_original: null,
+      currency: 'VND',
+      is_official: true,
+      merchant_is_official: true,
+      risk_score: 10,
+      threat_risk_score: 10,
+      dosafe_risk_score: 10,
+      review_risk_score: 0,
+      threat_source: 'dosafe',
+      observed_at: nowIso,
+      rating_count: 40,
+    },
+  ];
+
+  const jsonResp = (body: unknown, url?: URL) => {
+    if (Array.isArray(body) && url) {
+      const offsetRaw = url.searchParams.get('offset');
+      const offset = offsetRaw !== null ? Number(offsetRaw) : 0;
+      if (Number.isFinite(offset) && offset > 0) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-range': `*/${body.length}`,
+          },
+        });
+      }
+    }
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        'content-range': `0-${Array.isArray(body) ? Math.max(0, body.length - 1) : 0}/${Array.isArray(body) ? body.length : 1}`,
+      },
+    });
+  };
+
+  globalRecord.__incrementalCache = {
+    isOnDemandRevalidate: false,
+    async generateSimpleCacheKey(invocationKey: string): Promise<string> {
+      return invocationKey;
+    },
+    async get(cacheKey: string): Promise<unknown> {
+      cacheGets.push(cacheKey);
+      const body = store.get(cacheKey);
+      if (body === undefined) return null;
+      return {
+        isStale: false,
+        value: {
+          kind: 'FETCH',
+          data: { body },
+        },
+      };
+    },
+    async set(
+      cacheKey: string,
+      entry: { data?: { body?: string } }
+    ): Promise<void> {
+      const body = entry?.data?.body;
+      if (typeof body === 'string') {
+        cacheSets.push(cacheKey);
+        store.set(cacheKey, body);
+      }
+    },
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const rawUrl =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const url = new URL(rawUrl);
+    if (url.pathname.includes('/rest/v1/rpc/')) {
+      const bodyText =
+        typeof init?.body === 'string' ? init.body : '';
+      if (bodyText) {
+        try {
+          const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+          if (typeof parsed.p_limit === 'number') {
+            masterFetchLimits.push(parsed.p_limit);
+          }
+        } catch {
+          // ignore malformed body
+        }
+      }
+      return jsonResp([masterOfficial, masterNullTrust]);
+    }
+    if (url.pathname.endsWith('/rest/v1/categories')) {
+      return jsonResp([
+        { id: CAT_PHONES_ID, slug: 'smartphones' },
+        { id: CAT_TABLETS_ID, slug: 'tablets' },
+      ]);
+    }
+    if (url.pathname.endsWith('/rest/v1/master_products')) {
+      const select = url.searchParams.get('select') ?? '';
+      if (select.includes('item_id')) {
+        if (url.searchParams.get('item_id')) {
+          return jsonResp([
+            {
+              id: MASTER_PHONE_ID,
+              item_id: ITEM_PHONE_ID,
+              slug: 'cache-key-phone-official',
+              name: 'Cache Key Phone Official',
+              variant_key: '128gb',
+              variant_name: '128GB',
+              sort_order: 1,
+              storage_gb: 128,
+              min_price: 10_000_000,
+              max_price: 13_000_000,
+              merchant_count: 3,
+            },
+            {
+              id: MASTER_PHONE_256_ID,
+              item_id: ITEM_PHONE_ID,
+              slug: 'cache-key-phone-null-trust',
+              name: 'Cache Key Phone Null Trust',
+              variant_key: '256gb',
+              variant_name: '256GB',
+              sort_order: 2,
+              storage_gb: 256,
+              min_price: 9_000_000,
+              max_price: 12_500_000,
+              merchant_count: 3,
+            },
+          ], url);
+        }
+        return jsonResp([{ id: MASTER_PHONE_ID, item_id: ITEM_PHONE_ID }], url);
+      }
+      const limitParam = Number(url.searchParams.get('limit'));
+      if (Number.isFinite(limitParam)) {
+        masterFetchLimits.push(limitParam);
+      }
+      return jsonResp([masterOfficial, masterNullTrust], url);
+    }
+    if (url.pathname.endsWith('/rest/v1/items')) {
+      return jsonResp([
+        {
+          id: ITEM_PHONE_ID,
+          item_key: 'guardbrand:cache-key-phone',
+          slug: 'cache-key-phone',
+          name: 'Cache Key Phone',
+          brand: 'GuardBrand',
+          model: 'Cache Key Phone',
+          category_id: CAT_TABLETS_ID,
+          default_variant_id: MASTER_PHONE_ID,
+          min_price: 9_000_000,
+          max_price: 13_000_000,
+          price_variant_count: 2,
+          merchant_count: 3,
+          listing_count: 6,
+          unknown_variant_listing_count: 0,
+          updated_at: null,
+        },
+      ], url);
+    }
+    if (url.pathname.endsWith('/rest/v1/v_products_with_merchant_trust')) {
+      const offsetRaw = url.searchParams.get('offset');
+      const offset = offsetRaw !== null ? Number(offsetRaw) : 0;
+      if (!offset) {
+        offersViewFetches += 1;
+      }
+      return jsonResp(rawTrustRows, url);
+    }
+    return jsonResp([], url);
+  }) as typeof fetch;
+
+  try {
+    const t01 = await getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 12,
+      minTrust: 0.1,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const t02 = await getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 12,
+      minTrust: 0.2,
+    });
+    const t03 = await getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 12,
+      minTrust: 0.3,
+    });
+    const officialRes = await getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 12,
+      officialOnly: true,
+    });
+    const lazadaRes = await getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 12,
+      platform: 'lazada',
+    });
+    const shopeeRes = await getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 12,
+      platform: 'shopee',
+    });
+
+    // Cached snapshot generatedAt must remain stable across cache hits (DOS/Rate#6570).
+    assert.equal(t02.generatedAt, t01.generatedAt);
+    assert.equal(t03.generatedAt, t01.generatedAt);
+    assert.equal(officialRes.generatedAt, t01.generatedAt);
+    assert.equal(lazadaRes.generatedAt, t01.generatedAt);
+    assert.equal(shopeeRes.generatedAt, t01.generatedAt);
+
+    // Only one master_products fetch and one offers-view fetch across all
+    // stepped minTrust, officialOnly, and platform queries.
+    assert.deepEqual(masterFetchLimits, [200]);
+    assert.equal(offersViewFetches, 1);
+
+    const radarCacheGets = cacheGets.filter((k) =>
+      k.includes('rate-cross-platform-deal-radar-v12')
+    );
+    const radarCacheSets = cacheSets.filter((k) =>
+      k.includes('rate-cross-platform-deal-radar-v12')
+    );
+    assert.equal(radarCacheGets.length, 6);
+    assert.equal(radarCacheSets.length, 1);
+    assert.equal(
+      new Set(radarCacheGets).size,
+      1,
+      'all selective filter variants for category=all&limit=12 must share one cache key'
+    );
+    const sharedKey = radarCacheGets[0]!;
+    for (const leaked of ['0.1', '0.2', '0.3', 'true', 'lazada', 'shopee']) {
+      assert.equal(
+        sharedKey.includes(leaked),
+        false,
+        `cache key must not include filter value "${leaked}"`
+      );
+    }
+
+    // itemLinksEntries and categorySlugEntries survived JSON cache round-trip.
+    assert.equal(
+      t01.genuineDeals.find((d) => d.productSlug === 'cache-key-phone-official')
+        ?.productHref,
+      '/tablets/cache-key-phone?v=128gb'
+    );
+
+    // Fail-closed minTrust: null risk_score offer is excluded when minTrust > 0.
+    assert.equal(
+      t01.genuineDeals.some(
+        (d) =>
+          d.productSlug === 'cache-key-phone-null-trust' &&
+          d.merchantName === 'Unscored Shopee Seller'
+      ),
+      false
+    );
+    assert.equal(t02.genuineDeals.length, t01.genuineDeals.length);
+    assert.equal(t03.genuineDeals.length, t01.genuineDeals.length);
+
+    // In-memory officialOnly and platform filtering still apply cleanly.
+    assert.ok(officialRes.genuineDeals.length >= 1);
+    assert.ok(officialRes.genuineDeals.every((d) => d.isOfficialMall === true));
+    assert.ok(lazadaRes.genuineDeals.length >= 1);
+    assert.ok(lazadaRes.genuineDeals.every((d) => d.platform === 'lazada'));
+    assert.ok(shopeeRes.genuineDeals.every((d) => d.platform === 'shopee'));
+
+    // Unfiltered category=all retains Math.max(36, lim * 2) fetch cost and uses its own cache entry.
+    await getCrossPlatformDealRadar({ categorySlug: 'all', limit: 12 });
+    assert.deepEqual(masterFetchLimits, [200, 36]);
+    const unfilteredGets = cacheGets.filter((k) =>
+      k.includes('rate-cross-platform-deal-radar-v12')
+    );
+    assert.equal(new Set(unfilteredGets).size, 2);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (hadOwnCache) {
+      globalRecord.__incrementalCache = previousCache;
+    } else {
+      delete globalRecord.__incrementalCache;
+    }
+  }
+});
+
+test('getCrossPlatformDealRadar widens candidateFetchLimit for selective category=all filters and surfaces deals past index 36 (DOS/Rate#6570)', async () => {
+  const masters: MasterProduct[] = [];
+  const offersByMaster = new Map<string, MerchantOffer[]>();
+
+  for (let i = 0; i < 50; i += 1) {
+    const id = `22222222-2222-4222-8222-00000000${String(i).padStart(4, '0')}`;
+    const isRareMatch = i === 45;
+    masters.push(
+      makeMaster({
+        id,
+        slug: `pool-phone-${i}`,
+        name: `Pool Phone ${i}`,
+        category_id: CAT_PHONES_ID,
+        merchant_count: 100 - i,
+      })
+    );
+    if (isRareMatch) {
+      offersByMaster.set(id, [
+        makeOffer(`rare-${i}-1`, 'lazada', 10_000_000, 12_000_000, 5, {
+          merchant: {
+            id: `m-rare-laz-${i}`,
+            name: 'Rare Lazada Official',
+            platform: 'lazada',
+            is_official: true,
+            risk_score: 5,
+            dosafe_risk_score: 5,
+            review_risk_score: 0,
+            threat_source: 'dosafe',
+          },
+        }),
+        makeOffer(`rare-${i}-2`, 'shopee', 12_500_000, null, 30),
+        makeOffer(`rare-${i}-3`, 'tiki', 13_000_000, null, 30),
+      ]);
+    } else {
+      offersByMaster.set(id, [
+        makeOffer(`common-${i}-1`, 'shopee', 10_000_000, null, 45, {
+          merchant: {
+            id: `m-common-${i}-1`,
+            name: `Common Shop ${i} A`,
+            platform: 'shopee',
+            is_official: false,
+            risk_score: 45,
+            dosafe_risk_score: 45,
+            review_risk_score: 0,
+          },
+        }),
+        makeOffer(`common-${i}-2`, 'shopee', 12_000_000, null, 50, {
+          merchant: {
+            id: `m-common-${i}-2`,
+            name: `Common Shop ${i} B`,
+            platform: 'shopee',
+            is_official: false,
+            risk_score: 50,
+            dosafe_risk_score: 50,
+            review_risk_score: 0,
+          },
+        }),
+      ]);
+    }
+  }
+
+  const capturedLimits: Array<{
+    categorySlug: string | undefined;
+    limit: number | undefined;
+  }> = [];
+  const poolDeps: DealRadarDeps = {
+    getMasterProducts: async (params) => {
+      capturedLimits.push({
+        categorySlug: params?.categorySlug,
+        limit: params?.limit,
+      });
+      const lim = params?.limit ?? masters.length;
+      return masters.slice(0, lim);
+    },
+    getMasterProductOffersBatch: async (ids) => {
+      const out = new Map<string, MerchantOffer[]>();
+      for (const id of ids) {
+        out.set(id, offersByMaster.get(id) ?? []);
+      }
+      return out;
+    },
+    getItemLinksForMasters: async () => new Map(),
+    getCategorySlugById: async () => new Map([[CAT_PHONES_ID, 'smartphones']]),
+  };
+
+  // Unfiltered category=all uses Math.max(36, lim * 2) = 36 and misses index 45.
+  const unfiltered12 = await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 12 },
+    poolDeps
+  );
+  assert.equal(capturedLimits.at(-1)?.limit, 36);
+  assert.equal(
+    unfiltered12.genuineDeals.some((d) => d.productSlug === 'pool-phone-45'),
+    false
+  );
+
+  // Selective platform filter on category=all widens to Math.min(Math.max(lim * 8, 200), 500) = 200.
+  const lazada12 = await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 12, platform: 'lazada' },
+    poolDeps
+  );
+  assert.equal(capturedLimits.at(-1)?.limit, 200);
+  assert.equal(lazada12.genuineDeals.length, 1);
+  assert.equal(lazada12.genuineDeals[0]?.productSlug, 'pool-phone-45');
+  assert.equal(lazada12.genuineDeals[0]?.platform, 'lazada');
+
+  // officialOnly=true on category=all widens to 200 and surfaces index 45.
+  const official12 = await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 12, officialOnly: true },
+    poolDeps
+  );
+  assert.equal(capturedLimits.at(-1)?.limit, 200);
+  assert.equal(official12.genuineDeals[0]?.productSlug, 'pool-phone-45');
+  assert.equal(official12.genuineDeals[0]?.isOfficialMall, true);
+
+  // minTrust > 0 on category=all widens to 200 and surfaces index 45.
+  const trust12 = await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 12, minTrust: 0.1 },
+    poolDeps
+  );
+  assert.equal(capturedLimits.at(-1)?.limit, 200);
+  assert.equal(trust12.genuineDeals[0]?.productSlug, 'pool-phone-45');
+
+  // Unfiltered limit=25 stays at Math.max(36, 25 * 2) = 50.
+  await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 25 },
+    poolDeps
+  );
+  assert.equal(capturedLimits.at(-1)?.limit, 50);
+
+  // Selective filter with limit=50 widens to Math.min(Math.max(50 * 8, 200), 500) = 400.
+  await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 50, platform: 'lazada' },
+    poolDeps
+  );
+  assert.equal(capturedLimits.at(-1)?.limit, 400);
+
+  // Category-scoped selective filter keeps primary fetch limit at Math.max(36, lim * 2) = 36.
+  capturedLimits.length = 0;
+  await getCrossPlatformDealRadar(
+    { categorySlug: 'smartphones', limit: 12, platform: 'lazada' },
+    poolDeps
+  );
+  const primaryCatCall = capturedLimits.find(
+    (c) => c.categorySlug === 'smartphones'
+  );
+  assert.equal(primaryCatCall?.limit, 36);
+});
+
+test('getCrossPlatformDealRadar compacts 400-master cached dataset under 1.5 MB and deduplicates sibling item links (DOS/Rate#6570)', async () => {
+  const globalRecord = globalThis as unknown as Record<string, unknown>;
+  const hadOwnCache = Object.prototype.hasOwnProperty.call(
+    globalRecord,
+    '__incrementalCache'
+  );
+  const previousCache = globalRecord.__incrementalCache;
+  const previousFetch = globalThis.fetch;
+
+  const store = new Map<string, string>();
+  const cacheSets: string[] = [];
+  let masterRpcFetches = 0;
+  const nowIso = new Date().toISOString();
+
+  const bloatedSpecs = {
+    category_slug: 'smartphones',
+    display: { size_inch: 6.7, panel: 'AMOLED', notes: 'x'.repeat(1200) },
+    camera: { rear: '50MP + 12MP + 10MP', features: 'y'.repeat(1200) },
+    battery: { mah: 5000, charging: 'z'.repeat(800) },
+  };
+  const bloatedMetadata = {
+    category_slug: 'smartphones',
+    currency: 'VND',
+    crawl_notes: 'm'.repeat(1000),
+  };
+  const bloatedBreakdown = {
+    total_reviews: 42,
+    sample_spam: 's'.repeat(400),
+    sample_genuine: 'g'.repeat(400),
+  };
+
+  const masters400 = Array.from({ length: 400 }, (_, i) => {
+    const id = `44444444-4444-4444-8444-${String(i).padStart(12, '0')}`;
+    const itemIdx = Math.floor(i / 4);
+    const itemId = `55555555-5555-4555-8555-${String(itemIdx).padStart(12, '0')}`;
+    return {
+      id,
+      item_id: itemId,
+      slug: `bulk-phone-${i}`,
+      name: `Bulk Phone Model ${i} 128GB`,
+      brand: 'BulkBrand',
+      model: `Bulk ${itemIdx}`,
+      model_key: `bulkbrand:bulk-${itemIdx}:${(i % 4) * 128 + 128}gb`,
+      category_id: CAT_PHONES_ID,
+      entity_type: null,
+      status: 'published',
+      min_price: 10_000_000,
+      max_price: 14_000_000,
+      merchant_count: 8,
+      rating_score: 4.5,
+      user_rating_weighted: 4.5,
+      average_rating: 4.5,
+      expert_rating: 8.6,
+      thumbnail: `https://cdn.example.test/bulk-${i}.jpg`,
+      images: Array.from(
+        { length: 6 },
+        (_, imgIdx) => `https://cdn.example.test/bulk-${i}-${imgIdx}.jpg`
+      ),
+      metadata: bloatedMetadata,
+      specifications: bloatedSpecs,
+    };
+  });
+
+  const platforms = ['lazada', 'shopee', 'tiki', 'cellphones'];
+  const trustRows400 = masters400.flatMap((m, i) =>
+    Array.from({ length: 8 }, (_, j) => {
+      const plat = platforms[j % platforms.length]!;
+      return {
+        id: `bulk-offer-${i}-${j}`,
+        cluster_id: m.id,
+        merchant_id: `m-${plat}-${j}`,
+        merchant_name: `${plat.toUpperCase()} Store ${j}`,
+        platform: plat,
+        url: `https://${plat}.vn/product/${i}-${j}`,
+        title: `Bulk Phone Model ${i} 128GB Chinh Hang`,
+        price_current: 10_000_000 + j * 400_000,
+        price_original: 12_000_000 + j * 400_000,
+        currency: 'VND',
+        merchant_is_official: j % 2 === 0,
+        threat_risk_score: j % 2 === 0 ? 5 : 22,
+        dosafe_risk_score: j % 2 === 0 ? 5 : 22,
+        review_risk_score: 0,
+        threat_source: 'dosafe',
+        observed_at: nowIso,
+        rating_count: 25,
+        review_risk_breakdown: bloatedBreakdown,
+      };
+    })
+  );
+
+  const items100 = Array.from({ length: 100 }, (_, itemIdx) => ({
+    id: `55555555-5555-4555-8555-${String(itemIdx).padStart(12, '0')}`,
+    item_key: `bulkbrand:bulk-${itemIdx}`,
+    slug: `bulk-item-${itemIdx}`,
+    name: `Bulk Phone Model ${itemIdx}`,
+    brand: 'BulkBrand',
+    model: `Bulk ${itemIdx}`,
+    category_id: CAT_PHONES_ID,
+    default_variant_id: masters400[itemIdx * 4]!.id,
+    min_price: 10_000_000,
+    max_price: 14_000_000,
+    price_variant_count: 4,
+    merchant_count: 8,
+    listing_count: 32,
+    unknown_variant_listing_count: 0,
+    updated_at: null,
+  }));
+
+  const variants400 = masters400.map((m, i) => ({
+    id: m.id,
+    item_id: m.item_id,
+    slug: m.slug,
+    name: m.name,
+    variant_key: `${(i % 4) * 128 + 128}gb`,
+    variant_name: `${(i % 4) * 128 + 128}GB`,
+    sort_order: i % 4,
+    storage_gb: (i % 4) * 128 + 128,
+    min_price: 10_000_000,
+    max_price: 14_000_000,
+    merchant_count: 8,
+  }));
+
+  const jsonResp = (body: unknown, url?: URL) => {
+    if (Array.isArray(body) && url) {
+      const offsetRaw = url.searchParams.get('offset');
+      const offset = offsetRaw !== null ? Number(offsetRaw) : 0;
+      if (Number.isFinite(offset) && offset > 0) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-range': `*/${body.length}`,
+          },
+        });
+      }
+    }
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        'content-range': `0-${Array.isArray(body) ? Math.max(0, body.length - 1) : 0}/${Array.isArray(body) ? body.length : 1}`,
+      },
+    });
+  };
+
+  globalRecord.__incrementalCache = {
+    isOnDemandRevalidate: false,
+    async generateSimpleCacheKey(invocationKey: string): Promise<string> {
+      return invocationKey;
+    },
+    async get(cacheKey: string): Promise<unknown> {
+      const body = store.get(cacheKey);
+      if (body === undefined) return null;
+      return {
+        isStale: false,
+        value: {
+          kind: 'FETCH',
+          data: { body },
+        },
+      };
+    },
+    async set(
+      cacheKey: string,
+      entry: { data?: { body?: string } }
+    ): Promise<void> {
+      const body = entry?.data?.body;
+      if (typeof body === 'string') {
+        cacheSets.push(cacheKey);
+        store.set(cacheKey, body);
+      }
+    },
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const rawUrl =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const url = new URL(rawUrl);
+    if (url.pathname.includes('/rest/v1/rpc/')) {
+      masterRpcFetches += 1;
+      return jsonResp(masters400, url);
+    }
+    if (url.pathname.endsWith('/rest/v1/categories')) {
+      return jsonResp([{ id: CAT_PHONES_ID, slug: 'smartphones' }], url);
+    }
+    if (url.pathname.endsWith('/rest/v1/master_products')) {
+      const select = url.searchParams.get('select') ?? '';
+      const idFilter = url.searchParams.get('id');
+      const itemIdFilter = url.searchParams.get('item_id');
+      if (select.includes('item_id') && idFilter) {
+        const wantedIds = new Set(
+          idFilter.replace(/^in\.\(|\)$/g, '').split(',')
+        );
+        return jsonResp(
+          masters400
+            .filter((m) => wantedIds.has(m.id))
+            .map((m) => ({ id: m.id, item_id: m.item_id })),
+          url
+        );
+      }
+      if (itemIdFilter) {
+        const wantedItems = new Set(
+          itemIdFilter.replace(/^in\.\(|\)$/g, '').split(',')
+        );
+        return jsonResp(
+          variants400.filter((v) => wantedItems.has(v.item_id)),
+          url
+        );
+      }
+      return jsonResp([], url);
+    }
+    if (url.pathname.endsWith('/rest/v1/items')) {
+      const idFilter = url.searchParams.get('id') ?? '';
+      const wantedItems = new Set(
+        idFilter.replace(/^in\.\(|\)$/g, '').split(',')
+      );
+      return jsonResp(
+        items100.filter((it) => wantedItems.has(it.id)),
+        url
+      );
+    }
+    if (url.pathname.endsWith('/rest/v1/v_products_with_merchant_trust')) {
+      const clusterFilter = url.searchParams.get('cluster_id') ?? '';
+      const wanted = new Set(
+        clusterFilter.replace(/^in\.\(|\)$/g, '').split(',')
+      );
+      return jsonResp(
+        trustRows400.filter((row) => wanted.has(row.cluster_id)),
+        url
+      );
+    }
+    return jsonResp([], url);
+  }) as typeof fetch;
+
+  try {
+    const first = await getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 50,
+      platform: 'lazada',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const second = await getCrossPlatformDealRadar({
+      categorySlug: 'all',
+      limit: 50,
+      officialOnly: true,
+    });
+
+    assert.equal(masterRpcFetches, 1);
+    assert.equal(second.generatedAt, first.generatedAt);
+    assert.ok(first.genuineDeals.length > 0);
+    assert.equal(
+      first.genuineDeals[0]?.productHref.startsWith('/smartphones/bulk-item-'),
+      true
+    );
+
+    const radarCacheKey = cacheSets.find((k) =>
+      k.includes('rate-cross-platform-deal-radar-v12')
+    );
+    assert.ok(radarCacheKey, 'expected compact radar dataset to be cached');
+    const serialized = store.get(radarCacheKey!)!;
+    const parsed = JSON.parse(serialized) as Record<string, unknown>;
+    assert.notEqual(parsed.tooLarge, true);
+    assert.ok(
+      serialized.length < 1_500_000,
+      `expected compact 400-master payload < 1.5 MB, got ${serialized.length} bytes`
+    );
+    assert.ok(
+      serialized.length < 2 * 1024 * 1024,
+      `expected compact 400-master payload < 2 MB, got ${serialized.length} bytes`
+    );
+    assert.equal((parsed.itemsByIdEntries as unknown[]).length, 100);
+    assert.equal((parsed.masterToItemIdEntries as unknown[]).length, 400);
+    assert.equal(parsed.generatedAt, first.generatedAt);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (hadOwnCache) {
+      globalRecord.__incrementalCache = previousCache;
+    } else {
+      delete globalRecord.__incrementalCache;
+    }
+  }
+});
+
+test('getCrossPlatformDealRadar preserves offers with null observed_at and 30-day-old updated_at through compact cache projection (DOS/Rate#6570)', async () => {
+  const staleUpdatedAt = new Date(
+    Date.now() - 30 * 24 * 60 * 60 * 1000
+  ).toISOString();
+  const freshObservedAt = new Date().toISOString();
+  const master = makeMaster({
+    id: MASTER_PHONE_ID,
+    slug: 'unknown-observed-phone',
+    name: 'Unknown Observed Phone',
+    category_id: CAT_PHONES_ID,
+  });
+
+  const radar = await getCrossPlatformDealRadar(
+    { categorySlug: 'all', limit: 12 },
+    {
+      getMasterProducts: async () => [master],
+      getMasterProductOffersBatch: async () =>
+        new Map([
+          [
+            MASTER_PHONE_ID,
+            [
+              makeOffer('o-null-obs', 'shopee', 9_000_000, 12_000_000, 5, {
+                observed_at: null,
+                updated_at: staleUpdatedAt,
+              }),
+              makeOffer('o-fresh-2', 'lazada', 11_000_000, null, 20, {
+                observed_at: freshObservedAt,
+              }),
+              makeOffer('o-fresh-3', 'tiki', 12_000_000, null, 20, {
+                observed_at: freshObservedAt,
+              }),
+            ],
+          ],
+        ]),
+      getItemLinksForMasters: async () => new Map(),
+      getCategorySlugById: async () => new Map([[CAT_PHONES_ID, 'smartphones']]),
+    }
+  );
+
+  assert.equal(radar.totalClustersAnalyzed, 1);
+  assert.equal(radar.totalOffersAnalyzed, 3);
+  assert.equal(radar.genuineDeals.length, 1);
+  assert.equal(radar.genuineDeals[0]?.priceCurrent, 9_000_000);
+  assert.equal(radar.genuineDeals[0]?.marketMedianPrice, 11_000_000);
+  assert.equal(radar.genuineDeals[0]?.observed_at, staleUpdatedAt);
 });

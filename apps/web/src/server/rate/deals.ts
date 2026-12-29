@@ -75,6 +75,10 @@ import {
   safeIsArray,
   safeIsError,
 } from '@/lib/client-guards';
+import { createLogger } from '@/lib/logger';
+
+const log = createLogger('server.rate.deals');
+const DEAL_RADAR_CACHE_MAX_BYTES = 1_500_000;
 
 export type DealRadarVerdict =
   'genuine_all_time_low' | 'best_market_deal' | 'inflated_fake_sale';
@@ -1151,6 +1155,7 @@ function resolveSafeProductImageUrl(
 }
 
 type NormalizedMasterProduct = MasterProduct & {
+  category_slug?: string | null;
   item_slug?: string | null;
   variant_key?: string | null;
   item_variants?: unknown[] | null;
@@ -3309,8 +3314,47 @@ export interface CrossPlatformDealRadarWithStatusResult {
   readonly degraded: boolean;
 }
 
+type CompactOfferTuple = readonly [
+  id: string,
+  platform: string,
+  title: string,
+  url: string,
+  priceCurrent: number,
+  priceOriginal: number | string | null,
+  ratingCount: number,
+  availability: string | null,
+  observedAt: string | null,
+  currency: string | null,
+  merchantIdx: number,
+  sourceFreshness: string | null,
+];
+
+interface CompactDealRadarCluster {
+  readonly m: MasterProduct;
+  readonly o: readonly CompactOfferTuple[];
+}
+
+interface DealRadarRawDatasetPayload {
+  readonly generatedAt: string;
+  readonly merchants: readonly Record<string, unknown>[];
+  readonly clusters: readonly CompactDealRadarCluster[];
+  readonly itemsByIdEntries: ReadonlyArray<readonly [string, MasterItemLink]>;
+  readonly masterToItemIdEntries: ReadonlyArray<readonly [string, string]>;
+  readonly categorySlugEntries: ReadonlyArray<readonly [string, string]>;
+  readonly displayNamesBySlugEntries?: ReadonlyArray<
+    readonly [string, LocalizedDisplayNames]
+  >;
+}
+
+interface DealRadarRawDatasetWithStatusResult {
+  readonly dataset: DealRadarRawDatasetPayload;
+  readonly categoryMapDegraded: boolean;
+  readonly itemLinksDegraded: boolean;
+  readonly degraded: boolean;
+}
+
 interface DegradedDealRadarSentinelPayload {
-  readonly radar: CrossPlatformDealRadarResponse;
+  readonly dataset: DealRadarRawDatasetPayload;
   readonly categoryMapDegraded: boolean;
   readonly itemLinksDegraded: boolean;
 }
@@ -3338,23 +3382,626 @@ function isDegradedDealRadarSentinel(
   }
 }
 
-async function loadCrossPlatformDealRadarDataWithStatus(
+function resolveDealRadarCandidateFetchLimit(
   cat: CanonicalCategorySlug | 'all',
   plat: string,
   lim: number,
-  resolvedDeps: ResolvedDealRadarDeps | null,
-  officialOnly = false,
-  minTrust = 0
-): Promise<CrossPlatformDealRadarWithStatusResult> {
+  officialOnly: boolean,
+  minTrust: number
+): number {
+  const baseLimit = Math.max(36, lim * 2);
+  if (cat === 'all' && (plat !== 'all' || officialOnly || minTrust > 0)) {
+    return Math.min(Math.max(lim * 8, 200), MAX_DEAL_RADAR_CLUSTERS);
+  }
+  return baseLimit;
+}
+
+function mapEntriesToSafeMap<V>(entries: unknown): Map<string, V> {
+  const out = new Map<string, V>();
+  for (const entry of denseArrayElements(entries)) {
+    if (!safeIsArray(entry) || entry.length < 2) continue;
+    const key = readSafeEntityKey(entry[0]);
+    if (!key) continue;
+    out.set(key, entry[1] as V);
+  }
+  return out;
+}
+
+function deduplicateItemLinksForCache(
+  itemLinks: ReadonlyMap<string, MasterItemLink>,
+  allowedMasterIds: ReadonlySet<string>
+): {
+  itemsByIdEntries: Array<[string, MasterItemLink]>;
+  masterToItemIdEntries: Array<[string, string]>;
+} {
+  const itemsById = new Map<string, MasterItemLink>();
+  const masterToItemIdEntries: Array<[string, string]> = [];
+  for (const [masterId, link] of itemLinks.entries()) {
+    if (!allowedMasterIds.has(masterId)) continue;
+    const itemId = readSafeEntityKey(link.item?.id);
+    if (!itemId) continue;
+    if (!itemsById.has(itemId)) {
+      itemsById.set(itemId, link);
+    }
+    masterToItemIdEntries.push([masterId, itemId]);
+  }
+  return {
+    itemsByIdEntries: Array.from(itemsById.entries()),
+    masterToItemIdEntries,
+  };
+}
+
+function rebuildItemLinksFromDeduplicatedEntries(
+  itemsByIdEntries: unknown,
+  masterToItemIdEntries: unknown
+): Map<string, MasterItemLink> {
+  const itemsById = normalizeItemLinksMap(
+    mapEntriesToSafeMap<MasterItemLink>(itemsByIdEntries)
+  );
+  const out = new Map<string, MasterItemLink>();
+  for (const entry of denseArrayElements(masterToItemIdEntries)) {
+    if (!safeIsArray(entry) || entry.length < 2) continue;
+    const masterId = readSafeEntityKey(entry[0]);
+    const itemId = readSafeEntityKey(entry[1]);
+    if (!masterId || !itemId) continue;
+    const link = itemsById.get(itemId);
+    if (link) {
+      out.set(masterId, link);
+    }
+  }
+  return out;
+}
+
+function projectMasterForRadarCache(
+  rawMaster: MasterProduct,
+  canonicalCategorySlug: CanonicalCategorySlug | null
+): { master: MasterProduct; displayNames?: LocalizedDisplayNames } | null {
+  const normalized = normalizeMasterProductRecord(rawMaster);
+  if (!normalized) return null;
+  const imageUrl = resolveSafeProductImageUrl(normalized);
+  const metaCategorySlug = normalized.metadata
+    ? readNullableString(ownProp(normalized.metadata, 'category_slug'))
+    : null;
+  const metaCurrency = normalized.metadata
+    ? readNullableString(ownProp(normalized.metadata, 'currency'))
+    : null;
+  const specsCategorySlug = normalized.specifications
+    ? readNullableString(ownProp(normalized.specifications, 'category_slug'))
+    : null;
+  const metadata: Record<string, unknown> = {};
+  if (metaCategorySlug) metadata.category_slug = metaCategorySlug;
+  if (metaCurrency) metadata.currency = metaCurrency;
+  const specifications: Record<string, unknown> = {};
+  if (specsCategorySlug) specifications.category_slug = specsCategorySlug;
+
+  const displayNames = canonicalCategorySlug
+    ? buildLocalizedDisplayNames(normalized, {
+        categorySlug: canonicalCategorySlug,
+      })
+    : undefined;
+
+  const projected: Record<string, unknown> = {
+    ...(normalized.id ? { id: normalized.id } : {}),
+    slug: normalized.slug,
+    name: normalized.name,
+    ...(normalized.brand ? { brand: normalized.brand } : {}),
+    ...(normalized.model ? { model: normalized.model } : {}),
+    ...(normalized.category_id ? { category_id: normalized.category_id } : {}),
+    ...(normalized.category_slug
+      ? { category_slug: normalized.category_slug }
+      : {}),
+    ...(normalized.entity_type ? { entity_type: normalized.entity_type } : {}),
+    ...(normalized.rating_score !== null
+      ? { rating_score: normalized.rating_score }
+      : {}),
+    ...(normalized.user_rating_weighted !== null
+      ? { user_rating_weighted: normalized.user_rating_weighted }
+      : {}),
+    ...(normalized.average_rating !== null
+      ? { average_rating: normalized.average_rating }
+      : {}),
+    ...(normalized.total_reviews !== null
+      ? { total_reviews: normalized.total_reviews }
+      : {}),
+    ...(normalized.authentic_review_count !== null
+      ? { authentic_review_count: normalized.authentic_review_count }
+      : {}),
+    ...(normalized.expert_rating !== null
+      ? { expert_rating: normalized.expert_rating }
+      : {}),
+    ...(imageUrl ? { thumbnail: imageUrl } : {}),
+    ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+    ...(Object.keys(specifications).length > 0 ? { specifications } : {}),
+    ...(normalized.item_slug ? { item_slug: normalized.item_slug } : {}),
+    ...(normalized.variant_key ? { variant_key: normalized.variant_key } : {}),
+    ...(normalized.item_variants
+      ? { item_variants: normalized.item_variants }
+      : {}),
+  };
+
+  return {
+    master: projected as unknown as MasterProduct,
+    ...(displayNames ? { displayNames } : {}),
+  };
+}
+
+function projectOfferForRadarCache(
+  rawOffer: unknown
+): { offer: MerchantOffer; sourceFreshness: string | null } | null {
+  const normalized = normalizeOfferRecord(rawOffer);
+  if (!normalized) return null;
+  const sourceFreshness = extractOfferSourceFreshness(rawOffer);
+  const rawMerchant = isPlainRecord(normalized.merchant)
+    ? normalized.merchant
+    : null;
+  const merchantId = rawMerchant
+    ? readStringOrEmpty(ownProp(rawMerchant, 'id'))
+    : '';
+  const merchantName = rawMerchant
+    ? readStringOrEmpty(ownProp(rawMerchant, 'name'))
+    : '';
+  const isOfficial = rawMerchant
+    ? ownProp(rawMerchant, 'is_official') === true
+    : false;
+  const followerCount = rawMerchant
+    ? readNonNegativeCount(ownProp(rawMerchant, 'follower_count'))
+    : 0;
+  const riskScore = rawMerchant
+    ? readFiniteNumberOrNull(ownProp(rawMerchant, 'risk_score'))
+    : null;
+  const dosafeRiskScore = rawMerchant
+    ? readFiniteNumberOrNull(ownProp(rawMerchant, 'dosafe_risk_score'))
+    : null;
+  const pricingRiskScore = rawMerchant
+    ? readFiniteNumberOrNull(ownProp(rawMerchant, 'pricing_risk_score'))
+    : null;
+  const reviewRiskScore = rawMerchant
+    ? readFiniteNumberOrNull(ownProp(rawMerchant, 'review_risk_score'))
+    : null;
+  const rawBreakdown = rawMerchant
+    ? ownProp(rawMerchant, 'review_risk_breakdown')
+    : null;
+  const totalReviews = isPlainRecord(rawBreakdown)
+    ? readNonNegativeCount(ownProp(rawBreakdown, 'total_reviews'))
+    : 0;
+  const hasBaitWarning = rawMerchant
+    ? ownProp(rawMerchant, 'bait_price_warning') === true
+    : false;
+
+  const merchant: Record<string, unknown> = {
+    ...(merchantId ? { id: merchantId } : {}),
+    ...(merchantName ? { name: merchantName } : {}),
+    ...(isOfficial ? { is_official: true } : {}),
+    ...(followerCount > 0 ? { follower_count: followerCount } : {}),
+    ...(riskScore !== null ? { risk_score: riskScore } : {}),
+    ...(dosafeRiskScore !== null ? { dosafe_risk_score: dosafeRiskScore } : {}),
+    ...(pricingRiskScore !== null
+      ? { pricing_risk_score: pricingRiskScore }
+      : {}),
+    ...(reviewRiskScore !== null ? { review_risk_score: reviewRiskScore } : {}),
+    ...(totalReviews > 0
+      ? { review_risk_breakdown: { total_reviews: totalReviews } }
+      : {}),
+    ...(hasBaitWarning ? { bait_price_warning: true } : {}),
+  };
+
+  // Preserve `normalized.observed_at` untouched so unknown observation times
+  // are never promoted to stale `updated_at` timestamps on the second
+  // `isOfferCurrent` check (DOS/Rate#6570).
+  const projected: Record<string, unknown> = {
+    ...(normalized.id ? { id: normalized.id } : {}),
+    platform: normalized.platform,
+    ...(normalized.title ? { title: normalized.title } : {}),
+    ...(normalized.url ? { url: normalized.url } : {}),
+    price_current: normalized.price_current,
+    ...(normalized.price_original !== null
+      ? { price_original: normalized.price_original }
+      : {}),
+    ...(normalized.rating_count && normalized.rating_count > 0
+      ? { rating_count: normalized.rating_count }
+      : {}),
+    ...(normalized.availability !== undefined
+      ? { availability: normalized.availability }
+      : {}),
+    ...(normalized.observed_at ? { observed_at: normalized.observed_at } : {}),
+    ...(normalized.currency !== undefined
+      ? { currency: normalized.currency }
+      : {}),
+    merchant,
+  };
+  return {
+    offer: projected as unknown as MerchantOffer,
+    sourceFreshness,
+  };
+}
+
+function buildCompactDealRadarDataset(
+  retailMasters: readonly MasterProduct[],
+  offersByMaster: ReadonlyMap<string, MerchantOffer[]>,
+  itemLinks: ReadonlyMap<string, MasterItemLink>,
+  categorySlugById: ReadonlyMap<string, string>
+): DealRadarRawDatasetPayload {
+  const clusters: CompactDealRadarCluster[] = [];
+  const merchants: Record<string, unknown>[] = [];
+  const merchantIndexBySignature = new Map<string, number>();
+  const keptMasterIds = new Set<string>();
+  const displayNamesBySlugEntries: Array<[string, LocalizedDisplayNames]> = [];
+  const seenDisplayNameSlugs = new Set<string>();
+
+  const internMerchant = (merchant: Record<string, unknown>): number => {
+    const signature = JSON.stringify(merchant);
+    const existing = merchantIndexBySignature.get(signature);
+    if (existing !== undefined) return existing;
+    const idx = merchants.length;
+    merchants.push(merchant);
+    merchantIndexBySignature.set(signature, idx);
+    return idx;
+  };
+
+  for (const rawMaster of retailMasters) {
+    const normalizedMaster = normalizeMasterProductRecord(rawMaster);
+    if (!normalizedMaster) continue;
+    const rawItemLink = normalizedMaster.id
+      ? itemLinks.get(normalizedMaster.id)
+      : undefined;
+    const masterCategorySlug = getMasterProductCategorySlug(
+      normalizedMaster,
+      categorySlugById
+    );
+    const matchedVariant = rawItemLink
+      ? (rawItemLink.variants.find((v) => v.id === normalizedMaster.id) ??
+        rawItemLink.variants.find((v) => v.slug === normalizedMaster.slug))
+      : undefined;
+    const canonicalTarget = resolveCanonicalItemTarget({
+      slug: normalizedMaster.slug,
+      categorySlug: masterCategorySlug,
+      itemSlug:
+        rawItemLink?.item.slug ??
+        (typeof normalizedMaster.item_slug === 'string'
+          ? normalizedMaster.item_slug
+          : null),
+      itemCategorySlug:
+        rawItemLink?.item.category_id && categorySlugById.size > 0
+          ? categorySlugById.get(rawItemLink.item.category_id)
+          : null,
+      variantKey:
+        matchedVariant?.variant_key ??
+        (typeof normalizedMaster.variant_key === 'string'
+          ? normalizedMaster.variant_key
+          : null),
+      variantCount: rawItemLink
+        ? rawItemLink.variants.length
+        : safeIsArray(normalizedMaster.item_variants)
+          ? normalizedMaster.item_variants.length
+          : null,
+    });
+
+    const projectedMaster = projectMasterForRadarCache(
+      rawMaster,
+      canonicalTarget.categorySlug
+    );
+    if (!projectedMaster) continue;
+
+    const rawOffers = normalizedMaster.id
+      ? (offersByMaster.get(normalizedMaster.id) ?? [])
+      : [];
+    const projectedOffers: CompactOfferTuple[] = [];
+    for (const rawOffer of rawOffers) {
+      const projected = projectOfferForRadarCache(rawOffer);
+      if (!projected) continue;
+      const { offer: projectedOffer, sourceFreshness } = projected;
+      const merchantObj = isPlainRecord(projectedOffer.merchant)
+        ? (projectedOffer.merchant as unknown as Record<string, unknown>)
+        : {};
+      const merchantIdx = internMerchant(merchantObj);
+      projectedOffers.push([
+        projectedOffer.id ?? '',
+        projectedOffer.platform,
+        projectedOffer.title ?? '',
+        projectedOffer.url ?? '',
+        projectedOffer.price_current,
+        projectedOffer.price_original ?? null,
+        projectedOffer.rating_count ?? 0,
+        projectedOffer.availability ?? null,
+        projectedOffer.observed_at ?? null,
+        (projectedOffer as { currency?: string }).currency ?? null,
+        merchantIdx,
+        sourceFreshness,
+      ]);
+    }
+    if (projectedOffers.length < 2) continue;
+
+    if (normalizedMaster.id) keptMasterIds.add(normalizedMaster.id);
+    if (
+      projectedMaster.displayNames &&
+      !seenDisplayNameSlugs.has(normalizedMaster.slug)
+    ) {
+      seenDisplayNameSlugs.add(normalizedMaster.slug);
+      displayNamesBySlugEntries.push([
+        normalizedMaster.slug,
+        projectedMaster.displayNames,
+      ]);
+    }
+    clusters.push({ m: projectedMaster.master, o: projectedOffers });
+  }
+
+  const { itemsByIdEntries, masterToItemIdEntries } =
+    deduplicateItemLinksForCache(itemLinks, keptMasterIds);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    merchants,
+    clusters,
+    itemsByIdEntries,
+    masterToItemIdEntries,
+    categorySlugEntries: Array.from(categorySlugById.entries()),
+    ...(displayNamesBySlugEntries.length > 0
+      ? { displayNamesBySlugEntries }
+      : {}),
+  };
+}
+
+function trimDealRadarDatasetToBudget(
+  dataset: DealRadarRawDatasetPayload,
+  maxBytes: number
+): DealRadarRawDatasetPayload {
+  const rebuildTrimmed = (keepCount: number): DealRadarRawDatasetPayload => {
+    const slicedClusters = dataset.clusters.slice(0, keepCount);
+    const keptMasterIds = new Set<string>();
+    const keptSlugs = new Set<string>();
+    const remappedMerchants: Record<string, unknown>[] = [];
+    const oldToNewMerchantIdx = new Map<number, number>();
+    const remappedClusters: CompactDealRadarCluster[] = [];
+
+    for (const cluster of slicedClusters) {
+      const masterRecord = isPlainRecord(cluster.m) ? cluster.m : null;
+      const masterId = masterRecord
+        ? readSafeEntityKey(ownProp(masterRecord, 'id'))
+        : null;
+      const masterSlug = masterRecord
+        ? readStringOrEmpty(ownProp(masterRecord, 'slug'))
+        : '';
+      if (masterId) keptMasterIds.add(masterId);
+      if (masterSlug) keptSlugs.add(masterSlug);
+
+      const remappedOffers: CompactOfferTuple[] = cluster.o.map((tuple) => {
+        const oldIdx = tuple[10];
+        let newIdx = oldToNewMerchantIdx.get(oldIdx);
+        if (newIdx === undefined) {
+          newIdx = remappedMerchants.length;
+          remappedMerchants.push(dataset.merchants[oldIdx] ?? {});
+          oldToNewMerchantIdx.set(oldIdx, newIdx);
+        }
+        return [
+          tuple[0],
+          tuple[1],
+          tuple[2],
+          tuple[3],
+          tuple[4],
+          tuple[5],
+          tuple[6],
+          tuple[7],
+          tuple[8],
+          tuple[9],
+          newIdx,
+          tuple[11] ?? null,
+        ];
+      });
+      remappedClusters.push({ m: cluster.m, o: remappedOffers });
+    }
+
+    const keptMasterToItemId = dataset.masterToItemIdEntries.filter(([mId]) =>
+      keptMasterIds.has(mId)
+    );
+    const keptItemIds = new Set(keptMasterToItemId.map(([, iId]) => iId));
+    const keptItemsById = dataset.itemsByIdEntries.filter(([iId]) =>
+      keptItemIds.has(iId)
+    );
+    const keptDisplayNames = dataset.displayNamesBySlugEntries?.filter(
+      ([slug]) => keptSlugs.has(slug)
+    );
+
+    return {
+      generatedAt: dataset.generatedAt,
+      merchants: remappedMerchants,
+      clusters: remappedClusters,
+      itemsByIdEntries: keptItemsById,
+      masterToItemIdEntries: keptMasterToItemId,
+      categorySlugEntries: dataset.categorySlugEntries,
+      ...(keptDisplayNames && keptDisplayNames.length > 0
+        ? { displayNamesBySlugEntries: keptDisplayNames }
+        : {}),
+    };
+  };
+
+  let lo = 0;
+  let hi = dataset.clusters.length;
+  let best: DealRadarRawDatasetPayload | null = null;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = rebuildTrimmed(mid);
+    if (JSON.stringify(candidate).length <= maxBytes) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best ?? rebuildTrimmed(0);
+}
+
+function finalizeDealRadarCacheEntry(
+  cat: CanonicalCategorySlug | 'all',
+  fetchLimit: number,
+  result: DealRadarRawDatasetWithStatusResult
+): DealRadarRawDatasetPayload {
+  if (result.degraded) {
+    throw new DegradedDealRadarSentinel({
+      dataset: result.dataset,
+      categoryMapDegraded: result.categoryMapDegraded,
+      itemLinksDegraded: result.itemLinksDegraded,
+    });
+  }
+  const serializedBytes = JSON.stringify(result.dataset).length;
+  if (serializedBytes > DEAL_RADAR_CACHE_MAX_BYTES) {
+    const trimmed = trimDealRadarDatasetToBudget(
+      result.dataset,
+      DEAL_RADAR_CACHE_MAX_BYTES
+    );
+    const trimmedBytes = JSON.stringify(trimmed).length;
+    log.warn(
+      'deal radar dataset exceeded cache size budget; trimmed trailing clusters to stay cached',
+      {
+        categorySlug: cat,
+        candidateFetchLimit: fetchLimit,
+        bytes: serializedBytes,
+        trimmedBytes,
+        limitBytes: DEAL_RADAR_CACHE_MAX_BYTES,
+        clustersKept: trimmed.clusters.length,
+        clustersTotal: result.dataset.clusters.length,
+      }
+    );
+    return trimmed;
+  }
+  return result.dataset;
+}
+
+function applyCachedDisplayNames<T extends { productSlug: string; displayNames?: LocalizedDisplayNames }>(
+  items: T[],
+  displayNamesBySlug: ReadonlyMap<string, LocalizedDisplayNames>
+): T[] {
+  if (displayNamesBySlug.size === 0 || items.length === 0) return items;
+  return items.map((item) => {
+    const cached = displayNamesBySlug.get(item.productSlug);
+    return cached ? { ...item, displayNames: cached } : item;
+  });
+}
+
+function expandCompactDealRadarClusters(
+  rawClusters: unknown,
+  rawMerchants: unknown
+): Array<{ master: MasterProduct; offers: MerchantOffer[] }> {
+  const merchants = denseArrayElements(rawMerchants);
+  const out: Array<{ master: MasterProduct; offers: MerchantOffer[] }> = [];
+  for (const rawCluster of denseArrayElements(
+    rawClusters,
+    MAX_DEAL_RADAR_CLUSTERS
+  )) {
+    if (!isPlainRecord(rawCluster)) continue;
+    const master = ownProp(rawCluster, 'm');
+    if (!isPlainRecord(master)) continue;
+    const offers: MerchantOffer[] = [];
+    for (const tuple of denseArrayElements(ownProp(rawCluster, 'o'))) {
+      if (!safeIsArray(tuple) || tuple.length < 11) continue;
+      const merchantIdx =
+        typeof tuple[10] === 'number' && Number.isInteger(tuple[10])
+          ? tuple[10]
+          : -1;
+      const rawMerchant =
+        merchantIdx >= 0 && merchantIdx < merchants.length
+          ? merchants[merchantIdx]
+          : null;
+      const offer: Record<string, unknown> = {
+        ...(tuple[0] ? { id: tuple[0] } : {}),
+        platform: tuple[1],
+        ...(tuple[2] ? { title: tuple[2] } : {}),
+        ...(tuple[3] ? { url: tuple[3] } : {}),
+        price_current: tuple[4],
+        ...(tuple[5] !== null ? { price_original: tuple[5] } : {}),
+        ...(typeof tuple[6] === 'number' && tuple[6] > 0
+          ? { rating_count: tuple[6] }
+          : {}),
+        ...(tuple[7] !== null ? { availability: tuple[7] } : {}),
+        ...(tuple[8] !== null ? { observed_at: tuple[8] } : {}),
+        ...(tuple[9] !== null ? { currency: tuple[9] } : {}),
+        ...(tuple.length >= 12 && tuple[11] !== null
+          ? { price_observed_at: tuple[11] }
+          : {}),
+        merchant: isPlainRecord(rawMerchant) ? rawMerchant : {},
+      };
+      offers.push(offer as unknown as MerchantOffer);
+    }
+    out.push({ master: master as unknown as MasterProduct, offers });
+  }
+  return out;
+}
+
+function computeDealRadarFromRawDataset(
+  dataset: DealRadarRawDatasetPayload,
+  options: {
+    categorySlug: CanonicalCategorySlug | 'all';
+    platform: string;
+    limit: number;
+    officialOnly: boolean;
+    minTrust: number;
+  }
+): CrossPlatformDealRadarResponse {
+  const safeDataset = isPlainRecord(dataset) ? dataset : null;
+  const clusters = safeDataset
+    ? expandCompactDealRadarClusters(
+        ownProp(safeDataset, 'clusters'),
+        ownProp(safeDataset, 'merchants')
+      )
+    : [];
+  const itemLinks = rebuildItemLinksFromDeduplicatedEntries(
+    safeDataset ? ownProp(safeDataset, 'itemsByIdEntries') : undefined,
+    safeDataset ? ownProp(safeDataset, 'masterToItemIdEntries') : undefined
+  );
+  const categorySlugById = normalizeCategorySlugMap(
+    mapEntriesToSafeMap<string>(
+      safeDataset ? ownProp(safeDataset, 'categorySlugEntries') : undefined
+    )
+  );
+  const displayNamesBySlug = mapEntriesToSafeMap<LocalizedDisplayNames>(
+    safeDataset ? ownProp(safeDataset, 'displayNamesBySlugEntries') : undefined
+  );
+  const cachedGeneratedAt = safeDataset
+    ? readNullableString(ownProp(safeDataset, 'generatedAt'))
+    : null;
+
+  const radar = computeCrossPlatformDealRadarFromData(clusters, {
+    categorySlug: options.categorySlug,
+    platform: options.platform,
+    limit: options.limit,
+    officialOnly: options.officialOnly,
+    minTrust: options.minTrust,
+    itemLinks,
+    categorySlugById,
+  });
+
+  return {
+    ...radar,
+    ...(cachedGeneratedAt ? { generatedAt: cachedGeneratedAt } : {}),
+    genuineDeals: applyCachedDisplayNames(
+      radar.genuineDeals,
+      displayNamesBySlug
+    ),
+    fakeSaleTraps: applyCachedDisplayNames(
+      radar.fakeSaleTraps,
+      displayNamesBySlug
+    ),
+    priceSpreadLeaders: applyCachedDisplayNames(
+      radar.priceSpreadLeaders,
+      displayNamesBySlug
+    ),
+  };
+}
+
+async function loadCrossPlatformDealRadarRawDataWithStatus(
+  cat: CanonicalCategorySlug | 'all',
+  candidateFetchLimit: number,
+  resolvedDeps: ResolvedDealRadarDeps | null
+): Promise<DealRadarRawDatasetWithStatusResult> {
   if (cat !== 'all' && isNonRetailCategoryOrEntity(cat)) {
     return {
-      radar: computeCrossPlatformDealRadarFromData([], {
-        categorySlug: cat,
-        platform: plat,
-        limit: lim,
-        officialOnly,
-        minTrust,
-      }),
+      dataset: {
+        generatedAt: new Date().toISOString(),
+        merchants: [],
+        clusters: [],
+        itemsByIdEntries: [],
+        masterToItemIdEntries: [],
+        categorySlugEntries: [],
+      },
       categoryMapDegraded: false,
       itemLinksDegraded: false,
       degraded: false,
@@ -3393,7 +4040,7 @@ async function loadCrossPlatformDealRadarDataWithStatus(
       }
     })();
 
-  const fetchLimit = Math.max(36, lim * 2);
+  const fetchLimit = candidateFetchLimit;
   let categorySlugById: Map<string, string>;
   let rawMasters: MasterProduct[];
   let linkedItemMastersDegraded = false;
@@ -3579,111 +4226,85 @@ async function loadCrossPlatformDealRadarDataWithStatus(
   const itemLinksDegraded =
     linkedItemMastersDegraded || itemLinksResult.degraded === true;
 
-  const clusters = retailMasters.map((master) => ({
-    master,
-    offers: master.id ? (offersByMaster.get(master.id) ?? []) : [],
-  }));
-
-  const radar = computeCrossPlatformDealRadarFromData(clusters, {
-    categorySlug: cat,
-    platform: plat,
-    limit: lim,
-    officialOnly,
-    minTrust,
-    itemLinks,
-    categorySlugById,
-  });
-
   return {
-    radar,
+    dataset: buildCompactDealRadarDataset(
+      retailMasters,
+      offersByMaster,
+      itemLinks,
+      categorySlugById
+    ),
     categoryMapDegraded,
     itemLinksDegraded,
     degraded: categoryMapDegraded || itemLinksDegraded,
   };
 }
 
-const _getCrossPlatformDealRadarByKey = cache(
-  (
+const _getCrossPlatformDealRadarDatasetByKey = cache(
+  async (
     categorySlug: CanonicalCategorySlug | 'all',
-    platformFilter: string,
-    limit: number,
-    officialOnly: boolean,
-    minTrust: number
-  ): Promise<CrossPlatformDealRadarWithStatusResult> =>
-    withRateDataCache(
-      async (
-        cat: CanonicalCategorySlug | 'all',
-        plat: string,
-        lim: number,
-        official: boolean,
-        trust: number
-      ): Promise<CrossPlatformDealRadarResponse> => {
-        const result = await loadCrossPlatformDealRadarDataWithStatus(
-          cat,
-          plat,
-          lim,
-          null,
-          official,
-          trust
-        );
-        if (result.degraded) {
-          throw new DegradedDealRadarSentinel({
-            radar: result.radar,
-            categoryMapDegraded: result.categoryMapDegraded,
-            itemLinksDegraded: result.itemLinksDegraded,
-          });
-        }
-        return result.radar;
-      },
-      [
-        // v2: the response gained totalMerchantsAnalyzed and marketOfferCount.
-        // v3: genuine_all_time_low needs 3+ offers (DOS/Rate#1145).
-        // v4: suppress inflated strikethroughs on genuineDeals and preserve composite IDs (DOS/Rate#1702).
-        // v5: emit canonical Item URLs for productHref (DOS/Rate#2040).
-        // v6: include localized displayNames for appliances (DOS/Rate#2060).
-        // v7: filter priced retail masters sorted by merchant_count so non-retail places cannot crowd out category=all radar (DOS/Rate#3433).
-        // v8: attach real source offer observed_at to included deal/trap/spread items (DOS/Rate#4158).
-        // v9: enforce strict DOSafe threat_source provenance, pricing_risk <= 30, and bait_price_warning exclusion on genuineDeals (DOS/Rate#4817).
-        // v10: enforce seller-evidence gate on deep-discount outliers and exclude non-new/already-activated listing titles (DOS/Rate#4818).
-        // v11: thread officialOnly and minTrust into per-cluster offer selection and cache key (DOS/Rate#6560).
-        'rate-cross-platform-deal-radar-v11',
-        categorySlug,
-        platformFilter,
-        String(limit),
-        String(officialOnly),
-        String(minTrust),
-      ],
-      {
-        revalidate: 1800,
-        tags: [
-          RATE_CACHE_TAGS.DEALS,
-          RATE_CACHE_TAGS.PRODUCTS,
-          RATE_CACHE_TAGS.OFFERS,
-          ...(categorySlug !== 'all' ? [categoryCacheTag(categorySlug)] : []),
+    candidateFetchLimit: number
+  ): Promise<DealRadarRawDatasetWithStatusResult> => {
+    try {
+      const cached = await withRateDataCache(
+        async (
+          cat: CanonicalCategorySlug | 'all',
+          fetchLimit: number
+        ): Promise<DealRadarRawDatasetPayload> => {
+          const result = await loadCrossPlatformDealRadarRawDataWithStatus(
+            cat,
+            fetchLimit,
+            null
+          );
+          return finalizeDealRadarCacheEntry(cat, fetchLimit, result);
+        },
+        [
+          // v2: the response gained totalMerchantsAnalyzed and marketOfferCount.
+          // v3: genuine_all_time_low needs 3+ offers (DOS/Rate#1145).
+          // v4: suppress inflated strikethroughs on genuineDeals and preserve composite IDs (DOS/Rate#1702).
+          // v5: emit canonical Item URLs for productHref (DOS/Rate#2040).
+          // v6: include localized displayNames for appliances (DOS/Rate#2060).
+          // v7: filter priced retail masters sorted by merchant_count so non-retail places cannot crowd out category=all radar (DOS/Rate#3433).
+          // v8: attach real source offer observed_at to included deal/trap/spread items (DOS/Rate#4158).
+          // v9: enforce strict DOSafe threat_source provenance, pricing_risk <= 30, and bait_price_warning exclusion on genuineDeals (DOS/Rate#4817).
+          // v10: enforce seller-evidence gate on deep-discount outliers and exclude non-new/already-activated listing titles (DOS/Rate#4818).
+          // v11: thread officialOnly and minTrust into per-cluster offer selection and cache key (DOS/Rate#6560).
+          // v12: cache compact projected raw dataset (clusters, deduplicated itemLinks, categorySlugById, displayNames, generatedAt) keyed only by bounded (category, candidateFetchLimit) so minTrust/officialOnly/platform cannot bust the cache, guard 1.5 MB budget, and widen category=all candidate pool for selective filters (DOS/Rate#6570).
+          'rate-cross-platform-deal-radar-v12',
+          categorySlug,
+          String(candidateFetchLimit),
         ],
-      }
-    )(categorySlug, platformFilter, limit, officialOnly, minTrust)
-      .then((radar): CrossPlatformDealRadarWithStatusResult => ({
-        radar,
+        {
+          revalidate: 1800,
+          tags: [
+            RATE_CACHE_TAGS.DEALS,
+            RATE_CACHE_TAGS.PRODUCTS,
+            RATE_CACHE_TAGS.OFFERS,
+            ...(categorySlug !== 'all' ? [categoryCacheTag(categorySlug)] : []),
+          ],
+        }
+      )(categorySlug, candidateFetchLimit);
+
+      return {
+        dataset: cached,
         categoryMapDegraded: false,
         itemLinksDegraded: false,
         degraded: false,
-      }))
-      .catch((err: unknown): CrossPlatformDealRadarWithStatusResult => {
-        if (isDegradedDealRadarSentinel(err)) {
-          const payload = DEGRADED_DEAL_RADAR_PAYLOADS.get(err);
-          if (payload) {
-            return {
-              radar: payload.radar,
-              categoryMapDegraded: payload.categoryMapDegraded,
-              itemLinksDegraded: payload.itemLinksDegraded,
-              degraded:
-                payload.categoryMapDegraded || payload.itemLinksDegraded,
-            };
-          }
+      };
+    } catch (err: unknown) {
+      if (isDegradedDealRadarSentinel(err)) {
+        const payload = DEGRADED_DEAL_RADAR_PAYLOADS.get(err);
+        if (payload) {
+          return {
+            dataset: payload.dataset,
+            categoryMapDegraded: payload.categoryMapDegraded,
+            itemLinksDegraded: payload.itemLinksDegraded,
+            degraded: payload.categoryMapDegraded || payload.itemLinksDegraded,
+          };
         }
-        throw err;
-      })
+      }
+      throw err;
+    }
+  }
 );
 
 /**
@@ -3705,24 +4326,50 @@ export function getCrossPlatformDealRadarWithStatus(
 ): Promise<CrossPlatformDealRadarWithStatusResult> {
   const { categoryFilter, platformFilter, limit, officialOnly, minTrust } =
     normalizeDealRadarOptions(options);
-  const resolvedDeps = resolveDealRadarDeps(deps);
-  if (resolvedDeps) {
-    return loadCrossPlatformDealRadarDataWithStatus(
-      categoryFilter,
-      platformFilter,
-      limit,
-      resolvedDeps,
-      officialOnly,
-      minTrust
-    );
+  if (categoryFilter !== 'all' && isNonRetailCategoryOrEntity(categoryFilter)) {
+    return Promise.resolve({
+      radar: computeCrossPlatformDealRadarFromData([], {
+        categorySlug: categoryFilter,
+        platform: platformFilter,
+        limit,
+        officialOnly,
+        minTrust,
+      }),
+      categoryMapDegraded: false,
+      itemLinksDegraded: false,
+      degraded: false,
+    });
   }
-  return _getCrossPlatformDealRadarByKey(
+  const candidateFetchLimit = resolveDealRadarCandidateFetchLimit(
     categoryFilter,
     platformFilter,
     limit,
     officialOnly,
     minTrust
   );
+  const resolvedDeps = resolveDealRadarDeps(deps);
+  const rawPromise = resolvedDeps
+    ? loadCrossPlatformDealRadarRawDataWithStatus(
+        categoryFilter,
+        candidateFetchLimit,
+        resolvedDeps
+      )
+    : _getCrossPlatformDealRadarDatasetByKey(
+        categoryFilter,
+        candidateFetchLimit
+      );
+  return rawPromise.then((rawResult) => ({
+    radar: computeDealRadarFromRawDataset(rawResult.dataset, {
+      categorySlug: categoryFilter,
+      platform: platformFilter,
+      limit,
+      officialOnly,
+      minTrust,
+    }),
+    categoryMapDegraded: rawResult.categoryMapDegraded,
+    itemLinksDegraded: rawResult.itemLinksDegraded,
+    degraded: rawResult.degraded,
+  }));
 }
 
 export function getCrossPlatformDealRadar(

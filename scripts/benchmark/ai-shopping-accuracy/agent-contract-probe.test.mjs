@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 import { renderAgentContractReportHtml } from './render-agent-contract-report.mjs';
@@ -23,6 +24,7 @@ import {
   evaluateAiDigestJson,
   evaluateAiDigestMarkdown,
   evaluateBuyOrWait,
+  evaluateLlmsTxt,
   evaluateMcpCompletionComplete,
   evaluateMcpContextCompletion,
   evaluateMcpPromptsGet,
@@ -1759,4 +1761,155 @@ test('validateDataFreshnessHeader is enforced on ai-digest JSON/Markdown and buy
     );
     assert.equal(unknownRejected.checks.find((c) => c.id === ev.checkId)?.pass, false);
   }
+});
+
+test('issue #6569: GFM table URL extraction hardening and linear-time delimiter matching', () => {
+  // 1. Escaped pipes in subsequent table columns must be skipped (even when requireFollowingUrl is false).
+  assert.equal(
+    hasCanonicalRateOriginUrl('X | https://example.org/?q=a\\|https://rate.vn'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('| col1 | https://example.org/?q=a\\|https://rate.vn |'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('Endpoint | URL\n---|---\nX | https://example.org/?q=a\\|https://rate.vn'),
+    false
+  );
+  // Continue searching past escaped pipe to a later unescaped pipe boundary.
+  assert.equal(
+    hasCanonicalRateOriginUrl('X | https://example.org/?q=a\\|b|https://rate.vn'),
+    true
+  );
+  // Even backslashes leave the pipe unescaped.
+  assert.equal(
+    hasCanonicalRateOriginUrl('X | https://example.org/?q=a\\\\|https://rate.vn'),
+    true
+  );
+
+  // 2. Non-table heading and prose pipes must not satisfy required_sections_present.
+  const dry = buildDryRunFixtures();
+  const baseWithoutCombo = dry.llmsTxt.body.replaceAll(
+    'https://api.rate.vn/v1/combo-cart',
+    'https://example.invalid/removed'
+  );
+  assert.notEqual(baseWithoutCombo, dry.llmsTxt.body);
+  for (const [label, line] of [
+    ['heading pipe prose', '## A | B: https://example.org/?q=x|https://api.rate.vn/v1/combo-cart'],
+    ['heading direct pipe', '## A | https://example.org/?q=x|https://api.rate.vn/v1/combo-cart'],
+    ['blockquoted heading pipe', '> ## A | B: https://example.org/?q=x|https://api.rate.vn/v1/combo-cart'],
+    ['plain prose pipe', 'Note: A | B: https://example.org/?q=x|https://api.rate.vn/v1/combo-cart'],
+    ['fenced pseudo-table pipe', '```\nX | https://example.org/?q=x|https://api.rate.vn/v1/combo-cart\n```'],
+  ]) {
+    const res = evaluateLlmsTxt(`${baseWithoutCombo}\n${line}\n`, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.llmsTxt.headers,
+    });
+    const sectionsCheck = res.checks.find((c) => c.id === 'required_sections_present');
+    assert.equal(
+      sectionsCheck?.pass,
+      false,
+      `${label} must not satisfy required_sections_present`
+    );
+    assert.equal(
+      sectionsCheck?.sample,
+      'https://api.rate.vn/v1/combo-cart',
+      `${label} must specifically fail for missing combo-cart`
+    );
+  }
+
+  // 3. Fenced pseudo-tables (backtick and tilde) stay non-table; -|- rows inside open tables stay body.
+  assert.equal(
+    hasCanonicalRateOriginUrl('```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('~~~\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n~~~'),
+    false
+  );
+  // Shorter fence does not close a longer fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl('````\ncode\n```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n````'),
+    false
+  );
+  // Exiting a blockquote closes a fence opened inside that blockquote.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> ```\n> inside\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes'),
+    true
+  );
+  // A -|- row inside an open table stays classified as body, so following body rows split cleanly.
+  assert.equal(
+    hasCanonicalRateOriginUrl('Endpoint|Notes\n---|---\n-|-\nhttps://rate.vn|Notes'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('> Endpoint|Notes\n> ---|---\n> -|-\n> https://rate.vn|Notes'),
+    true
+  );
+
+  // 4. Bare-origin first-cell pipe split only in body rows with no '@' before authEnd.
+  assert.equal(
+    hasCanonicalRateOriginUrl('Endpoint|Notes\n---|---\nhttps://rate.vn|Notes'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('https://rate.vn|evil.example/\n---|---'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('Endpoint|Notes\n---|---\nhttps://user@rate.vn|Notes'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('Endpoint|Notes\n---|---\nhttps://rate.vn|@evil.example/'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('Endpoint|Notes\n---|---\nhttps://a|b@rate.vn|Notes'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('Endpoint|Notes\n---|---\nhttps://rate.vn|user@evil.example/'),
+    false
+  );
+
+  // 5. Linear-time check on 10,000-space indented lines (no quadratic backtracking).
+  const indent = ' '.repeat(10_000);
+  const longHeader = `${indent}https://rate.vn|evil.example/\n${indent}---|---`;
+  const longDelimiterLike = `${indent}|${'   -   |'.repeat(100)}x`;
+  const start = performance.now();
+  assert.equal(hasCanonicalRateOriginUrl(longHeader), false);
+  assert.equal(hasCanonicalRateOriginUrl(`${longDelimiterLike}\n${indent}https://rate.vn|evil.example/`), false);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 50, `Expected linear-time evaluation (< 50ms), took ${elapsedMs.toFixed(2)}ms`);
+
+  // 6. Column-0 URLs after a line containing a URL must refresh table state (no newline off-by-one).
+  assert.equal(
+    hasCanonicalRateOriginUrl('| https://example.org |\nhttps://rate.vn|evil.example/'),
+    false
+  );
+  const headerAfterUrlRes = evaluateLlmsTxt(
+    `${baseWithoutCombo}\nSee https://example.org/docs\nhttps://api.rate.vn/v1/combo-cart|Combo\n---|---\n`,
+    {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.llmsTxt.headers,
+    }
+  );
+  assert.equal(
+    headerAfterUrlRes.checks.find((c) => c.id === 'required_sections_present')?.pass,
+    true
+  );
+
+  // 7. Fences opened on a list-marker line close cleanly and do not swallow subsequent tables.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- ```\n  code\n  ```\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('1. ~~~\n   code\n   ~~~\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes'),
+    true
+  );
 });
