@@ -7405,7 +7405,7 @@ function buildOriginPiiEchoVariants(submittedCode) {
   addVariant(decoded);
   // Collapse digit separators (e.g. 0901/234/567 -> 0901234567) for phone/CCCD-like inputs.
   for (const candidate of [submittedCode, decoded]) {
-    if (/^[(\s]*\+?\d[\d\s()._/-]{5,}$/.test(candidate.trim())) {
+    if (/^[(\s]*\+?[(\s]*\d[\d\s()._/-]{5,}$/.test(candidate.trim())) {
       const compact = candidate.replace(/[\s()._/-]/g, '');
       addVariant(compact);
       if (compact.startsWith('+')) {
