@@ -139,7 +139,7 @@ const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 export const ORIGIN_SERIAL_LABEL_RE =
   /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)(?:\s*[:#=._/-]\s*|\s+)/i;
 export const ORIGIN_PII_LABEL_RE =
-  /^(?:(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[:#=]\s*|EMAIL(?:\s*[:#=._/-]\s*|\s+)|(?:TEL|PHONE|MOBILE)(?:(?:\s*[._/-]\s*|\s+)(?:[A-Za-z]{1,6}[\s._/-]?)?)?\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:(?:\s*[._/-]\s*|\s+)(?=[^\s]*\d)[A-Za-z0-9._/-]+|\d[A-Za-z0-9._/-]*)$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s+|\d))/i;
+  /^(?:(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[:#=]\s*|EMAIL(?:\s*[:#=._/-]\s*|\s+)|(?:TEL|PHONE|MOBILE)(?:(?:\s*[._/-]\s*|\s+)(?:[A-Za-z]{1,6}[\s._/-]?)?)?\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:\s*[._/-]\s*(?=[^\s]*\d)[A-Za-z0-9._/-]+|\s+(?=.*\d)[A-Za-z0-9\s._/-]+|\d{5,}[A-Za-z0-9._/-]*)$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s+|\d))/i;
 
 export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
   if (!/[._/]/.test(rawCode)) return false;

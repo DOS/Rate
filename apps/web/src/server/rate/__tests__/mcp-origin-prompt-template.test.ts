@@ -346,11 +346,13 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'TEL-0901234567',
       'TEL-0901/234/567',
       'INV123456',
+      'INV 2026 001',
       'INV-2026-001',
       'INV_2026_001',
       'INV.2026.001',
       'INVOICE-HD00123',
       'ORDER123456',
+      'ORDER HD 00123',
       'ORDER-AB12345',
       'ORDER/AB12345',
       'INV-2026-A001',
@@ -720,12 +722,14 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         'TEL-0901234567',
         'TEL-0901/234/567',
         'INV123456',
+        'INV 2026 001',
         'INVOICE123456',
         'INV-2026-001',
         'INV_2026_001',
         'INV.2026.001',
         'INVOICE-HD00123',
         'ORDER123456',
+        'ORDER HD 00123',
         'ORDER-AB12345',
         'ORDER/AB12345',
         'INV-2026-A001',
@@ -823,7 +827,12 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
 
     // Valid MPNs (plain and %2F-encoded) remain accepted on both refs.
     for (const ref of refs) {
-      for (const validMpn of ['MYX33VN/A', 'MYX33VN%2FA', 'SN550']) {
+      for (const validMpn of [
+        'MYX33VN/A',
+        'MYX33VN%2FA',
+        'SN550',
+        'INV2000W',
+      ]) {
         const mpnOutcome = await resolveMcpCompletion(
           {
             ref,
