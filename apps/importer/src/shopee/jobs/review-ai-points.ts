@@ -65,6 +65,7 @@ import {
   isAbortError,
   readBoundedResponseText,
 } from '../http-bounded-body.js';
+import { signInWithRateWorkerBroker, takeRateWorkerBrokerConfig } from '../rate-worker-broker.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import { reviewPointWeight, type CategoryRow, type PointMasterRow } from './product-points.js';
 import {
@@ -3819,9 +3820,12 @@ if (isDirectExecution) {
     ).trim();
     const email = readEnvString(process.env, 'RATE_WORKER_EMAIL').trim();
     const password = readEnvString(process.env, 'RATE_WORKER_PASSWORD');
-    if (!rawUrl.trim() || !key || !email || !password) {
+    const broker = takeRateWorkerBrokerConfig(process.env);
+    if (!rawUrl.trim() || !key || (!broker && (!email || !password))) {
       throw new Error(
-        'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL or RATE_WORKER_PASSWORD in environment.'
+        broker
+          ? 'Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY in environment.'
+          : 'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL or RATE_WORKER_PASSWORD in environment.'
       );
     }
     const modelName = (
@@ -3846,10 +3850,12 @@ if (isDirectExecution) {
     const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
     const client = createClient(url, key, { auth: { persistSession: false } });
     const { raw: authRes } = await awaitQueryResult(
-      client.auth.signInWithPassword({
-        email,
-        password,
-      })
+      broker
+        ? signInWithRateWorkerBroker(client, broker)
+        : client.auth.signInWithPassword({
+            email,
+            password,
+          })
     );
     try {
       validateWorkerAuthResponse(authRes);

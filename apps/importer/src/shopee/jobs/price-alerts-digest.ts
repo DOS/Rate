@@ -63,6 +63,11 @@ import {
   detectCategorySlug,
   type CanonicalCategorySlug,
 } from '../product-normalizer.js';
+import {
+  signInWithRateWorkerBroker,
+  takeRateWorkerBrokerConfig,
+  type RateWorkerBrokerAuthClient,
+} from '../rate-worker-broker.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('PriceAlertsDigestJob');
@@ -1467,10 +1472,13 @@ export async function getWorkerRateClient(
   ).trim();
   const email = ownStringProp(env, 'RATE_WORKER_EMAIL').trim();
   const password = ownStringProp(env, 'RATE_WORKER_PASSWORD');
+  const broker = takeRateWorkerBrokerConfig(env);
 
-  if (!rawUrl.trim() || !publishableKey || !email || !password) {
+  if (!rawUrl.trim() || !publishableKey || (!broker && (!email || !password))) {
     throw new Error(
-      'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL, or RATE_WORKER_PASSWORD in environment.'
+      broker
+        ? 'Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY in environment.'
+        : 'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL, or RATE_WORKER_PASSWORD in environment.'
     );
   }
 
@@ -1516,10 +1524,12 @@ export async function getWorkerRateClient(
   };
 
   const { raw: authResponse } = await awaitQueryResult(
-    signInFn({
-      email,
-      password,
-    })
+    broker
+      ? signInWithRateWorkerBroker(client as unknown as RateWorkerBrokerAuthClient, broker)
+      : signInFn({
+          email,
+          password,
+        })
   );
 
   try {

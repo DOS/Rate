@@ -66,6 +66,12 @@ import {
   resolveBackfillSupabaseTarget,
 } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
+import {
+  signInWithRateWorkerBroker,
+  takeRateWorkerBrokerConfig,
+  type RateWorkerBrokerAuthClient,
+  type RateWorkerBrokerConfig,
+} from '../rate-worker-broker.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import { reviewPointWeight, type CategoryRow, type PointMasterRow } from './product-points.js';
 
@@ -953,6 +959,8 @@ export interface VerifiedWorkerAuth {
 export interface RateWorkerAuthClient {
   readonly auth: {
     signInWithPassword(credentials: { email: string; password: string }): unknown;
+    /** Needed only for a broker sign-in. */
+    verifyOtp?(params: { token_hash: string; type: 'magiclink' }): unknown;
     signOut(): unknown;
   };
 }
@@ -1091,22 +1099,11 @@ export function validateWorkerAuthResponse(raw: unknown): VerifiedWorkerAuth {
   return { session: rawSession, user: rawUser, role };
 }
 
-/**
- * Signs in as the `rate_worker` user, validates the auth response envelope, runs
- * the job callback, and always performs best-effort `signOut` cleanup in `finally`
- * without masking the primary job or validation error.
- */
-export async function withRateWorkerSession<T>(
-  client: RateWorkerAuthClient,
-  credentials: { readonly email: string; readonly password: string },
-  run: (auth: VerifiedWorkerAuth) => Promise<T> | T
-): Promise<T> {
-  if (typeof run !== 'function') {
-    throw new Error('withRateWorkerSession requires a callback function.');
-  }
-  if (!isPlainRecord(credentials)) {
-    throw new Error('Sign-in as the rate_worker user failed: missing credentials');
-  }
+export type RateWorkerCredentials =
+  | { readonly email: string; readonly password: string }
+  | { readonly broker: RateWorkerBrokerConfig };
+
+function readPasswordCredentials(credentials: unknown): { email: string; password: string } {
   const rawEmail = readEnvelopePropStrict(credentials, 'email');
   const rawPassword = readEnvelopePropStrict(credentials, 'password');
   if (
@@ -1122,6 +1119,29 @@ export async function withRateWorkerSession<T>(
   if (!email || !password) {
     throw new Error('Sign-in as the rate_worker user failed: missing credentials');
   }
+  return { email, password };
+}
+
+/**
+ * Signs in as the `rate_worker` user (password, or the session broker), validates
+ * the auth response envelope, runs the job callback, and always performs best-effort `signOut` cleanup in `finally`
+ * without masking the primary job or validation error.
+ */
+export async function withRateWorkerSession<T>(
+  client: RateWorkerAuthClient,
+  credentials: RateWorkerCredentials,
+  run: (auth: VerifiedWorkerAuth) => Promise<T> | T
+): Promise<T> {
+  if (typeof run !== 'function') {
+    throw new Error('withRateWorkerSession requires a callback function.');
+  }
+  if (!isPlainRecord(credentials)) {
+    throw new Error('Sign-in as the rate_worker user failed: missing credentials');
+  }
+  const broker = Object.hasOwn(credentials, 'broker')
+    ? (credentials as { broker: RateWorkerBrokerConfig }).broker
+    : null;
+  const passwordCredentials = broker ? null : readPasswordCredentials(credentials);
 
   const authProp = readOwnOrProtoProp(client, 'auth');
   if (
@@ -1145,7 +1165,11 @@ export async function withRateWorkerSession<T>(
     throw new Error('Supabase client method "signOut" is not available');
   }
 
-  const { raw: authRes } = await awaitQueryResult(signInFn({ email, password }));
+  const { raw: authRes } = await awaitQueryResult(
+    passwordCredentials
+      ? signInFn(passwordCredentials)
+      : signInWithRateWorkerBroker(client as RateWorkerBrokerAuthClient, broker!)
+  );
   try {
     const verified = validateWorkerAuthResponse(authRes);
     return await run(verified);
@@ -2562,14 +2586,17 @@ if (isDirectExecution) {
     ).trim();
     const email = readEnvString(process.env, 'RATE_WORKER_EMAIL').trim();
     const password = readEnvString(process.env, 'RATE_WORKER_PASSWORD');
-    if (!rawUrl.trim() || !key || !email || !password) {
+    const broker = takeRateWorkerBrokerConfig(process.env);
+    if (!rawUrl.trim() || !key || (!broker && (!email || !password))) {
       throw new Error(
-        'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL or RATE_WORKER_PASSWORD in environment.'
+        broker
+          ? 'Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY in environment.'
+          : 'Missing SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL or RATE_WORKER_PASSWORD in environment.'
       );
     }
     const { url, host } = resolveBackfillSupabaseTarget(rawUrl);
     const client = createClient(url, key, { auth: { persistSession: false } });
-    await withRateWorkerSession(client, { email, password }, async () => {
+    await withRateWorkerSession(client, broker ? { broker } : { email, password }, async () => {
       const supabase = scopeSupabaseToRate(client);
       // The host is not secret; it shows which project the job reads.
       logger.info('review_values.target', `Target: ${host} (${apply ? 'apply' : 'dry run'})`, {
