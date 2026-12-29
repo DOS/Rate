@@ -457,7 +457,8 @@ export function buildPublicPolicyRateLimitHeaders(
 export const PUBLIC_API_RATE_LIMIT_HEADERS: Record<string, string> =
   buildPublicPolicyRateLimitHeaders(120, 60);
 
-const PUBLIC_API_BASE_EXPOSE_HEADERS =
+/** `Access-Control-Expose-Headers` value for public JSON API responses. */
+export const PUBLIC_API_BASE_EXPOSE_HEADERS =
   'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness';
 
 export const PUBLIC_API_CORS_HEADERS: Record<string, string> = {

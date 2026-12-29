@@ -30,6 +30,10 @@ import {
 } from './place-claims';
 import { PLACE_PHOTO_SOURCES, PLACE_PHOTO_STATUSES } from './place-photos';
 import { DATA_FRESHNESS_HEADER, PUBLIC_API_ENDPOINTS } from './agent-telemetry';
+import {
+  PUBLIC_API_BASE_EXPOSE_HEADERS,
+  PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
+} from './api-handler';
 import { setOwnProperty } from '@/lib/client-guards';
 
 export interface OpenApiParameter {
@@ -1918,6 +1922,14 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Approximate LLM token count estimate for the Markdown response body.',
                   schema: { type: 'integer', example: 420 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients, including the Markdown metadata headers `Content-Signal` and `X-Markdown-Tokens`.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
+                  },
                 },
                 'X-Content-Type-Options': {
                   description: 'Prevents MIME sniffing (`nosniff`).',
@@ -7617,6 +7629,13 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Approximate LLM token count estimate for the Markdown response body (emitted on `format=markdown` responses).',
                   schema: { type: 'integer', example: 420 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description: `Response headers readable by cross-origin browser clients. \`format=markdown\` responses include \`Content-Signal, X-Markdown-Tokens\` (see the example); \`format=json\` responses expose only the base list \`${PUBLIC_API_BASE_EXPOSE_HEADERS}\`.`,
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
+                  },
                 },
               },
               content: {
