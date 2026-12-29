@@ -323,7 +323,8 @@ function buildNullProtoRateLimitResponse(
   rateLimit?: {
     readonly limit?: number;
     readonly resetSeconds?: number;
-  }
+  },
+  windowSeconds = INSPECT_ORIGIN_LOOKUP_WINDOW_SECONDS
 ): NextResponse {
   const cleanedMessage =
     typeof message === 'string' ? sanitizeLoneSurrogates(message) : '';
@@ -335,6 +336,12 @@ function buildNullProtoRateLimitResponse(
     retryAfterSeconds >= 1
       ? Math.min(86_400, retryAfterSeconds)
       : 60;
+  const safeWindowSeconds =
+    typeof windowSeconds === 'number' &&
+    Number.isSafeInteger(windowSeconds) &&
+    windowSeconds >= 1
+      ? Math.min(86_400, windowSeconds)
+      : INSPECT_ORIGIN_LOOKUP_WINDOW_SECONDS;
   const effectiveResetSeconds =
     typeof rateLimit?.resetSeconds === 'number' &&
     Number.isFinite(rateLimit.resetSeconds) &&
@@ -344,7 +351,7 @@ function buildNullProtoRateLimitResponse(
   const effectiveLimit =
     typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
       ? rateLimit.limit
-      : 60;
+      : INSPECT_ORIGIN_LOOKUP_MAX_REQUESTS;
   const rlHeaders = buildRateLimitHeaders({
     limit: effectiveLimit,
     remaining: 0,
@@ -352,7 +359,7 @@ function buildNullProtoRateLimitResponse(
   });
   const rlPolicyHeaders = buildPublicPolicyRateLimitHeaders(
     effectiveLimit,
-    safeRetryAfterSeconds
+    safeWindowSeconds
   );
 
   const headers = Object.create(null) as Record<string, string>;
@@ -418,7 +425,8 @@ function inspectRateLimitNullProtoResponse(
       limit: rateLimit?.limit ?? INSPECT_ORIGIN_LOOKUP_MAX_REQUESTS,
       resetSeconds:
         rateLimit?.resetSeconds ?? INSPECT_ORIGIN_LOOKUP_WINDOW_SECONDS,
-    }
+    },
+    INSPECT_ORIGIN_LOOKUP_WINDOW_SECONDS
   );
 }
 
@@ -802,7 +810,8 @@ async function handleOriginLookupGet(request: NextRequest | Request) {
         return buildNullProtoRateLimitResponse(
           'Rate limit exceeded. Maximum 10 live origin lookups per minute.',
           FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS,
-          freshCheck
+          freshCheck,
+          FRESH_ORIGIN_LOOKUP_WINDOW_SECONDS
         );
       }
 

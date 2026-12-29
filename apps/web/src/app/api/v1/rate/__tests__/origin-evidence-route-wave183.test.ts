@@ -392,8 +392,8 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
 
             // 429 RATE_LIMIT_EXCEEDED: null-proto, emits RateLimit-Policy, exposes Retry-After, RateLimit-Policy, and X-Rate-Data-Freshness
             const origNow = Date.now;
-            const pinnedNow = origNow();
-            Date.now = () => pinnedNow;
+            let currentNow = origNow();
+            Date.now = () => currentNow;
             try {
               const burstIp = nextIp();
               let res429: Response | null = null;
@@ -442,6 +442,33 @@ describe('Wave 183: GET /api/v1/rate/origin-evidence/[uid] 503 outages, URL boun
                 error:
                   'Rate limit exceeded. Maximum 30 inspections per minute.',
               });
+
+              // Mid-window check: Retry-After shrinks (< 60) while RateLimit-Policy stays 30;w=60
+              currentNow += 25_000;
+              const res429Mid = await route.GET(
+                new NextRequest(BASE_URL, {
+                  headers: { 'x-forwarded-for': burstIp },
+                }),
+                makeValidContext()
+              );
+              assertErrorInvariants(res429Mid, 429, '429 inspect mid-window');
+              assert.equal(res429Mid.headers.get('ratelimit-limit'), '30');
+              assert.equal(res429Mid.headers.get('ratelimit-remaining'), '0');
+              assert.equal(
+                res429Mid.headers.get('ratelimit-policy'),
+                '30;w=60'
+              );
+              const retryAfterMid = Number(
+                res429Mid.headers.get('retry-after')
+              );
+              assert.ok(
+                retryAfterMid >= 1 && retryAfterMid < 60,
+                `expected mid-window Retry-After in [1, 59], got ${retryAfterMid}`
+              );
+              assert.equal(
+                res429Mid.headers.get('ratelimit-reset'),
+                String(retryAfterMid)
+              );
             } finally {
               Date.now = origNow;
             }
