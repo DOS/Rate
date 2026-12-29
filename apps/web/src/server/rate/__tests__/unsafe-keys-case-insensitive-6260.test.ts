@@ -137,6 +137,12 @@ function makeObjectWithOwnKey(
   return obj;
 }
 
+const SURROGATE_FOLDED_FILES = new Set<string>([
+  'src/server/rate/buy-or-wait.ts',
+  'src/server/rate/reviewer-profiles.ts',
+  'src/server/rate/item-view-telemetry.ts',
+]);
+
 describe('Case-insensitive unsafe-key hardening (DOS/Rate#6260)', () => {
   it('uses canonical lowercase UNSAFE_KEYS and case-insensitive isUnsafeKey across all 4 target files', () => {
     for (const relPath of TARGET_FILES) {
@@ -144,17 +150,31 @@ describe('Case-insensitive unsafe-key hardening (DOS/Rate#6260)', () => {
       const source = fs.readFileSync(absPath, 'utf8');
 
       const directCalls = [...source.matchAll(/UNSAFE_KEYS\.has\(/g)];
-      assert.equal(
-        directCalls.length,
-        1,
-        `${relPath}: expected exactly 1 UNSAFE_KEYS.has(...) inside isUnsafeKey, found ${directCalls.length}`
-      );
+      if (SURROGATE_FOLDED_FILES.has(relPath)) {
+        assert.equal(
+          directCalls.length,
+          2,
+          `${relPath}: expected exactly 2 UNSAFE_KEYS.has(...) calls inside isUnsafeKey, found ${directCalls.length}`
+        );
 
-      assert.match(
-        source,
-        /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{\s*return\s+UNSAFE_KEYS\.has\(key\.toLowerCase\(\)\);\s*\}/,
-        `${relPath}: missing canonical case-insensitive isUnsafeKey helper`
-      );
+        assert.match(
+          source,
+          /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{[\s\S]*?UNSAFE_KEYS\.has\(key\.toLowerCase\(\)\)[\s\S]*?sanitizeLoneSurrogates\(key\)[\s\S]*?UNSAFE_KEYS\.has\(cleaned\.toLowerCase\(\)\)/,
+          `${relPath}: missing canonical case-insensitive + surrogate-cleaned isUnsafeKey helper`
+        );
+      } else {
+        assert.equal(
+          directCalls.length,
+          1,
+          `${relPath}: expected exactly 1 UNSAFE_KEYS.has(...) inside isUnsafeKey, found ${directCalls.length}`
+        );
+
+        assert.match(
+          source,
+          /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{\s*return\s+UNSAFE_KEYS\.has\(key\.toLowerCase\(\)\);\s*\}/,
+          `${relPath}: missing canonical case-insensitive isUnsafeKey helper`
+        );
+      }
 
       const unsafeSet = extractUnsafeKeysSet(source, relPath);
       for (const entry of unsafeSet) {

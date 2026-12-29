@@ -109,22 +109,39 @@ function nextTestIp(): string {
   return `198.51.100.${(ipSeq % 240) + 10}`;
 }
 
+const SURROGATE_FOLDED_FILES = new Set<string>([
+  'src/server/rate/agent-telemetry.ts',
+]);
+
 describe('Case-insensitive isUnsafeKey guards (DOS/Rate#6197)', () => {
   it('leaves zero direct UNSAFE_KEYS.has(...) calls outside isUnsafeKey across all 4 files', () => {
     for (const relPath of TARGET_FILES) {
       const absPath = path.join(webRoot, relPath);
       const source = fs.readFileSync(absPath, 'utf8');
       const matches = [...source.matchAll(/UNSAFE_KEYS\.has\(/g)];
-      assert.equal(
-        matches.length,
-        1,
-        `${relPath}: expected exactly 1 UNSAFE_KEYS.has(...) inside isUnsafeKey, found ${matches.length}`
-      );
-      assert.match(
-        source,
-        /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{\s*return\s+UNSAFE_KEYS\.has\(key\.toLowerCase\(\)\);\s*\}/,
-        `${relPath}: missing canonical case-insensitive isUnsafeKey helper`
-      );
+      if (SURROGATE_FOLDED_FILES.has(relPath)) {
+        assert.equal(
+          matches.length,
+          2,
+          `${relPath}: expected exactly 2 UNSAFE_KEYS.has(...) calls inside isUnsafeKey, found ${matches.length}`
+        );
+        assert.match(
+          source,
+          /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{[\s\S]*?UNSAFE_KEYS\.has\(key\.toLowerCase\(\)\)[\s\S]*?sanitizeLoneSurrogates\(key\)[\s\S]*?UNSAFE_KEYS\.has\(cleaned\.toLowerCase\(\)\)/,
+          `${relPath}: missing canonical case-insensitive + surrogate-cleaned isUnsafeKey helper`
+        );
+      } else {
+        assert.equal(
+          matches.length,
+          1,
+          `${relPath}: expected exactly 1 UNSAFE_KEYS.has(...) inside isUnsafeKey, found ${matches.length}`
+        );
+        assert.match(
+          source,
+          /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{\s*return\s+UNSAFE_KEYS\.has\(key\.toLowerCase\(\)\);\s*\}/,
+          `${relPath}: missing canonical case-insensitive isUnsafeKey helper`
+        );
+      }
     }
   });
 

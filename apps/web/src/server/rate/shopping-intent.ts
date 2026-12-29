@@ -84,6 +84,7 @@ import {
   isPlainRecord,
   normalizeZero,
   safeIsArray,
+  sanitizeLoneSurrogates,
   setOwnProperty,
 } from '@/lib/client-guards';
 
@@ -133,7 +134,11 @@ const COMBINING_MARK_SINGLE_RE = /^\p{M}$/u;
 const LOCALE_CODE_RE = /^(vi|en)(?:[-_][a-zA-Z]{2,4})?$/i;
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key.toLowerCase());
+  if (UNSAFE_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_KEYS.has(cleaned.toLowerCase());
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
