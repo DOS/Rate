@@ -18,6 +18,7 @@ import {
 import {
   MCP_CLAUDE_DIRECTORY_URL,
   MCP_GLAMA_CONNECTOR_URL,
+  MCP_OPENAPI_URL,
   MCP_REPOSITORY_URL,
 } from './mcp-registry-constants';
 import {
@@ -2045,7 +2046,7 @@ export function sanitizeJsonLdOffers(
   return top;
 }
 
-export const RATE_OPENAPI_SPEC_URL = 'https://api.rate.vn/v1/openapi.json';
+export const RATE_OPENAPI_SPEC_URL = MCP_OPENAPI_URL;
 export const RATE_OPEN_CORE_LICENSE_URL = 'https://github.com/DOS/Rate';
 
 export interface SpeakableSpecificationNode {
@@ -2604,7 +2605,7 @@ export function developersWebApiJsonLd(options: {
     '@id': webApiId,
     name: safeName,
     description: safeDescription,
-    url: `${SITE_URL}/api/v1/rate/openapi.json`,
+    url: RATE_OPENAPI_SPEC_URL,
     documentation: canonicalUrl,
     termsOfService: `${SITE_URL}/privacy-policy`,
     inLanguage: safeLocale,

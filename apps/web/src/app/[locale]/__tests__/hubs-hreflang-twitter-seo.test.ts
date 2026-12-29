@@ -1027,7 +1027,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         const devWebApi = devGraph[2]!;
         assert.equal(devWebApi['@type'], 'WebAPI');
         assert.equal(devWebApi['@id'], `${SITE_URL}/developers#webapi`);
-        assert.equal(devWebApi.url, `${SITE_URL}/api/v1/rate/openapi.json`);
+        assert.equal(devWebApi.url, 'https://api.rate.vn/v1/openapi.json');
         assert.equal(devWebApi.documentation, `${SITE_URL}/developers`);
         assert.equal(devWebApi.termsOfService, `${SITE_URL}/privacy-policy`);
         assert.equal(devWebApi.inLanguage, expectedLocale);

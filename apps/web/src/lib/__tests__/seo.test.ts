@@ -2441,7 +2441,7 @@ function main() {
     '@id': 'https://rate.vn/developers#webapi',
     name: 'REST API v1 docs for developers | Rate',
     description: 'Open-Core REST API and MCP documentation.',
-    url: 'https://rate.vn/api/v1/rate/openapi.json',
+    url: 'https://api.rate.vn/v1/openapi.json',
     documentation: 'https://rate.vn/developers',
     termsOfService: 'https://rate.vn/privacy-policy',
     inLanguage: 'en',
