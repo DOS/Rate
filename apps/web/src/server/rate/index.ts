@@ -222,12 +222,18 @@ import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 const log = createLogger('server.rate');
 
 // Next skips Data Cache entries over 2 MB (it warns on each such write and
-// stores nothing; in dev it throws). We measure the UTF-8 byte length of the
-// serialized JSON so multibyte text (such as Vietnamese) cannot silently
-// exceed the 2 MB limit. The unfiltered merchant directory is one entry shared
-// by /, /merchants and the APIs. Warn before it gets there, so the cutover to
-// a split cache is planned, not discovered as a full directory scan on every
-// request (DOS/Rate#488).
+// stores nothing; in dev it throws). Specifically, Next 16.4.5 checks
+// `JSON.stringify(data).length` (UTF-16 code units) on the double-serialized
+// wrapped FETCH entry, where `data.body` is already `JSON.stringify(payload)`
+// (so quotes and backslashes are escaped a second time). Measuring
+// `Buffer.byteLength(JSON.stringify(payload), 'utf8')` with a 1_500_000 budget
+// serves as a conservative bound: UTF-8 bytes over-count multibyte Vietnamese
+// text relative to UTF-16 code units, while the 597,152 headroom below
+// 2 * 1024 * 1024 absorbs wrapper overhead and quote-escaping expansion.
+// The unfiltered merchant directory is one entry shared by /, /merchants and
+// the APIs. Warn before it gets there, so the cutover to a split cache is
+// planned, not discovered as a full directory scan on every request
+// (DOS/Rate#488).
 const MERCHANT_CACHE_WARN_BYTES = 1_500_000;
 
 export {
@@ -2139,7 +2145,8 @@ export const getCachedFilteredReviewCountsByMaster = cache(() =>
 // One Data Cache entry per normalized query for 2 minutes, so repeating a
 // query does not rerun its reads (DOS/Rate#1307). The key is a hash: the
 // query is up to 2 KB of caller text. A result too large for an entry (Next
-// skips entries over 2 MB) is cached as a marker and read uncached.
+// skips entries over 2 MB) is cached as a marker and read uncached. See
+// MERCHANT_CACHE_WARN_BYTES for the UTF-8 vs. wrapped-entry UTF-16 budget.
 const INSPECT_CACHE_MAX_BYTES = 1_500_000;
 const _getCachedInspectionByKey = cache(async (query: string) => {
   const cached = await withRateDataCache(
@@ -2233,7 +2240,8 @@ export async function getCachedInspectProductOrShopUrl(rawQuery: string) {
 // A product URL only needs its category, so only category_slug is kept from
 // metadata and specifications: whole spec sheets would push the entry past
 // the Data Cache's 2 MB limit as the catalogue grows. The Data Cache stores
-// JSON, so the category map travels as entries.
+// JSON, so the category map travels as entries. See MERCHANT_CACHE_WARN_BYTES
+// for the UTF-8 vs. wrapped-entry UTF-16 budget.
 const SITEMAP_CACHE_WARN_BYTES = 1_500_000;
 
 // Shared with the category-path redirect (DOS/Rate#1366).
