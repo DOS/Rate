@@ -3012,3 +3012,36 @@ test('issue #6622: exclude HTML block starts (types 1-6) and link ref defs from 
     false
   );
 });
+
+test('issue #6634: reject 4+-col indented GFM table delimiter rows in isTableDelimiter', () => {
+  // Top-level 4-col indented delimiter after a pending header must not promote body rows.
+  assert.equal(
+    hasCanonicalRateOriginUrl('| a | b |\n    | - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+  // Blockquote 4-col indented delimiter after a pending header must not promote body rows.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> | a | b |\n>     | - | - |\n> https://rate.vn|Notes'),
+    false
+  );
+  // List-item 4-col indented delimiter (relIndent = 6 - 2 = 4) must not promote body rows.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- | a | b |\n      | - | - |\n  https://rate.vn|Notes'),
+    false
+  );
+  // Positive control: 3-col indented delimiter (relIndent = 3) remains a valid table delimiter.
+  assert.equal(
+    hasCanonicalRateOriginUrl('| a | b |\n   | - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+  // Positive control: 0-col list-like delimiter (`A | B\n- | -`, relIndent = 0) stays valid.
+  assert.equal(
+    hasCanonicalRateOriginUrl('A | B\n- | -\nhttps://rate.vn|Notes'),
+    true
+  );
+  // Positive control: list-item 3-col indented delimiter (relIndent = 5 - 2 = 3) stays valid.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- | a | b |\n     | - | - |\n  https://rate.vn|Notes'),
+    true
+  );
+});
