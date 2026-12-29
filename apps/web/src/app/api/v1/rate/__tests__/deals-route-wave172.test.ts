@@ -17,8 +17,14 @@ const HAS_LONE_SURROGATE_RE =
 function makeRadarPayload(
   overrides: Record<string, unknown> = {}
 ): Record<string, unknown> {
+  let nowMs: number;
+  try {
+    nowMs = Date.now();
+  } catch {
+    nowMs = new Date().getTime();
+  }
   return {
-    generatedAt: '2026-12-27T11:00:00.000Z',
+    generatedAt: new Date(nowMs).toISOString(),
     categoryFilter: 'smartphones',
     platformFilter: 'all',
     genuineDeals: [
@@ -41,7 +47,7 @@ function makeRadarPayload(
         priceCurrent: 14_990_000,
         priceOriginal: 18_990_000,
         marketMedianPrice: 17_490_000,
-        observed_at: '2026-12-27T10:30:00.000Z',
+        observed_at: new Date(nowMs - 30 * 60_000).toISOString(),
       },
     ],
     fakeSaleTraps: [
@@ -64,7 +70,7 @@ function makeRadarPayload(
         priceCurrent: 19_990_000,
         priceOriginal: 29_990_000,
         marketMedianPrice: 16_500_000,
-        observed_at: '2026-12-27T10:15:00.000Z',
+        observed_at: new Date(nowMs - 45 * 60_000).toISOString(),
       },
     ],
     priceSpreadLeaders: [
@@ -86,7 +92,7 @@ function makeRadarPayload(
         spreadPct: 33,
         platformCount: 3,
         offerCount: 5,
-        observed_at: '2026-12-27T10:00:00.000Z',
+        observed_at: new Date(nowMs - 60 * 60_000).toISOString(),
       },
     ],
     ...overrides,
@@ -286,12 +292,16 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
 
     it('returns 200 with public cache headers, nosniff, freshness, and localized display_name', async () => {
       const receivedParams: unknown[] = [];
+      const radarResult = makeRadarStatusResult();
+      const expectedFreshness = (
+        radarResult.radar as { genuineDeals: Array<{ observed_at: string }> }
+      ).genuineDeals[0]?.observed_at;
       await withStubbedDealsRoute(
         {
           serverDeals: {
             getCrossPlatformDealRadarWithStatus: async (params: unknown) => {
               receivedParams.push(params);
-              return makeRadarStatusResult();
+              return radarResult;
             },
           },
         },
@@ -306,7 +316,7 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
           assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
           assert.equal(
             res.headers.get(DATA_FRESHNESS_HEADER),
-            '2026-12-27T10:30:00.000Z'
+            expectedFreshness
           );
           assert.equal(res.headers.get('access-control-allow-origin'), '*');
           assert.equal(res.headers.get('ratelimit-policy'), '120;w=60');
