@@ -2233,6 +2233,14 @@ test('issue #6333: redactAndBoundErrorText redacts CMND+phone, CMND+year/count, 
     redactAndBoundErrorText('CCCD: 079 203 001 234-01/01/1990'),
     '[redacted-id]-01/01/1990'
   );
+  assert.equal(
+    redactAndBoundErrorText('CMND 271234000 Đồng Nai'),
+    '[redacted-id] Đồng Nai'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 341.234.000 Đồng Tháp'),
+    '[redacted-id] Đồng Tháp'
+  );
 });
 
 test('verifyCitationUrlLive redacts and bounds fetch redirect and network errors', async () => {
