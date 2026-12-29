@@ -255,14 +255,19 @@ function buildOgRateLimitResponse(
     rateLimit.resetSeconds >= 1
       ? Math.min(86_400, Math.trunc(rateLimit.resetSeconds))
       : OG_RATE_LIMIT_WINDOW_SECONDS;
+  const effectiveLimit =
+    typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
+      ? rateLimit.limit
+      : OG_RATE_LIMIT_MAX_REQUESTS;
   const rlHeaders = buildRateLimitHeaders({
-    limit:
-      typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
-        ? rateLimit.limit
-        : OG_RATE_LIMIT_MAX_REQUESTS,
+    limit: effectiveLimit,
     remaining: 0,
     resetSeconds: effectiveResetSeconds,
   });
+  const rlPolicyHeaders = buildPublicPolicyRateLimitHeaders(
+    effectiveLimit,
+    OG_RATE_LIMIT_WINDOW_SECONDS
+  );
 
   const headers = Object.create(null) as Record<string, string>;
   const baseKeys = Object.keys(OG_ERROR_HEADERS);
@@ -292,11 +297,16 @@ function buildOgRateLimitResponse(
     rlHeaders['RateLimit-Remaining']
   );
   setOwnProperty(headers, 'RateLimit-Reset', rlHeaders['RateLimit-Reset']);
+  setOwnProperty(
+    headers,
+    'RateLimit-Policy',
+    rlPolicyHeaders['RateLimit-Policy']
+  );
   setOwnProperty(headers, 'Retry-After', String(effectiveResetSeconds));
   setOwnProperty(
     headers,
     'Access-Control-Expose-Headers',
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy'
   );
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
