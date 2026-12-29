@@ -3047,7 +3047,7 @@ test('issue #6634: reject 4+-col indented GFM table delimiter rows in isTableDel
 });
 
 test('issue #6636: track open CommonMark HTML block state (types 1-6)', () => {
-  // Type 1 (<script>, <pre>, <style>, <textarea>): persists across blank lines until matching close tag.
+  // Type 1 (<script>, <pre>, <style>, <textarea>): persists across blank lines until any type-1 closing tag (CommonMark 4.6).
   for (const tag of ['script', 'pre', 'style', 'textarea']) {
     // Unclosed type-1 block swallows subsequent blank lines and GFM tables.
     assert.equal(
@@ -3055,14 +3055,14 @@ test('issue #6636: track open CommonMark HTML block state (types 1-6)', () => {
       false,
       `Expected unclosed <${tag}> to persist across blank line`
     );
-    // Mismatched closing tag must not close the active type-1 block.
-    const wrongClose = tag === 'pre' ? 'script' : 'pre';
+    // Per CommonMark 0.31.2 section 4.6, any type-1 closing tag (need not match opener) ends the block.
+    const otherClose = tag === 'pre' ? 'script' : 'pre';
     assert.equal(
       hasCanonicalRateOriginUrl(
-        `<${tag}>\n</${wrongClose}>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes`
+        `<${tag}>\n</${otherClose}>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes`
       ),
-      false,
-      `Expected mismatched </${wrongClose}> not to close <${tag}>`
+      true,
+      `Expected type-1 closing tag </${otherClose}> to close <${tag}> per CommonMark 4.6`
     );
     // Matching closing tag (case-insensitive) releases subsequent GFM tables.
     assert.equal(

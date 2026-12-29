@@ -471,35 +471,27 @@ function stripTrailingUrlPunctuation(rawUrl) {
 
 const GFM_DELIMITER_CELL_RE = /^:?-+:?$/;
 const GFM_NON_TABLE_BLOCK_RE = /^(?:`{3}|~{3}|#{1,6}(?:[ \t]|$))/;
-const COMMONMARK_HTML_BLOCK_TYPE1_RE = /^<(pre|script|style|textarea)(?:[ \t>]|$)/i;
-const COMMONMARK_HTML_BLOCK_TYPE1_END_RES = {
-  pre: /<\/pre>/i,
-  script: /<\/script>/i,
-  style: /<\/style>/i,
-  textarea: /<\/textarea>/i,
-};
+const COMMONMARK_HTML_BLOCK_TYPE1_RE = /^<(?:pre|script|style|textarea)(?:[ \t>]|$)/i;
+const COMMONMARK_HTML_BLOCK_TYPE1_END_RE = /<\/(?:pre|script|style|textarea)>/i;
 const COMMONMARK_HTML_BLOCK_TYPE4_RE = /^<![A-Za-z]/;
 const COMMONMARK_HTML_BLOCK_TYPE6_RE =
   /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
 
 function matchCommonMarkHtmlBlockStart(line) {
   if (typeof line !== 'string' || line.length < 2 || line[0] !== '<') return null;
-  const type1Match = COMMONMARK_HTML_BLOCK_TYPE1_RE.exec(line);
-  if (type1Match) {
-    return { type: 1, tag: type1Match[1].toLowerCase() };
-  }
-  if (line.startsWith('<!--')) return { type: 2, tag: null };
-  if (line.startsWith('<?')) return { type: 3, tag: null };
-  if (COMMONMARK_HTML_BLOCK_TYPE4_RE.test(line)) return { type: 4, tag: null };
-  if (line.startsWith('<![CDATA[')) return { type: 5, tag: null };
-  if (COMMONMARK_HTML_BLOCK_TYPE6_RE.test(line)) return { type: 6, tag: null };
+  if (COMMONMARK_HTML_BLOCK_TYPE1_RE.test(line)) return 1;
+  if (line.startsWith('<!--')) return 2;
+  if (line.startsWith('<?')) return 3;
+  if (COMMONMARK_HTML_BLOCK_TYPE4_RE.test(line)) return 4;
+  if (line.startsWith('<![CDATA[')) return 5;
+  if (COMMONMARK_HTML_BLOCK_TYPE6_RE.test(line)) return 6;
   return null;
 }
 
-function isCommonMarkHtmlBlockEnd(openHtmlBlock, content) {
-  switch (openHtmlBlock.type) {
+function isCommonMarkHtmlBlockEnd(blockType, content) {
+  switch (blockType) {
     case 1:
-      return COMMONMARK_HTML_BLOCK_TYPE1_END_RES[openHtmlBlock.tag].test(content);
+      return COMMONMARK_HTML_BLOCK_TYPE1_END_RE.test(content);
     case 2:
       return content.includes('-->');
     case 3:
@@ -919,7 +911,7 @@ function buildGfmTableLineStates(text) {
       } else {
         if (
           bq.depth === openHtmlBlock.bqDepth &&
-          isCommonMarkHtmlBlockEnd(openHtmlBlock, trimmedContent)
+          isCommonMarkHtmlBlockEnd(openHtmlBlock.type, trimmedContent)
         ) {
           openHtmlBlock = null;
         }
@@ -1065,8 +1057,8 @@ function buildGfmTableLineStates(text) {
     const hasPushedList = pushedListIndents.length > 0;
     const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
     const withinBlockIndent = hasPushedList ? lastListExtraSpaces <= 3 : relIndent <= 3;
-    const htmlBlockStart = withinBlockIndent ? matchCommonMarkHtmlBlockStart(paraText) : null;
-    const isHtmlBlockStart = htmlBlockStart !== null;
+    const htmlBlockType = withinBlockIndent ? matchCommonMarkHtmlBlockStart(paraText) : null;
+    const isHtmlBlockStart = htmlBlockType !== null;
     const isIndentedCode = hasPushedList
       ? lastListExtraSpaces > 3
       : relIndent >= 4 && !sameBqAsPrevPara;
@@ -1162,10 +1154,9 @@ function buildGfmTableLineStates(text) {
     if (isEmptyListMarker) {
       emptyListItemBqDepth = bq.depth;
     }
-    if (isHtmlBlockStart && !isCommonMarkHtmlBlockEnd(htmlBlockStart, paraText)) {
+    if (isHtmlBlockStart && !isCommonMarkHtmlBlockEnd(htmlBlockType, paraText)) {
       openHtmlBlock = {
-        type: htmlBlockStart.type,
-        tag: htmlBlockStart.tag,
+        type: htmlBlockType,
         bqDepth: bq.depth,
         listIndent: listStack.length > 0 ? listStack[listStack.length - 1] : 0,
       };
