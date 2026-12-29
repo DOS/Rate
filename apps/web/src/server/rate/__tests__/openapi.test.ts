@@ -3730,8 +3730,29 @@ async function main() {
     'ai-digest must document the base expose list of JSON responses'
   );
 
+  // DOS/Rate#6596: GET /buy-or-wait 200 documents runtime Access-Control-Expose-Headers parity.
+  const { PUBLIC_API_BASE_EXPOSE_HEADERS } =
+    await import('@/server/rate/api-handler');
+  const buyOrWaitExposeHeader =
+    spec.paths['/api/v1/rate/buy-or-wait']?.get?.responses['200']?.headers?.[
+      'Access-Control-Expose-Headers'
+    ];
+  assert.ok(
+    buyOrWaitExposeHeader,
+    '/api/v1/rate/buy-or-wait 200 must document Access-Control-Expose-Headers'
+  );
+  assert.equal(buyOrWaitExposeHeader.schema?.type, 'string');
+  assert.equal(
+    buyOrWaitExposeHeader.schema?.example,
+    PUBLIC_API_BASE_EXPOSE_HEADERS
+  );
+  assert.doesNotMatch(
+    String(buyOrWaitExposeHeader.description ?? ''),
+    /[\u2013\u2014]/
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596)`
   );
 }
 
