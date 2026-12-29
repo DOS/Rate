@@ -2964,3 +2964,65 @@ test('issue #6473: catch scheme-less subdomain legacy origin URLs and enforce ex
     assert.equal(sectionsCheck?.sample, expectedSample, `sample for ${label}`);
   }
 });
+
+test('issue #6487: catch scheme-less explicit-port legacy origin URLs in llms.txt and ai-plugin.json', () => {
+  const dry = buildDryRunFixtures();
+
+  // Valid fixtures still pass.
+  assert.equal(
+    evaluateLlmsTxt(dry.llmsTxt.body, {
+      httpStatus: 200,
+      latencyMs: dry.llmsTxt.latencyMs,
+      headers: dry.llmsTxt.headers,
+    }).pass,
+    true
+  );
+  assert.equal(
+    evaluateWellKnownAiPlugin(dry.wellKnownAiPlugin.body, {
+      httpStatus: 200,
+      latencyMs: dry.wellKnownAiPlugin.latencyMs,
+      headers: dry.wellKnownAiPlugin.headers,
+    }).pass,
+    true
+  );
+
+  // 1. Explicit-port scheme-less legacy URLs in llms.txt must fail no_legacy_origin_urls.
+  const explicitPortLegacyLlmsCases = [
+    ['schemeless-apex-port-lookup', 'rate.vn:443/api/v1/rate/origin-lookup'],
+    ['schemeless-api-port-lookup', 'api.rate.vn:8443/api/v1/rate/origin-lookup?code=<gtin>'],
+    ['schemeless-apex-port-evidence', 'rate.vn:443/api/v1/rate/origin-evidence/abc'],
+    ['schemeless-api-port-evidence', 'api.rate.vn:8443/api/v1/rate/origin-evidence/abc.json'],
+  ];
+  for (const [label, badRef] of explicitPortLegacyLlmsCases) {
+    const mutated = `${dry.llmsTxt.body}\n- Legacy: ${badRef}\n`;
+    const res = evaluateLlmsTxt(mutated, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.llmsTxt.headers,
+    });
+    assert.equal(res.pass, false, `llms.txt should fail for ${label}`);
+    const legacyCheck = checkById(res, 'no_legacy_origin_urls');
+    assert.equal(legacyCheck?.pass, false, `no_legacy_origin_urls should fail for ${label}`);
+    assert.match(legacyCheck?.message ?? '', /must not reference legacy/, `message for ${label}`);
+  }
+
+  // 2. Explicit-port scheme-less legacy origin-lookup URLs in ai-plugin.json must fail schema_valid.
+  const explicitPortLegacyPluginCases = [
+    ['schemeless-apex-port-lookup', 'rate.vn:443/api/v1/rate/origin-lookup'],
+    ['schemeless-api-port-lookup', 'api.rate.vn:8443/api/v1/rate/origin-lookup?code=<gtin>'],
+  ];
+  for (const [label, badRef] of explicitPortLegacyPluginCases) {
+    const mutatedPlugin = JSON.parse(dry.wellKnownAiPlugin.body);
+    mutatedPlugin.description_for_model =
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (legacy: ${badRef}).`;
+    const pluginRes = evaluateWellKnownAiPlugin(JSON.stringify(mutatedPlugin), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownAiPlugin.headers,
+    });
+    assert.equal(pluginRes.pass, false, `ai-plugin.json should fail for ${label}`);
+    const pluginSchemaCheck = checkById(pluginRes, 'schema_valid');
+    assert.equal(pluginSchemaCheck?.pass, false, `schema_valid should fail for ${label}`);
+    assert.match(pluginSchemaCheck?.message ?? '', /must not reference legacy/, `message for ${label}`);
+  }
+});
