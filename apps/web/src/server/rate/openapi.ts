@@ -2232,6 +2232,22 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=60, stale-while-revalidate=300'
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients. Normal 200 responses emit the base list including `X-Rate-Data-Freshness` (appended if missing on a non-empty header value).',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -2395,6 +2411,22 @@ function buildBaseRateOpenApiSpec(
                       'auxiliary filtered review count, item-slug, or variant-fallback Item versus plan lookups degrade',
                   }
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses, including degraded `no-store` responses (no per-caller counter is decremented).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients. Normal and degraded 200 responses emit the base list including `X-Rate-Data-Freshness` (set to `X-Rate-Data-Freshness` if empty, or appended if missing).',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -7975,6 +8007,22 @@ function buildBaseRateOpenApiSpec(
                       'the auxiliary category map or item-link lookup degrades',
                   }
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses, including degraded `no-store` responses (no per-caller counter is decremented).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
