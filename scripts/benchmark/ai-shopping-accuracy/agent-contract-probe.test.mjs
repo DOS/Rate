@@ -2906,10 +2906,10 @@ test('issue #6622: exclude HTML block starts (types 1-6) and link ref defs from 
     '<?xml version="1.0"?>',
     '<!DOCTYPE html>',
     '<![CDATA[data]]>',
-    '<script>',
-    '<pre>',
-    '<style>',
-    '<textarea>',
+    '<script></script>',
+    '<pre></pre>',
+    '<style></style>',
+    '<textarea></textarea>',
     '<div class="box">',
   ];
   for (const opener of htmlBlockStarts) {
@@ -3042,6 +3042,143 @@ test('issue #6634: reject 4+-col indented GFM table delimiter rows in isTableDel
   // Positive control: list-item 3-col indented delimiter (relIndent = 5 - 2 = 3) stays valid.
   assert.equal(
     hasCanonicalRateOriginUrl('- | a | b |\n     | - | - |\n  https://rate.vn|Notes'),
+    true
+  );
+});
+
+test('issue #6636: track open CommonMark HTML block state (types 1-6)', () => {
+  // Type 1 (<script>, <pre>, <style>, <textarea>): persists across blank lines until any type-1 closing tag (CommonMark 4.6).
+  for (const tag of ['script', 'pre', 'style', 'textarea']) {
+    // Unclosed type-1 block swallows subsequent blank lines and GFM tables.
+    assert.equal(
+      hasCanonicalRateOriginUrl(`<${tag}>\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes`),
+      false,
+      `Expected unclosed <${tag}> to persist across blank line`
+    );
+    // Per CommonMark 0.31.2 section 4.6, any type-1 closing tag (need not match opener) ends the block.
+    const otherClose = tag === 'pre' ? 'script' : 'pre';
+    assert.equal(
+      hasCanonicalRateOriginUrl(
+        `<${tag}>\n</${otherClose}>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes`
+      ),
+      true,
+      `Expected type-1 closing tag </${otherClose}> to close <${tag}> per CommonMark 4.6`
+    );
+    // Matching closing tag (case-insensitive) releases subsequent GFM tables.
+    assert.equal(
+      hasCanonicalRateOriginUrl(
+        `<${tag}>\nbody\n</${tag.toUpperCase()}>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes`
+      ),
+      true,
+      `Expected matching </${tag.toUpperCase()}> to close <${tag}>`
+    );
+    // Same-line open and close releases subsequent GFM tables.
+    assert.equal(
+      hasCanonicalRateOriginUrl(
+        `<${tag}>inline</${tag}>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes`
+      ),
+      true,
+      `Expected same-line <${tag}>...</${tag}> to close on the same line`
+    );
+  }
+
+  // Fence marker inside <script>...</script> must not open a fenced code block.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '<script>\n```\n</script>\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'
+    ),
+    true
+  );
+
+  // Indented pipe line inside Type 6 <div> must not become a GFM table candidate or indented code.
+  assert.equal(hasCanonicalRateOriginUrl('<div>\n    | https://rate.vn|Notes |'), false);
+  assert.equal(
+    hasCanonicalRateOriginUrl('<div>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+  // Blank line closes Type 6 <div> and releases subsequent GFM tables.
+  assert.equal(
+    hasCanonicalRateOriginUrl('<div>\nline\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+  // Type 6 opener with pipe must not act as a pending table header or body row.
+  assert.equal(
+    hasCanonicalRateOriginUrl('<div> | a | b\n| - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('| a | b |\n| - | - |\n<div> | https://rate.vn|Notes |'),
+    false
+  );
+
+  // Type 2 (<!-- ... -->): persists across blank lines, closes on line containing -->.
+  assert.equal(
+    hasCanonicalRateOriginUrl('<!--\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('<!--\n\n-->\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+
+  // Type 3 (<? ... ?>): persists across blank lines, closes on line containing ?>.
+  assert.equal(
+    hasCanonicalRateOriginUrl('<?xml\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('<?xml\n\n?>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+
+  // Type 4 (<![A-Za-z] ... >): persists across blank lines, closes on line containing >.
+  assert.equal(
+    hasCanonicalRateOriginUrl('<!DOCTYPE\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('<!DOCTYPE\n\nhtml>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+
+  // Type 5 (<![CDATA[ ... ]]>): persists across blank lines, closes on line containing ]]>.
+  assert.equal(
+    hasCanonicalRateOriginUrl('<![CDATA[\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('<![CDATA[\n\n]]>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+
+  // Blockquote exit terminates an unclosed HTML block without swallowing outer tables.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> <script>\n> \n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+  // While still inside the same blockquote, an unclosed type-1 block persists across blank lines.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> <script>\n>\n> | a | b |\n> | - | - |\n> https://rate.vn|Notes'
+    ),
+    false
+  );
+  // Closing a blockquote-nested Type 6 block on blank line inside the blockquote releases later tables.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> <div>\n>\n> | a | b |\n> | - | - |\n> https://rate.vn|Notes'),
+    true
+  );
+
+  // List-item exit terminates an unclosed HTML block inside the list item.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- <script>\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+  // List marker inside an open HTML block must not push list state that swallows later tables.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '<script>\n- item\n</script>\n\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
     true
   );
 });
