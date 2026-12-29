@@ -284,6 +284,7 @@ import {
   type CrossPlatformDealRadarResponse,
 } from './deals';
 import {
+  EXTENSION_PRICE_VERDICTS,
   canonicalizeProductUrl,
   detectPlatformFromInput,
   evaluateInspectListingVerdict,
@@ -2523,8 +2524,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'audit_listing_url',
     title: 'Audit Marketplace Listing URL',
-    description:
-      'Audit a Vietnamese e-commerce or Rate listing URL against Rate verified catalog for product match, 5-level fake-discount verdict, accessory bait check, and seller risk. Use when given a listing URL from one of the 22 tracked Vietnamese stores or rate.vn; do not use for product slugs (use get_22_store_offers_and_price_truth), merchant IDs (use get_merchant_trust_profile), or barcodes (use verify_product_origin). Queries indexed Rate data only without fetching external web pages, strips tracking parameters, returns matched_type "unmatched" when unindexed, and caps at 30 audits/min.',
+    description: `Audit a Vietnamese e-commerce or Rate listing URL against Rate verified catalog for product match, ${EXTENSION_PRICE_VERDICTS.length}-level fake-discount verdict, accessory bait check, and seller risk. Use when given a listing URL from one of the 22 tracked Vietnamese stores or rate.vn; do not use for product slugs (use get_22_store_offers_and_price_truth), merchant IDs (use get_merchant_trust_profile), or barcodes (use verify_product_origin). Queries indexed Rate data only without fetching external web pages, strips tracking parameters, returns matched_type "unmatched" when unindexed, and caps at 30 audits/min.`,
     inputSchema: exportToolInputJsonSchema(AuditListingUrlInputSchema),
     outputSchema: buildMcpOutputSchema({
       matched_type: {
@@ -2558,7 +2558,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       },
       price_verdict: {
         type: ['object', 'null'],
-        description: '5-level fake-discount and market-floor price verdict.',
+        description: `${EXTENSION_PRICE_VERDICTS.length}-level fake-discount and market-floor price verdict.`,
       },
       deal_radar: {
         type: ['object', 'null'],
@@ -3906,7 +3906,7 @@ export function buildRateTrustModelMethodologyMarkdown(): string {
       '- Seller-declared strikethrough "original" prices are never trusted as ground truth.',
       '- Live prices across 22 Vietnamese retailers are benchmarked against EU Omnibus-aligned 30-day rolling historical price baselines, recorded historical medians (`historical_median_price`), and all-time lows (`lowestEverPrice`).',
       '- Sold-out/discontinued offers and implausibly low accessory bait listings (for example cases or cables attached to phone clusters) are excluded from market floor calculations.',
-      '- Deal Radar classifies cross-store deals with `genuine_all_time_low`, `best_market_deal`, and `inflated_fake_sale` verdicts; `audit_listing_url` returns 5-level price verdicts (`genuine_deal`, `fair_market_price`, `inflated_fake_sale`, `insufficient_data`, `accessory_skip`).',
+      `- Deal Radar classifies cross-store deals with \`genuine_all_time_low\`, \`best_market_deal\`, and \`inflated_fake_sale\` verdicts; \`audit_listing_url\` returns ${EXTENSION_PRICE_VERDICTS.length}-level price verdicts (${EXTENSION_PRICE_VERDICTS.map((verdict) => `\`${verdict}\``).join(', ')}).`,
       '',
       '## 5. DOSafe Scam Risk, Rate Pricing Risk & AI Review Risk',
       '',
@@ -16943,7 +16943,7 @@ export function buildRateLlmsTxt(): string {
       `1. \`search_verified_catalog\`: Search ${MCP_SUPPORTED_CATEGORY_COUNT} categories by brand, price (VND/PCT), location (\`province\`, \`district\`), \`sector\`, \`bankType\`, and rating (\`limit <= 10\`).`,
       `2. \`get_22_store_offers_and_price_truth\`: In-stock offers across 22 stores, historical floor/median price truth, Deal Radar, Bayesian rating (\`k = ${BAYESIAN_PRIOR_K}\`, prior \`★ ${BAYESIAN_PRIOR_MEAN.toFixed(1)}/5\`), and 6-axis Review Trust Model v2.`,
       '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category slugs across specs (`chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`), floor prices, and `category_criteria_scores_5` (`earbuds` omitting `screen`; `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`) with optional `persona` or `weights`. Returns `ok: false` / `isError: true` when fewer than two requested slugs resolve.',
-      '4. `audit_listing_url`: Inspect a store product URL across 22 stores for catalog match, 5-level fake-discount verdict, accessory gatekeeper, and DOSafe + AI review risk.',
+      `4. \`audit_listing_url\`: Inspect a store product URL across 22 stores for catalog match, ${EXTENSION_PRICE_VERDICTS.length}-level fake-discount verdict, accessory gatekeeper, and DOSafe + AI review risk.`,
       '5. `get_genuine_deals`: Verified below-median deals (`limit <= 10`, optional category/platform/budget; covers 19 retail/service categories).',
       '6. `optimize_combo_cart`: Exact single-store (Plan A) and multi-store (Plan B, `maxStores` 1..5) splits for 2 to 5 slugs with `verified_safe` badges.',
       '7. `calculate_effective_price`: Net cash, installment, and trade-in vs resale estimates on cheapest plausible and Official VN/A offers (`is_reference_estimate: true`).',
@@ -17016,7 +17016,7 @@ export function buildRateLlmsTxt(): string {
       `- [Product Origin & GTIN Lookup API](${CANONICAL_API_ORIGIN}/v1/origin-lookup): Zero-PII barcode lookup (\`?code=<gtin>\`) + DOS Chain evidence (\`${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json\`).`,
       '- [Categories Directory](https://rate.vn/categories) | [Brand Chains Hub](https://rate.vn/chains) | [Verified Businesses](https://rate.vn/businesses) (`/api/v1/rate/businesses`) | [Deal Hub](https://rate.vn/deals) | [URL & Origin Inspector](https://rate.vn/inspect) | [Leaderboard](https://rate.vn/leaderboard)',
       `- [Chain Branches API](${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches): Paginated \`GET ${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\` (\`?locale=vi|en\` adds \`display_name\` on \`chain\` and \`data.branches[]\`).`,
-      `- **Combo Cart Optimizer API** (\`GET ${CANONICAL_API_ORIGIN}/v1/combo-cart\`) | [Truth Card OG Image API](${CANONICAL_API_ORIGIN}/v1/og?type=deals) (\`type=product\`, \`type=versus\`, \`type=deals\`, \`type=combo\`, \`?locale=vi|en\`)`,
+      `- **Combo Cart Optimizer API** (\`GET ${CANONICAL_API_ORIGIN}/v1/combo-cart\`) | [Truth Card OG Image API](${CANONICAL_API_ORIGIN}/v1/og?type=deals) (\`type=product\`, \`type=versus\`, \`type=deals\`, \`type=combo\`, \`type=business\`, \`?locale=vi|en\`)`,
       `- AI & Watchlist APIs: [AI Deal Digest](${CANONICAL_RATE_ORIGIN}/api/v1/rate/ai-digest) (\`?format=json|markdown&category=<slug>&locale=vi|en&officialOnly=true|false&platform=<slug|all>&minTrust=0..100\`), \`GET /api/v1/rate/buy-or-wait?slug=<slug>&locale=vi|en\`, \`POST /api/v1/rate/watchlist/intent-parse\`, \`POST /api/v1/rate/watchlist/intent-match\`, \`POST /api/v1/rate/watchlist/intent-check\`.`,
       '- [Open-Core Repository](https://github.com/DOS/Rate)',
       '',
@@ -17072,7 +17072,7 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '- Live prices audit against EU Omnibus-aligned 30-day rolling baselines, `historical_median_price`, and `lowestEverPrice` across 22 Vietnamese platforms; strikethrough prices are never trusted.',
       '- Sold-out and accessory-bait listings are excluded from market floor calculations.',
-      '- Deal Radar classifies offers: `genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap` (19 categories).',
+      `- Deal Radar (19 categories) verdicts: \`genuine_all_time_low\`, \`best_market_deal\`, \`inflated_fake_sale\`; \`audit_listing_url\` verdicts: ${EXTENSION_PRICE_VERDICTS.map((verdict) => `\`${verdict}\``).join(', ')}.`,
       '',
       `## 5. Model Context Protocol (MCP) Server - All ${MCP_TOOL_DEFINITIONS.length} Tools`,
       '',
@@ -17146,7 +17146,7 @@ export function buildRateLlmsFullTxt(): string {
       '  - `/api/v1/rate/ai-digest` (`?format=json|markdown&locale=vi|en&category=<slug>&limit=1..20&officialOnly=true|false&platform=<slug|all>&minTrust=0..100`)',
       '  - `/api/v1/rate/buy-or-wait` (`?slug=<slug>&locale=vi|en`)',
       '  - `POST /api/v1/rate/watchlist/intent-parse`, `POST /api/v1/rate/watchlist/intent-match`, `POST /api/v1/rate/watchlist/intent-check`',
-      `  - \`${CANONICAL_API_ORIGIN}/v1/og\` (\`type=product|versus|deals|combo\`)`,
+      `  - \`${CANONICAL_API_ORIGIN}/v1/og\` (\`type=product|versus|deals|combo|business\`)`,
       '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en`)',
       '',
       '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',

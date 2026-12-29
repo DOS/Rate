@@ -11,6 +11,7 @@ import {
   BAYESIAN_PRIOR_MEAN,
 } from '@/lib/rate-domain';
 import { BoundedSlidingWindowRateLimiter } from '../api-handler';
+import { EXTENSION_PRICE_VERDICTS } from '../extension';
 import {
   MCP_PROMPT_DEFINITIONS,
   MCP_RESOURCE_DEFINITIONS,
@@ -377,6 +378,25 @@ async function main() {
   }
   assert.equal(/[\u2013\u2014]/.test(trustContent.text), false);
   assert.equal(TEN_SCALE_FORBIDDEN_RE.test(trustContent.text), false);
+  const trustAuditLine = trustContent.text
+    .split('\n')
+    .find((line) => line.includes('`audit_listing_url`'));
+  assert.ok(
+    trustAuditLine,
+    'trust-model resource must include the audit_listing_url verdicts line'
+  );
+  assert.ok(
+    trustAuditLine.includes(
+      `${EXTENSION_PRICE_VERDICTS.length}-level price verdicts`
+    ),
+    `trust-model resource must document ${EXTENSION_PRICE_VERDICTS.length}-level price verdicts`
+  );
+  for (const verdict of EXTENSION_PRICE_VERDICTS) {
+    assert.ok(
+      trustAuditLine.includes(`\`${verdict}\``),
+      `trust-model resource must list audit_listing_url verdict \`${verdict}\``
+    );
+  }
 
   // 4. resources/read validation and security guards
   const invalidUriPayloads: Array<{
@@ -1083,6 +1103,18 @@ async function main() {
     );
   }
   assert.equal(TEN_SCALE_FORBIDDEN_RE.test(llmsText), false);
+  assert.equal(/[\u2013\u2014]/.test(llmsText), false);
+  assert.equal(
+    llmsText.includes('5-level'),
+    false,
+    '/llms.txt must not say 5-level (EXTENSION_PRICE_VERDICTS has 6 values)'
+  );
+  for (const ogType of ['product', 'versus', 'deals', 'combo', 'business']) {
+    assert.ok(
+      llmsText.includes(`\`type=${ogType}\``),
+      `/llms.txt must document OG card type=${ogType}`
+    );
+  }
   const expectedBayesianPriorFragment = `\`k = ${BAYESIAN_PRIOR_K}\`, prior \`★ ${BAYESIAN_PRIOR_MEAN.toFixed(1)}/5\``;
   assert.ok(
     llmsText.includes(expectedBayesianPriorFragment),
@@ -1099,8 +1131,55 @@ async function main() {
   const llmsFullText = await llmsFullRes.text();
   assert.equal(llmsFullText, buildRateLlmsFullTxt());
   assert.ok(
-    Buffer.byteLength(llmsFullText, 'utf8') <= 30 * 1024,
-    '/llms-full.txt must remain <= 30 KB'
+    Buffer.byteLength(llmsFullText, 'utf8') <= 29696,
+    '/llms-full.txt must remain <= 29696 UTF-8 bytes'
+  );
+  assert.equal(/[\u2013\u2014]/.test(llmsFullText), false);
+  assert.equal(
+    llmsFullText.includes('5-level'),
+    false,
+    '/llms-full.txt must not say 5-level (EXTENSION_PRICE_VERDICTS has 6 values)'
+  );
+  assert.equal(
+    llmsFullText.includes('fake_discount_trap'),
+    false,
+    '/llms-full.txt must not reference nonexistent fake_discount_trap'
+  );
+  const llmsFullVerdictLine = llmsFullText
+    .split('\n')
+    .find((line) => line.includes('Deal Radar (19 categories) verdicts:'));
+  assert.ok(
+    llmsFullVerdictLine,
+    '/llms-full.txt must include the Deal Radar / audit_listing_url verdicts line'
+  );
+  const [dealRadarPart, auditVerdictPart] = llmsFullVerdictLine.split(
+    '; `audit_listing_url` verdicts:'
+  );
+  assert.ok(
+    dealRadarPart && auditVerdictPart,
+    '/llms-full.txt must distinguish the 3 Deal Radar verdicts from the 6 audit_listing_url verdicts'
+  );
+  for (const radarVerdict of [
+    'genuine_all_time_low',
+    'best_market_deal',
+    'inflated_fake_sale',
+  ]) {
+    assert.ok(
+      dealRadarPart.includes(`\`${radarVerdict}\``),
+      `/llms-full.txt Deal Radar section must list \`${radarVerdict}\``
+    );
+  }
+  for (const auditVerdict of EXTENSION_PRICE_VERDICTS) {
+    assert.ok(
+      auditVerdictPart.includes(`\`${auditVerdict}\``),
+      `/llms-full.txt audit_listing_url section must list \`${auditVerdict}\``
+    );
+  }
+  assert.ok(
+    llmsFullText.includes(
+      '/v1/og` (`type=product|versus|deals|combo|business`)'
+    ),
+    '/llms-full.txt must list all 5 /v1/og card types including business'
   );
   for (const resDef of MCP_RESOURCE_DEFINITIONS) {
     assert.ok(
