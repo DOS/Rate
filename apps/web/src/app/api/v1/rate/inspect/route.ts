@@ -354,7 +354,13 @@ function withActiveRateLimitHeaders(
 export async function OPTIONS() {
   const response = new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: {
+      ...PUBLIC_API_CORS_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        DEFAULT_INSPECT_RATE_LIMIT,
+        DEFAULT_INSPECT_WINDOW_SECONDS
+      ),
+    },
   });
   try {
     response.headers.set('X-Content-Type-Options', 'nosniff');

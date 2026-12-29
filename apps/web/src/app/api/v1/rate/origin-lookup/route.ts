@@ -725,7 +725,13 @@ function invalidGtinResponse(
 export async function OPTIONS() {
   const response = new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_NOSNIFF_HEADERS,
+    headers: {
+      ...PUBLIC_API_NOSNIFF_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        INSPECT_ORIGIN_LOOKUP_MAX_REQUESTS,
+        INSPECT_ORIGIN_LOOKUP_WINDOW_SECONDS
+      ),
+    },
   });
   try {
     const existing = response.headers.get('X-Content-Type-Options');
