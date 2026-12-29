@@ -130,7 +130,9 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
         assert.equal(res.headers.get('ratelimit-limit'), '60');
         // Cacheable 200 responses emit policy-level headers, never per-client remaining.
         assert.equal(res.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res.headers.get('ratelimit-reset'), '60');
         assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
+        assert.ok(res.headers.get('x-rate-data-freshness'));
         assert.equal(
           res.headers.get('cache-control'),
           'public, s-maxage=120, stale-while-revalidate=300'
@@ -270,6 +272,19 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
     for (const status of ['200', '400', '404', '429', '500', '503']) {
       assert.ok(op.responses[status], `Missing OpenAPI response ${status}`);
     }
+    const resp200Headers = op.responses['200']?.headers;
+    assert.equal(
+      resp200Headers?.['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.ok(resp200Headers?.['X-Rate-Data-Freshness']);
+    assert.equal(resp200Headers?.['RateLimit-Limit']?.schema?.example, 60);
+    assert.equal(resp200Headers?.['RateLimit-Remaining']?.schema?.example, 60);
+    assert.equal(resp200Headers?.['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(
+      resp200Headers?.['RateLimit-Policy']?.schema?.example,
+      '60;w=60'
+    );
     const schemas = spec.components.schemas;
     assert.ok(schemas.BuyOrWaitResult, 'Missing BuyOrWaitResult schema');
     assert.ok(schemas.BuyOrWaitSignals, 'Missing BuyOrWaitSignals schema');

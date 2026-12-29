@@ -89,6 +89,11 @@ function assertPrivateNoStore(res: Response, label: string): void {
     /\bno-store\b/i,
     `${label}: expected no-store Cache-Control`
   );
+  assert.equal(
+    res.headers.get('x-content-type-options'),
+    'nosniff',
+    `${label}: expected X-Content-Type-Options: nosniff`
+  );
 }
 
 function getSetCookies(res: Response): string[] {
@@ -1550,6 +1555,7 @@ async function testTwoTierQuotasGuestVsSignedInUser() {
   assert.equal(burstRes.status, 429);
   assertPrivateNoStore(burstRes, 'guest 5/min 429');
   assert.ok(burstRes.headers.get('retry-after'));
+  assert.equal(burstRes.headers.get('ratelimit-policy'), '5;w=60');
   const burstBody = (await burstRes.json()) as {
     error: {
       code: string;
@@ -1577,6 +1583,8 @@ async function testTwoTierQuotasGuestVsSignedInUser() {
   fakeNow += 61_000;
   const dailyGuestRes = await sendGuest('198.51.100.55');
   assert.equal(dailyGuestRes.status, 429);
+  assertPrivateNoStore(dailyGuestRes, 'guest 10/day 429');
+  assert.equal(dailyGuestRes.headers.get('ratelimit-policy'), '10;w=86400');
   const dailyGuestBody = (await dailyGuestRes.json()) as {
     error: {
       code: string;
@@ -1670,6 +1678,8 @@ async function testTwoTierQuotasGuestVsSignedInUser() {
   }
   const userBurstRes = await sendUser();
   assert.equal(userBurstRes.status, 429);
+  assertPrivateNoStore(userBurstRes, 'user 15/min 429');
+  assert.equal(userBurstRes.headers.get('ratelimit-policy'), '15;w=60');
   const userBurstBody = (await userBurstRes.json()) as {
     error: { code: string; tier: string; limitPerDay: number };
   };
@@ -1692,6 +1702,8 @@ async function testTwoTierQuotasGuestVsSignedInUser() {
   fakeNow += 61_000;
   const userDailyRes = await sendUser();
   assert.equal(userDailyRes.status, 429);
+  assertPrivateNoStore(userDailyRes, 'user 50/day 429');
+  assert.equal(userDailyRes.headers.get('ratelimit-policy'), '50;w=86400');
   const userDailyBody = (await userDailyRes.json()) as {
     error: { code: string; tier: string; limitPerDay: number };
   };
@@ -1822,6 +1834,11 @@ async function testErrorSanitizationBodyBoundsAndAdversarialRequests() {
     makeDeps({ fetchImpl: upstream429Fetch })
   );
   assert.equal(guestUpstream429.status, 429);
+  assertPrivateNoStore(guestUpstream429, 'guest upstream 429');
+  assert.equal(guestUpstream429.headers.get('ratelimit-limit'), null);
+  assert.equal(guestUpstream429.headers.get('ratelimit-remaining'), null);
+  assert.equal(guestUpstream429.headers.get('ratelimit-reset'), null);
+  assert.equal(guestUpstream429.headers.get('ratelimit-policy'), null);
   const guestUpstream429Body = (await guestUpstream429.json()) as {
     error: { code: string; tier?: string; retryAfterSeconds?: number };
   };
@@ -1858,6 +1875,11 @@ async function testErrorSanitizationBodyBoundsAndAdversarialRequests() {
     })
   );
   assert.equal(userUpstream429.status, 429);
+  assertPrivateNoStore(userUpstream429, 'user upstream 429');
+  assert.equal(userUpstream429.headers.get('ratelimit-limit'), null);
+  assert.equal(userUpstream429.headers.get('ratelimit-remaining'), null);
+  assert.equal(userUpstream429.headers.get('ratelimit-reset'), null);
+  assert.equal(userUpstream429.headers.get('ratelimit-policy'), null);
   const userUpstream429Body = (await userUpstream429.json()) as {
     error: { code: string; tier?: string; retryAfterSeconds?: number };
   };
@@ -2597,6 +2619,8 @@ async function testReviewHardeningGuards() {
     429,
     'Cookieless session flood from one IP must be rate-limited'
   );
+  assertPrivateNoStore(floodBlocked, 'cookieless session flood 429');
+  assert.equal(floodBlocked.headers.get('ratelimit-policy'), '60;w=60');
 
   // 4. Multi-tab sessions: creating Tab B session preserves Tab A credential in rate_ai_sid cookie.
   const tabSidA = 'ses_01JRateMultiTabSessionA01';
@@ -3429,6 +3453,7 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
   assertPrivateNoStore(globalUser429, 'global daily cap user 429');
   assert.equal(globalUser429.headers.get('ratelimit-limit'), '50');
   assert.equal(globalUser429.headers.get('ratelimit-remaining'), '0');
+  assert.equal(globalUser429.headers.get('ratelimit-policy'), '50;w=86400');
   assert.ok(Number(globalUser429.headers.get('retry-after')) > 0);
   const globalUser429Body = (await globalUser429.json()) as {
     ok: boolean;
@@ -3762,6 +3787,7 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
     assertPrivateNoStore(warmGuest429, 'guest global sub-cap 429');
     assert.equal(warmGuest429.headers.get('ratelimit-limit'), '10');
     assert.equal(warmGuest429.headers.get('ratelimit-remaining'), '0');
+    assert.equal(warmGuest429.headers.get('ratelimit-policy'), '10;w=86400');
     const warmBody = (await warmGuest429.json()) as {
       ok: boolean;
       error: {
@@ -4961,6 +4987,136 @@ async function testFailClosedProductionAndQuotaStoreErrors() {
   }
 }
 
+async function testControlMinuteRateLimitPolicyHeaders() {
+  const config = resolveAssistantConfig(BASE_ENV)!;
+  const uid = 'dosme-user-control-policy-30';
+  const ip = '198.51.100.88';
+  const sid = TEST_SESSION_ID;
+  const sessionToken = signAssistantSessionToken(
+    sid,
+    `uid:${uid}`,
+    config.hmacKey
+  );
+  const nowMs = 1_785_100_000_000;
+  const limiters = createAssistantQuotaLimiters();
+  const okFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/sessions')) {
+      return new Response(JSON.stringify({ session_id: sid }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const baseDeps = () =>
+    makeDeps({
+      now: () => nowMs,
+      limiters,
+      resolveAuthenticatedUserId: async () => uid,
+      fetchImpl: okFetch,
+    });
+
+  // Exhaust the 30/min per-caller+IP control bucket via createSession.
+  for (let i = 0; i < 30; i += 1) {
+    const res = await handleAssistantCreateSession(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+        method: 'POST',
+        headers: { Origin: ORIGIN, 'x-forwarded-for': ip },
+      }),
+      baseDeps()
+    );
+    assert.equal(res.status, 201, `Control request #${i + 1} should pass`);
+  }
+
+  // 1. Create session (controlPeek path): 429 + 30;w=60 + nosniff
+  const create429Peek = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN, 'x-forwarded-for': ip },
+    }),
+    baseDeps()
+  );
+  assert.equal(create429Peek.status, 429);
+  assertPrivateNoStore(create429Peek, 'create session controlPeek 429');
+  assert.equal(create429Peek.headers.get('ratelimit-limit'), '30');
+  assert.equal(create429Peek.headers.get('ratelimit-remaining'), '0');
+  assert.equal(create429Peek.headers.get('ratelimit-policy'), '30;w=60');
+
+  // 2. Create session (controlCheck fallback path when peek is absent): 429 + 30;w=60 + nosniff
+  const noPeekLimiters = {
+    ...limiters,
+    controlMinute: {
+      check: (key: string, now?: number) =>
+        limiters.controlMinute.check(key, now),
+    },
+  };
+  const create429Check = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN, 'x-forwarded-for': ip },
+    }),
+    makeDeps({
+      now: () => nowMs,
+      limiters: noPeekLimiters,
+      resolveAuthenticatedUserId: async () => uid,
+      fetchImpl: okFetch,
+    })
+  );
+  assert.equal(create429Check.status, 429);
+  assertPrivateNoStore(create429Check, 'create session controlCheck 429');
+  assert.equal(create429Check.headers.get('ratelimit-limit'), '30');
+  assert.equal(create429Check.headers.get('ratelimit-remaining'), '0');
+  assert.equal(create429Check.headers.get('ratelimit-policy'), '30;w=60');
+
+  // 3. List events (controlCheck path): 429 + 30;w=60 + nosniff
+  const list429 = await handleAssistantListEvents(
+    new NextRequest(
+      `${ORIGIN}/api/v1/rate/assistant/sessions?sessionId=${sid}`,
+      {
+        method: 'GET',
+        headers: {
+          Origin: ORIGIN,
+          'x-forwarded-for': ip,
+          'X-Rate-Assistant-Session-Token': sessionToken,
+        },
+      }
+    ),
+    baseDeps()
+  );
+  assert.equal(list429.status, 429);
+  assertPrivateNoStore(list429, 'list events controlCheck 429');
+  assert.equal(list429.headers.get('ratelimit-limit'), '30');
+  assert.equal(list429.headers.get('ratelimit-remaining'), '0');
+  assert.equal(list429.headers.get('ratelimit-policy'), '30;w=60');
+
+  // 4. Interrupt (controlCheck path): 429 + 30;w=60 + nosniff
+  const interrupt429 = await handleAssistantInterrupt(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        'x-forwarded-for': ip,
+      },
+      body: JSON.stringify({
+        sessionId: sid,
+        sessionToken,
+        runId: 'run_01JRateControlPolicy30',
+      }),
+    }),
+    baseDeps()
+  );
+  assert.equal(interrupt429.status, 429);
+  assertPrivateNoStore(interrupt429, 'interrupt controlCheck 429');
+  assert.equal(interrupt429.headers.get('ratelimit-limit'), '30');
+  assert.equal(interrupt429.headers.get('ratelimit-remaining'), '0');
+  assert.equal(interrupt429.headers.get('ratelimit-policy'), '30;w=60');
+}
+
 async function main() {
   await testRouteExportSurfaces();
   await testConfigAndBaseUrlValidation();
@@ -4979,6 +5135,7 @@ async function main() {
   await testDurableCrossInstancePostgresDailyAndGlobalQuotas();
   await testQuotaOrderingTokenHygieneAndNonConsumingPeek();
   await testFailClosedProductionAndQuotaStoreErrors();
+  await testControlMinuteRateLimitPolicyHeaders();
   console.log('✅ assistant-dosclaw-routes suite passed');
 }
 

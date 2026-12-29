@@ -334,9 +334,10 @@ function publicRateLimitedResponse(
 
 /**
  * 429 response for DOS Claw assistant endpoints: emits `Cache-Control: private, no-store`,
- * `Vary`, `Retry-After`, and `RateLimit-Limit`/`Remaining`/`Reset` on local quota denials
- * via `buildRateLimitHeaders` (no `RateLimit-Policy` header is emitted). Upstream 429s
- * (`UPSTREAM_RATE_LIMITED`) emit `Cache-Control`, `Vary`, and `Retry-After` only.
+ * `Vary`, `X-Content-Type-Options: nosniff`, `Retry-After`, and
+ * `RateLimit-Limit`/`Remaining`/`Reset`/`Policy` on local quota denials. Upstream 429s
+ * (`UPSTREAM_RATE_LIMITED`) emit `Cache-Control`, `Vary`, `X-Content-Type-Options`, and
+ * `Retry-After` only.
  */
 function assistantRateLimitedResponse(
   description: string,
@@ -345,12 +346,19 @@ function assistantRateLimitedResponse(
     retryAfterExample?: number;
     rateLimitLimitDescription?: string;
     rateLimitResetDescription?: string;
+    policyExample?: string;
+    rateLimitPolicyDescription?: string;
   }
 ): OpenApiResponse {
   const retryAfterExample = options?.retryAfterExample ?? 60;
+  const policyExample = options?.policyExample ?? `${limitExample};w=60`;
   return errorResponse(description, {
     'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
     Vary: ASSISTANT_VARY_HEADER,
+    'X-Content-Type-Options': {
+      description: 'Prevents MIME sniffing (`nosniff`).',
+      schema: { type: 'string', example: 'nosniff' },
+    },
     'Retry-After': {
       description:
         'Seconds to wait before retrying. On upstream `UPSTREAM_RATE_LIMITED` 429s, parsed from upstream `Retry-After` (capped at 120s, defaulting to 15s).',
@@ -359,7 +367,7 @@ function assistantRateLimitedResponse(
     'RateLimit-Limit': {
       description:
         options?.rateLimitLimitDescription ??
-        'Maximum requests permitted in the active per-instance rate-limit window (omitted on upstream `UPSTREAM_RATE_LIMITED` 429s; `RateLimit-Policy` is not emitted).',
+        'Maximum requests permitted in the active per-instance rate-limit window (omitted on upstream `UPSTREAM_RATE_LIMITED` 429s).',
       schema: { type: 'integer', example: limitExample },
     },
     'RateLimit-Remaining': {
@@ -372,6 +380,12 @@ function assistantRateLimitedResponse(
         options?.rateLimitResetDescription ??
         'Seconds until the active rate-limit window resets (omitted on upstream `UPSTREAM_RATE_LIMITED` 429s).',
       schema: { type: 'integer', example: retryAfterExample },
+    },
+    'RateLimit-Policy': {
+      description:
+        options?.rateLimitPolicyDescription ??
+        'Structured RFC RateLimit-Policy header advertising the active local bucket quota and window in seconds (`60` for minute/control buckets, `86400` for daily quota buckets; omitted on upstream `UPSTREAM_RATE_LIMITED` 429s).',
+      schema: { type: 'string', example: policyExample },
     },
   });
 }
@@ -7337,6 +7351,31 @@ function buildBaseRateOpenApiSpec(
                       'the 90-day price history query hits the pagination cap',
                   }
                 ),
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60s window (static policy value on healthy cacheable 200 responses).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit on healthy cacheable 200 responses (60), or caller remaining requests when degraded (`no-store`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds on healthy cacheable 200 responses (60), or seconds until reset when degraded (`no-store`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -9854,11 +9893,14 @@ function buildBaseRateOpenApiSpec(
             '403': errorResponse('Cross-origin request rejected.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
-              'Best-effort per-instance session creation burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP, 60/min per guest IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store` and `Vary: Origin, Cookie, Authorization`. Does not emit `RateLimit-Policy`.',
+              'Best-effort per-instance session creation burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP, 60/min per guest IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy` (`30;w=60` per caller+IP or `60;w=60` per guest IP).',
               30,
               {
                 rateLimitLimitDescription:
                   'Maximum session creation requests permitted in the active 60s window (30 per caller+IP, or 60 per guest IP; omitted on `UPSTREAM_RATE_LIMITED`).',
+                policyExample: '30;w=60',
+                rateLimitPolicyDescription:
+                  'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP, or `60;w=60` per guest IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
@@ -9936,11 +9978,14 @@ function buildBaseRateOpenApiSpec(
             ),
             '404': errorResponse('Assistant session not found.'),
             '429': assistantRateLimitedResponse(
-              'Best-effort per-instance session event burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store` and `Vary: Origin, Cookie, Authorization`. Does not emit `RateLimit-Policy`.',
+              'Best-effort per-instance session event burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy: 30;w=60`.',
               30,
               {
                 rateLimitLimitDescription:
                   'Maximum session event requests permitted in the active 60s window (30 per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
+                policyExample: '30;w=60',
+                rateLimitPolicyDescription:
+                  'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
@@ -10042,13 +10087,16 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse('Assistant session not found.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
-              'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), shared guest daily sub-cap reached while member capacity remains (`GUEST_GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier: "guest", quotaScope: "guest_global_daily", limitPerDay, loginUnlocksDailyLimit: 50, retryAfterSeconds } }`), site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`), or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store` and `Vary: Origin, Cookie, Authorization`. Does not emit `RateLimit-Policy`.',
+              'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), shared guest daily sub-cap reached while member capacity remains (`GUEST_GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier: "guest", quotaScope: "guest_global_daily", limitPerDay, loginUnlocksDailyLimit: 50, retryAfterSeconds } }`), site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`), or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy` (`w=60` for minute burst buckets, `w=86400` for daily quota buckets).',
               10,
               {
                 rateLimitLimitDescription:
                   'Active quota limit: 5/min guest burst, 15/min signed-in burst, 10/day guest session, 50/day guest network or signed-in daily, or caller `limitPerDay` on `GUEST_GLOBAL_QUOTA_EXCEEDED` / `GLOBAL_QUOTA_EXCEEDED` (omitted on `UPSTREAM_RATE_LIMITED`).',
                 rateLimitResetDescription:
                   'Seconds until the triggered burst or daily quota window resets (1-60s for burst limits, up to 86400s for daily limits; omitted on `UPSTREAM_RATE_LIMITED`).',
+                policyExample: '10;w=86400',
+                rateLimitPolicyDescription:
+                  'Structured RFC RateLimit-Policy header for the triggered local bucket (`5;w=60` guest burst, `15;w=60` signed-in burst, `10;w=86400` guest session, `50;w=86400` guest network or signed-in daily, or `<limitPerDay>;w=86400` on `GUEST_GLOBAL_QUOTA_EXCEEDED` / `GLOBAL_QUOTA_EXCEEDED`; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
@@ -10134,11 +10182,14 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse('Assistant session not found.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
-              'Best-effort per-instance interrupt burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store` and `Vary: Origin, Cookie, Authorization`. Does not emit `RateLimit-Policy`.',
+              'Best-effort per-instance interrupt burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy: 30;w=60`.',
               30,
               {
                 rateLimitLimitDescription:
                   'Maximum interrupt requests permitted in the active 60s window (30 per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
+                policyExample: '30;w=60',
+                rateLimitPolicyDescription:
+                  'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
