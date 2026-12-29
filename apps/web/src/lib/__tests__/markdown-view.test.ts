@@ -2024,7 +2024,7 @@ async function runTests() {
       negNotFoundRes.headers.get('content-type'),
       'text/markdown; charset=utf-8'
     );
-    assert.equal(negNotFoundRes.headers.get('vary'), 'Accept');
+    assert.equal(negNotFoundRes.headers.get('vary'), 'Accept, Accept-Language');
     assert.equal(negNotFoundRes.headers.get('x-robots-tag'), 'noindex');
     assert.equal(negNotFoundRes.headers.get('cache-control'), 'no-store');
     const negNotFoundBody = await negNotFoundRes.text();

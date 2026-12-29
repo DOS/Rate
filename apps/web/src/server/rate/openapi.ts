@@ -1974,8 +1974,11 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 Vary: {
                   description:
-                    'Indicates content negotiation varies on `Accept`.',
-                  schema: { type: 'string', example: 'Accept' },
+                    'Indicates content negotiation varies on `Accept` and `Accept-Language`.',
+                  schema: {
+                    type: 'string',
+                    example: 'Accept, Accept-Language',
+                  },
                 },
                 'X-Content-Type-Options': {
                   description: 'Prevents MIME sniffing (`nosniff`).',
