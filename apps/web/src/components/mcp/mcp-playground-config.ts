@@ -437,6 +437,7 @@ const SAFE_COMPLETION_ARG_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 const METHOD_NOT_FOUND_TEXT_RE = /method not found/i;
 const MCP_RESOURCE_URI_SYNTAX_RE =
   /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
+const MCP_ORIGIN_RESOURCE_TEMPLATE_URI = 'rate://origin/{code}';
 const MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE =
   /^rate:\/\/origin\/[a-zA-Z0-9._-](?:[a-zA-Z0-9._-]|%2[fF])*$/;
 const MCP_RESOURCE_TEMPLATE_URI_RE =
@@ -3346,13 +3347,23 @@ export function applyResourceTemplateCompletion(
   rawValue: string,
   currentUri?: string
 ): string {
-  const safeValue = sliceUtf16Safe(
-    sanitizeLoneSurrogates(rawValue)
-      .replace(CONTROL_CHARS_RE, '')
-      .replace(/[/{}\s]+/g, '')
-      .replace(/\.\.+/g, ''),
-    128
-  );
+  // Preserve "/" as %2F strictly for rate://origin/{code} so slash-bearing
+  // retail MPNs (e.g. MYX33VN/A -> MYX33VN%2FA) match mcp-completions.ts and
+  // MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE without allowing leading/trailing slashes.
+  const preserveOriginSlash =
+    uriTemplate === MCP_ORIGIN_RESOURCE_TEMPLATE_URI &&
+    placeholderName === 'code';
+  const cleaned = sanitizeLoneSurrogates(rawValue)
+    .replace(CONTROL_CHARS_RE, '')
+    .replace(preserveOriginSlash ? /[{}\s]+/g : /[/{}\s]+/g, '')
+    .replace(/\.\.+/g, '');
+  const encoded = preserveOriginSlash
+    ? cleaned.replace(/^\/+|\/+$/g, '').replace(/\//g, '%2F')
+    : cleaned;
+  const truncated = sliceUtf16Safe(encoded, 128);
+  const safeValue = preserveOriginSlash
+    ? truncated.replace(/%2?$/, '').replace(/(?:%2[fF])+$/, '')
+    : truncated;
   const tokens = tokenizeUriTemplate(uriTemplate);
   if (
     !safeValue ||

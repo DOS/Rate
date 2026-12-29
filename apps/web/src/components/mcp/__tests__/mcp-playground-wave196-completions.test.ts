@@ -22,6 +22,7 @@ import {
   parseMcpCompletionResponse,
   resolveSelectedResourceTemplate,
   sanitizeMcpDisplayText,
+  validateMcpResourceUriInput,
   type McpListedResourceTemplate,
 } from '../mcp-playground-config';
 
@@ -342,7 +343,7 @@ describe('MCP Playground Wave 196 Completions (DOS/Rate#6058)', () => {
     assert.equal(oversized.errorKind, 'too_large');
   });
 
-  it('template placeholder helpers handle all 8 live templates including 2-placeholder product and versus URIs safely', () => {
+  it('template placeholder helpers handle all 9 live templates including 2-placeholder product, versus, and origin URIs safely', () => {
     const templates: readonly McpListedResourceTemplate[] = [
       {
         uriTemplate: 'rate://product/{category}/{slug}',
@@ -400,7 +401,16 @@ describe('MCP Playground Wave 196 Completions (DOS/Rate#6058)', () => {
         description: 'Deals digest markdown',
         mimeType: 'text/markdown',
       },
+      {
+        uriTemplate: 'rate://origin/{code}',
+        name: 'origin',
+        title: 'Origin Verification',
+        description: 'Product origin truth card markdown',
+        mimeType: 'text/markdown',
+      },
     ];
+
+    assert.equal(templates.length, 9);
 
     assert.deepEqual(
       extractTemplatePlaceholders('rate://product/{category}/{slug}'),
@@ -522,6 +532,92 @@ describe('MCP Playground Wave 196 Completions (DOS/Rate#6058)', () => {
         '../smartphones\x00/bad'
       ),
       'rate://categories/smartphonesbad'
+    );
+
+    // rate://origin/{code} preserves "/" encoded as %2F for slash-bearing MPNs
+    const originMpnUri = applyResourceTemplateCompletion(
+      'rate://origin/{code}',
+      'code',
+      'MYX33VN/A',
+      'rate://origin/{code}'
+    );
+    assert.equal(originMpnUri, 'rate://origin/MYX33VN%2FA');
+    assert.deepEqual(validateMcpResourceUriInput(originMpnUri, 'en'), {
+      ok: true,
+      uri: 'rate://origin/MYX33VN%2FA',
+    });
+    const originResolved = resolveSelectedResourceTemplate(
+      templates,
+      originMpnUri
+    );
+    assert.ok(originResolved);
+    assert.equal(originResolved.template.uriTemplate, 'rate://origin/{code}');
+    assert.equal(originResolved.placeholder, 'code');
+    assert.equal(originResolved.queryValue, 'MYX33VN%2FA');
+
+    // Origin template still strips .., {}, control chars, whitespace, lone surrogates,
+    // and leading/trailing slashes; slash-only/traversal-only input leaves current URI untouched
+    assert.equal(
+      applyResourceTemplateCompletion(
+        'rate://origin/{code}',
+        'code',
+        '../MYX33VN\x00 / {A\uD800}/',
+        'rate://origin/{code}'
+      ),
+      'rate://origin/MYX33VN%2FA'
+    );
+    assert.equal(
+      applyResourceTemplateCompletion(
+        'rate://origin/{code}',
+        'code',
+        '   .. / ..  ',
+        'rate://origin/{code}'
+      ),
+      'rate://origin/{code}'
+    );
+    assert.equal(
+      applyResourceTemplateCompletion(
+        'rate://origin/{code}',
+        'code',
+        `${'a'.repeat(126)}/b`,
+        'rate://origin/{code}'
+      ),
+      `rate://origin/${'a'.repeat(126)}`
+    );
+    assert.equal(
+      applyResourceTemplateCompletion(
+        'rate://origin/{code}',
+        'code',
+        `${'a'.repeat(125)}/b`,
+        'rate://origin/{code}'
+      ),
+      `rate://origin/${'a'.repeat(125)}`
+    );
+    // Other templates keep stripping "/" even for slash-bearing MPN inputs
+    assert.equal(
+      applyResourceTemplateCompletion(
+        'rate://categories/{slug}',
+        'slug',
+        'MYX33VN/A'
+      ),
+      'rate://categories/MYX33VNA'
+    );
+    assert.equal(
+      applyResourceTemplateCompletion(
+        'rate://origin/{other}',
+        'other',
+        'MYX33VN/A'
+      ),
+      'rate://origin/MYX33VNA'
+    );
+    assert.equal(
+      applyResourceTemplateCompletion(
+        'rate://origin/{code}',
+        'other',
+        'MYX33VN/A',
+        'rate://origin/{code}'
+      ),
+      'rate://origin/{code}'
     );
 
     // Prompt arg applicator preserves valid JSON and refuses to clobber invalid JSON
