@@ -1176,7 +1176,8 @@ export function buildGfmTableLineStates(text) {
       isIndentedCode || isHtmlBlockStart
     );
     const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
-    const isTableBody = tableState === 'body' && bq.depth === tableBqDepth && isCandidate;
+    const isTableBody =
+      tableState === 'body' && bq.depth === tableBqDepth && isCandidate && !hasPushedList;
     const isTableDelimiter =
       tableState === 'pending-header' &&
       bq.depth === tableBqDepth &&
