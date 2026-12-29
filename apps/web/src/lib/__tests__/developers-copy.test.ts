@@ -268,8 +268,8 @@ for (const locale of ['vi', 'en'] as const) {
     `${locale}.developers.ep20Summary must mention 21 tools`
   );
   assert.ok(
-    String(dev.ep20Summary ?? '').includes('8 '),
-    `${locale}.developers.ep20Summary must mention 8 dynamic resource templates`
+    String(dev.ep20Summary ?? '').includes('9 '),
+    `${locale}.developers.ep20Summary must mention 9 dynamic resource templates`
   );
   assert.ok(
     String(dev.commercialFreePoint1 ?? '').includes('21 '),

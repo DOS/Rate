@@ -4,8 +4,9 @@
 // Read-only, zero-cost deterministic probe that verifies:
 //   1. POST /api/mcp (`tools/list`) exposes `match_shopping_intent` and
 //      `advise_buy_or_wait` with the expected 21 read-only tools.
-//   2. POST /api/mcp (`prompts/list`, `prompts/get`) exposes 5 prompts incl.
-//      `advise-buy-or-wait` and renders it cleanly for default slug & locale.
+//   2. POST /api/mcp (`prompts/list`, `prompts/get`) exposes 6 prompts incl.
+//      `advise-buy-or-wait` and `verify-product-origin`, rendering cleanly for
+//      default slug & locale.
 //   3. POST /api/mcp (`resources/list`, `resources/read`) exposes 4 static
 //      resources incl. `rate://digest/deals` and `rate://llms.txt` with strict
 //      5-star, ASCII hyphen, and canonical https://rate.vn compliance.
@@ -18,8 +19,8 @@
 //   7. GET /api/v1/rate/buy-or-wait returns a valid verdict/confidence/signals
 //      schema with canonical https://rate.vn citation URLs.
 //   8. GET /.well-known/agent-card.json and /.well-known/mcp/server-card.json
-//      match live MCP parity (21 tools, 4 resources, 5 prompts, read-only
-//      flags, `advise-buy-or-wait` skill, and hygiene invariants).
+//      match live MCP parity (21 tools, 4 resources, 6 prompts, 9 templates,
+//      read-only flags, `advise-buy-or-wait` skill, and hygiene invariants).
 //
 // Enforces strict HTTPS/allowlisted origin validation (no SSRF), disables
 // redirects, tracks latency thresholds, paces sequential requests, and supports
@@ -45,13 +46,14 @@ export const REQUIRED_MCP_TOOLS = Object.freeze([
   'match_shopping_intent',
   'advise_buy_or_wait',
 ]);
-export const EXPECTED_MCP_PROMPT_COUNT = 5;
+export const EXPECTED_MCP_PROMPT_COUNT = 6;
 export const REQUIRED_MCP_PROMPTS = Object.freeze([
   'compare-products',
   'find-real-deals',
   'audit-merchant-trust',
   'build-shopping-plan',
   'advise-buy-or-wait',
+  'verify-product-origin',
 ]);
 export const EXPECTED_MCP_RESOURCE_COUNT = 4;
 export const REQUIRED_MCP_RESOURCES = Object.freeze([
@@ -75,6 +77,12 @@ export const WAVE198_MCP_RESOURCE_TEMPLATE_COUNT = 8;
 export const WAVE198_MCP_RESOURCE_TEMPLATES = Object.freeze([
   ...BASELINE_MCP_RESOURCE_TEMPLATES,
   COMPLETION_DIGEST_URI_TEMPLATE,
+]);
+export const ORIGIN_URI_TEMPLATE = 'rate://origin/{code}';
+export const WAVE215_MCP_RESOURCE_TEMPLATE_COUNT = 9;
+export const WAVE215_MCP_RESOURCE_TEMPLATES = Object.freeze([
+  ...WAVE198_MCP_RESOURCE_TEMPLATES,
+  ORIGIN_URI_TEMPLATE,
 ]);
 export const EXPECTED_AGENT_COMPLETION_METHOD = 'completion/complete';
 export const COMPLETION_PRODUCT_URI_TEMPLATE = 'rate://product/{category}/{slug}';
@@ -6075,7 +6083,7 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
     headers = {},
     requiredSkills = REQUIRED_AGENT_CARD_SKILLS,
     expectedCompletionMethod = EXPECTED_AGENT_COMPLETION_METHOD,
-    minResourceTemplateCount = WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+    minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
@@ -6323,7 +6331,7 @@ function sameStringSet(listA, listB) {
 
 /**
  * Evaluates GET /.well-known/mcp/server-card.json and checks live parity with
- * MCP `tools/list` (21), `resources/list` (4), and `prompts/list` (5).
+ * MCP `tools/list` (21), `resources/list` (4), and `prompts/list` (6).
  */
 export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
   const {
@@ -6336,7 +6344,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     expectedCompletionMethod = EXPECTED_AGENT_COMPLETION_METHOD,
     expectedMaxCompletionValues = MAX_MCP_COMPLETION_VALUES,
     expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
-    minResourceTemplateCount = WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+    minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     requiredDigestTemplate = COMPLETION_DIGEST_URI_TEMPLATE,
     requiredTools = REQUIRED_MCP_TOOLS,
     requiredResources = REQUIRED_MCP_RESOURCES,
@@ -8449,7 +8457,7 @@ export function evaluateWellKnownMcpJson(rawBody, options = {}) {
     expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
-    minResourceTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+    minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -9103,7 +9111,17 @@ export function buildDryRunFixtures({
             { name: 'slug', description: 'Canonical Rate product slug.', required: true },
             { name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false },
           ]
-        : [{ name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false }],
+        : name === 'verify-product-origin'
+          ? [
+              {
+                name: 'code',
+                description:
+                  'Retail GTIN barcode, brand MPN, Rate slug, or DOS Chain UID (zero-PII: no IMEI/serial/CCCD).',
+                required: true,
+              },
+              { name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false },
+            ]
+          : [{ name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false }],
   }));
 
   const resources = [
@@ -9137,7 +9155,7 @@ export function buildDryRunFixtures({
     },
   ];
 
-  const resourceTemplates = WAVE198_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
+  const resourceTemplates = WAVE215_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
     uriTemplate,
     name: `template-${idx + 1}`,
     title: `Rate Template ${idx + 1}`,
@@ -9320,7 +9338,7 @@ export function buildDryRunFixtures({
             readOnly: true,
             completions: true,
             completionMethod: EXPECTED_AGENT_COMPLETION_METHOD,
-            resourceTemplateCount: WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+            resourceTemplateCount: WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
             digestDealCategories: EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
           },
         },
@@ -10257,7 +10275,7 @@ export function buildDryRunFixtures({
         },
         tools: tools.map((t) => ({ name: t.name, title: t.title, description: t.description, readOnly: true })),
         resources: serverCardPayload.resources,
-        resourceTemplates: WAVE198_MCP_RESOURCE_TEMPLATES.map((uriTemplate) => ({
+        resourceTemplates: WAVE215_MCP_RESOURCE_TEMPLATES.map((uriTemplate) => ({
           uriTemplate,
           name: uriTemplate,
           title: uriTemplate,
@@ -10510,7 +10528,7 @@ export async function runAgentContractProbe(options = {}) {
     expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
-    minResourceTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+    minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     knownProductCategories: callerKnownProductCategories = null,
     categoryMemberSlugs: callerCategoryMemberSlugs = null,
     strictCategoryMembership = undefined,
@@ -12254,7 +12272,7 @@ async function main() {
       'expected-tools': { type: 'string', default: String(EXPECTED_MCP_TOOL_COUNT) },
       'expected-prompts': { type: 'string', default: String(EXPECTED_MCP_PROMPT_COUNT) },
       'expected-resources': { type: 'string', default: String(EXPECTED_MCP_RESOURCE_COUNT) },
-      'min-templates': { type: 'string', default: String(BASELINE_MCP_RESOURCE_TEMPLATE_COUNT) },
+      'min-templates': { type: 'string', default: String(WAVE215_MCP_RESOURCE_TEMPLATE_COUNT) },
       'wave200-vi': { type: 'boolean', default: false },
       'wave205-rest': { type: 'boolean', default: false },
       'wave210-origin-discovery': { type: 'boolean', default: false },
@@ -12291,7 +12309,7 @@ async function main() {
         `  --expected-tools <int>   Expected MCP tool count (default: ${EXPECTED_MCP_TOOL_COUNT})`,
         `  --expected-prompts <int> Expected MCP prompt count (default: ${EXPECTED_MCP_PROMPT_COUNT})`,
         `  --expected-resources <n> Expected MCP static resource count (default: ${EXPECTED_MCP_RESOURCE_COUNT})`,
-        `  --min-templates <int>    Minimum MCP resource template count (default: ${BASELINE_MCP_RESOURCE_TEMPLATE_COUNT})`,
+        `  --min-templates <int>    Minimum MCP resource template count (default: ${WAVE215_MCP_RESOURCE_TEMPLATE_COUNT})`,
         '  --wave200-vi             Include opt-in Wave 200 VI/business/versus/length probes',
         '  --wave205-rest           Include opt-in Wave 205 REST combo-cart/leaderboard/directory probes',
         '  --wave210-origin-discovery Include opt-in Wave 210 origin & discovery endpoint probes',
@@ -12339,7 +12357,7 @@ async function main() {
     minResourceTemplateCount: parsePositiveInt(
       values['min-templates'],
       '--min-templates',
-      BASELINE_MCP_RESOURCE_TEMPLATE_COUNT
+      WAVE215_MCP_RESOURCE_TEMPLATE_COUNT
     ),
     includeWave200ViProbes: values['wave200-vi'],
     includeWave205RestProbes: values['wave205-rest'],

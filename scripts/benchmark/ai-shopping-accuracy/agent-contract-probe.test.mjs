@@ -904,7 +904,7 @@ test('resources/read catches 10-point ratio and em-dash in rate://digest/deals a
   assert.equal(resList.checks.find((c) => c.id === 'required_resources_present').pass, false);
 });
 
-test('resources/templates/list accepts 7 or 8 templates and fails when baseline template is missing', () => {
+test('resources/templates/list accepts 7 or 9 templates and fails when baseline template is missing', () => {
   const baseline7 = {
     jsonrpc: '2.0',
     id: 'baseline-7-templates',
@@ -923,11 +923,11 @@ test('resources/templates/list accepts 7 or 8 templates and fails when baseline 
   assert.equal(ok7.details.templateCount, 7);
 
   const fixtures = buildDryRunFixtures();
-  const ok8 = evaluateMcpResourceTemplatesList(fixtures.mcpResourceTemplatesList.body, {
+  const ok9 = evaluateMcpResourceTemplatesList(fixtures.mcpResourceTemplatesList.body, {
     latencyMs: 10,
   });
-  assert.equal(ok8.pass, true);
-  assert.equal(ok8.details.templateCount, 8);
+  assert.equal(ok9.pass, true);
+  assert.equal(ok9.details.templateCount, 9);
 
   const missingOne = {
     ...baseline7,

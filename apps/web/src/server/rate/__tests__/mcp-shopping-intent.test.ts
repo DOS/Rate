@@ -171,7 +171,7 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
       openWorldHint: false,
     });
 
-    assert.equal(MCP_PROMPT_DEFINITIONS.length, 5);
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 6);
     const prompt = MCP_PROMPT_DEFINITIONS.find(
       (def) => def.name === 'build-shopping-plan'
     );
@@ -785,7 +785,7 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
       prompts: Array<{ name: string }>;
     };
     assert.equal(mcpJson.tools.length, 21);
-    assert.equal(mcpJson.prompts.length, 5);
+    assert.equal(mcpJson.prompts.length, 6);
     assert.ok(mcpJson.tools.some((t) => t.name === 'match_shopping_intent'));
     assert.ok(mcpJson.prompts.some((p) => p.name === 'build-shopping-plan'));
 
@@ -794,7 +794,7 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
       prompts: Array<{ name: string }>;
     };
     assert.equal(serverCard.tools.length, 21);
-    assert.equal(serverCard.prompts.length, 5);
+    assert.equal(serverCard.prompts.length, 6);
     assert.ok(serverCard.tools.some((t) => t.name === 'match_shopping_intent'));
     assert.ok(serverCard.prompts.some((p) => p.name === 'build-shopping-plan'));
   });
