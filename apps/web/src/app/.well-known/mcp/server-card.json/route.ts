@@ -29,9 +29,6 @@ import {
 export const dynamic = 'force-static';
 
 const MAX_CONCISE_TOOL_DESCRIPTION_CHARS = 240;
-// SEP-1649 server-card.schema.json caps top-level description at 100 chars.
-const MCP_SERVER_CARD_DESCRIPTION =
-  'Rate MCP: 22 VN stores, 5-star reviews, zero-PII verify_product_origin & rate://origin/{code}.';
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -179,7 +176,7 @@ function buildMcpServerCard(): Record<string, unknown> {
     protocolVersion,
     supportedProtocolVersions,
     name: MCP_REGISTRY_NAME,
-    description: MCP_SERVER_CARD_DESCRIPTION,
+    description,
     serverInfo: {
       name: serverName,
       title: MCP_SERVER_TITLE,

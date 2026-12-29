@@ -2,7 +2,8 @@
  * Canonical Official MCP Registry and SEP-1649 Server Card constants for Rate.
  *
  * Kept free of server-only imports so route handlers, React Server Components,
- * and parity tests share a single source of truth matching root server.json.
+ * and parity tests share a single source of truth matching root server.json
+ * and SEP-1649 server-card.json (descriptions capped at 100 chars).
  */
 
 export const MCP_CANONICAL_RATE_ORIGIN = 'https://rate.vn';
@@ -15,8 +16,9 @@ export const MCP_CANONICAL_PAGE_URL = `${MCP_CANONICAL_RATE_ORIGIN}/mcp`;
 export const MCP_REGISTRY_NAME = 'io.github.DOS/Rate';
 export const MCP_SERVER_TITLE = 'Rate MCP Server';
 export const MCP_SERVER_VERSION = '1.1.0';
+// Shared <= 100-char description for root server.json and SEP-1649 server-card.json.
 export const MCP_SERVER_SHORT_DESCRIPTION =
-  'Public read-only MCP for Vietnam prices across 22 stores, 5-star reviews, and merchant trust.';
+  'Rate MCP: 22 VN stores, 5-star reviews, zero-PII verify_product_origin & rate://origin/{code}.';
 
 export const MCP_OFFICIAL_SCHEMA_URL =
   'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json';

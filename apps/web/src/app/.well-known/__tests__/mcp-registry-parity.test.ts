@@ -102,6 +102,7 @@ interface ServerCardResponse {
   protocolVersion: string;
   supportedProtocolVersions: string[];
   name: string;
+  description: string;
   serverInfo: {
     name: string;
     title: string;
@@ -247,6 +248,8 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
       `server.json description must be 1..100 chars per official schema, got ${parsed.description.length}`
     );
     assert.match(parsed.description, /5-star/i);
+    assert.ok(parsed.description.includes('verify_product_origin'));
+    assert.ok(parsed.description.includes('rate://origin/{code}'));
 
     assert.match(parsed.version, SEMVER_RE);
     assert.equal(parsed.version, MCP_SERVER_VERSION);
@@ -362,6 +365,13 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
     assert.equal(card.serverInfo.title, serverJson.title);
     assert.equal(card.serverInfo.version, serverJson.version);
     assert.equal(card.serverInfo.version, MCP_SERVER_INFO.version);
+    assert.equal(card.description, serverJson.description);
+    assert.equal(card.description, card.serverInfo.description);
+    assert.equal(card.description, MCP_SERVER_SHORT_DESCRIPTION);
+    assert.ok(
+      card.description.length >= 1 && card.description.length <= 100,
+      `server-card.json description must be 1..100 chars, got ${card.description.length}`
+    );
     assert.equal(card.serverInfo.description, serverJson.description);
     assert.equal(card.serverInfo.websiteUrl, serverJson.websiteUrl);
     assert.deepEqual(card.serverInfo.icons, serverJson.icons);
