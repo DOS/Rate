@@ -130,9 +130,11 @@ import type {
   ComboCartApiStoreGroup,
   ComboCartOrchestrationResult,
 } from '@/server/rate/combo-cart';
+import { MCP_CANONICAL_API_ORIGIN } from '@/lib/mcp-registry-constants';
 import { isNonBuiltinRecord, safeIsArray } from './client-guards';
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
+const CANONICAL_API_ORIGIN = MCP_CANONICAL_API_ORIGIN;
 export const MARKDOWN_NEGOTIATED_HEADER = 'x-rate-markdown-negotiated';
 export const MARKDOWN_COOKIE_LOCALE_HEADER = 'x-rate-markdown-cookie-locale';
 const MAX_MARKDOWN_OUTPUT_BYTES = 32_768;
@@ -3615,15 +3617,15 @@ export function renderInspectMarkdown(
     '## Programmatic URL & Origin Inspection for AI Agents',
     '',
     `- REST URL Audit Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/inspect?url=<encoded_listing_url>`,
-    `- REST Barcode / GTIN Origin Lookup: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin>`,
-    `- REST DOS Chain Origin Evidence: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/<uid>.json`,
+    `- REST Barcode / GTIN Origin Lookup: ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`,
+    `- REST DOS Chain Origin Evidence: ${CANONICAL_API_ORIGIN}/v1/origin-evidence/<uid>.json`,
     `- Canonical MCP Endpoint (\`audit_listing_url\`, \`verify_product_origin\`): POST https://mcp.rate.vn (alias: ${CANONICAL_RATE_ORIGIN}/api/mcp)`,
     `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/inspect&locale=${locale}`,
     '',
     '## Barcode, QR & Product Origin Verification (Zero-PII)',
     '',
-    '- Verify retail GTIN/EAN/UPC barcodes (8, 12, 13, or 14 digits), GS1 Digital Link QR codes, public brand MPNs, Rate product slugs, Vietnam Decree 43/2017 & 111/2021 regulatory permits, and immutable DOS Chain attestations via `/inspect`, `GET /api/v1/rate/origin-lookup?code=<gtin>`, or MCP `verify_product_origin`.',
+    `- Verify retail GTIN/EAN/UPC barcodes (8, 12, 13, or 14 digits), GS1 Digital Link QR codes, public brand MPNs, Rate product slugs, Vietnam Decree 43/2017 & 111/2021 regulatory permits, and immutable DOS Chain attestations via \`/inspect\`, \`GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>\`, or MCP \`verify_product_origin\`.`,
     '- Strict Zero-PII privacy: personal 15-digit IMEIs, 16-digit IMEISVs, and private serial numbers are never accepted by Rate server endpoints or MCP tools.',
     '- GS1 barcode prefix indicates barcode registration country only and is kept strictly separate from verified physical manufacturing Country of Origin.',
     '',
