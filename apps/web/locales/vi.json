@@ -2897,6 +2897,8 @@
     "pgPreset28Desc": "Truy vấn danh bạ gian hàng phân trang có bộ lọc (q, platform, official, risk, seeding, sort, offset, limit) kèm phân tích rủi ro đánh giá, không cần slug cố định.",
     "pgPreset29Title": "Thẻ xác minh xuất xứ MCP (POST /api/mcp)",
     "pgPreset29Desc": "Đọc tài nguyên MCP rate://origin/{code} không thu thập dữ liệu cá nhân (Zero-PII) dưới dạng thẻ Markdown qua JSON-RPC 2.0 (resources/read). Hỗ trợ mã vạch GS1 GTIN/EAN/UPC hợp lệ, slug sản phẩm hoặc DOS Chain UID; từ chối IMEI, serial, số điện thoại và hóa đơn. Chỉ trả thang 5 sao.",
+    "pgPreset30Title": "Xác minh nguồn gốc sản phẩm MCP (POST /api/mcp)",
+    "pgPreset30Desc": "Gọi công cụ MCP verify_product_origin không thu thập dữ liệu cá nhân (Zero-PII) qua JSON-RPC 2.0 (tools/call). Đối chiếu tiền tố mã vạch GS1, xuất xứ sản xuất thực tế, giấy phép nghị định 43/111 và chứng thực DOS Chain theo mã GTIN, MPN công khai, slug hoặc origin_uid; từ chối IMEI, serial, số điện thoại và hóa đơn. Chỉ trả thang 5 sao.",
     "authPublic": "Công khai (CORS)",
     "authOptIn": "Cần người dùng đồng ý",
     "authBearer": "Bearer token (Supabase Auth)",
