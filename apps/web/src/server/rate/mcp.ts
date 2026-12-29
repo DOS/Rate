@@ -13203,7 +13203,7 @@ const ORIGIN_GTIN_TYPE_SET: ReadonlySet<string> = new Set(
 const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
 const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 const ORIGIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const ORIGIN_INTL_PHONE_RE = /^\+\d[\d\s-]{6,18}$/;
+const ORIGIN_INTL_PHONE_RE = /^(?:\+\(?|\(\+)\d[\d\s()._/-]{6,24}$/;
 
 function detectOriginPiiRejection(rawCode: string): {
   readonly reason: 'imei_rejected' | 'serial_rejected' | 'pii_rejected';

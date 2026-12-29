@@ -1597,6 +1597,24 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       '(+84) 0901 234 567',
       '(84) 0901 234 567',
       '84 (0901) 234 567',
+      '(024) 3825 1234',
+      '(028) 3822 1234',
+      '(024) 382 1234',
+      '(+84) 28 3822 1234',
+      '+(84) 28 3822 1234',
+      '+84 (28) 3822 1234',
+      '(+84) 024 3825 1234',
+      '+(84) 028 3822 1234',
+      '+84 (0) 28 3822 1234',
+      '84 (0) 28 3822 1234',
+      '(84) 28 3822 1234',
+      '(024) 3825.1234',
+      '(024)_3825_1234',
+      '(024)/3825/1234',
+      '(+84).28.3822.1234',
+      '+(84) 28/3822/1234',
+      '(024) ' + ' '.repeat(70) + '3825 1234',
+      '(+84) ' + ' '.repeat(70) + '28 3822 1234',
       `0${' '.repeat(70)}901234567`,
     ] as const;
 
@@ -1652,6 +1670,10 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         promptJson.error?.code,
         -32602,
         `expected -32602 on prompts/get for "${phone}"`
+      );
+      assert.ok(
+        promptJson.error?.message.startsWith('Zero-PII policy:'),
+        `expected Zero-PII rejection message on prompts/get for "${phone}", got "${promptJson.error?.message}"`
       );
       assert.equal(
         promptJson.error?.message.includes(phone.trim()),
@@ -1713,7 +1735,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     }
 
     // 3. resources/read rate://origin/{code} for URI-safe phone inputs
-    for (const phone of [
+    //    (parenthesized forms are rejected earlier by MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE
+    //     with -32602, 0 DB reads, and 0 echo).
+    const uriSafePhones = [
       '0901234567',
       '090-123-4567',
       '84901234567',
@@ -1721,11 +1745,59 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       '0321234567',
       '070-123-4567',
       '0811234567',
-    ]) {
+      '024.3825.1234',
+      '024_3825_1234',
+    ] as const;
+    for (const phone of uriSafePhones) {
       const readRes = await handleMcpHttpPost(
         makeMcpRequest({
           jsonrpc: '2.0',
           id: `read-vn-phone-${phone}`,
+          method: 'resources/read',
+          params: { uri: `rate://origin/${phone}` },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(readRes.status, 200);
+      const readJson = (await readRes.json()) as {
+        error?: { code: number; message: string };
+      };
+      assert.equal(
+        readJson.error?.code,
+        -32602,
+        `expected -32602 on resources/read for "${phone}"`
+      );
+      assert.ok(
+        readJson.error?.message.startsWith('Zero-PII policy:'),
+        `expected Zero-PII rejection message on resources/read for "${phone}", got "${readJson.error?.message}"`
+      );
+      assert.equal(
+        readJson.error?.message.includes(phone),
+        false,
+        `must not echo "${phone}" in resources/read error`
+      );
+      assertHygiene(readJson.error?.message ?? '', 'resources/read vn phone');
+    }
+
+    for (const phone of [
+      '(024)38251234',
+      '(024)-3825-1234',
+      '(024).3825.1234',
+      '(024)_3825_1234',
+      '(+84)2838221234',
+      '(+84)-28-3822-1234',
+      '+(84)2838221234',
+      '+(84)-28-3822-1234',
+      '(+84)02438251234',
+    ]) {
+      const readRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `read-vn-paren-phone-${phone}`,
           method: 'resources/read',
           params: { uri: `rate://origin/${phone}` },
         }),
@@ -1749,7 +1821,10 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         false,
         `must not echo "${phone}" in resources/read error`
       );
-      assertHygiene(readJson.error?.message ?? '', 'resources/read vn phone');
+      assertHygiene(
+        readJson.error?.message ?? '',
+        'resources/read vn paren phone'
+      );
     }
 
     assert.equal(

@@ -143,13 +143,20 @@ export const ORIGIN_PII_LABEL_RE =
 
 const UNPREFIXED_VN_MOBILE_DIGITS_RE = /^\+?(?:0|84)[35789]\d{8}$/;
 const VN_MOBILE_TRUNK_ZERO_DIGITS_RE = /^\+?840[35789]\d{8}$/;
+const VN_PHONE_TRUNK_ZERO_DIGITS_RE = /^\+?840\d{9,10}$/;
 const VN_MOBILE_TRUNK_ZERO_MARKER_RE = /[+()]/;
 const ORIGIN_UNPREFIXED_PHONE_CHARS_RE = /^[+0-9(][0-9\s()+._/-]*$/;
 
 export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
-  if (!/[._/]/.test(rawCode)) return false;
-  const compact = rawCode.replace(/[\s._/-]/g, '');
-  return /^\+?(?:(?:84|0)\d{8,10}|0\d{11})$/.test(compact);
+  if (!/[()._/]/.test(rawCode)) return false;
+  // Keep '+' unstripped so it is only allowed at the leading prefix position.
+  const compact = rawCode.replace(/[\s()._/-]/g, '');
+  if (/^\+?(?:(?:84|0)\d{8,10}|0\d{11})$/.test(compact)) return true;
+  // Require explicit '+' or parenthesized '()' so bare UPC-A codes starting with 840 stay valid.
+  return (
+    VN_MOBILE_TRUNK_ZERO_MARKER_RE.test(rawCode) &&
+    VN_PHONE_TRUNK_ZERO_DIGITS_RE.test(compact)
+  );
 }
 
 export function isUnprefixedVnMobilePhonePii(rawCode: string): boolean {
@@ -601,7 +608,7 @@ function classifyOriginCompletionCode(
     // valid GTINs are strictly 8, 12, 13, or 14 digits.
     return { kind: 'digits_only' };
   }
-  if (PHONE_LIKE_DIGITS_RE.test(trimmed.replace(/[\s-]/g, ''))) {
+  if (PHONE_LIKE_DIGITS_RE.test(trimmed.replace(/[\s()-]/g, ''))) {
     return {
       kind: 'invalid_params',
       message:
