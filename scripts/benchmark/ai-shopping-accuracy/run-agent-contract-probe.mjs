@@ -12997,10 +12997,16 @@ export async function runAgentContractProbe(options = {}) {
         const rawErr = error instanceof Error ? error.message : safeFormatValue(error);
         const maskedErr = spec.redactionVariants
           ? sanitizeSampleForSubmittedVariants(
-              redactProbeText(rawErr, 200),
+              rawErr,
               spec.redactionVariants,
               spec.redactionTag
-            )
+            ) === spec.redactionTag
+            ? spec.redactionTag
+            : sanitizeSampleForSubmittedVariants(
+                redactProbeText(rawErr, 200),
+                spec.redactionVariants,
+                spec.redactionTag
+              )
           : redactProbeText(rawErr, 200);
         const safeError = new Error(maskedErr);
         probes.push(

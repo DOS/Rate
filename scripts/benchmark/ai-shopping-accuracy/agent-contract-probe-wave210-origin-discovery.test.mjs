@@ -1933,7 +1933,8 @@ test('issue #6359: live runner redacts submitted PII if fetch throws on negative
       if (parsed.pathname === '/api/mcp' && init.body) {
         const rpc = JSON.parse(String(init.body));
         if (rpc.method === 'completion/complete' && rpc.params?.ref?.uri === 'rate://origin/{code}') {
-          throw new Error(`Network failed for ${rpc.params.argument.value}`);
+          const pad = 'x'.repeat(195);
+          throw new Error(`${pad} ${rpc.params.argument.value}`);
         }
       }
       return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
@@ -1945,6 +1946,8 @@ test('issue #6359: live runner redacts submitted PII if fetch throws on negative
   assert.ok(phoneProbe && serialProbe);
   assert.equal(phoneProbe.pass, false);
   assert.equal(serialProbe.pass, false);
+  assert.equal(serialProbe.error, '[REDACTED:serial]');
+  assert.equal(phoneProbe.error, '[REDACTED:phone]');
   const combined = JSON.stringify({ phoneProbe, serialProbe }).toLowerCase();
   for (const secret of [
     DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
@@ -1952,6 +1955,7 @@ test('issue #6359: live runner redacts submitted PII if fetch throws on negative
     '0901234567',
     DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
     'c02xyz12345',
+    'c02xyz',
   ]) {
     assert.equal(combined.includes(secret.toLowerCase()), false, `Thrown error leaked ${secret}`);
   }
