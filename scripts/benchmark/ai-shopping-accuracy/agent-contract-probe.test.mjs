@@ -1913,3 +1913,298 @@ test('issue #6569: GFM table URL extraction hardening and linear-time delimiter 
     true
   );
 });
+
+test('issue #6582: blockquote list fences, tab-stop alignment, and 4+-column list continuation fences', () => {
+  const dry = buildDryRunFixtures();
+  const baseWithoutCombo = dry.llmsTxt.body.replaceAll(
+    'https://api.rate.vn/v1/combo-cart',
+    'https://example.invalid/removed'
+  );
+  assert.notEqual(baseWithoutCombo, dry.llmsTxt.body);
+
+  // (a) Blockquote list fences (`> - ``` `) must keep continuation indent and not close prematurely on pipe lines.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> - ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>   ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('>> - ```\n>>   Endpoint|Notes\n>>   ---|---\n>>   https://rate.vn|Notes\n>>   ```'),
+    false
+  );
+  // Tab after `>` consumes 1 column (leaving 2 virtual spaces before `-`).
+  assert.equal(
+    hasCanonicalRateOriginUrl('>\t- ```\n>\t  Endpoint|Notes\n>\t  ---|---\n>\t  https://rate.vn|Notes\n>\t  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('>\t- ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'),
+    false
+  );
+  // Dedenting below the list continuation column inside the blockquote closes the fence and allows a real table.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> - ```\n>   inside\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes'),
+    true
+  );
+  // A tab-less 3-space line after `>\t- ``` ` has indent 2 < 4, so it exits the list and closes the fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl('>\t- ```\n>\t  inside\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes'),
+    true
+  );
+  // Closing fence inside blockquote list does not swallow a subsequent real table.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>   ```\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes'
+    ),
+    true
+  );
+  // Space-then-tab inside blockquote uses tab-stop column math (`>`=1, ` `=2, `\t`=4 -> indent 2).
+  assert.equal(
+    hasCanonicalRateOriginUrl('> - ```\n> \tEndpoint|Notes\n> \t---|---\n> \thttps://rate.vn|Notes\n> \t```'),
+    false
+  );
+  // 5 spaces after `>` before `>` is an indented code block inside the blockquote, not a nested blockquote.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> - ```\n>     > Endpoint|Notes\n>     > ---|---\n>     > https://rate.vn|Notes\n>     ```'),
+    false
+  );
+
+  // (b) CommonMark tab-stop indentation (`4 - (col % 4)`) for `-\t``` ` and ordered list markers.
+  // `-\t` puts content at col 4 (NOT col 5), so both `\t``` ` and 4-space `    ``` ` align and stay inside/close the fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\t```\n\tEndpoint|Notes\n\t---|---\n\thttps://rate.vn|Notes\n\t```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\t```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // After `\t``` ` closes at col 4, a subsequent table is parsed normally.
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\t```\n\tcode\n\t```\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes'),
+    true
+  );
+  // Same when closing fence uses 4 spaces (col 4 == listIndent 4, would have exited early under fixed width 4 -> 5).
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\t```\n\tcode\n    ```\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes'),
+    true
+  );
+  // Dedenting to 3 spaces exits the `-\t` list (content col 4), closing the fence so the table below is real.
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\t```\n\tcode\n   Endpoint|Notes\n   ---|---\n   https://rate.vn|Notes'),
+    true
+  );
+  // Indented ` -\t` (col 1->2, tab->4 -> listIndent 4) and `  -\t` (col 2->3, tab->4 -> listIndent 4).
+  assert.equal(
+    hasCanonicalRateOriginUrl(' -\t```\n\tEndpoint|Notes\n\t---|---\n\thttps://rate.vn|Notes\n\t```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('  -\t```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // `   -\t` puts `-` at col 3 (col 4 after `-`), so tab advances to col 8 (listIndent 8).
+  assert.equal(
+    hasCanonicalRateOriginUrl('   -\t```\n\t\tEndpoint|Notes\n\t\t---|---\n\t\thttps://rate.vn|Notes\n\t\t```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('   -\t```\n\t\tcode\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes'),
+    true
+  );
+  // Ordered markers with tab: `1.\t` (col 2->4 -> listIndent 4) and `10.\t` (col 3->4 -> listIndent 4).
+  assert.equal(
+    hasCanonicalRateOriginUrl('1.\t```\n\tEndpoint|Notes\n\t---|---\n\thttps://rate.vn|Notes\n\t```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('10.\t```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // `-\t\t``` ` exceeds 4 columns of post-marker whitespace (7 cols -> 1 used + 6 extra -> indented code, not a fence).
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\t\t```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes'),
+    true
+  );
+  // Nested `  -\t``` ` uses startCol=2 (`-` at col 2->3, tab->4 -> absolute content col 4).
+  assert.equal(
+    hasCanonicalRateOriginUrl('- outer\n  -\t```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // Closing fence at 8 spaces (relative indent 4 > 3 inside `-\t` list at col 4) must NOT close the fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\t```\n    code\n        ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+
+  // (c) 4+-column list continuation fences (`10. item` and nested lists).
+  assert.equal(
+    hasCanonicalRateOriginUrl('10. item\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('10. item\n\t```\n\tEndpoint|Notes\n\t---|---\n\thttps://rate.vn|Notes\n\t```'),
+    false
+  );
+  // Blank line between `10. item` and its 4-space continuation fence keeps the list active.
+  assert.equal(
+    hasCanonicalRateOriginUrl('10. item\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // Multiple fences in the same `10. item` continuation keep list stack intact after the first fence closes.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '10. item\n    ```\n    first\n    ```\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+  // Real GFM table inside `10. item` continuation is still classified as a table.
+  assert.equal(
+    hasCanonicalRateOriginUrl('10. item\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes'),
+    true
+  );
+  // After a `10. item` continuation fence closes, a subsequent table outside the list is parsed normally.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '10. item\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes'
+    ),
+    true
+  );
+  // A paragraph at col 0 ends `10. item`, so a later 4-space fence is indented code, not a fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '10. item\n\nOutside paragraph.\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+    ),
+    true
+  );
+  // A blockquote at col 0 ends `10. item` at depth 0, so a later 4-space fence is not a continuation fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '10. item\n> quote\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+    ),
+    true
+  );
+  // A nested blockquote inside an outer list item does not pop the outer list item's continuation indent.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - outer\n>   > quote\n>   ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>   ```'
+    ),
+    false
+  );
+  // 8-space indented fence inside `10. item` (relative indent 4 > 3) is indented code, not a fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl('10. item\n        ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes'),
+    true
+  );
+  // Nested lists with 4-column and 7-column continuation fences.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- outer\n  - inner\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('1. outer\n   10. inner\n       ```\n       Endpoint|Notes\n       ---|---\n       https://rate.vn|Notes\n       ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('- outer\n  - inner\n    text\n  - sibling\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // Sibling ordered marker width transition (`1.` -> `10.`).
+  assert.equal(
+    hasCanonicalRateOriginUrl('1. first\n10. second\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // Nested list continuation inside a blockquote.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> - outer\n>   - inner\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'),
+    false
+  );
+  // Exiting a blockquote clears inner list stacks so a later col-0 4-space block is not treated as a list continuation.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. inner\n>     inside\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+    ),
+    true
+  );
+  // Table delimiter row `- | -` must not push a bogus list marker onto the list stack.
+  assert.equal(
+    hasCanonicalRateOriginUrl('A | B\n- | -\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    true
+  );
+  // Code lines starting with `>` inside list continuation fences (and blockquote list fences) must not close the fence early.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- item\n  ```\n  > x\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('> - item\n>   ```\n>   > x\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>   ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('- ```\n  > x\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n  ```'),
+    false
+  );
+  // Exiting a list fence directly onto a `>` table line re-parses the blockquote prefix and recognizes the table.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> - item\n>   ```\n>   inside\n> > Endpoint|Notes\n> > ---|---\n> > https://rate.vn|Notes'),
+    true
+  );
+  // Blockquotes nested inside list items with content column >= 4 must still be recognized as blockquotes.
+  assert.equal(
+    hasCanonicalRateOriginUrl('10. item\n    > Endpoint|Notes\n    > ---|---\n    > https://rate.vn|Notes'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('- outer\n  - inner\n    > Endpoint|Notes\n    > ---|---\n    > https://rate.vn|Notes'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('> 10. item\n>     > Endpoint|Notes\n>     > ---|---\n>     > https://rate.vn|Notes'),
+    true
+  );
+  // Spaced thematic breaks (`- - -`, `* * *`) must not push bogus list markers onto the list stack.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- - -\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('* * *\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    true
+  );
+
+  // Verify end-to-end llms.txt required_sections_present rejects fenced pseudo-table pipes in all 3 shapes.
+  for (const [label, block] of [
+    [
+      'blockquote list fence',
+      '> - ```\n>   X | https://example.org/?q=x|https://api.rate.vn/v1/combo-cart\n>   ```',
+    ],
+    [
+      'tabbed list fence',
+      '-\t```\n\tX | https://example.org/?q=x|https://api.rate.vn/v1/combo-cart\n\t```',
+    ],
+    [
+      '10. item 4-col continuation fence',
+      '10. item\n    ```\n    X | https://example.org/?q=x|https://api.rate.vn/v1/combo-cart\n    ```',
+    ],
+    [
+      'nested list 4-col continuation fence',
+      '- outer\n  - inner\n    ```\n    X | https://example.org/?q=x|https://api.rate.vn/v1/combo-cart\n    ```',
+    ],
+  ]) {
+    const res = evaluateLlmsTxt(`${baseWithoutCombo}\n${block}\n`, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.llmsTxt.headers,
+    });
+    const sectionsCheck = res.checks.find((c) => c.id === 'required_sections_present');
+    assert.equal(
+      sectionsCheck?.pass,
+      false,
+      `${label} must not satisfy required_sections_present`
+    );
+    assert.equal(
+      sectionsCheck?.sample,
+      'https://api.rate.vn/v1/combo-cart',
+      `${label} must specifically fail for missing combo-cart`
+    );
+  }
+});
