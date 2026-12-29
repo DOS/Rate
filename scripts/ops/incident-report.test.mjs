@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   codeSpan,
@@ -10,9 +13,17 @@ import {
   isCurrentHead,
   readPending,
   recoveredBody,
+  requiresCurrentHead,
   unverifiedBody,
   writePending,
 } from './incident-report.mjs';
+
+const REPO_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../..'
+);
+const readWorkflow = (file) =>
+  fs.readFileSync(path.join(REPO_ROOT, '.github/workflows', file), 'utf8');
 
 const BUILD = 'Typecheck & Build Monorepo';
 const E2E = 'E2E (Playwright)';
@@ -364,4 +375,156 @@ test('incident-report helpers handle sparse arrays, throwing getters, non-plain 
     unverifiedBody(revoked, revokedArr, revoked),
     /^unknown passed on `unknown` \(``\)/
   );
+});
+
+test('scheduled Agent Contract Probe incidents skip head-sha gate and format trigger clearly', () => {
+  const PROBE_WF = 'Agent Contract Probe';
+  const PROBE_JOB = 'Agent Contract Probe (Production)';
+  const probeRun = {
+    workflow: PROBE_WF,
+    branch: 'dev',
+    event: 'schedule',
+    conclusion: 'failure',
+    url: 'https://github.com/DOS/Rate/actions/runs/42',
+    sha: '1122334455667788',
+    commitTitle: 'chore: unrelated dev commit',
+  };
+
+  assert.equal(requiresCurrentHead('schedule'), false);
+  assert.equal(requiresCurrentHead('push'), true);
+  assert.equal(requiresCurrentHead('workflow_dispatch'), true);
+  assert.equal(requiresCurrentHead(undefined), true);
+
+  assert.equal(
+    incidentTitle(probeRun),
+    'incident: Agent Contract Probe failing on dev'
+  );
+  const body = failureBody(probeRun, [PROBE_JOB]);
+  assert.match(body, /\*\*Agent Contract Probe\*\* failure on `dev`\./);
+  assert.match(body, /- Trigger: `schedule`/);
+  assert.match(body, /- Workflow ref commit \(not the probed code\): `11223344`/);
+  assert.equal(body.includes('- Commit:'), false);
+  assert.match(body, /- Failing jobs: Agent Contract Probe \(Production\)/);
+  assert.match(body, /next scheduled run/);
+
+  const pushBody = failureBody({ ...run, event: 'push', conclusion: 'failure' }, [E2E]);
+  assert.equal(pushBody.includes('- Trigger:'), false);
+  assert.match(pushBody, /- Commit: `abcdef12`/);
+  assert.match(pushBody, /passes on `dev` again\./);
+
+  const created = decide({
+    conclusion: 'failure',
+    jobs: [job(PROBE_JOB, 'failure')],
+    open: null,
+  });
+  assert.deepEqual(created, {
+    action: 'create',
+    pending: [PROBE_JOB],
+    failing: [PROBE_JOB],
+  });
+
+  const openIssue = { number: 99, body: writePending(body, created.pending) };
+  const timedOut = decide({
+    conclusion: 'timed_out',
+    jobs: [job(PROBE_JOB, 'timed_out')],
+    open: openIssue,
+  });
+  assert.deepEqual(timedOut, {
+    action: 'update',
+    pending: [PROBE_JOB],
+    failing: [PROBE_JOB],
+  });
+
+  const closed = decide({
+    conclusion: 'success',
+    jobs: [job(PROBE_JOB, 'success')],
+    open: openIssue,
+  });
+  assert.deepEqual(closed, { action: 'close' });
+  assert.equal(
+    recoveredBody({ ...probeRun, conclusion: 'success' }),
+    'Recovered: https://github.com/DOS/Rate/actions/runs/42 passed (scheduled run).'
+  );
+  assert.equal(
+    recoveredBody({ ...run, event: 'push' }).includes('(scheduled run)'),
+    false
+  );
+  assert.match(
+    unverifiedBody(
+      { ...probeRun, conclusion: 'success' },
+      [job(PROBE_JOB, 'skipped')],
+      { pending: [PROBE_JOB], unverified: [PROBE_JOB] }
+    ),
+    /^https:\/\/github\.com\/DOS\/Rate\/actions\/runs\/42 passed \(scheduled run\), but it does not prove recovery/
+  );
+});
+
+test('incident-report.yml matches Verify and Agent Contract Probe with strict event filtering and minimal permissions', () => {
+  const incidentYml = readWorkflow('incident-report.yml');
+  const ciYml = readWorkflow('ci.yml');
+  const probeYml = readWorkflow('agent-contract-probe.yml');
+
+  const workflowName = (yml) => yml.match(/^name:\s*(.+)$/m)?.[1]?.trim();
+  const verifyName = workflowName(ciYml);
+  const probeName = workflowName(probeYml);
+  assert.equal(verifyName, 'Verify Build & Typecheck (Zero-Strapi 2026)');
+  assert.equal(probeName, 'Agent Contract Probe');
+
+  // Trigger lists both exact workflow names on dev and main
+  assert.ok(incidentYml.includes(`- '${verifyName}'`));
+  assert.ok(incidentYml.includes(`- '${probeName}'`));
+  assert.match(incidentYml, /types:\s*\[completed\]/);
+  assert.match(incidentYml, /branches:\s*\[dev,\s*main\]/);
+
+  // Minimal permissions and safe default-branch checkout (no untrusted PR ref)
+  const permBlock = incidentYml.match(/^permissions:\n((?:  .+\n)+)/m)?.[1] ?? '';
+  assert.equal(permBlock, '  actions: read\n  contents: read\n  issues: write\n');
+  assert.match(incidentYml, /sparse-checkout:\s*scripts\/ops/);
+  assert.match(incidentYml, /persist-credentials:\s*false/);
+  assert.equal(/workflow_run\.head_sha/.test(incidentYml.match(/with:\n((?:          .+\n)+)/)?.[1] ?? ''), false);
+  assert.match(incidentYml, /EVENT:\s*\$\{\{\s*github\.event\.workflow_run\.event\s*\}\}/);
+
+  // Extract the job-level if: block and evaluate its predicate over a truth table
+  const ifBlock = incidentYml
+    .match(/^\s{4}if:\s*>-\n((?:\s{6}.+\n)+)/m)?.[1];
+  assert.ok(ifBlock, 'expected folded job-level if: guard in incident-report.yml');
+  const jsExpr = ifBlock
+    .replaceAll('\n', ' ')
+    .replace(/contains\(fromJSON\('([^']+)'\),\s*([^)]+)\)/g, 'JSON.parse(\'$1\').includes($2)')
+    .replaceAll('github.event.workflow_run.', 'wr.');
+  const shouldRun = new Function('wr', `return Boolean(${jsExpr});`);
+
+  const cases = [
+    // Verify CI: push on dev/main only
+    { name: verifyName, event: 'push', head_branch: 'dev', conclusion: 'failure', expect: true },
+    { name: verifyName, event: 'push', head_branch: 'main', conclusion: 'success', expect: true },
+    { name: verifyName, event: 'push', head_branch: 'dev', conclusion: 'timed_out', expect: true },
+    { name: verifyName, event: 'push', head_branch: 'dev', conclusion: 'cancelled', expect: true },
+    { name: verifyName, event: 'push', head_branch: 'feat/x', conclusion: 'failure', expect: false },
+    { name: verifyName, event: 'pull_request', head_branch: 'dev', conclusion: 'failure', expect: false },
+    { name: verifyName, event: 'schedule', head_branch: 'dev', conclusion: 'failure', expect: false },
+    { name: verifyName, event: 'workflow_dispatch', head_branch: 'dev', conclusion: 'failure', expect: false },
+    // Agent Contract Probe: schedule on dev/main only
+    { name: probeName, event: 'schedule', head_branch: 'dev', conclusion: 'failure', expect: true },
+    { name: probeName, event: 'schedule', head_branch: 'main', conclusion: 'failure', expect: true },
+    { name: probeName, event: 'schedule', head_branch: 'dev', conclusion: 'timed_out', expect: true },
+    { name: probeName, event: 'schedule', head_branch: 'dev', conclusion: 'cancelled', expect: true },
+    { name: probeName, event: 'schedule', head_branch: 'dev', conclusion: 'success', expect: true },
+    { name: probeName, event: 'schedule', head_branch: 'feat/x', conclusion: 'failure', expect: false },
+    { name: probeName, event: 'workflow_dispatch', head_branch: 'dev', conclusion: 'failure', expect: false },
+    { name: probeName, event: 'pull_request', head_branch: 'dev', conclusion: 'failure', expect: false },
+    { name: probeName, event: 'push', head_branch: 'main', conclusion: 'failure', expect: false },
+    { name: probeName, event: 'schedule', head_branch: 'dev', conclusion: 'skipped', expect: false },
+    { name: probeName, event: 'schedule', head_branch: 'dev', conclusion: 'neutral', expect: false },
+    // Unrelated workflow
+    { name: 'CodeQL', event: 'schedule', head_branch: 'dev', conclusion: 'failure', expect: false },
+  ];
+
+  for (const c of cases) {
+    assert.equal(
+      shouldRun(c),
+      c.expect,
+      `unexpected guard result for ${JSON.stringify(c)}`
+    );
+  }
 });

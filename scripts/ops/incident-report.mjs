@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Opens, updates or closes the CI incident issue for one completed push run
-// of the Verify workflow (DOS/Rate#1057, #1134). Run by
-// .github/workflows/incident-report.yml with the run in environment variables:
+// of the Verify workflow or scheduled run of Agent Contract Probe
+// (DOS/Rate#1057, #1134, #6358). Run by .github/workflows/incident-report.yml
+// with the run in environment variables:
 //
-//   REPO WORKFLOW BRANCH CONCLUSION RUN_ID RUN_ATTEMPT RUN_URL SHA COMMIT_TITLE
+//   REPO WORKFLOW BRANCH [EVENT] CONCLUSION RUN_ID RUN_ATTEMPT RUN_URL SHA COMMIT_TITLE
 //
 // The incident issue keeps a hidden marker with the jobs still waiting to
 // recover. A job leaves it only when it concludes `success` in a later run:
@@ -215,6 +216,14 @@ export const isCurrentHead = (sha, headSha) =>
   sha.length > 0 &&
   sha === headSha;
 
+/**
+ * Scheduled workflows probe live targets on a timer (e.g. https://rate.vn),
+ * so a commit landing on the default branch during the run must not discard
+ * the failure or recovery alert.
+ */
+export const requiresCurrentHead = (event) =>
+  sanitizeInline(event, 40) !== 'schedule';
+
 const describe = (jobs, names) => {
   const safeJobs = normalizeJobs(jobs);
   const safeNames = normalizeStringList(names, MAX_PENDING_JOBS);
@@ -294,26 +303,39 @@ export function failureBody(run, failing) {
   const conclusion = sanitizeInline(safeOwnGet(run, 'conclusion'), 40) || 'unknown';
   const branch =
     sanitizeInline(safeOwnGet(run, 'branch'), 120).replaceAll('`', '') || 'unknown';
+  const event = sanitizeInline(safeOwnGet(run, 'event'), 40);
   const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
   const sha =
     sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
     'unknown';
   const commitTitle = safeOwnGet(run, 'commitTitle');
   const safeFailing = normalizeStringList(failing, MAX_PENDING_JOBS);
+  const isScheduled = event === 'schedule';
 
   return [
     `**${workflow}** ${conclusion} on \`${branch}\`.`,
     '',
     `- Run: ${url}`,
-    `- Commit: \`${sha}\` ${codeSpan(commitTitle)}`,
+    ...(isScheduled
+      ? [
+          '- Trigger: `schedule`',
+          `- Workflow ref commit (not the probed code): \`${sha}\` ${codeSpan(commitTitle)}`,
+        ]
+      : [`- Commit: \`${sha}\` ${codeSpan(commitTitle)}`]),
     `- Failing jobs: ${safeFailing.join(', ') || 'unknown'}`,
     '',
-    `Agents: this is the first priority (AGENTS.md). Claim it, find the breaking change, fix forward. The issue closes itself when every failing job passes on \`${branch}\` again.`,
+    isScheduled
+      ? 'Agents: this is the first priority (AGENTS.md). Claim it, inspect the probe report, fix forward. The issue closes itself when every failing job passes on the next scheduled run.'
+      : `Agents: this is the first priority (AGENTS.md). Claim it, find the breaking change, fix forward. The issue closes itself when every failing job passes on \`${branch}\` again.`,
   ].join('\n');
 }
 
 export function recoveredBody(run) {
+  const event = sanitizeInline(safeOwnGet(run, 'event'), 40);
   const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
+  if (event === 'schedule') {
+    return `Recovered: ${url} passed (scheduled run).`;
+  }
   const sha =
     sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
     'unknown';
@@ -322,6 +344,7 @@ export function recoveredBody(run) {
 }
 
 export function unverifiedBody(run, jobs, decision) {
+  const event = sanitizeInline(safeOwnGet(run, 'event'), 40);
   const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
   const sha =
     sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
@@ -332,7 +355,10 @@ export function unverifiedBody(run, jobs, decision) {
     safeOwnGet(decision, 'unverified'),
     MAX_PENDING_JOBS
   );
-  const head = `${url} passed on \`${sha}\` (${codeSpan(commitTitle)}), but it does not prove recovery`;
+  const head =
+    event === 'schedule'
+      ? `${url} passed (scheduled run), but it does not prove recovery`
+      : `${url} passed on \`${sha}\` (${codeSpan(commitTitle)}), but it does not prove recovery`;
   if (pending === null) {
     const which = unverified.length
       ? `: ${describe(jobs, unverified)} did not succeed`
@@ -354,6 +380,7 @@ function main() {
   const run = {
     workflow: env.WORKFLOW,
     branch: env.BRANCH,
+    event: env.EVENT,
     conclusion: env.CONCLUSION,
     id: env.RUN_ID,
     attempt: env.RUN_ATTEMPT,
@@ -365,15 +392,17 @@ function main() {
     if (!run[key]) fail(`incident-report: ${key} is missing`);
   }
 
-  const head = ghJson([
-    'api',
-    `repos/${repo}/commits/${encodeRef(run.branch)}`,
-  ]).sha;
-  if (!isCurrentHead(run.sha, head)) {
-    console.log(
-      `Run is for ${run.sha.slice(0, 8)}, ${run.branch} is at ${head.slice(0, 8)} now: skipped.`
-    );
-    return;
+  if (requiresCurrentHead(run.event)) {
+    const head = ghJson([
+      'api',
+      `repos/${repo}/commits/${encodeRef(run.branch)}`,
+    ]).sha;
+    if (!isCurrentHead(run.sha, head)) {
+      console.log(
+        `Run is for ${run.sha.slice(0, 8)}, ${run.branch} is at ${head.slice(0, 8)} now: skipped.`
+      );
+      return;
+    }
   }
 
   gh(
