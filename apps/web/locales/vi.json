@@ -2741,7 +2741,7 @@
     "endpointsBadge": "REST API v1",
     "endpointsTitle": "Danh sách endpoint",
     "endpointsSubtitle": "Tất cả các endpoint đọc dữ liệu đều hỗ trợ CORS (Access-Control-Allow-Origin: *) và bộ nhớ đệm biên (Stale-While-Revalidate).",
-    "endpointsFullReference": "Bảng này tóm tắt các endpoint chính. Tài liệu OpenAPI 3.1 (/api/v1/rate/openapi.json) là tài liệu tham khảo đầy đủ: mọi tham số, cấu trúc phản hồi và mã lỗi.",
+    "endpointsFullReference": "Bảng này tóm tắt các endpoint chính. Tài liệu OpenAPI 3.1 (https://api.rate.vn/v1/openapi.json) là tài liệu tham khảo đầy đủ: mọi tham số, cấu trúc phản hồi và mã lỗi.",
     "thMethod": "Phương thức",
     "thPath": "Đường dẫn",
     "thQueryParams": "Tham số (query / body)",
