@@ -25,7 +25,11 @@ import {
   handleMcpHttpPost,
   type McpDataReaders,
 } from '../mcp';
-import { resolveMcpCompletion } from '../mcp-completions';
+import {
+  ORIGIN_INTL_PHONE_RE,
+  ORIGIN_PII_LABEL_RE,
+  resolveMcpCompletion,
+} from '../mcp-completions';
 import {
   buildDefaultPromptArgs,
   buildMcpResourceReadRequest,
@@ -1640,13 +1644,79 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'Phone (024) 3825 1234',
       'Tel (+84) 28 3822 1234',
       'Tel +(84) 28 3822 1234',
+      'Tel + (84) 28 3822 1234',
+      'Tel +\u00A0(44) 20 7946 0958',
+      'Tel ( +84 ) 28 3822 1234',
+      'Tel (+ 84) 28 3822 1234',
       'Mobile (+84) 901 234 567',
+      'Mobile + ( 84 ) 901 234 567',
       'PHONE VN (+84) 28 3822 1234',
+      'PHONE VN + (84) 28 3822 1234',
       '+1 415 555 2671',
       '(+1) 415 555 2671',
       '+(44) 20 7946 0958',
+      '+ (44) 20 7946 0958',
+      '+\u00A0(44) 20 7946 0958',
+      '+ ( 44 ) 20 7946 0958',
+      '+ (84) 901 234 567',
+      '( +84 ) 28 3822 1234',
+      '(+ 84) 28 3822 1234',
+      '( + 84 ) 28 3822 1234',
       `0${' '.repeat(70)}901234567`,
     ] as const;
+
+    // Directly assert the spaced-prefix regexes match (DOS/Rate#6397)
+    for (const labeled of [
+      'Tel + (84) 28 3822 1234',
+      'Tel +\u00A0(44) 20 7946 0958',
+      'Tel ( +84 ) 28 3822 1234',
+      'Tel (+ 84) 28 3822 1234',
+      'Mobile + ( 84 ) 901 234 567',
+      'PHONE VN + (84) 28 3822 1234',
+    ]) {
+      assert.equal(
+        ORIGIN_PII_LABEL_RE.test(labeled),
+        true,
+        `expected ORIGIN_PII_LABEL_RE to match "${labeled}"`
+      );
+    }
+    for (const intl of [
+      '+ (44) 20 7946 0958',
+      '+\u00A0(44) 20 7946 0958',
+      '+ ( 44 ) 20 7946 0958',
+      '+ (84) 901 234 567',
+      '( +84 ) 28 3822 1234',
+      '(+ 84) 28 3822 1234',
+      '( + 84 ) 28 3822 1234',
+    ]) {
+      assert.equal(
+        ORIGIN_INTL_PHONE_RE.test(intl),
+        true,
+        `expected ORIGIN_INTL_PHONE_RE to match "${intl}"`
+      );
+    }
+    for (const safe of [
+      'mobile-phone',
+      'order-status',
+      'phone-case-iphone-16',
+      'MYX33VN/A',
+      'MYX33VN%2FA',
+      'apple-iphone-16-pro-max-256gb',
+      '840000000002',
+      '849012345675',
+      VALID_VN_EAN13,
+    ]) {
+      assert.equal(
+        ORIGIN_PII_LABEL_RE.test(safe),
+        false,
+        `expected ORIGIN_PII_LABEL_RE to allow "${safe}"`
+      );
+      assert.equal(
+        ORIGIN_INTL_PHONE_RE.test(safe),
+        false,
+        `expected ORIGIN_INTL_PHONE_RE to allow "${safe}"`
+      );
+    }
 
     const refs = [
       { type: 'ref/prompt' as const, name: 'verify-product-origin' },
