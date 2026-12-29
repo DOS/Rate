@@ -346,6 +346,8 @@ export async function OPTIONS() {
     status: 204,
     headers: {
       ...PUBLIC_API_NOSNIFF_HEADERS,
+      'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
+      'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
       ...buildPublicPolicyRateLimitHeaders(
         RATE_LIMIT_MAX_REQUESTS,
         RATE_LIMIT_WINDOW_SECONDS

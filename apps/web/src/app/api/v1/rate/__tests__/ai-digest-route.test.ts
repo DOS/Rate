@@ -10,6 +10,7 @@ import type {
   CrossPlatformDealRadarResponse,
   CrossPlatformDealRadarWithStatusResult,
 } from '@/server/rate/deals';
+import { PUBLIC_API_MARKDOWN_EXPOSE_HEADERS } from '@/server/rate/api-handler';
 import type * as AiDigestRouteModule from '../ai-digest/route';
 
 const BASE_URL = 'https://rate.vn/api/v1/rate/ai-digest';
@@ -173,7 +174,7 @@ async function withStubbedRoute(
 }
 
 describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#5967)', () => {
-  it('answers OPTIONS 204 with CORS, nosniff, and RateLimit-Policy headers', async () => {
+  it('answers OPTIONS 204 with CORS, Content-Signal, markdown expose headers, nosniff, and RateLimit-Policy headers', async () => {
     await withStubbedRoute(
       async () => HEALTHY_RESULT,
       async (route) => {
@@ -182,7 +183,11 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         assert.equal(res.headers.get('access-control-allow-origin'), '*');
         assert.equal(
           res.headers.get('access-control-expose-headers'),
-          'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+          PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+        );
+        assert.equal(
+          res.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
         );
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
         assert.equal(res.headers.get('ratelimit-limit'), '60');
