@@ -2202,3 +2202,77 @@ test('issue #6318: mixed-separator VN phones, hardened CCCD/IMEI redaction, dupl
     assert.equal(stderr.includes(secret), false, `fatal stderr leaked ${secret}`);
   }
 });
+
+test('issue #6322: raw JSON error scans detect double-spaced CCCD in duplicate keys and redact NFD/partially-composed qualifiers', async () => {
+  const spacedCccd = '079  203  001  234';
+  const baseAi = buildOfflineAiToolsDryRunFixtures({ observedAt: NOW_ISO });
+  const report = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'get_genuine_deals') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `{"cccd":"${spacedCccd}","cccd":"clean"}`,
+                },
+              ],
+            },
+            503
+          );
+        }
+        if (name === 'match_shopping_intent') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `{"message":"CCCD s\u00f4\u0301  ${spacedCccd}","message":"ok"}`,
+                },
+              ],
+            },
+            503
+          );
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  const dealsErr = report.tools.get_genuine_deals.scored.errors.join(' | ');
+  assert.ok(dealsErr.includes('national_id_detected'), dealsErr);
+  assert.equal(report.tools.get_genuine_deals.scored.piiFree, false);
+  assert.equal(JSON.stringify(report).includes('079 203 001 234'), false);
+  assert.equal(JSON.stringify(report).includes(spacedCccd), false);
+
+  const intentErr = report.tools.match_shopping_intent.scored.errors.join(' | ');
+  assert.ok(intentErr.includes('national_id_detected'), intentErr);
+  assert.equal(report.tools.match_shopping_intent.scored.piiFree, false);
+  assert.equal(JSON.stringify(report).includes('079 203 001 234'), false);
+
+  assert.equal(redactAndBoundErrorText('CCCD s\u00f4\u0301 079203001234'), '[redacted-id]');
+  assert.equal(redactAndBoundErrorText('CCCD số 079203001234'.normalize('NFD')), '[redacted-id]');
+  assert.equal(redactAndBoundErrorText('CCCD: 079 203 001 234 09:30'), '[redacted-id] 09:30');
+});

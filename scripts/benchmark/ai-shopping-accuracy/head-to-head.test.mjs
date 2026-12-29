@@ -2784,3 +2784,105 @@ test('issue #6321: resolveProviderEnv rejects interior whitespace, control chars
   assert.equal(valid.apiKey, 'sk-valid_key.123+/=');
   assert.equal(valid.resolvedEnvName, 'OPENAI_API_KEY');
 });
+
+test('issue #6322: redactAndBoundErrorText redacts Vietnamese so/số CCCD qualifiers and grouped CCCD/CMND digits', () => {
+  const positives = [
+    ['CCCD số 079203001234', '079203001234'],
+    ['CCCD số: 079203001234', '079203001234'],
+    ['CCCD SỐ: 079203001234', '079203001234'],
+    ['CCCD số 079203001234'.normalize('NFD'), '079203001234'],
+    ['CCCD s\u00f4\u0301 079203001234', '079203001234'],
+    ['CCCD so 079203001234', '079203001234'],
+    ['CCCD: 079 203 001 234', '079 203 001 234'],
+    ['CCCD: 079  203  001  234', '079 203 001 234'],
+    ['CMND 025 123 456', '025 123 456'],
+    ['CCCD: 079-203-001-234', '079-203-001-234'],
+    ['CCCD: 079.203.001.234', '079.203.001.234'],
+  ];
+  for (const [input, rawDigits] of positives) {
+    const out = redactAndBoundErrorText(`err ${input}.`, 500);
+    assert.equal(out, 'err [redacted-id].', `unexpected redaction for "${input}": "${out}"`);
+    assert.equal(out.includes(rawDigits), false, `digits leaked for "${input}": "${out}"`);
+  }
+
+  // Phone numbers still use [redacted-phone] rather than [redacted-id].
+  assert.equal(redactAndBoundErrorText('Phone: 0901 234 567'), 'Phone: [redacted-phone]');
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 0901234567'),
+    '[redacted-id] [redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 0901 234 567'),
+    '[redacted-id] [redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 01/01/1990'),
+    '[redacted-id] 01/01/1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079.203.001.234 3 retries'),
+    '[redacted-id] 3 retries'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234\n3 retries'),
+    '[redacted-id] 3 retries'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 09:30'),
+    '[redacted-id] 09:30'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234\n09:30'),
+    '[redacted-id] 09:30'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 1990'),
+    '[redacted-id] 1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 1500 requests'),
+    '[redacted-id] 1500 requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 429 (rate limit)'),
+    '[redacted-id] 429 (rate limit)'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 025 123 456'),
+    '[redacted-id] 025 123 456'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 567'),
+    '[redacted-id] 567'
+  );
+
+  // Dates, invalid lengths, non-qualifier words, and unrelated IDs remain unredacted.
+  const negatives = [
+    'CCCD: 2026-12-28',
+    'CCCD: 2026-12-28 09:30',
+    'CCCD: 2026.12.28 09:30',
+    'CCCD: 28.12.2026 09:30',
+    'CCCD: 28-12-2026 09:30',
+    'CCCD: 28/12/2026 09:30',
+    'CCCD: 12345678',
+    'CCCD: 0792030012345',
+    'CCCD: 079 203 001 2345',
+    'CCCD: 079-203-001-2345',
+    'CCCD: 079.203.001.2345',
+    'CCCD sốc 079203001234',
+    'CCCD sống 079203001234',
+    'CCCD soạn 079203001234',
+    'CCCD sở 079203001234'.normalize('NFD'),
+    'order_id=079203001234',
+    'cccd_request_id: 079 203 001 234',
+    'mycccd_number: 079-203-001-234',
+    'đcccd_number: 079203001234',
+  ];
+  for (const safe of negatives) {
+    assert.equal(
+      redactAndBoundErrorText(safe, 500),
+      safe,
+      `unexpected redaction for "${safe}"`
+    );
+  }
+});
