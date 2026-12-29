@@ -1256,7 +1256,7 @@ export const IMEI_LABEL_PII_RE =
   /(?<![a-zA-Z0-9])imei(?:sv)?(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{15,16}(?![a-zA-Z0-9])/i;
 export const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;
 export const CCCD_PII_RE =
-  /(?<![a-zA-Z0-9])(?:cccd|cmnd)(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{9,12}(?![a-zA-Z0-9])/i;
+  /(?<![\p{L}\p{N}\p{M}])(?:cccd|cmnd)(?:[\s_-]?(?:number|num|no|s(?:ố|\u00f4\u0301|o(?:\u0302\u0301|\u0301\u0302)?)|id|code|value|val))?(?![\p{L}\p{N}\p{M}])[\s:="'\\_-]*(?!(?:19|20)\d{2}[.-](?:0[1-9]|1[0-2])[.-](?:0[1-9]|[12]\d|3[01])(?!\d)|(?:0[1-9]|[12]\d|3[01])[.-](?:0[1-9]|1[0-2])[.-](?:19|20)\d{2}(?!\d))(?:\d{12}(?![a-zA-Z\p{N}])|\d{9}(?![a-zA-Z\p{N}]|[.-]\d{1,3}(?!\d))|\d{9,11}(?![a-zA-Z\p{N}]|[.-]\d)|\d(?:[\s.-]?\d){8,10}(?=[ \t]+(?:(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}|0)[35789](?:[\s.-]?\d){8}(?!\d)|\d{9,16}(?![a-zA-Z\p{N}])|(?:19|20)\d{2}[\/.-]\d{1,2}[\/.-]\d{1,2}(?!\d)|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}(?!\d)|(?:19|20)\d{2}(?![a-zA-Z\p{N}]|[\/.-]\d)|\d{4,}[ \t]+\p{L})|[.-](?:(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}|0)[35789](?:[\s.-]?\d){8}(?!\d)|\d{9,16}(?![a-zA-Z\p{N}])|(?:19|20)\d{2}[\/.-]\d{1,2}[\/.-]\d{1,2}(?!\d)|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}(?!\d)))|\d{3}(?:[ \t]\d{3}){3}(?![a-zA-Z\p{N}])|\d(?:[\s.-]?\d){11}(?![a-zA-Z\p{N}]|[.-]\d)|\d(?:[\s.-]?\d){8,10}(?![a-zA-Z\p{N}]|[.-]\d|[ \t](?!\d{9,16}(?![a-zA-Z\p{N}])|(?:0|84[\s.-]?)[35789](?:[\s.-]?\d){8}(?!\d)|(?:19|20)\d{2}[\/.-]|\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}(?!\d)|(?:19|20)\d{2}(?![a-zA-Z\p{N}]|[\/.-]\d)|\d{1,2}:\d{2}(?!\d)|\d+[ \t]+\p{L})\d)|\d{9,11}(?![a-zA-Z\p{N}]))/iu;
 export const JWT_PII_RE =
   /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/;
 const FORMAT_CHAR_RE = /\p{Cf}/u;
@@ -1465,15 +1465,17 @@ function detectPiiInStrings(displayStrings, urlStrings = []) {
   const scan = (str, allowBareNumeric) => {
     if (typeof str !== 'string' || !str) return;
     const cleaned = str.replace(/\p{Cf}+/gu, '');
+    const collapsed = cleaned
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (EMAIL_PII_RE.test(cleaned)) findings.push('email_detected');
     if (IMEI_LABEL_PII_RE.test(cleaned)) findings.push('imei_detected');
-    if (CCCD_PII_RE.test(cleaned)) findings.push('national_id_detected');
+    if (CCCD_PII_RE.test(cleaned) || CCCD_PII_RE.test(collapsed)) {
+      findings.push('national_id_detected');
+    }
     if (JWT_PII_RE.test(cleaned)) findings.push('jwt_token_detected');
     if (allowBareNumeric) {
-      const collapsed = cleaned
-        .replace(/[\r\n\t]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
       if (VN_PHONE_PII_RE.test(collapsed)) findings.push('phone_detected');
       if (IMEI_BARE_PII_RE.test(collapsed)) findings.push('imei_digits_detected');
     }

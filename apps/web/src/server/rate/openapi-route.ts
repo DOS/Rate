@@ -38,7 +38,11 @@ const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CTRL_CHAR_RE = /\p{Cc}/u;
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key.toLowerCase());
+  if (UNSAFE_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_KEYS.has(cleaned.toLowerCase());
 }
 
 function safeArrayLength(arr: readonly unknown[]): number {

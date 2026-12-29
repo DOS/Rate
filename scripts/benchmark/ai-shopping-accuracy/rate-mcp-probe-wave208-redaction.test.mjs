@@ -2202,3 +2202,164 @@ test('issue #6318: mixed-separator VN phones, hardened CCCD/IMEI redaction, dupl
     assert.equal(stderr.includes(secret), false, `fatal stderr leaked ${secret}`);
   }
 });
+
+test('issue #6322: raw JSON error scans detect double-spaced CCCD in duplicate keys and redact NFD/partially-composed qualifiers', async () => {
+  const spacedCccd = '079  203  001  234';
+  const baseAi = buildOfflineAiToolsDryRunFixtures({ observedAt: NOW_ISO });
+  const report = await runAiToolsProbe({
+    mcpUrl: 'https://rate.vn/api/mcp',
+    delayMs: 0,
+    dryRun: false,
+    category: 'smartphones',
+    evaluatedAt: NOW_ISO,
+    fetchImpl: async (_url, init = {}) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      if (body.method === 'initialize') {
+        return jsonRpcOk(body.id, {
+          protocolVersion: '2025-06-18',
+          serverInfo: { name: 'rate-mcp-mock', version: '1.0.0' },
+          capabilities: { tools: {}, resources: {} },
+        });
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params?.name;
+        if (name === 'get_genuine_deals') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `{"cccd":"${spacedCccd}","cccd":"clean"}`,
+                },
+              ],
+            },
+            503
+          );
+        }
+        if (name === 'match_shopping_intent') {
+          return jsonRpcOk(
+            body.id,
+            {
+              isError: true,
+              content: [
+                {
+                  type: 'text',
+                  text: `{"message":"CCCD s\u00f4\u0301  ${spacedCccd}","message":"ok"}`,
+                },
+              ],
+            },
+            503
+          );
+        }
+      }
+      if (body.method === 'resources/read') {
+        return jsonRpcOk(body.id, { contents: [baseAi.digest_deals_category] });
+      }
+      return jsonRpcOk(body.id, { structuredContent: baseAi[body.params?.name] });
+    },
+  });
+
+  const dealsErr = report.tools.get_genuine_deals.scored.errors.join(' | ');
+  assert.ok(dealsErr.includes('national_id_detected'), dealsErr);
+  assert.equal(report.tools.get_genuine_deals.scored.piiFree, false);
+  assert.equal(JSON.stringify(report).includes('079 203 001 234'), false);
+  assert.equal(JSON.stringify(report).includes(spacedCccd), false);
+
+  const intentErr = report.tools.match_shopping_intent.scored.errors.join(' | ');
+  assert.ok(intentErr.includes('national_id_detected'), intentErr);
+  assert.equal(report.tools.match_shopping_intent.scored.piiFree, false);
+  assert.equal(JSON.stringify(report).includes('079 203 001 234'), false);
+
+  assert.equal(redactAndBoundErrorText('CCCD s\u00f4\u0301 079203001234'), '[redacted-id]');
+  assert.equal(redactAndBoundErrorText('CCCD số 079203001234'.normalize('NFD')), '[redacted-id]');
+  assert.equal(redactAndBoundErrorText('CCCD: 079 203 001 234 09:30'), '[redacted-id] 09:30');
+});
+
+test('issue #6333: redactAndBoundErrorText and raw JSON checks handle CMND+phone, CMND+year/count, mixed separators, and Vietnamese prose boundaries', () => {
+  assert.equal(
+    redactAndBoundErrorText('CMND 025 123 456 090 123 4567'),
+    '[redacted-id] [redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 025 123 456 1990'),
+    '[redacted-id] 1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 025 123 456 1500 requests'),
+    '[redacted-id] 1500 requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001-234'),
+    '[redacted-id]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234-1'),
+    '[redacted-id]-1'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234.429'),
+    '[redacted-id].429'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234-01/01/1990'),
+    '[redacted-id]-01/01/1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 025123456-0901234567'),
+    '[redacted-id]-[redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234đã được sử dụng'),
+    '[redacted-id]đã được sử dụng'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234\u200bđã được sử dụng'),
+    '[redacted-id]đã được sử dụng'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 requests'),
+    '[redacted-id] requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 090 123 4567'),
+    '[redacted-id] [redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001-2345'),
+    '[redacted-id]-2345'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-1990'),
+    '[redacted-id]-1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-12-2020'),
+    '[redacted-id]-12-2020'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-123-4567'),
+    '[redacted-id]-123-4567'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-2nd request'),
+    '[redacted-id]-2nd request'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 123456789.1500 requests'),
+    '[redacted-id].1500 requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234-1990'),
+    '[redacted-id]-1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234-01/01/1990'),
+    '[redacted-id]-01/01/1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD sốc 079203001234'),
+    'CCCD sốc 079203001234'
+  );
+});

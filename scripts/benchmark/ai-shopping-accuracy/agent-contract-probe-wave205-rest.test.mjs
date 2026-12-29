@@ -1335,6 +1335,81 @@ test('thumbnail CDN 9-digit image asset-ID exemption is strictly scoped and keep
   assert.equal(logoRes.checks.find((c) => c.id === 'pii_redaction')?.pass, false);
 });
 
+test('issue #6323: wave205 evaluators redact fallback requestPath params and leaderboard passing category message', () => {
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+
+  // Combo-cart fallback requestPath redacts locale.
+  const comboEmailRes = evaluateComboCart(fixtures.comboCart.body, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+    locale: SAMPLE_EMAIL,
+  });
+  const decodedComboEmailPath = decodeURIComponent(comboEmailRes.path);
+  assert.equal(decodedComboEmailPath.includes(SAMPLE_EMAIL), false);
+  assert.equal(decodedComboEmailPath.includes('[REDACTED:email]'), true);
+
+  const comboPhoneRes = evaluateComboCart(fixtures.comboCart.body, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    items: DEFAULT_COMBO_CART_ITEMS,
+    locale: `${SAMPLE_EMAIL}-${SAMPLE_PHONE}`,
+  });
+  const decodedComboPhonePath = decodeURIComponent(comboPhoneRes.path);
+  assert.equal(decodedComboPhonePath.includes(SAMPLE_EMAIL), false);
+  assert.equal(decodedComboPhonePath.includes(SAMPLE_PHONE), false);
+  assert.equal(decodedComboPhonePath.includes('[REDACTED:email]'), true);
+
+  // Leaderboard passing schema message redacts data.category when expectedCategory='all',
+  // and fallback requestPath redacts expectedCategory, limit, and locale.
+  const lbPayload = JSON.parse(fixtures.leaderboard.body);
+  lbPayload.data.category = `cat-${SAMPLE_EMAIL}`;
+  const lbRes = evaluateLeaderboard(JSON.stringify(lbPayload), {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: 'all',
+    limit: SAMPLE_PHONE,
+    locale: SAMPLE_UUID,
+  });
+  const lbSchemaCheck = lbRes.checks.find((c) => c.id === 'leaderboard_schema');
+  assert.equal(lbSchemaCheck.pass, true);
+  assert.equal(lbSchemaCheck.message.includes(SAMPLE_EMAIL), false);
+  assert.equal(lbSchemaCheck.message.includes('[REDACTED:email]'), true);
+  const decodedLbPath = decodeURIComponent(lbRes.path);
+  assert.equal(decodedLbPath.includes(SAMPLE_PHONE), false);
+  assert.equal(decodedLbPath.includes(SAMPLE_UUID), false);
+  assert.equal(decodedLbPath.includes('[REDACTED:phone]'), true);
+  assert.equal(decodedLbPath.includes('[REDACTED:uuid]'), true);
+
+  const lbCatPathRes = evaluateLeaderboard(fixtures.leaderboard.body, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    expectedCategory: SAMPLE_EMAIL,
+    limit: 5,
+    locale: 'en',
+  });
+  assert.equal(decodeURIComponent(lbCatPathRes.path).includes(SAMPLE_EMAIL), false);
+  assert.equal(decodeURIComponent(lbCatPathRes.path).includes('[REDACTED:email]'), true);
+
+  // Merchants directory fallback requestPath redacts offset and limit.
+  const merchantsRes = evaluateMerchantsDirectory(fixtures.merchantsDirectory.body, {
+    httpStatus: 200,
+    latencyMs: 5,
+    headers: makeHeaders(),
+    offset: SAMPLE_UUID,
+    limit: SAMPLE_PHONE,
+  });
+  const decodedMerchantsPath = decodeURIComponent(merchantsRes.path);
+  assert.equal(decodedMerchantsPath.includes(SAMPLE_UUID), false);
+  assert.equal(decodedMerchantsPath.includes(SAMPLE_PHONE), false);
+  assert.equal(decodedMerchantsPath.includes('[REDACTED:uuid]'), true);
+  assert.equal(decodedMerchantsPath.includes('[REDACTED:phone]'), true);
+});
+
 test('CI workflow wires agent-contract-probe-wave205-rest.test.mjs into node --test', () => {
   const ciPath = path.resolve(HERE, '../../../.github/workflows/ci.yml');
   const ciContent = fs.readFileSync(ciPath, 'utf8');

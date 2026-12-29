@@ -1412,3 +1412,115 @@ test('issue #6318: isStandaloneUrlString rejects format chars, hardened CCCD/IME
     assert.equal(checkStructuredHygiene({ message: price }).pii.piiFree, true, `unexpected FP for ${price}`);
   }
 });
+
+test('issue #6322: CCCD_PII_RE matches Vietnamese so/số qualifiers and grouped 9-12 digit CCCD/CMND without false positives', () => {
+  const positives = [
+    'CCCD số 079203001234',
+    'CCCD số: 079203001234',
+    'CCCD SỐ: 079203001234',
+    'CCCD số 079203001234'.normalize('NFD'),
+    'CCCD s\u00f4\u0301 079203001234',
+    'CCCD so 079203001234',
+    'CCCD: 079 203 001 234',
+    'CCCD: 079  203  001  234',
+    'CMND 025 123 456',
+    'CCCD: 079-203-001-234',
+    'CCCD: 079.203.001.234',
+    'CCCD số: 079 203 001 234',
+    'CCCD: 079 203 001 234 0901 234 567',
+    'CCCD: 079 203 001 234 01/01/1990',
+    'CCCD: 079.203.001.234 3 retries',
+    'CCCD: 079 203 001 234\n3 retries',
+    'CCCD: 079 203 001 234 09:30',
+    'CCCD: 079 203 001 234\n09:30',
+    'CCCD: 079 203 001 234 1990',
+    'CCCD: 079 203 001 234 1500 requests',
+    'CCCD: 079 203 001 234 429 (rate limit)',
+    'CCCD: 079 203 001 234 025 123 456',
+    'CCCD: 079 203 001 234 567',
+  ];
+  for (const val of positives) {
+    const res = checkStructuredHygiene({ note: val });
+    assert.equal(res.pii.piiFree, false, `expected PII failure for ${val}`);
+    assert.equal(
+      res.pii.findings.includes('national_id_detected'),
+      true,
+      `expected national_id_detected for ${val}, got ${res.pii.findings.join(',')}`
+    );
+  }
+
+  // Phone-only text must not trigger national_id_detected.
+  const phoneOnly = checkStructuredHygiene({ note: 'Phone: 0901 234 567' });
+  assert.equal(phoneOnly.pii.piiFree, false);
+  assert.equal(phoneOnly.pii.findings.includes('phone_detected'), true);
+  assert.equal(phoneOnly.pii.findings.includes('national_id_detected'), false);
+
+  const negatives = [
+    'CCCD: 2026-12-28',
+    'CCCD: 2026-12-28 09:30',
+    'CCCD: 2026.12.28 09:30',
+    'CCCD: 28.12.2026 09:30',
+    'CCCD: 28-12-2026 09:30',
+    'CCCD: 28/12/2026 09:30',
+    'CCCD: 12345678',
+    'CCCD: 0792030012345',
+    'CCCD: 079 203 001 2345',
+    'CCCD: 079-203-001-2345',
+    'CCCD: 079.203.001.2345',
+    'CCCD: 079203001234abc',
+    'CCCD sốc 079203001234',
+    'CCCD sống 079203001234',
+    'CCCD soạn 079203001234',
+    'CCCD sở 079203001234'.normalize('NFD'),
+    'order_id=079203001234',
+    'cccd_request_id: 079 203 001 234',
+    'mycccd_number: 079-203-001-234',
+    'đcccd_number: 079203001234',
+  ];
+  for (const safe of negatives) {
+    assert.equal(
+      checkStructuredHygiene({ note: safe }).pii.piiFree,
+      true,
+      `unexpected FP for ${safe}`
+    );
+  }
+});
+
+test('issue #6333: CCCD_PII_RE handles adjacent phone/year/count, mixed separators, and Vietnamese prose boundaries', () => {
+  const positives = [
+    'CMND 025 123 456 090 123 4567',
+    'CMND 025 123 456 1990',
+    'CMND: 025 123 456 1500 requests',
+    'CCCD: 079203001-234',
+    'CCCD: 079203001-2345',
+    'CMND: 123456789-1990',
+    'CMND: 123456789-12-2020',
+    'CMND: 123456789-123-4567',
+    'CMND: 123456789-2nd request',
+    'CMND 123456789.1500 requests',
+    'CCCD: 079 203 001 234-1990',
+    'CCCD: 079 203 001 234-01/01/1990',
+    'CCCD: 079203001234-1',
+    'CCCD: 079203001234.429',
+    'CCCD: 079203001234-01/01/1990',
+    'CMND 025123456-0901234567',
+    'CCCD: 079203001234đã được sử dụng',
+    'CCCD: 079203001234\u200bđã được sử dụng',
+    'CCCD: 079 203 001 234 requests',
+    'CCCD: 079 203 001 234 090 123 4567',
+    'CCCD: 079 203 001 234đã được sử dụng',
+  ];
+  for (const val of positives) {
+    const res = checkStructuredHygiene({ note: val });
+    assert.equal(res.pii.piiFree, false, `expected PII failure for ${val}`);
+    assert.equal(
+      res.pii.findings.includes('national_id_detected'),
+      true,
+      `expected national_id_detected for ${val}, got ${res.pii.findings.join(',')}`
+    );
+  }
+
+  const phoneAndCmnd = checkStructuredHygiene({ note: 'CMND 025 123 456 090 123 4567' });
+  assert.equal(phoneAndCmnd.pii.findings.includes('national_id_detected'), true);
+  assert.equal(phoneAndCmnd.pii.findings.includes('phone_detected'), true);
+});

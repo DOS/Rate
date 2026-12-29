@@ -2904,7 +2904,7 @@ export function evaluateComboCart(rawBody, options = {}) {
     : redactProbeText(String(items), 600);
   const requestPath =
     options.requestPath ??
-    `/api/v1/rate/combo-cart?items=${encodeURIComponent(fallbackItems)}&locale=${encodeURIComponent(locale)}`;
+    `/api/v1/rate/combo-cart?items=${encodeURIComponent(fallbackItems)}&locale=${encodeURIComponent(redactProbeText(String(locale), 32))}`;
 
   return {
     id: 'combo_cart',
@@ -3058,7 +3058,7 @@ export function evaluateLeaderboard(rawBody, options = {}) {
     'leaderboard_schema',
     schemaErrors.length === 0,
     schemaErrors.length === 0
-      ? `Valid leaderboard schema (category=${data.category}, returned=${data.returned_count}).`
+      ? `Valid leaderboard schema (category=${redactProbeText(data.category, 64)}, returned=${data.returned_count}).`
       : `Leaderboard schema error(s): ${redactProbeText(schemaErrors.join(', '), 200)}.`,
     schemaErrors[0] ? redactProbeText(schemaErrors[0], 200) : null
   );
@@ -3073,7 +3073,7 @@ export function evaluateLeaderboard(rawBody, options = {}) {
 
   const requestPath =
     options.requestPath ??
-    `/api/v1/rate/leaderboard?category=${encodeURIComponent(expectedCategory)}&limit=${encodeURIComponent(String(limit))}&locale=${encodeURIComponent(locale)}`;
+    `/api/v1/rate/leaderboard?category=${encodeURIComponent(redactProbeText(String(expectedCategory), 64))}&limit=${encodeURIComponent(redactProbeText(String(limit), 32))}&locale=${encodeURIComponent(redactProbeText(String(locale), 32))}`;
 
   return {
     id: 'leaderboard',
@@ -3206,7 +3206,7 @@ export function evaluateMerchantsDirectory(rawBody, options = {}) {
 
   const requestPath =
     options.requestPath ??
-    `/api/v1/rate/merchants/directory?offset=${encodeURIComponent(String(offset))}&limit=${encodeURIComponent(String(limit))}`;
+    `/api/v1/rate/merchants/directory?offset=${encodeURIComponent(redactProbeText(String(offset), 32))}&limit=${encodeURIComponent(redactProbeText(String(limit), 32))}`;
 
   return {
     id: 'merchants_directory',
@@ -6156,14 +6156,16 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
     mcpCompletionsErrors.push('missing MCP extension params');
   } else {
     if (mcpParams.completions !== true) {
-      mcpCompletionsErrors.push(`expected completions=true, got ${safeFormatValue(mcpParams.completions)}`);
+      mcpCompletionsErrors.push(
+        `expected completions=true, got ${redactProbeText(safeFormatValue(mcpParams.completions), 80)}`
+      );
     }
     if (mcpParams.completionMethod !== expectedCompletionMethod) {
       mcpCompletionsErrors.push(
         `expected completionMethod="${expectedCompletionMethod}", got ${
           typeof mcpParams.completionMethod === 'string'
-            ? JSON.stringify(mcpParams.completionMethod)
-            : safeFormatValue(mcpParams.completionMethod)
+            ? JSON.stringify(redactProbeText(mcpParams.completionMethod, 80))
+            : redactProbeText(safeFormatValue(mcpParams.completionMethod), 80)
         }`
       );
     }
@@ -6172,23 +6174,36 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
       mcpParams.resourceTemplateCount < minResourceTemplateCount
     ) {
       mcpCompletionsErrors.push(
-        `expected resourceTemplateCount>=${minResourceTemplateCount}, got ${safeFormatValue(mcpParams.resourceTemplateCount)}`
+        `expected resourceTemplateCount>=${minResourceTemplateCount}, got ${redactProbeText(safeFormatValue(mcpParams.resourceTemplateCount), 80)}`
       );
     }
     if (mcpParams.digestDealCategories !== expectedDigestDealCategories) {
       mcpCompletionsErrors.push(
-        `expected digestDealCategories=${expectedDigestDealCategories}, got ${safeFormatValue(mcpParams.digestDealCategories)}`
+        `expected digestDealCategories=${expectedDigestDealCategories}, got ${redactProbeText(safeFormatValue(mcpParams.digestDealCategories), 80)}`
       );
     }
   }
+  const sanitizeDiscoveryCount = (value) => {
+    if (value === null || value === undefined) return null;
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 10_000) {
+      return value;
+    }
+    return redactProbeText(safeFormatValue(value), 80);
+  };
+  const safeResourceTemplateCount = mcpParams
+    ? sanitizeDiscoveryCount(mcpParams.resourceTemplateCount)
+    : null;
+  const safeDigestDealCategories = mcpParams
+    ? sanitizeDiscoveryCount(mcpParams.digestDealCategories)
+    : null;
   checks.push(
     makeCheck(
       'mcp_completions_discovery',
       mcpCompletionsErrors.length === 0,
       mcpCompletionsErrors.length === 0
-        ? `MCP extension advertises completions=true, ${expectedCompletionMethod}, ${mcpParams.resourceTemplateCount} resource templates, and ${expectedDigestDealCategories} Deal Radar categories.`
+        ? `MCP extension advertises completions=true, ${expectedCompletionMethod}, ${safeResourceTemplateCount} resource templates, and ${expectedDigestDealCategories} Deal Radar categories.`
         : `agent-card.json MCP completions discovery invalid: ${mcpCompletionsErrors.join('; ')}.`,
-      mcpCompletionsErrors[0] ?? `${mcpParams.resourceTemplateCount}/${mcpParams.digestDealCategories}`
+      mcpCompletionsErrors[0] ?? `${safeResourceTemplateCount}/${expectedDigestDealCategories}`
     )
   );
 
@@ -6221,7 +6236,7 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
       isPlainObject(parsed) && badUrls.length === 0
         ? `All ${urlsToCheck.length} top-level agent-card URLs resolve to https://rate.vn.`
         : `Found non-canonical URL(s) in agent-card.json.`,
-      badUrls[0] ?? null
+      sanitizeBadUrlSample(badUrls[0], 120)
     )
   );
 
@@ -6270,14 +6285,17 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
     checks,
     details: {
       skillCount: skillIds.length,
-      skillIds,
+      skillIds: skillIds.map((id) => redactProbeText(id, 80)),
       missingSkills,
       extensionCount: extensions.length,
       mcpExtensionFound: Boolean(mcpExtension),
       completionsDiscoveryValid: mcpCompletionsErrors.length === 0,
-      completionMethod: mcpParams ? (mcpParams.completionMethod ?? null) : null,
-      resourceTemplateCount: mcpParams ? (mcpParams.resourceTemplateCount ?? null) : null,
-      digestDealCategories: mcpParams ? (mcpParams.digestDealCategories ?? null) : null,
+      completionMethod:
+        mcpParams && mcpParams.completionMethod !== undefined && mcpParams.completionMethod !== null
+          ? redactProbeText(safeFormatValue(mcpParams.completionMethod), 80)
+          : null,
+      resourceTemplateCount: safeResourceTemplateCount,
+      digestDealCategories: safeDigestDealCategories,
     },
     pass: checks.every((c) => c.pass),
     error: null,
@@ -6445,19 +6463,19 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
         completionsErrors.push(
           `expected completions.method="${expectedCompletionMethod}", got ${
             typeof parsed.completions.method === 'string'
-              ? JSON.stringify(parsed.completions.method)
-              : safeFormatValue(parsed.completions.method)
+              ? JSON.stringify(redactProbeText(parsed.completions.method, 80))
+              : redactProbeText(safeFormatValue(parsed.completions.method), 80)
           }`
         );
       }
       if (parsed.completions.maxValues !== expectedMaxCompletionValues) {
         completionsErrors.push(
-          `expected completions.maxValues=${expectedMaxCompletionValues}, got ${safeFormatValue(parsed.completions.maxValues)}`
+          `expected completions.maxValues=${expectedMaxCompletionValues}, got ${redactProbeText(safeFormatValue(parsed.completions.maxValues), 80)}`
         );
       }
       if (parsed.completions.digestDealCategories !== expectedDigestDealCategories) {
         completionsErrors.push(
-          `expected completions.digestDealCategories=${expectedDigestDealCategories}, got ${safeFormatValue(parsed.completions.digestDealCategories)}`
+          `expected completions.digestDealCategories=${expectedDigestDealCategories}, got ${redactProbeText(safeFormatValue(parsed.completions.digestDealCategories), 80)}`
         );
       }
     }
@@ -6584,7 +6602,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       isPlainObject(parsed) && badUrls.length === 0
         ? `All ${urlsToCheck.length} canonical server-card URLs resolve to https://rate.vn.`
         : 'Found non-canonical URL(s) in server-card.json.',
-      badUrls[0] ?? null
+      sanitizeBadUrlSample(badUrls[0], 120)
     )
   );
 
@@ -6667,7 +6685,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       promptCount: prompts.length,
       completionsCapabilityValid: completionsErrors.length === 0,
       resourceTemplateCount: cardTemplateUris.length,
-      resourceTemplateUris: cardTemplateUris,
+      resourceTemplateUris: cardTemplateUris.map((uri) => sanitizeDiscoveryUrl(uri, 200) ?? '[REDACTED]'),
       resourceTemplatesParityEvaluated: templateParityEvaluated,
       resourceTemplatesParityPassed: templateParityEvaluated && templateParityErrors.length === 0,
       parityEvaluated,
@@ -7333,7 +7351,7 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     expectedGtin = DEFAULT_ORIGIN_LOOKUP_GTIN,
     requireTimestampFreshness = false,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
-    requestPath = `/api/v1/rate/origin-lookup?code=${encodeURIComponent(expectedGtin)}`,
+    requestPath = `/api/v1/rate/origin-lookup?code=${encodeURIComponent(redactProbeText(String(expectedGtin), 64))}`,
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
@@ -7390,7 +7408,7 @@ export function evaluateOriginLookup(rawBody, options = {}) {
       schemaErrors.push('schemaReady must be boolean');
     }
     if (data.gtin !== expectedGtin) {
-      schemaErrors.push(`expected gtin=${expectedGtin}`);
+      schemaErrors.push(`expected gtin=${redactProbeText(String(expectedGtin), 64)}`);
     }
     if (typeof data.gtinKind !== 'string' || !WAVE210_VALID_GTIN_KINDS.has(data.gtinKind)) {
       schemaErrors.push('invalid or missing gtinKind');
@@ -7677,7 +7695,11 @@ export function evaluateOriginEvidence(rawBody, options = {}) {
     allowNotFound = false,
     requireTimestampFreshness = false,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
-    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(uid)}.json`,
+    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(
+      typeof uid === 'string' && WAVE210_HEX32_RE.test(uid)
+        ? uid.toLowerCase()
+        : redactProbeText(String(uid), 80)
+    )}.json`,
   } = options;
 
   const safeHeaders = sanitizeSafeHeadersForEvidence(headers);
@@ -7848,7 +7870,7 @@ export function evaluateOriginEvidenceBadUidNegative(rawBody, options = {}) {
     headers = {},
     badUid = DEFAULT_ORIGIN_EVIDENCE_BAD_UID,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
-    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(badUid)}`,
+    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(redactProbeText(String(badUid), 64))}`,
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
@@ -8042,7 +8064,11 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
   let sanitized = null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    if (
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'https:' ||
+      (parsed.protocol === 'rate:' && !parsed.host.includes('%'))
+    ) {
       if (
         hasAmbiguousSplitAuthority(
           parsed.pathname,
@@ -8053,7 +8079,7 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
       }
       const hasCredentials =
         Boolean(parsed.username || parsed.password) ||
-        /^https?:\/\/[^/?#]*@/i.test(trimmed);
+        /^(?:https?|rate):\/\/[^/?#]*@/i.test(trimmed);
       const decodedPathname = decodeDiscoveryPathForRedaction(parsed.pathname);
       if (decodedPathname === null) return '[REDACTED]';
       const cleanedPathname = stripDiscoveryCredentialsAndQuery(decodedPathname);
@@ -11897,7 +11923,7 @@ export async function runAgentContractProbe(options = {}) {
         id: 'origin_evidence_bad_uid_negative',
         label: 'REST origin-evidence (malformed UID 400 negative)',
         requestPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(safeOriginEvidenceBadUid)}`,
-        reportPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(safeOriginEvidenceBadUid)}`,
+        reportPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(redactProbeText(safeOriginEvidenceBadUid, 64))}`,
         accept: 'application/json',
         fixtureKey: 'originEvidenceBadUidNegative',
         evaluate: (res, reportPath) =>

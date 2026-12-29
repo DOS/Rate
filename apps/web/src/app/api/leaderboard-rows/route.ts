@@ -108,7 +108,11 @@ function denseArrayItems<T>(
 }
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key.toLowerCase());
+  if (UNSAFE_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_KEYS.has(cleaned.toLowerCase());
 }
 
 function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
@@ -121,11 +125,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (
-      typeof key === 'string' &&
-      !isUnsafeKey(key) &&
-      !isUnsafeKey(sanitizeLoneSurrogates(key))
-    ) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }
