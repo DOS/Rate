@@ -316,14 +316,22 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       );
       assert.equal(meta.alternates?.canonical, 'https://rate.vn/mcp');
     }
-    const { MCP_CANONICAL_ENDPOINT_URL, MCP_COMPAT_ENDPOINT_URL } =
-      await import('../../../lib/mcp-registry-constants');
+    const {
+      MCP_CANONICAL_ENDPOINT_URL,
+      MCP_COMPAT_ENDPOINT_URL,
+      MCP_OPENAPI_URL,
+    } = await import('../../../lib/mcp-registry-constants');
     assert.equal(MCP_CANONICAL_ENDPOINT_URL, 'https://mcp.rate.vn');
     assert.equal(MCP_COMPAT_ENDPOINT_URL, 'https://rate.vn/api/mcp');
+    assert.equal(MCP_OPENAPI_URL, 'https://api.rate.vn/v1/openapi.json');
     for (const requiredToken of [
       'https://mcp.rate.vn',
       'MCP_COMPAT_ENDPOINT_URL',
       '/.well-known/mcp/server-card.json',
+      'href={OPENAPI_URL}',
+      'href="/.well-known/ai-plugin.json"',
+      'href="/.well-known/agent-card.json"',
+      'href="/llms-full.txt"',
       '{hasOriginToolRegistered && (',
       'claude_desktop_config.json',
       'codex mcp add rate-vn',
@@ -335,6 +343,37 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       assert.ok(
         mcpPageSrc.includes(requiredToken),
         `mcp/page.tsx must include ${requiredToken}`
+      );
+    }
+    assert.equal(
+      mcpPageSrc.includes('href="/api/v1/rate/openapi.json"'),
+      false,
+      'mcp/page.tsx must use canonical OPENAPI_URL instead of /api/v1/rate/openapi.json'
+    );
+    for (const hrefToken of [
+      'href={OPENAPI_URL}',
+      'href="/.well-known/ai-plugin.json"',
+      'href="/.well-known/agent-card.json"',
+      'href="/llms-full.txt"',
+    ]) {
+      const escapedHref = hrefToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      assert.match(
+        mcpPageSrc,
+        new RegExp(`<a\\b[^>]*${escapedHref}[^>]*min-h-\\[44px\\]`, 's'),
+        `mcp/page.tsx discovery link ${hrefToken} must preserve min-h-[44px]`
+      );
+    }
+    for (const labelKey of [
+      'discoveryAiPluginLabel',
+      'discoveryAgentCardLabel',
+      'discoveryLlmsFullLabel',
+    ]) {
+      const matches =
+        mcpPageSrc.match(new RegExp(`\\b${labelKey}:`, 'g')) ?? [];
+      assert.equal(
+        matches.length,
+        3,
+        `mcp/page.tsx must declare ${labelKey} in interface, vi, and en copy`
       );
     }
 
