@@ -457,15 +457,23 @@ export function buildPublicPolicyRateLimitHeaders(
 export const PUBLIC_API_RATE_LIMIT_HEADERS: Record<string, string> =
   buildPublicPolicyRateLimitHeaders(120, 60);
 
+const PUBLIC_API_BASE_EXPOSE_HEADERS =
+  'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness';
+
 export const PUBLIC_API_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers':
     'Content-Type, Authorization, X-Rate-Extension-Version',
-  'Access-Control-Expose-Headers':
-    'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+  'Access-Control-Expose-Headers': PUBLIC_API_BASE_EXPOSE_HEADERS,
   ...PUBLIC_API_RATE_LIMIT_HEADERS,
 };
+
+/**
+ * `Access-Control-Expose-Headers` value for Markdown-emitting responses,
+ * preserving the base public API headers plus Markdown metadata headers.
+ */
+export const PUBLIC_API_MARKDOWN_EXPOSE_HEADERS = `${PUBLIC_API_BASE_EXPOSE_HEADERS}, Content-Signal, X-Markdown-Tokens`;
 
 const DB_INTERNAL_ERROR_REGEX =
   /PGRST\d+|relation\s+"[^"]+"|column\s+"[^"]+"|permission denied|syntax error at|duplicate key value|violates foreign key|violates check constraint|schema\s+"rate"|rate-api:\s*failed to/i;

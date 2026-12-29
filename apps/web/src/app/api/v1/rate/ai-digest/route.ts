@@ -32,6 +32,7 @@ import {
 import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
+  PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
   extractClientRateLimitKey,
@@ -572,6 +573,7 @@ async function handleAiDigestGet(
         status: 200,
         headers: {
           ...headers,
+          'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
           'Content-Type': 'text/markdown; charset=utf-8',
           'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
           'X-Markdown-Tokens': String(tokenEstimate),
