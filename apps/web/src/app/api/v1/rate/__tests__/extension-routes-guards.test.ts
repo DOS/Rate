@@ -664,6 +664,88 @@ async function main(): Promise<void> {
         revokedDel as unknown as Request
       );
       assert.equal(revokedDelRes.status, 415);
+
+      // POST 429 emits RateLimit-Policy: 10;w=60 and exposes it via CORS
+      const postRateLimitIp = nextIp();
+      for (let i = 0; i < 10; i += 1) {
+        const res = await submitterRoute.POST(
+          new Request('https://rate.vn/api/v1/rate/extension/submitter', {
+            method: 'POST',
+            headers: {
+              origin: EXT_ORIGIN,
+              'x-forwarded-for': postRateLimitIp,
+            },
+          })
+        );
+        assert.equal(res.status, 200);
+      }
+      const postLimitedRes = await submitterRoute.POST(
+        new Request('https://rate.vn/api/v1/rate/extension/submitter', {
+          method: 'POST',
+          headers: {
+            origin: EXT_ORIGIN,
+            'x-forwarded-for': postRateLimitIp,
+          },
+        })
+      );
+      assert.equal(postLimitedRes.status, 429);
+      assert.equal(postLimitedRes.headers.get('ratelimit-policy'), '10;w=60');
+      assert.equal(postLimitedRes.headers.get('ratelimit-limit'), '10');
+      assert.equal(postLimitedRes.headers.get('ratelimit-remaining'), '0');
+      assert.equal(
+        postLimitedRes.headers.get('access-control-allow-origin'),
+        EXT_ORIGIN
+      );
+      assert.equal(postLimitedRes.headers.get('cache-control'), 'no-store');
+      const postExposeHeaders = (
+        postLimitedRes.headers.get('access-control-expose-headers') ?? ''
+      )
+        .split(',')
+        .map((h) => h.trim().toLowerCase());
+      assert.equal(postExposeHeaders.includes('ratelimit-policy'), true);
+
+      // DELETE 429 emits RateLimit-Policy: 10;w=60 and exposes it via CORS
+      const delRateLimitIp = nextIp();
+      for (let i = 0; i < 10; i += 1) {
+        const res = await submitterRoute.DELETE(
+          new Request('https://rate.vn/api/v1/rate/extension/submitter', {
+            method: 'DELETE',
+            headers: {
+              origin: EXT_ORIGIN,
+              'content-type': 'application/json',
+              'x-forwarded-for': delRateLimitIp,
+            },
+            body: '{}',
+          })
+        );
+        assert.equal(res.status, 400);
+      }
+      const delLimitedRes = await submitterRoute.DELETE(
+        new Request('https://rate.vn/api/v1/rate/extension/submitter', {
+          method: 'DELETE',
+          headers: {
+            origin: EXT_ORIGIN,
+            'content-type': 'application/json',
+            'x-forwarded-for': delRateLimitIp,
+          },
+          body: '{}',
+        })
+      );
+      assert.equal(delLimitedRes.status, 429);
+      assert.equal(delLimitedRes.headers.get('ratelimit-policy'), '10;w=60');
+      assert.equal(delLimitedRes.headers.get('ratelimit-limit'), '10');
+      assert.equal(delLimitedRes.headers.get('ratelimit-remaining'), '0');
+      assert.equal(
+        delLimitedRes.headers.get('access-control-allow-origin'),
+        EXT_ORIGIN
+      );
+      assert.equal(delLimitedRes.headers.get('cache-control'), 'no-store');
+      const delExposeHeaders = (
+        delLimitedRes.headers.get('access-control-expose-headers') ?? ''
+      )
+        .split(',')
+        .map((h) => h.trim().toLowerCase());
+      assert.equal(delExposeHeaders.includes('ratelimit-policy'), true);
     }
 
     // 6. POST /api/v1/rate/extension/observation
@@ -804,6 +886,49 @@ async function main(): Promise<void> {
       } finally {
         JSON.parse = origJsonParse;
       }
+
+      // POST 429 emits RateLimit-Policy: 60;w=60 and exposes it via CORS
+      const obsRateLimitIp = nextIp();
+      for (let i = 0; i < 60; i += 1) {
+        const res = await observationRoute.POST(
+          new Request('https://rate.vn/api/v1/rate/extension/observation', {
+            method: 'POST',
+            headers: {
+              origin: EXT_ORIGIN,
+              'content-type': 'application/json',
+              'x-forwarded-for': obsRateLimitIp,
+            },
+            body: '{}',
+          })
+        );
+        assert.equal(res.status, 400);
+      }
+      const obsLimitedRes = await observationRoute.POST(
+        new Request('https://rate.vn/api/v1/rate/extension/observation', {
+          method: 'POST',
+          headers: {
+            origin: EXT_ORIGIN,
+            'content-type': 'application/json',
+            'x-forwarded-for': obsRateLimitIp,
+          },
+          body: '{}',
+        })
+      );
+      assert.equal(obsLimitedRes.status, 429);
+      assert.equal(obsLimitedRes.headers.get('ratelimit-policy'), '60;w=60');
+      assert.equal(obsLimitedRes.headers.get('ratelimit-limit'), '60');
+      assert.equal(obsLimitedRes.headers.get('ratelimit-remaining'), '0');
+      assert.equal(
+        obsLimitedRes.headers.get('access-control-allow-origin'),
+        EXT_ORIGIN
+      );
+      assert.equal(obsLimitedRes.headers.get('cache-control'), 'no-store');
+      const obsExposeHeaders = (
+        obsLimitedRes.headers.get('access-control-expose-headers') ?? ''
+      )
+        .split(',')
+        .map((h) => h.trim().toLowerCase());
+      assert.equal(obsExposeHeaders.includes('ratelimit-policy'), true);
     }
 
     console.log('extension-routes-guards.test.ts: all assertions passed');
