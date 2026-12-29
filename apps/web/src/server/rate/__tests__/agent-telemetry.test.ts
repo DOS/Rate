@@ -553,8 +553,9 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
     );
 
     // Radar built from offers with real source timestamps selects newest underlying offer observation over generatedAt.
-    const OLDER_OFFER_OBS = '2026-12-15T14:00:00.000Z';
-    const NEWER_OFFER_OBS = '2026-12-16T01:45:00.000Z';
+    const radarNowMs = Date.now();
+    const OLDER_OFFER_OBS = new Date(radarNowMs - 86_400_000).toISOString();
+    const NEWER_OFFER_OBS = new Date(radarNowMs - 3_600_000).toISOString();
     const radarWithSourceObs = computeCrossPlatformDealRadarFromData([
       {
         master: radarMaster as never,
@@ -818,10 +819,19 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
     const originalSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const originalSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-    const FIXTURE_PRODUCT_UPDATED = '2026-12-14T09:00:00.000Z';
-    const FIXTURE_OFFER_OBSERVED = '2026-12-16T02:15:00.000Z';
-    const FIXTURE_OFFER_2_OBSERVED = '2026-12-16T01:20:00.000Z';
-    const FIXTURE_MERCHANT_UPDATED = '2026-12-15T16:45:00.000Z';
+    const fixtureNowMs = Date.now();
+    const FIXTURE_PRODUCT_UPDATED = new Date(
+      fixtureNowMs - 2 * 86_400_000
+    ).toISOString();
+    const FIXTURE_OFFER_OBSERVED = new Date(
+      fixtureNowMs - 3_600_000
+    ).toISOString();
+    const FIXTURE_OFFER_2_OBSERVED = new Date(
+      fixtureNowMs - 2 * 3_600_000
+    ).toISOString();
+    const FIXTURE_MERCHANT_UPDATED = new Date(
+      fixtureNowMs - 12 * 3_600_000
+    ).toISOString();
 
     const phoneA = {
       id: 'aaaaaaaa-1111-4111-8111-111111114158',
