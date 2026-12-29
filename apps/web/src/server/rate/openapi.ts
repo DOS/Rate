@@ -7453,6 +7453,14 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
