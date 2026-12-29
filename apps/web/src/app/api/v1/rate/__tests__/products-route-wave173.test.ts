@@ -394,6 +394,11 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
           const res429 = await route.GET(makeProductsRequest());
           assertErrorResponseInvariants(res429, 429, 'rate limit 429');
           assert.equal(res429.headers.get('retry-after'), '45');
+          assert.equal(res429.headers.get('ratelimit-policy'), '120;w=60');
+          assert.match(
+            res429.headers.get('access-control-expose-headers') ?? '',
+            /RateLimit-Policy/
+          );
           assert.match(
             res429.headers.get('access-control-expose-headers') ?? '',
             /X-Rate-Data-Freshness/

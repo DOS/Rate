@@ -47,8 +47,10 @@ const MAX_QUERY_PARAMS = 64;
 const MAX_SANITIZE_DEPTH = 10;
 const MAX_SANITIZE_ARRAY_ITEMS = 500;
 
+const RATE_LIMIT_WINDOW_SECONDS = 60;
+
 const comboCartRateLimiter = new BoundedSlidingWindowRateLimiter({
-  windowMs: 60_000,
+  windowMs: RATE_LIMIT_WINDOW_SECONDS * 1_000,
   maxRequests: 60,
   maxBuckets: 5_000,
 });
@@ -605,8 +607,8 @@ async function handleComboCartGet(request: NextRequest) {
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 60 combo-cart requests per minute.',
         NO_STORE_CORS_HEADERS,
-        60,
-        rateLimitCheck
+        RATE_LIMIT_WINDOW_SECONDS,
+        { ...rateLimitCheck, windowSeconds: RATE_LIMIT_WINDOW_SECONDS }
       );
     }
 
