@@ -1745,14 +1745,42 @@ function normalizeOffersByMasterMap(
   return out;
 }
 
+function matchesMerchantTrustFilter(
+  merchant: MerchantOffer['merchant'] | undefined,
+  effectiveRisk: number | null,
+  officialOnly: boolean,
+  minTrust: number
+): boolean {
+  if (officialOnly) {
+    if (!isPlainRecord(merchant) || ownProp(merchant, 'is_official') !== true) {
+      return false;
+    }
+  }
+  if (minTrust > 0) {
+    if (effectiveRisk === null || !Number.isFinite(effectiveRisk)) {
+      return false;
+    }
+    const maxRiskScaled = Math.round((100 - minTrust) * 1_000_000);
+    const riskScaled = Math.round(effectiveRisk * 1_000_000);
+    if (riskScaled > maxRiskScaled) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function normalizeDealRadarOptions(options?: {
   categorySlug?: string | null;
   platform?: string | null;
   limit?: number;
+  officialOnly?: boolean;
+  minTrust?: number;
 }): {
   categoryFilter: CanonicalCategorySlug | 'all';
   platformFilter: string;
   limit: number;
+  officialOnly: boolean;
+  minTrust: number;
 } {
   const safeOptions = isPlainRecord(options) ? options : null;
   const rawCategory = safeOptions
@@ -1781,7 +1809,21 @@ export function normalizeDealRadarOptions(options?: {
       ? Math.min(Math.floor(rawLimit), 50)
       : 12;
 
-  return { categoryFilter, platformFilter, limit };
+  const officialOnly = safeOptions
+    ? ownProp(safeOptions, 'officialOnly') === true
+    : false;
+
+  const rawMinTrustValue = safeOptions
+    ? ownProp(safeOptions, 'minTrust')
+    : undefined;
+  const minTrust =
+    typeof rawMinTrustValue === 'number' && Number.isFinite(rawMinTrustValue)
+      ? normalizeFiniteNumber(
+          Math.round(Math.min(100, Math.max(0, rawMinTrustValue)) * 10) / 10
+        )
+      : 0;
+
+  return { categoryFilter, platformFilter, limit, officialOnly, minTrust };
 }
 
 export function computeCrossPlatformDealRadarFromData(
@@ -1793,14 +1835,15 @@ export function computeCrossPlatformDealRadarFromData(
     categorySlug?: CanonicalCategorySlug | 'all';
     platform?: string;
     limit?: number;
+    officialOnly?: boolean;
+    minTrust?: number;
     itemLinks?: ReadonlyMap<string, MasterItemLink>;
     categorySlugById?: ReadonlyMap<string, string>;
   }
 ): CrossPlatformDealRadarResponse {
   const safeOptions = isPlainRecord(options) ? options : null;
-  const { categoryFilter, platformFilter, limit } = normalizeDealRadarOptions(
-    safeOptions ?? undefined
-  );
+  const { categoryFilter, platformFilter, limit, officialOnly, minTrust } =
+    normalizeDealRadarOptions(safeOptions ?? undefined);
   const safeItemLinks = normalizeItemLinksMap(
     safeOptions ? ownProp(safeOptions, 'itemLinks') : undefined
   );
@@ -2027,7 +2070,7 @@ export function computeCrossPlatformDealRadarFromData(
       validOffers.map((o) => o.platform.toLowerCase())
     ).size;
     const bestSpreadPair =
-      clusterPlatformCount >= 2
+      !officialOnly && minTrust === 0 && clusterPlatformCount >= 2
         ? selectBestComparableSpreadPair(
             sortedByPrice,
             platformFilter,
@@ -2115,7 +2158,13 @@ export function computeCrossPlatformDealRadarFromData(
         (!isDeepDiscountOutlier(o, marketMedianPrice) ||
           hasDeepDiscountSellerEvidence(o)) &&
         (platformFilter === 'all' ||
-          o.platform.toLowerCase() === platformFilter)
+          o.platform.toLowerCase() === platformFilter) &&
+        matchesMerchantTrustFilter(
+          o.merchant,
+          effectiveRisk,
+          officialOnly,
+          minTrust
+        )
       );
     });
 
@@ -2201,6 +2250,16 @@ export function computeCrossPlatformDealRadarFromData(
       if (
         platformFilter !== 'all' &&
         off.platform.toLowerCase() !== platformFilter
+      ) {
+        continue;
+      }
+      if (
+        !matchesMerchantTrustFilter(
+          off.merchant,
+          resolveEffectiveMerchantRisk(off.merchant),
+          officialOnly,
+          minTrust
+        )
       ) {
         continue;
       }
@@ -3283,7 +3342,9 @@ async function loadCrossPlatformDealRadarDataWithStatus(
   cat: CanonicalCategorySlug | 'all',
   plat: string,
   lim: number,
-  resolvedDeps: ResolvedDealRadarDeps | null
+  resolvedDeps: ResolvedDealRadarDeps | null,
+  officialOnly = false,
+  minTrust = 0
 ): Promise<CrossPlatformDealRadarWithStatusResult> {
   if (cat !== 'all' && isNonRetailCategoryOrEntity(cat)) {
     return {
@@ -3291,6 +3352,8 @@ async function loadCrossPlatformDealRadarDataWithStatus(
         categorySlug: cat,
         platform: plat,
         limit: lim,
+        officialOnly,
+        minTrust,
       }),
       categoryMapDegraded: false,
       itemLinksDegraded: false,
@@ -3525,6 +3588,8 @@ async function loadCrossPlatformDealRadarDataWithStatus(
     categorySlug: cat,
     platform: plat,
     limit: lim,
+    officialOnly,
+    minTrust,
     itemLinks,
     categorySlugById,
   });
@@ -3541,19 +3606,25 @@ const _getCrossPlatformDealRadarByKey = cache(
   (
     categorySlug: CanonicalCategorySlug | 'all',
     platformFilter: string,
-    limit: number
+    limit: number,
+    officialOnly: boolean,
+    minTrust: number
   ): Promise<CrossPlatformDealRadarWithStatusResult> =>
     withRateDataCache(
       async (
         cat: CanonicalCategorySlug | 'all',
         plat: string,
-        lim: number
+        lim: number,
+        official: boolean,
+        trust: number
       ): Promise<CrossPlatformDealRadarResponse> => {
         const result = await loadCrossPlatformDealRadarDataWithStatus(
           cat,
           plat,
           lim,
-          null
+          null,
+          official,
+          trust
         );
         if (result.degraded) {
           throw new DegradedDealRadarSentinel({
@@ -3574,10 +3645,13 @@ const _getCrossPlatformDealRadarByKey = cache(
         // v8: attach real source offer observed_at to included deal/trap/spread items (DOS/Rate#4158).
         // v9: enforce strict DOSafe threat_source provenance, pricing_risk <= 30, and bait_price_warning exclusion on genuineDeals (DOS/Rate#4817).
         // v10: enforce seller-evidence gate on deep-discount outliers and exclude non-new/already-activated listing titles (DOS/Rate#4818).
-        'rate-cross-platform-deal-radar-v10',
+        // v11: thread officialOnly and minTrust into per-cluster offer selection and cache key (DOS/Rate#6560).
+        'rate-cross-platform-deal-radar-v11',
         categorySlug,
         platformFilter,
         String(limit),
+        String(officialOnly),
+        String(minTrust),
       ],
       {
         revalidate: 1800,
@@ -3588,7 +3662,7 @@ const _getCrossPlatformDealRadarByKey = cache(
           ...(categorySlug !== 'all' ? [categoryCacheTag(categorySlug)] : []),
         ],
       }
-    )(categorySlug, platformFilter, limit)
+    )(categorySlug, platformFilter, limit, officialOnly, minTrust)
       .then((radar): CrossPlatformDealRadarWithStatusResult => ({
         radar,
         categoryMapDegraded: false,
@@ -3624,10 +3698,12 @@ export function getCrossPlatformDealRadarWithStatus(
     categorySlug?: CanonicalCategorySlug | 'all';
     platform?: string;
     limit?: number;
+    officialOnly?: boolean;
+    minTrust?: number;
   },
   deps?: DealRadarDeps
 ): Promise<CrossPlatformDealRadarWithStatusResult> {
-  const { categoryFilter, platformFilter, limit } =
+  const { categoryFilter, platformFilter, limit, officialOnly, minTrust } =
     normalizeDealRadarOptions(options);
   const resolvedDeps = resolveDealRadarDeps(deps);
   if (resolvedDeps) {
@@ -3635,10 +3711,18 @@ export function getCrossPlatformDealRadarWithStatus(
       categoryFilter,
       platformFilter,
       limit,
-      resolvedDeps
+      resolvedDeps,
+      officialOnly,
+      minTrust
     );
   }
-  return _getCrossPlatformDealRadarByKey(categoryFilter, platformFilter, limit);
+  return _getCrossPlatformDealRadarByKey(
+    categoryFilter,
+    platformFilter,
+    limit,
+    officialOnly,
+    minTrust
+  );
 }
 
 export function getCrossPlatformDealRadar(
@@ -3646,6 +3730,8 @@ export function getCrossPlatformDealRadar(
     categorySlug?: CanonicalCategorySlug | 'all';
     platform?: string;
     limit?: number;
+    officialOnly?: boolean;
+    minTrust?: number;
   },
   deps?: DealRadarDeps
 ): Promise<CrossPlatformDealRadarResponse> {

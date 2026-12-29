@@ -7,6 +7,9 @@ import {
   parseAiDigestFormatStrict,
   parseAiDigestLimitStrict,
   parseAiDigestLocaleStrict,
+  parseAiDigestMinTrustStrict,
+  parseAiDigestOfficialOnlyStrict,
+  parseAiDigestPlatformStrict,
   sanitizeAiDigestMarkdownCell,
   sanitizeAiDigestText,
   sanitizeExternalOfferUrl,
@@ -526,5 +529,377 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
     assert.equal(EM_EN_DASH_RE.test(viMd), false);
     assert.equal(TEN_POINT_RE.test(viMd), false);
     assert.equal(EM_EN_DASH_RE.test(JSON.stringify(viPayload)), false);
+  });
+
+  it('validates officialOnly, platform, and minTrust strictly (DOS/Rate#6560)', () => {
+    assert.equal(parseAiDigestOfficialOnlyStrict(undefined), false);
+    assert.equal(parseAiDigestOfficialOnlyStrict('true'), true);
+    assert.equal(parseAiDigestOfficialOnlyStrict('FALSE'), false);
+    assert.equal(parseAiDigestOfficialOnlyStrict(' true '), true);
+    for (const bad of [
+      '',
+      '1',
+      '0',
+      'yes',
+      'no',
+      'true\u0000',
+      'true\uD800',
+      't'.repeat(65),
+    ]) {
+      assert.equal(
+        parseAiDigestOfficialOnlyStrict(bad),
+        null,
+        `Expected null for officialOnly=${JSON.stringify(bad)}`
+      );
+    }
+
+    assert.equal(parseAiDigestPlatformStrict(undefined), 'all');
+    assert.equal(parseAiDigestPlatformStrict('all'), 'all');
+    assert.equal(parseAiDigestPlatformStrict('ALL'), 'all');
+    assert.equal(parseAiDigestPlatformStrict('CellphoneS'), 'cellphones');
+    assert.equal(parseAiDigestPlatformStrict('  SHOPEE  '), 'shopee');
+    for (const bad of [
+      '',
+      '   ',
+      'unknown-platform',
+      '__proto__',
+      'constructor',
+      'toString',
+      'shopee\u0007',
+      'shopee\uD800',
+      'a'.repeat(65),
+    ]) {
+      assert.equal(
+        parseAiDigestPlatformStrict(bad),
+        null,
+        `Expected null for platform=${JSON.stringify(bad)}`
+      );
+    }
+
+    assert.equal(parseAiDigestMinTrustStrict(undefined), 0);
+    assert.equal(parseAiDigestMinTrustStrict('0'), 0);
+    assert.equal(parseAiDigestMinTrustStrict('0.0'), 0);
+    assert.equal(parseAiDigestMinTrustStrict('80'), 80);
+    assert.equal(parseAiDigestMinTrustStrict('87.5'), 87.5);
+    assert.equal(parseAiDigestMinTrustStrict('100'), 100);
+    assert.equal(parseAiDigestMinTrustStrict('100.0'), 100);
+    for (const bad of [
+      '',
+      '   ',
+      '-1',
+      '100.1',
+      '101',
+      'NaN',
+      'Infinity',
+      '1e2',
+      '0x50',
+      '080',
+      '80abc',
+      '80.01',
+      '80.000001',
+      '.5',
+      '5.',
+      '80\u0000',
+      '80\uD800',
+      '1'.repeat(65),
+    ]) {
+      assert.equal(
+        parseAiDigestMinTrustStrict(bad),
+        null,
+        `Expected null for minTrust=${JSON.stringify(bad)}`
+      );
+    }
+  });
+
+  it('filters digest items by officialOnly, platform, and minTrust and echoes metadata in JSON and Markdown (DOS/Rate#6560)', () => {
+    const radar = createMockRadar();
+
+    // Default metadata stays backwards compatible
+    const defaultPayload = buildAiDigestPayload(radar, { locale: 'en' });
+    assert.equal(defaultPayload.officialOnly, false);
+    assert.equal(defaultPayload.platform, 'all');
+    assert.equal(defaultPayload.minTrust, 0);
+    assert.equal(defaultPayload.genuineDeals.length, 2);
+    assert.equal(defaultPayload.fakeSaleTraps.length, 1);
+    assert.equal(defaultPayload.priceSpreadLeaders.length, 1);
+
+    // officialOnly=true keeps official deals only, drops non-official trap, omits spreads
+    const officialPayload = buildAiDigestPayload(radar, {
+      locale: 'en',
+      officialOnly: true,
+    });
+    assert.equal(officialPayload.officialOnly, true);
+    assert.equal(officialPayload.genuineDeals.length, 2);
+    assert.equal(officialPayload.fakeSaleTraps.length, 0);
+    assert.equal(officialPayload.priceSpreadLeaders.length, 0);
+    assert.equal(officialPayload.summary.genuineDealCount, 2);
+    assert.equal(officialPayload.summary.fakeSaleTrapCount, 0);
+    assert.equal(officialPayload.summary.priceSpreadCount, 0);
+    const officialMd = formatAiDigestMarkdown(officialPayload);
+    assert.match(officialMd, /- Official Mall only: yes/);
+    assert.match(officialMd, /Omitted when officialOnly=true or minTrust > 0/);
+
+    // platform filter matches deals, traps, and spread endpoints (cheapestPlatform/priciestPlatform)
+    const platformPayload = buildAiDigestPayload(radar, {
+      locale: 'en',
+      platform: 'fptshop',
+    });
+    assert.equal(platformPayload.platform, 'fptshop');
+    assert.equal(platformPayload.genuineDeals.length, 0);
+    assert.equal(platformPayload.fakeSaleTraps.length, 0);
+    assert.equal(platformPayload.priceSpreadLeaders.length, 1);
+    assert.equal(
+      platformPayload.priceSpreadLeaders[0]?.priciestPlatform,
+      'fptshop'
+    );
+
+    const shopeePayload = buildAiDigestPayload(radar, {
+      locale: 'vi',
+      platform: 'SHOPEE' as unknown as 'shopee',
+    });
+    assert.equal(shopeePayload.platform, 'shopee');
+    assert.equal(shopeePayload.genuineDeals.length, 0);
+    assert.equal(shopeePayload.fakeSaleTraps.length, 1);
+    assert.equal(shopeePayload.priceSpreadLeaders.length, 0);
+
+    // minTrust maps to merchantRiskScore <= 100 - minTrust and fails closed on null risk
+    const trust88Payload = buildAiDigestPayload(radar, {
+      locale: 'en',
+      minTrust: 88,
+    });
+    assert.equal(trust88Payload.minTrust, 88);
+    assert.deepEqual(
+      trust88Payload.genuineDeals.map((d) => d.id),
+      ['deal-1']
+    );
+    assert.equal(trust88Payload.fakeSaleTraps.length, 0);
+    assert.equal(trust88Payload.priceSpreadLeaders.length, 0);
+
+    const trust89Payload = buildAiDigestPayload(radar, {
+      locale: 'en',
+      minTrust: 89,
+    });
+    assert.equal(trust89Payload.genuineDeals.length, 0);
+
+    // Exact decimal comparison: 100 - 80.1 = 19.9
+    const decimalRadar = createMockRadar();
+    decimalRadar.genuineDeals[0]!.merchantRiskScore = 19.9;
+    decimalRadar.genuineDeals[1]!.merchantRiskScore = 19.9001;
+    const decimalPayload = buildAiDigestPayload(decimalRadar, {
+      locale: 'en',
+      minTrust: 80.1,
+    });
+    assert.deepEqual(
+      decimalPayload.genuineDeals.map((d) => d.id),
+      ['deal-1']
+    );
+
+    // Combined filters + Vietnamese Markdown header + hygiene
+    const combinedVi = buildAiDigestPayload(radar, {
+      locale: 'vi',
+      officialOnly: true,
+      platform: 'cellphones',
+      minTrust: 85,
+    });
+    assert.deepEqual(
+      combinedVi.genuineDeals.map((d) => d.id),
+      ['deal-1']
+    );
+    assert.equal(combinedVi.fakeSaleTraps.length, 0);
+    assert.equal(combinedVi.priceSpreadLeaders.length, 0);
+    assert.equal(combinedVi.summary.categoryCount, 1);
+    const combinedMdVi = formatAiDigestMarkdown(combinedVi);
+    assert.match(combinedMdVi, /- Sàn: cellphones/);
+    assert.match(combinedMdVi, /- Chỉ Official Mall: có/);
+    assert.match(
+      combinedMdVi,
+      /- Độ tin cậy tối thiểu: 85\/100 \(merchantRiskScore <= 15\)/
+    );
+    assert.equal(EM_EN_DASH_RE.test(combinedMdVi), false);
+    assert.equal(TEN_POINT_RE.test(combinedMdVi), false);
+    assert.equal(EM_EN_DASH_RE.test(JSON.stringify(combinedVi)), false);
+  });
+
+  it('ignores inherited prototype properties on buildAiDigestPayload options (DOS/Rate#6560)', () => {
+    const proto = {
+      officialOnly: true,
+      platform: 'shopee',
+      minTrust: 99,
+      limit: 1,
+    };
+    const inheritedOptions = Object.create(proto) as Record<string, unknown>;
+    const payload = buildAiDigestPayload(createMockRadar(), inheritedOptions);
+    assert.equal(payload.officialOnly, false);
+    assert.equal(payload.platform, 'all');
+    assert.equal(payload.minTrust, 0);
+    assert.equal(payload.limit, 10);
+    assert.equal(payload.genuineDeals.length, 2);
+  });
+
+  it('selects qualifying official/high-trust offers per cluster inside computeCrossPlatformDealRadarFromData while keeping full-cluster median (DOS/Rate#6560)', () => {
+    const cluster = {
+      master: {
+        id: 'mp-dual',
+        slug: 'galaxy-s25-256gb',
+        name: 'Galaxy S25 256GB',
+        brand: 'Samsung',
+        model: 's25',
+        model_key: 's25',
+        category_id: 'cat-1',
+        category_slug: 'smartphones',
+        entity_type: 'product',
+        status: 'published',
+        min_price: 19_000_000,
+        max_price: 25_000_000,
+        merchant_count: 5,
+        rating_score: 4.5,
+        user_rating_weighted: null,
+        average_rating: null,
+        total_reviews: 20,
+        authentic_review_count: 20,
+        expert_rating: 8.6,
+      },
+      offers: [
+        // Cheapest offer: non-official, risk 25 (qualifies unfiltered, MUST NOT hide official low-risk offer)
+        {
+          id: 'o-cheapest-nonofficial',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-unofficial',
+          platform: 'shopee',
+          url: 'https://shopee.vn/s25-unofficial',
+          price_current: 19_000_000,
+          price_original: 21_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-unofficial',
+            platform: 'shopee',
+            name: 'Unofficial Shop',
+            is_official: false,
+            risk_score: 25,
+          },
+        },
+        // Second cheapest: Official Mall, risk 5 (qualifies for officialOnly=true & minTrust=90)
+        {
+          id: 'o-official-lowrisk',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-official',
+          platform: 'cellphones',
+          url: 'https://cellphones.com.vn/s25',
+          price_current: 20_000_000,
+          price_original: 22_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-official',
+            platform: 'cellphones',
+            name: 'CellphoneS Official',
+            is_official: true,
+            risk_score: 5,
+          },
+        },
+        // Median anchor offer
+        {
+          id: 'o-median',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-tiki',
+          platform: 'tiki',
+          url: 'https://tiki.vn/s25',
+          price_current: 22_000_000,
+          price_original: 22_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-tiki',
+            platform: 'tiki',
+            name: 'Tiki Trading',
+            is_official: true,
+            risk_score: 10,
+          },
+        },
+        // Higher fake-sale trap: non-official, risk 60, +50% markup
+        {
+          id: 'o-trap-nonofficial',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-trap-bad',
+          platform: 'lazada',
+          url: 'https://lazada.vn/s25-trap',
+          price_current: 24_000_000,
+          price_original: 33_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-trap-bad',
+            platform: 'lazada',
+            name: 'Shady Trap',
+            is_official: false,
+            risk_score: 60,
+          },
+        },
+        // Smaller fake-sale trap: official, risk 8, +22.7% markup (must surface when officialOnly/minTrust=90)
+        {
+          id: 'o-trap-official',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-trap-off',
+          platform: 'fptshop',
+          url: 'https://fptshop.com.vn/s25-trap',
+          price_current: 23_000_000,
+          price_original: 27_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-trap-off',
+            platform: 'fptshop',
+            name: 'FPT Official',
+            is_official: true,
+            risk_score: 8,
+          },
+        },
+      ],
+    };
+
+    const unfiltered = computeCrossPlatformDealRadarFromData(
+      [cluster] as unknown as Parameters<
+        typeof computeCrossPlatformDealRadarFromData
+      >[0],
+      { limit: 10 }
+    );
+    assert.equal(unfiltered.genuineDeals[0]?.platform, 'shopee');
+    assert.equal(unfiltered.genuineDeals[0]?.marketMedianPrice, 22_000_000);
+    assert.equal(unfiltered.fakeSaleTraps[0]?.platform, 'lazada');
+    assert.equal(unfiltered.priceSpreadLeaders.length, 1);
+
+    const officialAndTrust = computeCrossPlatformDealRadarFromData(
+      [cluster] as unknown as Parameters<
+        typeof computeCrossPlatformDealRadarFromData
+      >[0],
+      { limit: 10, officialOnly: true, minTrust: 90 }
+    );
+    assert.equal(officialAndTrust.genuineDeals.length, 1);
+    assert.equal(officialAndTrust.genuineDeals[0]?.platform, 'cellphones');
+    assert.equal(officialAndTrust.genuineDeals[0]?.priceCurrent, 20_000_000);
+    assert.equal(officialAndTrust.genuineDeals[0]?.isOfficialMall, true);
+    assert.equal(officialAndTrust.genuineDeals[0]?.merchantRiskScore, 5);
+    assert.equal(
+      officialAndTrust.genuineDeals[0]?.marketMedianPrice,
+      22_000_000
+    );
+    assert.equal(officialAndTrust.genuineDeals[0]?.marketOfferCount, 5);
+    assert.equal(officialAndTrust.fakeSaleTraps.length, 1);
+    assert.equal(officialAndTrust.fakeSaleTraps[0]?.platform, 'fptshop');
+    assert.equal(officialAndTrust.fakeSaleTraps[0]?.isOfficialMall, true);
+    assert.equal(officialAndTrust.fakeSaleTraps[0]?.merchantRiskScore, 8);
+    assert.equal(officialAndTrust.priceSpreadLeaders.length, 0);
+
+    const digest = buildAiDigestPayload(officialAndTrust, {
+      locale: 'en',
+      officialOnly: true,
+      minTrust: 90,
+    });
+    assert.equal(digest.genuineDeals.length, 1);
+    assert.equal(digest.genuineDeals[0]?.platform, 'cellphones');
+    assert.equal(digest.fakeSaleTraps.length, 1);
+    assert.equal(digest.fakeSaleTraps[0]?.platform, 'fptshop');
+    assert.equal(digest.priceSpreadLeaders.length, 0);
   });
 });
