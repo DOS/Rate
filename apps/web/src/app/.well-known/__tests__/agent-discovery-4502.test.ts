@@ -34,6 +34,14 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
       /public, max-age=3600, s-maxage=3600/
     );
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      res.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(
+      res.headers.get('access-control-expose-headers'),
+      'Content-Signal'
+    );
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
 
     const rawText = await res.text();
@@ -78,6 +86,14 @@ describe('DOS/Rate#4502 AI Agent Discovery, Markdown 404, /mcp Page & OpenAPI Sc
     const optRes = await serverCardRoute.OPTIONS();
     assert.equal(optRes.status, 204);
     assert.equal(optRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      optRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(
+      optRes.headers.get('access-control-expose-headers'),
+      'Content-Signal'
+    );
     assert.equal(optRes.headers.get('x-content-type-options'), 'nosniff');
   });
 
