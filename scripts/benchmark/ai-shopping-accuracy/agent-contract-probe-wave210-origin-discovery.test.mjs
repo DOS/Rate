@@ -3604,11 +3604,12 @@ test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical 
     ['blockquoted pipe-less row', `\n> col1 | ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
     ['nested blockquoted row', `\n> > | col1 | ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo |\n`],
     ['escaped backslash before pipe', `\nfoo \\\\| ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
-    ['first-cell header above delimiter', `\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n---|---\n`],
-    ['first-cell body below delimiter', `\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    // Top-level first-cell table fixtures need a blank line to close the preceding list item (#6660).
+    ['first-cell header above delimiter', `\n\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n---|---\n`],
+    ['first-cell body below delimiter', `\n\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
     ['blockquoted first-cell body below delimiter', `\n> Endpoint|Label\n> ---|---\n> ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
-    ['first-cell second body row', `\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/openapi.json|Spec\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
-    ['first-cell third body row', `\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/openapi.json|Spec\n${CANONICAL_API_ORIGIN}/v1/health|Health\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['first-cell second body row', `\n\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/openapi.json|Spec\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
+    ['first-cell third body row', `\n\nEndpoint|Label\n---|---\n${CANONICAL_API_ORIGIN}/v1/openapi.json|Spec\n${CANONICAL_API_ORIGIN}/v1/health|Health\n${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
     ['blockquoted first-cell third body row', `\n> Endpoint|Label\n> ---|---\n> ${CANONICAL_API_ORIGIN}/v1/openapi.json|Spec\n> ${CANONICAL_API_ORIGIN}/v1/health|Health\n> ${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo\n`],
   ]) {
     const replaced = dry.llmsTxt.body.replace(

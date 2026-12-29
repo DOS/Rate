@@ -1259,12 +1259,17 @@ export function buildGfmTableLineStates(text) {
     );
     const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
     const isTableBody =
-      tableState === 'body' && bq.depth === tableBqDepth && isCandidate && !hasPushedList;
+      tableState === 'body' &&
+      bq.depth === tableBqDepth &&
+      isCandidate &&
+      !hasPushedList &&
+      poppedIndents.length === 0;
     const isTableDelimiter =
       tableState === 'pending-header' &&
       bq.depth === tableBqDepth &&
       isDelimiter &&
-      relIndent < 4;
+      relIndent < 4 &&
+      poppedIndents.length === 0;
     if (!isTableBody && !isTableDelimiter) {
       for (const indent of pushedListIndents) {
         listStack.push(indent);

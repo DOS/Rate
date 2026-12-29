@@ -2332,10 +2332,11 @@ test('issue #6594: depth>=1 blockquote list pop, same-line nested markers, and b
     true
   );
   // Bounded loop count prevents pathological slowdown on deeply nested same-line markers.
+  // Blank line closes the list items before the top-level table (#6660).
   const deepNestedLine = `${'1. '.repeat(200)}\`\`\``;
   const nestedStart = performance.now();
   assert.equal(
-    hasCanonicalRateOriginUrl(`${deepNestedLine}\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes`),
+    hasCanonicalRateOriginUrl(`${deepNestedLine}\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes`),
     true
   );
   const nestedElapsedMs = performance.now() - nestedStart;
@@ -3572,4 +3573,64 @@ test('issue #6659: track effective blockquote depth for list-opened blockquotes 
       `Expected list-opened blockquote with nested ${JSON.stringify(nestedInner)} to remain non-paragraph`
     );
   }
+});
+
+test('issue #6660: require poppedIndents.length === 0 on GFM table delimiter and body rows', () => {
+  // Unindented delimiter line pops listStack; it must not promote the list-item line
+  // into a table header, and lazy-continuation restore must keep the list item open.
+  assert.deepEqual(summarizeLineStates('- x | y\n| - | - |'), [
+    'none(c=true)',
+    'none(c=false)',
+  ]);
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- x | y\n| - | - |\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'
+    ),
+    true
+  );
+
+  // Nested list item: partially unindented delimiter must not promote inner item line.
+  assert.deepEqual(summarizeLineStates('- outer\n  - x | y\n  | - | - |'), [
+    'none(c=false)',
+    'none(c=true)',
+    'none(c=false)',
+  ]);
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- outer\n  - x | y\n  | - | - |\n      > | a | b |\n      > | - | - |\n      > https://rate.vn|Notes'
+    ),
+    true
+  );
+
+  // Unindented body-like row pops listStack and terminates the list-scoped table.
+  assert.deepEqual(summarizeLineStates('- | a | b |\n  | - | - |\n| c | d |'), [
+    'header(c=true)',
+    'delimiter(c=true)',
+    'none(c=true)',
+  ]);
+  assert.equal(
+    hasCanonicalRateOriginUrl('- | a | b |\n  | - | - |\nhttps://rate.vn|y'),
+    false
+  );
+
+  // Unindented row after a list-scoped table can still start a new top-level table.
+  assert.deepEqual(
+    summarizeLineStates('- | a | b |\n  | - | - |\n| c | d |\n| - | - |\n| e | f |'),
+    ['header(c=true)', 'delimiter(c=true)', 'header(c=true)', 'delimiter(c=true)', 'body(c=true)']
+  );
+
+  // Positive controls: valid list-item tables (including 5-space delimiter = relIndent 3)
+  // and top-level list-like delimiters are preserved.
+  assert.deepEqual(summarizeLineStates('- | a | b |\n  | - | - |'), [
+    'header(c=true)',
+    'delimiter(c=true)',
+  ]);
+  assert.deepEqual(summarizeLineStates('- | a | b |\n     | - | - |'), [
+    'header(c=true)',
+    'delimiter(c=true)',
+  ]);
+  assert.deepEqual(summarizeLineStates('A | B\n- | -'), [
+    'header(c=true)',
+    'delimiter(c=true)',
+  ]);
 });
