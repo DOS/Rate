@@ -699,4 +699,29 @@ describe('DOS/Rate#4533, #4538 & #4549 Official MCP Registry server.json, OIDC p
 
     assertNoExpressionInRunBlocks(clean, 'publish-mcp-registry.yml');
   });
+
+  it('apps/web/src/server/rate/mcp.ts uses MCP_SUPPORTED_CATEGORY_COUNT instead of hardcoded 38 category-count prose (#6422)', () => {
+    const mcpPath = path.join(WEB_ROOT, 'src/server/rate/mcp.ts');
+    const mcpSrc = fs.readFileSync(mcpPath, 'utf8');
+    assert.ok(
+      mcpSrc.includes('${MCP_SUPPORTED_CATEGORY_COUNT}'),
+      'mcp.ts must interpolate MCP_SUPPORTED_CATEGORY_COUNT'
+    );
+
+    const hardcodedCategoryCountRe =
+      /\b38(?:[-\s]+(?:supported|canonical|accepted|rate)\b)+|\b38[-\s]+categor(?:y|ies)\b/i;
+    const offendingLines: string[] = [];
+    const lines = mcpSrc.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      if (hardcodedCategoryCountRe.test(line)) {
+        offendingLines.push(`line ${i + 1}: ${line.trim()}`);
+      }
+    }
+    assert.deepEqual(
+      offendingLines,
+      [],
+      `mcp.ts must not hardcode "38" category-count prose (use \${MCP_SUPPORTED_CATEGORY_COUNT}):\n${offendingLines.join('\n')}`
+    );
+  });
 });
