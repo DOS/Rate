@@ -1363,6 +1363,36 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=60, stale-while-revalidate=300'
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60s window (static policy value emitted on 200 responses, including `group=item`; active per-caller counters are emitted on 400/429/500/503 error responses when the rate-limit check ran).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses, including `group=item` (the request still consumes the 120 req/min quota, but the live remaining count is not reported on 200; active per-caller counters are emitted on 400/429/500/503 error responses when the rate-limit check ran).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds (60) emitted on 200 responses.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 120 req/min quota and window duration in seconds (`120;w=60`).',
+                  schema: { type: 'string', example: '120;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients. Normal 200 responses emit the base list including `X-Rate-Data-Freshness` (appended if missing on a non-empty header value).',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -1450,6 +1480,22 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=60, stale-while-revalidate=300'
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -1559,6 +1605,22 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=300, stale-while-revalidate=600'
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -4957,6 +5019,36 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=30, stale-while-revalidate=120'
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60s window (static policy value emitted on 200 responses; active per-caller counters are emitted on 400/429/500/503 error responses when the rate-limit check ran).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (60) emitted on 200 responses (the request still consumes the 60 req/min quota, but the live remaining count is not reported on 200; active per-caller counters are emitted on 400/429/500/503 error responses when the rate-limit check ran).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds (60) emitted on 200 responses.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients. Omits `X-Rate-Data-Freshness` because this endpoint does not emit it.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',

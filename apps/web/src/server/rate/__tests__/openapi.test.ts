@@ -4130,8 +4130,165 @@ async function main() {
     );
   }
 
+  // DOS/Rate#6661: GET /extension/lookup 200 documents 60;w=60 and omits X-Rate-Data-Freshness.
+  {
+    const extLookup200 =
+      spec.paths['/api/v1/rate/extension/lookup']?.get?.responses['200'];
+    assert.ok(extLookup200, 'GET /api/v1/rate/extension/lookup 200 must exist');
+    const headers200 = extLookup200.headers ?? {};
+    const extPolicyHeaders = buildPublicPolicyRateLimitHeaders(60, 60);
+    assert.equal(
+      headers200['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(
+      headers200['X-Rate-Data-Freshness'],
+      undefined,
+      '/api/v1/rate/extension/lookup 200 must not document X-Rate-Data-Freshness'
+    );
+    assert.equal(
+      String(headers200['RateLimit-Limit']?.schema?.example),
+      extPolicyHeaders['RateLimit-Limit']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Remaining']?.schema?.example),
+      extPolicyHeaders['RateLimit-Remaining']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Reset']?.schema?.example),
+      extPolicyHeaders['RateLimit-Reset']
+    );
+    assert.equal(
+      headers200['RateLimit-Policy']?.schema?.example,
+      extPolicyHeaders['RateLimit-Policy']
+    );
+    assert.equal(headers200['RateLimit-Policy']?.schema?.example, '60;w=60');
+    assert.equal(
+      headers200['Access-Control-Expose-Headers']?.schema?.example,
+      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy'
+    );
+    assert.doesNotMatch(
+      String(
+        headers200['Access-Control-Expose-Headers']?.schema?.example ?? ''
+      ),
+      /X-Rate-Data-Freshness/
+    );
+    for (const hName of [
+      'X-Content-Type-Options',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'Access-Control-Expose-Headers',
+    ]) {
+      assert.ok(
+        headers200[hName],
+        `/api/v1/rate/extension/lookup 200 must document ${hName}`
+      );
+      assert.doesNotMatch(
+        String(headers200[hName]?.description ?? ''),
+        /[\u2013\u2014]/,
+        `/api/v1/rate/extension/lookup 200 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+    assert.match(
+      String(headers200['RateLimit-Remaining']?.description ?? ''),
+      /static policy/i,
+      '/api/v1/rate/extension/lookup 200 RateLimit-Remaining must document static policy behavior'
+    );
+    assert.match(
+      String(headers200['RateLimit-Remaining']?.description ?? ''),
+      /still consumes/i,
+      '/api/v1/rate/extension/lookup 200 RateLimit-Remaining must note quota consumption'
+    );
+  }
+
+  // DOS/Rate#6661: GET /products, /products/{slug}, and /item-size/{slug} 200 document all 7 runtime headers (120;w=60).
+  for (const apiPath of [
+    '/api/v1/rate/products',
+    '/api/v1/rate/products/{slug}',
+    '/api/v1/rate/item-size/{slug}',
+  ] as const) {
+    const resp200 = spec.paths[apiPath]?.get?.responses['200'];
+    assert.ok(resp200, `GET ${apiPath} 200 must exist`);
+    const headers200 = resp200.headers ?? {};
+    assert.equal(
+      headers200['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.deepEqual(
+      headers200['X-Rate-Data-Freshness'],
+      RATE_DATA_FRESHNESS_HEADER_SPEC
+    );
+    assert.equal(
+      String(headers200['RateLimit-Limit']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Limit']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Remaining']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Remaining']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Reset']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Reset']
+    );
+    assert.equal(
+      headers200['RateLimit-Policy']?.schema?.example,
+      public120PolicyHeaders['RateLimit-Policy']
+    );
+    assert.equal(headers200['RateLimit-Policy']?.schema?.example, '120;w=60');
+    assert.equal(
+      headers200['Access-Control-Expose-Headers']?.schema?.example,
+      PUBLIC_API_BASE_EXPOSE_HEADERS
+    );
+    for (const hName of [
+      'X-Content-Type-Options',
+      'X-Rate-Data-Freshness',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'Access-Control-Expose-Headers',
+    ]) {
+      assert.ok(headers200[hName], `${apiPath} 200 must document ${hName}`);
+      assert.doesNotMatch(
+        String(headers200[hName]?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${apiPath} 200 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+    assert.match(
+      String(headers200['RateLimit-Remaining']?.description ?? ''),
+      /static policy/i,
+      `${apiPath} 200 RateLimit-Remaining must document static policy behavior`
+    );
+  }
+  assert.match(
+    String(
+      spec.paths['/api/v1/rate/products']?.get?.responses['200']?.headers?.[
+        'RateLimit-Remaining'
+      ]?.description ?? ''
+    ),
+    /still consumes/i,
+    '/api/v1/rate/products 200 RateLimit-Remaining must note quota consumption'
+  );
+  for (const apiPath of [
+    '/api/v1/rate/products/{slug}',
+    '/api/v1/rate/item-size/{slug}',
+  ] as const) {
+    assert.match(
+      String(
+        spec.paths[apiPath]?.get?.responses['200']?.headers?.[
+          'RateLimit-Remaining'
+        ]?.description ?? ''
+      ),
+      /no per-caller counter is decremented/i,
+      `${apiPath} 200 RateLimit-Remaining must note static CORS headers without a route limiter`
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661)`
   );
 }
 
