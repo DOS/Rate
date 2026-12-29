@@ -1228,6 +1228,7 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     'RateLimit-Reset',
     'RateLimit-Policy',
     'Content-Signal',
+    'Link',
   ]) {
     assert.match(expectedExpose!, new RegExp(`(?:^|,\\s*)${name}(?:\\s*,|$)`));
   }

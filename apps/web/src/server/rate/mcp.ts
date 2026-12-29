@@ -734,7 +734,7 @@ export const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers':
     'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Authorization',
   'Access-Control-Expose-Headers':
-    'Retry-After, MCP-Protocol-Version, X-Rate-Data-Freshness, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Content-Signal',
+    'Retry-After, MCP-Protocol-Version, X-Rate-Data-Freshness, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Content-Signal, Link',
 };
 
 export const MCP_DISCOVERY_CORS_HEADERS: Record<string, string> = {
