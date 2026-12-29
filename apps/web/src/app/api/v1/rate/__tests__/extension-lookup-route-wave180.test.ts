@@ -454,6 +454,13 @@ describe('Wave 180: /api/v1/rate/extension/lookup 503 outages, URL bounds, nosni
           assert.equal(res429.headers.get('retry-after'), '60');
           assert.equal(res429.headers.get('ratelimit-limit'), '60');
           assert.equal(res429.headers.get('ratelimit-remaining'), '0');
+          assert.equal(res429.headers.get('ratelimit-policy'), '60;w=60');
+          assert.ok(
+            (res429.headers.get('access-control-expose-headers') ?? '')
+              .split(',')
+              .map((h) => h.trim())
+              .includes('RateLimit-Policy')
+          );
           const body429 = (await res429.json()) as {
             ok: boolean;
             code: string;
