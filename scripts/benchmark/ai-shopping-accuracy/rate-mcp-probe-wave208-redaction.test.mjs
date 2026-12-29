@@ -2276,3 +2276,42 @@ test('issue #6322: raw JSON error scans detect double-spaced CCCD in duplicate k
   assert.equal(redactAndBoundErrorText('CCCD số 079203001234'.normalize('NFD')), '[redacted-id]');
   assert.equal(redactAndBoundErrorText('CCCD: 079 203 001 234 09:30'), '[redacted-id] 09:30');
 });
+
+test('issue #6333: redactAndBoundErrorText and raw JSON checks handle CMND+phone, CMND+year/count, mixed separators, and Vietnamese prose boundaries', () => {
+  assert.equal(
+    redactAndBoundErrorText('CMND 025 123 456 090 123 4567'),
+    '[redacted-id] [redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 025 123 456 1990'),
+    '[redacted-id] 1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 025 123 456 1500 requests'),
+    '[redacted-id] 1500 requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001-234'),
+    '[redacted-id]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234đã được sử dụng'),
+    '[redacted-id]đã được sử dụng'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234\u200bđã được sử dụng'),
+    '[redacted-id]đã được sử dụng'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 requests'),
+    '[redacted-id] requests'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079 203 001 234 090 123 4567'),
+    '[redacted-id] [redacted-phone]'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD sốc 079203001234'),
+    'CCCD sốc 079203001234'
+  );
+});
