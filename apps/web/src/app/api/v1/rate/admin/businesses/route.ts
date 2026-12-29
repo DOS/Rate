@@ -17,6 +17,7 @@ import {
   isPlainRecord,
   safeIsArray,
   sanitizeInlineText,
+  sanitizeLoneSurrogates,
   sliceUtf16Safe,
 } from '@/lib/client-guards';
 import { createLogger, serializeError } from '@/lib/logger';
@@ -102,13 +103,24 @@ function safeLogError(
   }
 }
 
+function isUnsafeKey(key: string): boolean {
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase());
+}
+
 function safeHasUnsafeOwnKey(value: object): boolean {
   try {
-    return (
-      Object.hasOwn(value, '__proto__') ||
-      Object.hasOwn(value, 'constructor') ||
-      Object.hasOwn(value, 'prototype')
-    );
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (typeof key === 'string' && isUnsafeKey(key)) {
+        return true;
+      }
+    }
+    return false;
   } catch {
     return true;
   }
@@ -122,7 +134,7 @@ function safeOwnProp(
   record: Record<string, unknown>,
   key: string
 ): SafePropRead {
-  if (UNSAFE_OBJECT_KEYS.has(key)) {
+  if (isUnsafeKey(key)) {
     return { ok: false };
   }
   try {
@@ -192,7 +204,7 @@ function buildRouteResponseHeaders(request: NextRequest): {
   };
   if (isStrictPlainRecord(built) && isStrictPlainRecord(built.headers)) {
     for (const key of Object.keys(built.headers)) {
-      if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+      if (isUnsafeKey(key)) continue;
       const prop = safeOwnProp(built.headers, key);
       if (prop.ok && prop.present && typeof prop.value === 'string') {
         headers[key] = prop.value;
@@ -414,7 +426,7 @@ function normalizeServiceError(
 function extractSafeRecordArray(
   value: unknown
 ): Record<string, unknown>[] | null {
-  if (!safeIsArray(value)) return null;
+  if (!safeIsArray(value) || safeHasUnsafeOwnKey(value)) return null;
   let len: number;
   try {
     const rawLen = value.length;

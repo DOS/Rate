@@ -1249,12 +1249,17 @@ const DIGEST_TABLE_SEPARATOR_RE = /^:?-{2,}:?$/;
 const DIGEST_EXPERT_HEADER_RE = /^(?:expert rating|chuyên gia)$/i;
 const UNICODE_DASH_TEST_RE = /[\u2013\u2014]/;
 const HTML_DASH_ENTITY_TEST_RE = /&(?:m|n)dash;/i;
-const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
-const VN_PHONE_PII_RE = /(?<![\da-fA-F])(?:\+84|0)(?:3|5|7|8|9)\d{8}(?![\da-fA-F])/;
-const IMEI_LABEL_PII_RE = /\bimei(?:sv)?\b[\s:=-]*\d{15,16}\b/i;
-const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;
-const CCCD_PII_RE = /\b(?:cccd|cmnd)\b[\s:=-]*\d{9,12}\b/i;
-const JWT_PII_RE = /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/;
+export const EMAIL_PII_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b/;
+export const VN_PHONE_PII_RE =
+  /(?<![\da-fA-F])(?<!0[xX])(?<!\d{4}-(?=\d{2}-\d{2}(?!\d)))(?<!\d{4}-\d{2}-(?=\d{2}(?!\d)))(?!84\.\d{3}\.000(?!(?:[\s.-]{0,3}\d){3}(?![a-zA-Z\d%]|[,.]\d{3}(?!\d)|\s*%|\s+(?:GB|TB|MB|KB|Hz|kHz|MHz|GHz|mAh|Wh|W|mm|cm|kg|g|inch|inches|reviews?|ratings?|items?|offers?|stores?|units?|products?|deals?|comments?|votes?|sold|days?|months?|years?|ngày|tháng|năm|đánh giá|lượt|sản phẩm|cửa hàng|ưu đãi|đã bán|VND|VNĐ|đ|₫)(?:$|[\s.,;:!?()\[\]/-]))))(?:(?:\(\+?84\)|\+?84)(?:[\s.-]{0,3}(?:\(0\)|0))?[\s.-]{0,3}[35789](?:[\s.-]{0,3}\d){8}|\(0[35789]\d\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){6}|\(0[35789]\d{2}\)[\s.-]{0,3}\d(?:[\s.-]{0,3}\d){5}|0[35789](?:[\s.-]{0,3}\d){8})(?![\da-fA-F])/i;
+export const IMEI_LABEL_PII_RE =
+  /(?<![a-zA-Z0-9])imei(?:sv)?(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{15,16}(?![a-zA-Z0-9])/i;
+export const IMEI_BARE_PII_RE = /(?<![a-fA-F0-9xX])\d{15,16}(?![a-fA-F0-9])/;
+export const CCCD_PII_RE =
+  /(?<![a-zA-Z0-9])(?:cccd|cmnd)(?:[\s_-]?(?:number|num|no|id|code|value|val))?(?![a-zA-Z0-9])[\s:="'\\_-]*\d{9,12}(?![a-zA-Z0-9])/i;
+export const JWT_PII_RE =
+  /\beyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\b/;
+const FORMAT_CHAR_RE = /\p{Cf}/u;
 const NON_PRODUCT_TOP_PATHS = new Set([
   'deals',
   'compare',
@@ -1404,6 +1409,19 @@ const RAW_THIRD_PARTY_HYGIENE_EXEMPT_KEYS = new Set([
   'merchant_name',
 ]);
 
+export function isStandaloneUrlString(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (FORMAT_CHAR_RE.test(trimmed)) return false;
+  if (!/^https?:\/\/\S+$/i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function collectStructuredStrings(root, { excludeThirdPartyDisplay = false } = {}) {
   const displayStrings = [];
   const urlStrings = [];
@@ -1413,7 +1431,7 @@ function collectStructuredStrings(root, { excludeThirdPartyDisplay = false } = {
     if (depth > 12 || node === null || node === undefined) return;
     if (typeof node === 'string') {
       if (skipHygiene) return;
-      if (/^https?:\/\//i.test(node.trim())) {
+      if (isStandaloneUrlString(node)) {
         urlStrings.push(node);
       } else {
         displayStrings.push(node);
@@ -1446,13 +1464,18 @@ function detectPiiInStrings(displayStrings, urlStrings = []) {
   const findings = [];
   const scan = (str, allowBareNumeric) => {
     if (typeof str !== 'string' || !str) return;
-    if (EMAIL_PII_RE.test(str)) findings.push('email_detected');
-    if (IMEI_LABEL_PII_RE.test(str)) findings.push('imei_detected');
-    if (CCCD_PII_RE.test(str)) findings.push('national_id_detected');
-    if (JWT_PII_RE.test(str)) findings.push('jwt_token_detected');
+    const cleaned = str.replace(/\p{Cf}+/gu, '');
+    if (EMAIL_PII_RE.test(cleaned)) findings.push('email_detected');
+    if (IMEI_LABEL_PII_RE.test(cleaned)) findings.push('imei_detected');
+    if (CCCD_PII_RE.test(cleaned)) findings.push('national_id_detected');
+    if (JWT_PII_RE.test(cleaned)) findings.push('jwt_token_detected');
     if (allowBareNumeric) {
-      if (VN_PHONE_PII_RE.test(str)) findings.push('phone_detected');
-      if (IMEI_BARE_PII_RE.test(str)) findings.push('imei_digits_detected');
+      const collapsed = cleaned
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (VN_PHONE_PII_RE.test(collapsed)) findings.push('phone_detected');
+      if (IMEI_BARE_PII_RE.test(collapsed)) findings.push('imei_digits_detected');
     }
   };
 
@@ -1650,14 +1673,14 @@ export function scoreGenuineDealsResponse(response, options = {}) {
         .toLowerCase();
       if (cat && cat !== expectedCategory) {
         categoryConsistent = false;
-        errors.push(`deal_${i}_category_leakage_${cat}`);
+        errors.push(`deal_${i}_category_leakage`);
       }
       const urlCat = extractCanonicalProductCategoryFromUrl(
         deal.canonical_citation_url
       );
       if (urlCat && urlCat !== expectedCategory) {
         categoryConsistent = false;
-        errors.push(`deal_${i}_url_category_leakage_${urlCat}`);
+        errors.push(`deal_${i}_url_category_leakage`);
       }
     }
   }
@@ -1859,7 +1882,7 @@ export function scoreComboCartResponse(response, options = {}) {
     }
     for (const reqSlug of expectedItemSlugs) {
       if (!allocatedSlugs.has(reqSlug)) {
-        errors.push(`${label}_missing_item_allocation:${reqSlug}`);
+        errors.push(`${label}_missing_item_allocation`);
       }
     }
     return true;
@@ -2000,10 +2023,14 @@ export function scoreOriginVerifyResponse(response, options = {}) {
     }
   }
 
-  const originStatus =
+  const rawOriginStatus =
     typeof response.origin_status === 'string' ? response.origin_status : null;
+  const originStatus =
+    rawOriginStatus && VALID_ORIGIN_STATUSES.has(rawOriginStatus)
+      ? rawOriginStatus
+      : null;
   if (found) {
-    if (!originStatus || !VALID_ORIGIN_STATUSES.has(originStatus)) {
+    if (!originStatus) {
       errors.push('invalid_origin_status');
     } else if (originStatus === 'resolved') {
       if (
@@ -2113,7 +2140,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
         ? `rate://digest/deals/${expectedCategory}`
         : 'rate://digest/deals';
       if (uri !== expectedUri) {
-        errors.push(`unexpected_resource_uri:${uri}`);
+        errors.push('unexpected_resource_uri');
       }
     }
     text = typeof markdownOrResource.text === 'string' ? markdownOrResource.text : '';
@@ -2178,7 +2205,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
     const headerCat = catHeaderMatch ? catHeaderMatch[1].toLowerCase() : null;
     if (headerCat !== expectedCategory) {
       categoryConsistent = false;
-      errors.push(`category_header_mismatch:${headerCat ?? 'missing'}`);
+      errors.push('category_header_mismatch');
     }
     const countsIdx = text.search(/^##\s+(?:Category Counts|Số lượng theo danh mục)\b/m);
     if (countsIdx >= 0) {
@@ -2188,7 +2215,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
       while ((bm = bulletRe.exec(countsSection)) !== null) {
         if (bm[1].toLowerCase() !== expectedCategory) {
           categoryConsistent = false;
-          errors.push(`category_counts_leakage:${bm[1]}`);
+          errors.push('category_counts_leakage');
         }
       }
     }
@@ -2203,7 +2230,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
     const href = linkMatch[1];
     if (!isCanonicalRateUrl(href)) {
       citationsValid = false;
-      errors.push(`invalid_or_foreign_markdown_link:${href}`);
+      errors.push('invalid_or_foreign_markdown_link');
       continue;
     }
     const linkCat = extractCanonicalProductCategoryFromUrl(href);
@@ -2211,7 +2238,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
       productLinkCount += 1;
       if (expectedCategory && linkCat !== expectedCategory) {
         categoryConsistent = false;
-        errors.push(`markdown_link_category_leakage:${linkCat}`);
+        errors.push('markdown_link_category_leakage');
       }
     }
   }
@@ -2262,7 +2289,7 @@ export function scoreDigestMarkdownResource(markdownOrResource, options = {}) {
       const val = m ? Number(m[1].replace(',', '.')) : Number.NaN;
       if (!m || !Number.isFinite(val) || val < 0 || val > 5) {
         errors.push(
-          `invalid_digest_expert_rating_cell:${currentSection}:${cell || 'empty'}`
+          `invalid_digest_expert_rating_cell:${currentSection}:${cell ? 'invalid' : 'empty'}`
         );
       }
     }

@@ -136,8 +136,12 @@ type UpdatedReviewEnvelopeResult =
       readonly error: SafePostgrestError | null;
     };
 
+function isUnsafeKey(key: string): boolean {
+  return UNSAFE_KEYS.has(key.toLowerCase());
+}
+
 function readOwnPropStrict(obj: object, key: string): StrictOwnPropRead {
-  if (UNSAFE_KEYS.has(key)) {
+  if (isUnsafeKey(key) || isUnsafeKey(sanitizeLoneSurrogates(key))) {
     return { ok: false };
   }
   try {
@@ -854,7 +858,9 @@ async function revalidateCommittedVoteTags(
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
-  if (UNSAFE_KEYS.has(key)) return undefined;
+  if (isUnsafeKey(key) || isUnsafeKey(sanitizeLoneSurrogates(key))) {
+    return undefined;
+  }
   try {
     return Object.hasOwn(obj, key) ? obj[key] : undefined;
   } catch {
@@ -863,7 +869,12 @@ function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
 }
 
 function safeReadOwnField(obj: unknown, key: string): unknown {
-  if (obj === null || typeof obj !== 'object' || UNSAFE_KEYS.has(key)) {
+  if (
+    obj === null ||
+    typeof obj !== 'object' ||
+    isUnsafeKey(key) ||
+    isUnsafeKey(sanitizeLoneSurrogates(key))
+  ) {
     return undefined;
   }
   try {
@@ -884,7 +895,11 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (typeof key === 'string' && !UNSAFE_KEYS.has(key)) {
+    if (
+      typeof key === 'string' &&
+      !isUnsafeKey(key) &&
+      !isUnsafeKey(sanitizeLoneSurrogates(key))
+    ) {
       appendItem(out, key);
     }
   }
@@ -956,9 +971,9 @@ function sanitizeJsonValue(value: unknown, depth = 0): unknown {
     const limit = Math.min(keys.length, MAX_BODY_KEYS);
     for (let i = 0; i < limit; i += 1) {
       const key = keys[i];
-      if (key === undefined) continue;
+      if (key === undefined || isUnsafeKey(key)) continue;
       const cleanKey = sanitizeLoneSurrogates(key);
-      if (UNSAFE_KEYS.has(cleanKey)) continue;
+      if (!cleanKey || isUnsafeKey(cleanKey)) continue;
       let prop: unknown;
       try {
         prop = value[key];

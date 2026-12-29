@@ -22,16 +22,20 @@ import {
   renderPilotReportHtml,
 } from './render-report.mjs';
 import {
+  MAX_ERROR_DETAIL_LENGTH,
   assertSafeOutputPath,
   enforceGroundTruthFreshness,
   evaluateGroundTruthFreshness,
   executeSafeMcpToolCall,
+  postJsonWithTimeout,
   prefetchMcpContextForCase,
+  redactAndBoundErrorText,
   resolveProviderEnv,
   runHeadToHeadBenchmark,
   runHeadToHeadDryRun,
   safeFormatErrorValue,
   validateBenchmarkDataset,
+  verifyCitationUrlLive,
 } from './run-head-to-head.mjs';
 import { RateMcpProbeClient } from './run-rate-mcp-probe.mjs';
 import {
@@ -1829,4 +1833,884 @@ test('MCP error paths preserve original error messages for circular rpcError, Bi
   } finally {
     RateMcpProbeClient.prototype.rpc = originalRpc;
   }
+});
+
+test('redactAndBoundErrorText redacts JWT, email, IMEI, CCCD, VN phones (including bare 84), collapses whitespace, and bounds length', () => {
+  const sampleJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const sampleEmail = 'buyer.test@example.com';
+  const sampleImei = '356938035643809';
+  const sampleCccd = '079090001234';
+  const samplePhones = [
+    '+84901234567',
+    '(+84) 912 345 678',
+    '84901234567',
+    '84 912 345 678',
+    '(84) 987-654-321',
+    '840901234567',
+    '0901234567',
+  ];
+
+  assert.equal(
+    redactAndBoundErrorText(`token=${sampleJwt}\nemail=${sampleEmail}\tIMEI:${sampleImei}`),
+    'token=[redacted-jwt] email=[redacted-email] [redacted-imei]'
+  );
+  assert.equal(
+    redactAndBoundErrorText(`bare=${sampleImei} cccd:${sampleCccd} CMND=123456789`),
+    'bare=[redacted-imei] [redacted-id] [redacted-id]'
+  );
+  for (const phone of samplePhones) {
+    assert.equal(
+      redactAndBoundErrorText(`contact ${phone} failed`),
+      'contact [redacted-phone] failed',
+      `expected phone to be redacted: ${phone}`
+    );
+  }
+
+  // Non-PII ISO dates and error codes remain intact.
+  assert.equal(
+    redactAndBoundErrorText('error -32001 captured 2026-12-28T21:42:58Z'),
+    'error -32001 captured 2026-12-28T21:42:58Z'
+  );
+
+  // Redaction happens before truncation so PII straddling the 200-char limit never leaks.
+  const boundaryPayload = `${'x'.repeat(185)} phone 84901234567 tail`;
+  const bounded = redactAndBoundErrorText(boundaryPayload);
+  assert.equal(bounded.length, MAX_ERROR_DETAIL_LENGTH);
+  assert.ok(bounded.endsWith('...'));
+  assert.equal(bounded.includes('84901234567'), false);
+  assert.equal(bounded.includes('8490'), false);
+});
+
+test('all 4 MCP error paths redact PII/tokens and bound formatted error details to 200 chars', async () => {
+  const sampleJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const sampleEmail = 'ops@example.com';
+  const sampleImei = '356938035643809';
+  const sampleCccd = '079090001234';
+  const bareVnPhone = '84901234567';
+  const piiObject = {
+    code: -32005,
+    message: `jwt=${sampleJwt} email=${sampleEmail} imei=${sampleImei} cccd=${sampleCccd} phone=${bareVnPhone}`,
+  };
+  const longMessage = { code: -32006, message: `${'a'.repeat(260)} ${bareVnPhone}` };
+
+  const assertRedacted = (message, prefix) => {
+    assert.ok(message.startsWith(prefix), `expected prefix "${prefix}", got "${message}"`);
+    const detail = message.slice(prefix.length);
+    assert.ok(
+      detail.length <= MAX_ERROR_DETAIL_LENGTH,
+      `expected detail <= ${MAX_ERROR_DETAIL_LENGTH}, got ${detail.length}: ${detail}`
+    );
+    for (const secret of [sampleJwt, sampleEmail, sampleImei, sampleCccd, bareVnPhone, 'eyJhbGci']) {
+      assert.equal(detail.includes(secret), false, `secret leaked in "${detail}"`);
+    }
+    assert.ok(detail.includes('[redacted-jwt]'), `missing [redacted-jwt] in "${detail}"`);
+    assert.ok(detail.includes('[redacted-email]'), `missing [redacted-email] in "${detail}"`);
+    assert.ok(detail.includes('[redacted-imei]'), `missing [redacted-imei] in "${detail}"`);
+    assert.ok(detail.includes('[redacted-id]'), `missing [redacted-id] in "${detail}"`);
+    assert.ok(detail.includes('[redacted-phone]'), `missing [redacted-phone] in "${detail}"`);
+  };
+
+  const assertBounded = (message, prefix) => {
+    assert.ok(message.startsWith(prefix), `expected prefix "${prefix}", got "${message}"`);
+    const detail = message.slice(prefix.length);
+    assert.equal(detail.length, MAX_ERROR_DETAIL_LENGTH);
+    assert.ok(detail.endsWith('...'));
+    assert.equal(detail.includes(bareVnPhone), false);
+  };
+
+  // Site 1: executeSafeMcpToolCall
+  const executePrefix = 'MCP tool "search_verified_catalog" transport/RPC failure (HTTP 502): ';
+  for (const [label, rpcError, check] of [
+    ['redaction', piiObject, assertRedacted],
+    ['truncation', longMessage, assertBounded],
+  ]) {
+    const mcpState = {
+      toolCallCount: 0,
+      rpcLatencyMs: 0,
+      bayesianRating5: null,
+      inStockOfferCount: null,
+      toolTrace: [],
+    };
+    const stubClient = {
+      async callTool() {
+        return { httpStatus: 502, latencyMs: 5, rpcError, data: null, isError: true };
+      },
+    };
+    await assert.rejects(
+      () => executeSafeMcpToolCall(stubClient, 'search_verified_catalog', { query: 'test' }, mcpState),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        check(err.message, executePrefix);
+        return true;
+      }
+    );
+  }
+
+  // Site 2: prefetchMcpContextForCase (primary)
+  const primaryPrefix = `MCP search_verified_catalog failed on "${FIXTURE_CASES[0].id}": `;
+  for (const [label, payload, check] of [
+    ['redaction', { ok: false, ...piiObject }, assertRedacted],
+    ['truncation', { ok: false, ...longMessage }, assertBounded],
+  ]) {
+    const stubClient = {
+      async callTool() {
+        return { httpStatus: 200, latencyMs: 5, rpcError: null, data: payload, isError: true };
+      },
+    };
+    await assert.rejects(
+      () => prefetchMcpContextForCase(stubClient, FIXTURE_CASES[0]),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        check(err.message, primaryPrefix);
+        return true;
+      }
+    );
+  }
+
+  // Site 3: prefetchMcpContextForCase (fallback)
+  const fallbackPrefix = `MCP fallback search_verified_catalog failed on "${FIXTURE_CASES[0].id}": `;
+  for (const [label, payload, check] of [
+    ['redaction', { ok: false, ...piiObject }, assertRedacted],
+    ['truncation', { ok: false, ...longMessage }, assertBounded],
+  ]) {
+    let idx = 0;
+    const sequence = [{ ok: true, items: [] }, payload];
+    const stubClient = {
+      async callTool() {
+        const data = sequence[idx++];
+        const isFailure = data.ok === false;
+        return { httpStatus: 200, latencyMs: 5, rpcError: null, data, isError: isFailure };
+      },
+    };
+    await assert.rejects(
+      () => prefetchMcpContextForCase(stubClient, FIXTURE_CASES[0]),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        check(err.message, fallbackPrefix);
+        return true;
+      }
+    );
+  }
+
+  // Site 4: runHeadToHeadBenchmark (initialize)
+  const initPrefix = 'MCP initialize failed (HTTP 503): ';
+  const originalRpc = RateMcpProbeClient.prototype.rpc;
+  try {
+    for (const [label, rpcError, check] of [
+      ['redaction', piiObject, assertRedacted],
+      ['truncation', longMessage, assertBounded],
+    ]) {
+      RateMcpProbeClient.prototype.rpc = async () => ({
+        httpStatus: 503,
+        rpcError,
+        result: null,
+      });
+      await assert.rejects(
+        () =>
+          runHeadToHeadBenchmark({
+            dataset: {
+              cases: [
+                {
+                  ...FIXTURE_CASES[0],
+                  groundTruth: {
+                    ...FIXTURE_CASES[0].groundTruth,
+                    capturedAt: new Date().toISOString(),
+                  },
+                },
+              ],
+            },
+            provider: 'openai',
+            mcpMode: 'prefetch',
+            mcpDelayMs: 0,
+            env: { OPENAI_API_KEY: 'test-ephemeral-key' },
+          }),
+        (err) => {
+          assert.equal(err instanceof Error, true, label);
+          check(err.message, initPrefix);
+          return true;
+        }
+      );
+    }
+  } finally {
+    RateMcpProbeClient.prototype.rpc = originalRpc;
+  }
+
+  // Structured JSON keys and escaped \n/\t boundaries after JSON.stringify.
+  const structuredLeakCases = [
+    ['structured cccd key', { cccd: sampleCccd }, [sampleCccd], '[redacted-id]'],
+    ['structured numeric cccd key', { cccd: 79090001234 }, ['79090001234'], '[redacted-id]'],
+    ['nested json cccd key', { error: JSON.stringify({ cmnd: sampleCccd }) }, [sampleCccd], '[redacted-id]'],
+    ['structured imei key', { imei: sampleImei }, [sampleImei], '[redacted-imei]'],
+    ['escaped newline before jwt', { message: `token:\n${sampleJwt}` }, [sampleJwt, 'eyJhbGci'], '[redacted-jwt]'],
+    ['escaped newline before cccd', { message: `failed\ncccd: ${sampleCccd}` }, [sampleCccd], '[redacted-id]'],
+    ['escaped tab before email', { message: `contact\t${sampleEmail}` }, [sampleEmail], '[redacted-email]'],
+  ];
+  for (const [label, rpcError, forbidden, expectedToken] of structuredLeakCases) {
+    const mcpState = {
+      toolCallCount: 0,
+      rpcLatencyMs: 0,
+      bayesianRating5: null,
+      inStockOfferCount: null,
+      toolTrace: [],
+    };
+    const stubClient = {
+      async callTool() {
+        return { httpStatus: 502, latencyMs: 5, rpcError, data: null, isError: true };
+      },
+    };
+    await assert.rejects(
+      () => executeSafeMcpToolCall(stubClient, 'search_verified_catalog', { query: 'test' }, mcpState),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        for (const secret of forbidden) {
+          assert.equal(err.message.includes(secret), false, `${label}: leaked "${secret}" in "${err.message}"`);
+        }
+        assert.ok(err.message.includes(expectedToken), `${label}: missing "${expectedToken}" in "${err.message}"`);
+        return true;
+      }
+    );
+  }
+});
+
+test('REDACT_CCCD_RE and REDACT_IMEI_LABEL_RE redact underscore-qualified labels without false positives on unrelated IDs', () => {
+  const cccd12 = '012345678901';
+  const cmnd9 = '123456789';
+  const imei15 = '356938035643809';
+  const imeisv16 = '3569380356438091';
+
+  const positiveCccdCases = [
+    [`cccd_number: ${cccd12}`, '[redacted-id]', cccd12],
+    [`cccd_id=${cccd12}`, '[redacted-id]', cccd12],
+    [`cccd_${cccd12}`, '[redacted-id]', cccd12],
+    [`cccd_no: ${cccd12}`, '[redacted-id]', cccd12],
+    [`cccd_num=${cccd12}`, '[redacted-id]', cccd12],
+    [`cccd_code: ${cccd12}`, '[redacted-id]', cccd12],
+    [`cccd_value="${cccd12}"`, '[redacted-id]"', cccd12],
+    [`"cccd_number":"${cccd12}"`, '"[redacted-id]"', cccd12],
+    [`user_cccd_number: ${cccd12}`, 'user_[redacted-id]', cccd12],
+    [`cccd-number: ${cccd12}`, '[redacted-id]', cccd12],
+    [`cccdNumber=${cccd12}`, '[redacted-id]', cccd12],
+    [`cmnd_number: ${cmnd9}`, '[redacted-id]', cmnd9],
+    [`cmnd_id=${cmnd9}`, '[redacted-id]', cmnd9],
+    [`cmnd_${cmnd9}`, '[redacted-id]', cmnd9],
+    [`CCCD_ID=${cccd12}_v2`, '[redacted-id]_v2', cccd12],
+    [`CCCD number: ${cccd12}`, '[redacted-id]', cccd12],
+    [`cmnd no: ${cmnd9}`, '[redacted-id]', cmnd9],
+  ];
+
+  for (const [input, expected, secret] of positiveCccdCases) {
+    const out = redactAndBoundErrorText(input);
+    assert.equal(out.includes(secret), false, `secret leaked for "${input}": "${out}"`);
+    assert.equal(out, expected, `unexpected redaction for "${input}"`);
+  }
+
+  const positiveImeiCases = [
+    [`imei_number: ${imei15}`, '[redacted-imei]', imei15],
+    [`imei_id=${imei15}`, '[redacted-imei]', imei15],
+    [`imei_${imei15}`, '[redacted-imei]', imei15],
+    [`imei_no: ${imei15}`, '[redacted-imei]', imei15],
+    [`imei_code=${imei15}`, '[redacted-imei]', imei15],
+    [`imeisv_number: ${imeisv16}`, '[redacted-imei]', imeisv16],
+    [`imeisv_${imeisv16}`, '[redacted-imei]', imeisv16],
+    [`device_imei_number: ${imei15}`, 'device_[redacted-imei]', imei15],
+    [`imeiNumber=${imei15}`, '[redacted-imei]', imei15],
+    [`imei number: ${imei15}`, '[redacted-imei]', imei15],
+  ];
+
+  for (const [input, expected, secret] of positiveImeiCases) {
+    const out = redactAndBoundErrorText(input);
+    assert.equal(out.includes(secret), false, `secret leaked for "${input}": "${out}"`);
+    assert.equal(out, expected, `unexpected redaction for "${input}"`);
+  }
+
+  const negativeCases = [
+    `order_id=${cccd12}`,
+    `user_id=${cccd12}`,
+    `product_id: ${cccd12}`,
+    `cccd_request_id: ${cccd12}`,
+    `cccd_trace_id=${cccd12}`,
+    `cccd_order_id=${cccd12}`,
+    `mycccd_number: ${cccd12}`,
+    `cccd_count: 12`,
+    `cccd_12345678`,
+    `cccd_01234567890123`,
+    `cccd_status=ok order_id=${cmnd9}`,
+    `imei_trace_id=${cccd12}`,
+    `myimei_number: ${cccd12}`,
+  ];
+
+  for (const input of negativeCases) {
+    assert.equal(
+      redactAndBoundErrorText(input),
+      input,
+      `unexpected false positive for "${input}"`
+    );
+  }
+});
+
+test('verifyCitationUrlLive redacts and bounds fetch redirect and network errors', async () => {
+  const sampleJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const sampleCccd = '012345678901';
+  const sampleEmail = 'ops@example.com';
+
+  const errorRes = await verifyCitationUrlLive(
+    'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max',
+    ['fptshop.com.vn'],
+    async () => {
+      throw new Error(`network fail token=${sampleJwt} cccd_number: ${sampleCccd} email=${sampleEmail}`);
+    },
+    1000
+  );
+  assert.equal(errorRes.httpStatus, 0);
+  assert.equal(errorRes.finalUrl, null);
+  for (const secret of [sampleJwt, sampleCccd, sampleEmail, 'eyJhbGci']) {
+    assert.equal(errorRes.error.includes(secret), false, `secret leaked: ${secret}`);
+  }
+  assert.ok(errorRes.error.includes('[redacted-jwt]'));
+  assert.ok(errorRes.error.includes('[redacted-id]'));
+  assert.ok(errorRes.error.includes('[redacted-email]'));
+
+  const objectErrRes = await verifyCitationUrlLive(
+    'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max',
+    ['fptshop.com.vn'],
+    async () => {
+      throw { reason: 'abort', cccd_id: sampleCccd, padding: 'x'.repeat(260) };
+    },
+    1000
+  );
+  assert.equal(objectErrRes.httpStatus, 0);
+  assert.equal(objectErrRes.error.includes(sampleCccd), false);
+  assert.ok(objectErrRes.error.includes('[redacted-id]'));
+  assert.equal(objectErrRes.error.length, MAX_ERROR_DETAIL_LENGTH);
+  assert.ok(objectErrRes.error.endsWith('...'));
+
+  const circularErr = { kind: 'redirect_loop' };
+  circularErr.self = circularErr;
+  const circularRes = await verifyCitationUrlLive(
+    'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max',
+    ['fptshop.com.vn'],
+    async () => {
+      throw circularErr;
+    },
+    1000
+  );
+  assert.equal(circularRes.httpStatus, 0);
+  assert.equal(circularRes.error, '[object Object]');
+});
+
+test('postJsonWithTimeout redacts and bounds LLM HTTP error details and exhausted network errors', async () => {
+  const sampleJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const sampleCccd = '012345678901';
+  const sampleImei = '356938035643809';
+  const samplePhone = '84901234567';
+
+  // JSON error.message string with PII
+  await assert.rejects(
+    () =>
+      postJsonWithTimeout('https://api.openai.com/v1/chat/completions', {
+        headers: {},
+        body: {},
+        maxRetries: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                message: `bad key=${sampleJwt} cccd_number=${sampleCccd} imei_number: ${sampleImei} phone=${samplePhone}`,
+              },
+            }),
+            { status: 400 }
+          ),
+      }),
+    (err) => {
+      const prefix = 'LLM HTTP 400 from api.openai.com: ';
+      assert.ok(err.message.startsWith(prefix), err.message);
+      const detail = err.message.slice(prefix.length);
+      assert.ok(detail.length <= MAX_ERROR_DETAIL_LENGTH, detail);
+      for (const secret of [sampleJwt, sampleCccd, sampleImei, samplePhone, 'eyJhbGci']) {
+        assert.equal(detail.includes(secret), false, `leaked ${secret} in ${detail}`);
+      }
+      assert.ok(detail.includes('[redacted-jwt]'));
+      assert.ok(detail.includes('[redacted-id]'));
+      assert.ok(detail.includes('[redacted-imei]'));
+      assert.ok(detail.includes('[redacted-phone]'));
+      return true;
+    }
+  );
+
+  // Non-string JSON error.message object
+  await assert.rejects(
+    () =>
+      postJsonWithTimeout('https://api.openai.com/v1/chat/completions', {
+        headers: {},
+        body: {},
+        maxRetries: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                message: { code: 'bad_req', cccd_id: sampleCccd },
+              },
+            }),
+            { status: 401 }
+          ),
+      }),
+    (err) => {
+      assert.ok(err.message.startsWith('LLM HTTP 401 from api.openai.com: '));
+      assert.equal(err.message.includes(sampleCccd), false);
+      assert.ok(err.message.includes('[redacted-id]'));
+      return true;
+    }
+  );
+
+  // Raw non-JSON error body longer than 240 chars with PII
+  await assert.rejects(
+    () =>
+      postJsonWithTimeout('https://api.openai.com/v1/chat/completions', {
+        headers: {},
+        body: {},
+        maxRetries: 0,
+        fetchImpl: async () =>
+          new Response(`<html>${'a'.repeat(235)} ${samplePhone} ${'b'.repeat(60)}</html>`, {
+            status: 422,
+          }),
+      }),
+    (err) => {
+      const prefix = 'LLM HTTP 422 from api.openai.com: ';
+      assert.ok(err.message.startsWith(prefix));
+      const detail = err.message.slice(prefix.length);
+      assert.equal(detail.length, MAX_ERROR_DETAIL_LENGTH);
+      assert.ok(detail.endsWith('...'));
+      assert.equal(detail.includes(samplePhone), false);
+      return true;
+    }
+  );
+
+  // Exhausted retries network/abort error with PII
+  await assert.rejects(
+    () =>
+      postJsonWithTimeout('https://api.openai.com/v1/chat/completions', {
+        headers: {},
+        body: {},
+        maxRetries: 0,
+        fetchImpl: async () => {
+          throw new Error(`socket hang up cccd_${sampleCccd} token=${sampleJwt} ${'z'.repeat(220)}`);
+        },
+      }),
+    (err) => {
+      assert.equal(err.message.length, MAX_ERROR_DETAIL_LENGTH);
+      assert.ok(err.message.endsWith('...'));
+      assert.equal(err.message.includes(sampleCccd), false);
+      assert.equal(err.message.includes(sampleJwt), false);
+      assert.ok(err.message.includes('[redacted-id]'));
+      assert.ok(err.message.includes('[redacted-jwt]'));
+      return true;
+    }
+  );
+});
+
+test('runHeadToHeadBenchmark redacts erroredCases[].error, partial-abort JSON, and rethrown error', async () => {
+  const sampleJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const sampleCccd = '012345678901';
+  const sampleImei = '356938035643809';
+  const liveCapturedAt = new Date().toISOString();
+  const twoCaseDataset = {
+    benchmarkName: 'redaction-abort-test',
+    capturedDate: liveCapturedAt.slice(0, 10),
+    cases: [
+      {
+        ...FIXTURE_CASES[0],
+        groundTruth: { ...FIXTURE_CASES[0].groundTruth, capturedAt: liveCapturedAt },
+      },
+      {
+        ...FIXTURE_CASES[1],
+        groundTruth: { ...FIXTURE_CASES[1].groundTruth, capturedAt: liveCapturedAt },
+      },
+    ],
+  };
+
+  let llmCallCount = 0;
+  const failingLlmFetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr === 'https://rate.vn/api/mcp') {
+      const rpc = JSON.parse(init.body);
+      if (rpc.method === 'initialize') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { protocolVersion: '2025-06-18', serverInfo: {} },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: { structuredContent: { ok: true, items: [] } },
+        }),
+        { status: 200 }
+      );
+    }
+    llmCallCount += 1;
+    // First case uses 2 LLM calls (plain + mcp); fail on the second case.
+    if (llmCallCount >= 3) {
+      throw new Error(
+        `aborted token=${sampleJwt} cccd_number=${sampleCccd} imei_number=${sampleImei} ${'x'.repeat(220)}`
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: '{"found":false}' } }],
+      }),
+      { status: 200 }
+    );
+  };
+
+  const assertCleanError = (msg) => {
+    assert.equal(typeof msg, 'string');
+    assert.equal(msg.length, MAX_ERROR_DETAIL_LENGTH);
+    assert.ok(msg.endsWith('...'));
+    for (const secret of [sampleJwt, sampleCccd, sampleImei, 'eyJhbGci']) {
+      assert.equal(msg.includes(secret), false, `secret leaked: ${secret} in "${msg}"`);
+    }
+    assert.ok(msg.includes('[redacted-jwt]'), msg);
+    assert.ok(msg.includes('[redacted-id]'), msg);
+    assert.ok(msg.includes('[redacted-imei]'), msg);
+  };
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-h2h-redact-abort-'));
+  try {
+    const partialPath = path.join(tmpDir, 'aborted.partial.json');
+    llmCallCount = 0;
+    await assert.rejects(
+      () =>
+        runHeadToHeadBenchmark({
+          dataset: twoCaseDataset,
+          provider: 'openai',
+          mcpMode: 'prefetch',
+          mcpDelayMs: 0,
+          retryBaseDelayMs: 0,
+          partialOutPath: partialPath,
+          env: { OPENAI_API_KEY: 'test-ephemeral-key' },
+          fetchImpl: failingLlmFetch,
+        }),
+      (err) => {
+        assert.equal(err.failedCaseId, FIXTURE_CASES[1].id);
+        assert.equal(err.completedCases.length, 1);
+        assertCleanError(err.message);
+        return true;
+      }
+    );
+    const savedPartial = JSON.parse(fs.readFileSync(partialPath, 'utf8'));
+    assertCleanError(savedPartial.error);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  llmCallCount = 0;
+  const continued = await runHeadToHeadBenchmark({
+    dataset: twoCaseDataset,
+    provider: 'openai',
+    mcpMode: 'prefetch',
+    mcpDelayMs: 0,
+    retryBaseDelayMs: 0,
+    allowArmErrors: true,
+    env: { OPENAI_API_KEY: 'test-ephemeral-key' },
+    fetchImpl: failingLlmFetch,
+  });
+  assert.equal(continued.erroredCases.length, 1);
+  assertCleanError(continued.erroredCases[0].error);
+});
+
+test('main().catch redacts and bounds fatal CLI errors while preserving operator guidance flags', () => {
+  const sampleJwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig_test_1234567890'].join('.');
+  const sampleCccd = '012345678901';
+  const sampleEmail = 'fatal@example.com';
+  const scriptPath = path.join(__dirname, 'run-head-to-head.mjs');
+  const badCasesPath = `/nonexistent/token=${sampleJwt}/cccd_number=${sampleCccd}/${sampleEmail}/${'q'.repeat(1050)}.json`;
+
+  let stderr = '';
+  let status = 0;
+  try {
+    execFileSync(process.execPath, [scriptPath, '--cases', badCasesPath], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+    });
+  } catch (err) {
+    status = err.status;
+    stderr = String(err.stderr || '');
+  }
+
+  assert.notEqual(status, 0);
+  const prefix = '[head-to-head] Fatal error: ';
+  assert.ok(stderr.startsWith(prefix), stderr);
+  const detail = stderr.slice(prefix.length).trim();
+  assert.equal(detail.length, 1000);
+  assert.ok(detail.endsWith('...'));
+  for (const secret of [sampleJwt, sampleCccd, sampleEmail, 'eyJhbGci']) {
+    assert.equal(detail.includes(secret), false, `secret leaked in fatal stderr: ${secret}`);
+  }
+
+  // Operator guidance flags in stale ground-truth error (>200 chars) survive in stderr.
+  const staleTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-h2h-stale-cli-'));
+  try {
+    const outPath = path.join(staleTmpDir, 'out.json');
+    let staleStderr = '';
+    let staleStatus = 0;
+    try {
+      execFileSync(
+        process.execPath,
+        [
+          scriptPath,
+          '--cases',
+          path.join(__dirname, 'cases.pilot.json'),
+          '--out',
+          outPath,
+          '--max-ground-truth-age-hours',
+          '1',
+        ],
+        {
+          encoding: 'utf8',
+          stdio: 'pipe',
+        }
+      );
+    } catch (err) {
+      staleStatus = err.status;
+      staleStderr = String(err.stderr || '');
+    }
+    assert.notEqual(staleStatus, 0);
+    assert.ok(
+      staleStderr.includes('--allow-stale-ground-truth'),
+      `expected --allow-stale-ground-truth in stderr, got: ${staleStderr}`
+    );
+  } finally {
+    fs.rmSync(staleTmpDir, { recursive: true, force: true });
+  }
+});
+
+test('issue #6318: safeFormatErrorValue strips credential fields recursively and redactAndBoundErrorText redacts auth headers, provider keys, and mixed-separator VN phones', () => {
+  const credentialObj = {
+    code: -32010,
+    Authorization: 'Bearer fake-provider-token',
+    'Proxy-Authorization': 'Basic ZmFrZTpzZWNyZXQ=',
+    bearer: 'bare-bearer-secret',
+    'x-api-key': 'xapi-secret-val',
+    'x-goog-api-key': 'goog-secret-val',
+    'api-key': 'apikey-dash-secret',
+    apiKey: 'apikey-camel-secret',
+    api_key: 'apikey-snake-secret',
+    cookie: 'sid=cookie-secret',
+    'Set-Cookie': 'sid=setcookie-secret; HttpOnly',
+    nested: {
+      headers: {
+        authorization: 'Bearer nested-bearer-token',
+      },
+      items: [{ API_KEY: 'array-apikey-secret', ok: true }],
+    },
+  };
+  const formatted = safeFormatErrorValue(credentialObj);
+  for (const secret of [
+    'fake-provider-token',
+    'ZmFrZTpzZWNyZXQ=',
+    'bare-bearer-secret',
+    'xapi-secret-val',
+    'goog-secret-val',
+    'apikey-dash-secret',
+    'apikey-camel-secret',
+    'apikey-snake-secret',
+    'cookie-secret',
+    'setcookie-secret',
+    'nested-bearer-token',
+    'array-apikey-secret',
+  ]) {
+    assert.equal(formatted.includes(secret), false, `credential leaked: ${secret} in ${formatted}`);
+  }
+  assert.equal(JSON.parse(formatted).code, -32010);
+  assert.deepEqual(JSON.parse(formatted).nested, { headers: {}, items: [{ ok: true }] });
+
+  // Direct Authorization-only object must never leak.
+  assert.equal(safeFormatErrorValue({ Authorization: 'Bearer fake-provider-token' }), '{}');
+
+  // toJSON returning credentials is also stripped by JSON.stringify replacer.
+  const toJsonCred = {
+    toJSON() {
+      return { ok: false, Authorization: 'Bearer tojson-secret', 'x-goog-api-key': 'tojson-gkey' };
+    },
+  };
+  assert.equal(safeFormatErrorValue(toJsonCred), '{"ok":false}');
+
+  // Throwing getter on credential key is never evaluated.
+  const throwingGetter = { code: 401 };
+  Object.defineProperty(throwingGetter, 'Authorization', {
+    enumerable: true,
+    get() {
+      throw new Error('must not read credential getter');
+    },
+  });
+  assert.equal(safeFormatErrorValue(throwingGetter), '{"code":401}');
+
+  // Error text redaction for Bearer tokens, API key headers, cookies, and provider key formats.
+  const fakeOpenAiKey = 'sk-proj-' + 'AbCdEf1234567890_xYz987654';
+  const fakeAnthropicKey = 'sk-ant-api03-' + 'AbCdEf1234567890_xYz';
+  const fakeGeminiKey = 'AIzaSy' + 'AbCdEf1234567890_xYz123456789';
+  const fakeGithubKey = 'ghp_' + '1234567890abcdefghij1234567890';
+  const rawErr = [
+    'Authorization: Bearer fake-provider-token',
+    'Bearer standalone-secret-token',
+    'x-api-key: raw-xapi-secret',
+    'x-goog-api-key=raw-goog-secret',
+    'api_key=raw-snake-secret',
+    'Cookie: a=secret1; b=secret2',
+    fakeOpenAiKey,
+    fakeAnthropicKey,
+    fakeGeminiKey,
+    fakeGithubKey,
+  ].join(' ');
+  const redactedErr = redactAndBoundErrorText(rawErr, 500);
+  for (const secret of [
+    'fake-provider-token',
+    'standalone-secret-token',
+    'raw-xapi-secret',
+    'raw-goog-secret',
+    'raw-snake-secret',
+    'secret1',
+    'secret2',
+    fakeOpenAiKey,
+    fakeAnthropicKey,
+    fakeGeminiKey,
+    fakeGithubKey,
+  ]) {
+    assert.equal(redactedErr.includes(secret), false, `secret leaked in error text: ${secret} -> ${redactedErr}`);
+  }
+
+  // Codex P1 #3 parity: mixed-separator VN phones redacted; 0x hex and VND prices preserved.
+  for (const phone of ['84.901.000-567', '84.901.000 567', '84.901.000 - 567', '84.901.000.567']) {
+    assert.equal(
+      redactAndBoundErrorText(`call ${phone} now`),
+      'call [redacted-phone] now',
+      `expected phone to be redacted: ${phone}`
+    );
+  }
+  for (const safe of [
+    '0x84901234567',
+    '84.990.000',
+    '84.990.000 - 104.990.000',
+    '84.990.000 512GB',
+    '84.990.000 512 GB',
+    '84.990.000 - 120 reviews',
+    '84.990.000 - 120 đánh giá',
+    '84.990.000 100% chính hãng',
+    '84.990.000 365 ngày',
+  ]) {
+    assert.equal(redactAndBoundErrorText(safe), safe, `unexpected false positive on: ${safe}`);
+  }
+
+  // Zero-width format chars (\p{Cf}) inside a phone number are stripped before redaction.
+  assert.equal(redactAndBoundErrorText('call 0\u200b901234567 now'), 'call [redacted-phone] now');
+
+  // Escaped nested JSON credentials, uncovered credential keys, and arbitrary Authorization schemes.
+  const escapedErr = redactAndBoundErrorText(
+    '{\\"x-api-key\\":\\"esc-xapi-secret\\",\\"Cookie\\":\\"sid=esc-cookie-secret\\",\\"Authorization\\":\\"Basic esc-basic-secret\\",\\"token\\":\\"esc-json-token\\"} {"password":"abc,def ghi"} {\\"password\\":\\"esc,pw ghi\\"} Authorization: AWS4-HMAC-SHA256 Credential=AKIA123/s3, SignedHeaders=host, Signature=deadbeefsig999 access_token=tok-opaque client_secret=csec-opaque password=pw-opaque x-auth-token=xauth-opaque Authorization: ApiKey ak-opaque',
+    500
+  );
+  for (const secret of [
+    'esc-xapi-secret',
+    'esc-cookie-secret',
+    'esc-basic-secret',
+    'esc-json-token',
+    'abc,def ghi',
+    'def ghi',
+    'esc,pw ghi',
+    'AKIA123',
+    'deadbeefsig999',
+    'tok-opaque',
+    'csec-opaque',
+    'pw-opaque',
+    'xauth-opaque',
+    'ak-opaque',
+  ]) {
+    assert.equal(escapedErr.includes(secret), false, `secret leaked in escaped/extended error text: ${secret} -> ${escapedErr}`);
+  }
+
+  // Long (300+ char) escaped token/cookie, unterminated escaped value, and Digest quoted params.
+  const longToken = 'L'.repeat(320);
+  const longCookie = `sid=${'C'.repeat(320)}`;
+  const longEscapedErr = redactAndBoundErrorText(
+    `{\\"access_token\\":\\"${longToken}\\"} {\\"Cookie\\":\\"${longCookie}\\"}`,
+    1000
+  );
+  assert.equal(longEscapedErr.includes('L'.repeat(20)), false, longEscapedErr);
+  assert.equal(longEscapedErr.includes('C'.repeat(20)), false, longEscapedErr);
+
+  const unterminatedErr = redactAndBoundErrorText(
+    '{\\"access_token\\":\\"unterminated-secret-value-12345',
+    500
+  );
+  assert.equal(unterminatedErr.includes('unterminated-secret-value-12345'), false, unterminatedErr);
+
+  const digestErr = redactAndBoundErrorText(
+    'Authorization: Digest username="bob-secret", realm="rate", response="digest-hash-99999"',
+    500
+  );
+  assert.equal(digestErr.includes('bob-secret'), false, digestErr);
+  assert.equal(digestErr.includes('digest-hash-99999'), false, digestErr);
+});
+
+test('issue #6318: postJsonWithTimeout strips credential fields from HTTP error JSON bodies lacking error.message', async () => {
+  await assert.rejects(
+    () =>
+      postJsonWithTimeout('https://api.example.com/v1/chat', {
+        headers: {},
+        body: { prompt: 'hi' },
+        maxRetries: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                code: 401,
+                access_token: 'opaque-access-secret',
+                client_secret: 'opaque-client-secret',
+                Authorization: 'Bearer opaque-bearer-secret',
+              },
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } }
+          ),
+      }),
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.match(msg, /LLM HTTP 401/);
+      assert.match(msg, /401/);
+      for (const secret of ['opaque-access-secret', 'opaque-client-secret', 'opaque-bearer-secret']) {
+        assert.equal(msg.includes(secret), false, `HTTP error leaked ${secret}: ${msg}`);
+      }
+      return true;
+    }
+  );
+
+  // Also covers string error.message containing escaped nested JSON and unlisted auth schemes.
+  await assert.rejects(
+    () =>
+      postJsonWithTimeout('https://api.example.com/v1/chat', {
+        headers: {},
+        body: { prompt: 'hi' },
+        maxRetries: 0,
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                message: 'upstream failed: {\\"x-api-key\\":\\"nested-esc-key\\"} Authorization: ApiKey custom-ak-secret',
+              },
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } }
+          ),
+      }),
+    (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      for (const secret of ['nested-esc-key', 'custom-ak-secret']) {
+        assert.equal(msg.includes(secret), false, `HTTP error message leaked ${secret}: ${msg}`);
+      }
+      return true;
+    }
+  );
 });

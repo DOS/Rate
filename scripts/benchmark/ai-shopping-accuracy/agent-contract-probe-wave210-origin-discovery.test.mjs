@@ -1187,3 +1187,345 @@ test('Wave 209 Codex regression: control-char-injected x-rate-data-freshness fai
     );
   }
 });
+
+test('issue #6309: discovery evaluators redact credentials, metadata, anchors, and long URLs', () => {
+  const dry = buildDryRunFixtures();
+
+  // ai-plugin.json: credential-bearing bad URL, query/fragment, phone/email/long path, metadata redaction.
+  const longPath = 'p'.repeat(160);
+  const badAiPlugin = JSON.parse(dry.wellKnownAiPlugin.body);
+  badAiPlugin.schema_version = `v1_secret@example.com_${DEFAULT_ORIGIN_LOOKUP_IMEI}_\u2014_${'x'.repeat(60)}`;
+  badAiPlugin.auth = { type: `oauth_${DEFAULT_ORIGIN_LOOKUP_IMEI}` };
+  badAiPlugin.api = {
+    type: `rest_alice@example.com_${'y'.repeat(60)}`,
+    is_user_authenticated: false,
+    url: `https://apiuser:apipass@evil.example/openapi.json?token=tokensecret#frag`,
+  };
+  badAiPlugin.logo_url = `https://logouser:logopass@evil.example/0912345678/alice@example.com/${longPath}?k=querysecret#hash`;
+  const aiPluginRes = evaluateWellKnownAiPlugin(JSON.stringify(badAiPlugin), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.wellKnownAiPlugin.headers,
+  });
+  assert.equal(aiPluginRes.pass, false);
+  const aiPluginUrlSample = checkById(aiPluginRes, 'canonical_rate_urls')?.sample;
+  assert.equal(typeof aiPluginUrlSample, 'string');
+  assert.ok(aiPluginUrlSample.length <= 120, `expected <= 120 chars, got ${aiPluginUrlSample.length}`);
+  assert.match(aiPluginUrlSample, /\[REDACTED:credentials\]/);
+  const aiPluginJson = JSON.stringify(aiPluginRes);
+  for (const secret of ['logouser', 'logopass', 'apiuser', 'apipass', 'querysecret', 'tokensecret', 'secret@example.com', 'alice@example.com', '0912345678', DEFAULT_ORIGIN_LOOKUP_IMEI]) {
+    assert.equal(aiPluginJson.includes(secret), false, `ai-plugin report leaked ${secret}`);
+  }
+  assert.equal(UNICODE_DASH_RE.test(aiPluginJson), false);
+  assert.ok(aiPluginRes.details.schemaVersion.length <= 48);
+  assert.ok(aiPluginRes.details.authType.length <= 48);
+  assert.ok(aiPluginRes.details.apiType.length <= 48);
+  assert.equal(aiPluginRes.details.apiUrl, 'https://[REDACTED:credentials]@evil.example/openapi.json');
+
+  // Protocol-relative, relative, percent-encoded pathname, full-width phone, and deep percent-encoding.
+  for (const [label, badLogo, mustNotContain, expectedMatch] of [
+    ['protocol-relative creds + query', '//pruser:prpass@evil.example/x?token=prsecret#h', ['pruser', 'prpass', 'prsecret'], /\[REDACTED:credentials\]/],
+    ['relative path + query', '/logo.png?token=relsecret#frag', ['relsecret'], /^\/logo\.png$/],
+    ['percent-encoded email in path', 'https://evil.example/alice%40example.com', ['alice', 'example.com'], /\[REDACTED:email\]/],
+    ['full-width phone in path', 'https://evil.example/\uFF10\uFF19\uFF11\uFF12\uFF13\uFF14\uFF15\uFF16\uFF17\uFF18', ['\uFF10', '0912345678'], /\[REDACTED:phone\]/],
+    ['deep percent-encoded path', `https://evil.example/${'a%252525252520b'}`, ['%2525'], /^\[REDACTED\]$/],
+    ['encoded query in path', 'https://api.rate.vn/v1%3Ftoken%3Dencsecret', ['encsecret', 'token='], /^https:\/\/api\.rate\.vn\/v1$/],
+    ['encoded nested userinfo', '/r/https%3A%2F%2Fnestuser:nestpass@evil.example', ['nestuser', 'nestpass'], /\[REDACTED:credentials\]/],
+  ]) {
+    const fx = JSON.parse(dry.wellKnownAiPlugin.body);
+    fx.logo_url = badLogo;
+    const res = evaluateWellKnownAiPlugin(JSON.stringify(fx), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownAiPlugin.headers,
+    });
+    const sample = checkById(res, 'canonical_rate_urls')?.sample;
+    assert.equal(typeof sample, 'string', `${label} sample must be string`);
+    assert.match(sample, expectedMatch, `${label} sample mismatch: ${sample}`);
+    for (const secret of mustNotContain) {
+      assert.equal(JSON.stringify(res).includes(secret), false, `${label} leaked ${secret}`);
+    }
+  }
+
+  // Non-string discovery fields must coerce to null (details) or safe type label (badUrls[0]).
+  const nonStrAiPlugin = JSON.parse(dry.wellKnownAiPlugin.body);
+  nonStrAiPlugin.schema_version = Number(DEFAULT_ORIGIN_LOOKUP_IMEI);
+  nonStrAiPlugin.auth = { type: { secret: DEFAULT_ORIGIN_LOOKUP_IMEI } };
+  nonStrAiPlugin.api = { type: 42, is_user_authenticated: false, url: Number(DEFAULT_ORIGIN_LOOKUP_IMEI) };
+  nonStrAiPlugin.logo_url = Number(DEFAULT_ORIGIN_LOOKUP_IMEI);
+  const nonStrAiRes = evaluateWellKnownAiPlugin(JSON.stringify(nonStrAiPlugin), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.wellKnownAiPlugin.headers,
+  });
+  assert.equal(nonStrAiRes.details.schemaVersion, null);
+  assert.equal(nonStrAiRes.details.authType, null);
+  assert.equal(nonStrAiRes.details.apiType, null);
+  assert.equal(nonStrAiRes.details.apiUrl, null);
+  assert.equal(checkById(nonStrAiRes, 'canonical_rate_urls')?.sample, 'number');
+  assert.equal(JSON.stringify(nonStrAiRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  // mcp.json: credential-bearing bad URL + mcpVersion redaction + non-string handling.
+  const badMcp = JSON.parse(dry.wellKnownMcpJson.body);
+  badMcp.mcpVersion = `2025-11-25_${DEFAULT_ORIGIN_LOOKUP_IMEI}_bob@example.com_${'z'.repeat(60)}`;
+  badMcp.documentationUrl = `https://mcpuser:mcppass@evil.example/docs/${longPath}?secret=mcpquery#frag`;
+  const mcpRes = evaluateWellKnownMcpJson(JSON.stringify(badMcp), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.wellKnownMcpJson.headers,
+  });
+  assert.equal(mcpRes.pass, false);
+  const mcpUrlSample = checkById(mcpRes, 'canonical_rate_urls')?.sample;
+  assert.equal(typeof mcpUrlSample, 'string');
+  assert.ok(mcpUrlSample.length <= 120);
+  assert.match(mcpUrlSample, /\[REDACTED:credentials\]/);
+  assert.ok(mcpRes.details.mcpVersion.length <= 48);
+  const mcpJson = JSON.stringify(mcpRes);
+  for (const secret of ['mcpuser', 'mcppass', 'mcpquery', 'bob@example.com', DEFAULT_ORIGIN_LOOKUP_IMEI]) {
+    assert.equal(mcpJson.includes(secret), false, `mcp.json report leaked ${secret}`);
+  }
+
+  const nonStrMcp = JSON.parse(dry.wellKnownMcpJson.body);
+  nonStrMcp.mcpVersion = Number(DEFAULT_ORIGIN_LOOKUP_IMEI);
+  nonStrMcp.documentationUrl = Number(DEFAULT_ORIGIN_LOOKUP_IMEI);
+  const nonStrMcpRes = evaluateWellKnownMcpJson(JSON.stringify(nonStrMcp), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.wellKnownMcpJson.headers,
+  });
+  assert.equal(nonStrMcpRes.details.mcpVersion, null);
+  assert.equal(checkById(nonStrMcpRes, 'canonical_rate_urls')?.sample, 'number');
+  assert.equal(JSON.stringify(nonStrMcpRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  // llms.txt: credential-masked badUrlSample passes through redactProbeText(..., 120).
+  const badLlmsUrl = `https://llmsuser:llmspass@rate.vn/0912345678/alice@example.com/${longPath}?k=llmsquery#frag`;
+  const llmsRes = evaluateLlmsTxt(`${dry.llmsTxt.body}\n- Bad: ${badLlmsUrl}\n`, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.llmsTxt.headers,
+  });
+  assert.equal(llmsRes.pass, false);
+  const llmsSample = checkById(llmsRes, 'canonical_rate_urls')?.sample;
+  assert.equal(typeof llmsSample, 'string');
+  assert.ok(llmsSample.length <= 120, `expected llms sample <= 120, got ${llmsSample.length}`);
+  assert.match(llmsSample, /\[REDACTED:credentials\]/);
+  const llmsJson = JSON.stringify(llmsRes);
+  for (const secret of ['llmsuser', 'llmspass', 'llmsquery', 'alice@example.com', '0912345678']) {
+    assert.equal(llmsJson.includes(secret), false, `llms.txt report leaked ${secret}`);
+  }
+
+  // api-catalog: details.anchors strips userinfo, query, and fragment and bounds length.
+  const badCatalog = JSON.stringify({
+    linkset: [
+      {
+        anchor: `https://catuser:catpass@api.rate.vn/v1/0912345678?secret=catquery#frag`,
+        'service-doc': [{ href: `${CANONICAL_RATE_ORIGIN}/developers`, type: 'text/html' }],
+      },
+      {
+        anchor: `${CANONICAL_MCP_ORIGIN}?mcp=mcpsecret#top`,
+        'service-doc': [{ href: `${CANONICAL_RATE_ORIGIN}/developers`, type: 'text/html' }],
+      },
+    ],
+  });
+  const catalogRes = evaluateWellKnownApiCatalog(badCatalog, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.wellKnownApiCatalog.headers,
+  });
+  assert.equal(catalogRes.pass, false);
+  assert.equal(checkById(catalogRes, 'required_anchors_present')?.pass, false);
+  assert.deepEqual(catalogRes.details.anchors, [
+    'https://[REDACTED:credentials]@api.rate.vn/v[REDACTED:numeric_id]',
+    `${CANONICAL_MCP_ORIGIN}/`,
+  ]);
+  const catalogJson = JSON.stringify(catalogRes);
+  for (const secret of ['catuser', 'catpass', 'catquery', 'mcpsecret', '0912345678']) {
+    assert.equal(catalogJson.includes(secret), false, `api-catalog report leaked ${secret}`);
+  }
+});
+
+test('issue #6309: redactIfMatchesSubmittedImei decodes percent layers, collapses separators, and fails closed', () => {
+  const fixture = buildDryRunFixtures().originLookupImeiNegative;
+
+  const deepEncode = (val, depth) => {
+    let out = val;
+    for (let i = 0; i < depth; i += 1) {
+      out = out.replace(/%/g, '%25').replace(/3/g, '%33');
+    }
+    return out;
+  };
+
+  for (const [label, codeVal, reasonVal] of [
+    ['percent-encoded', `E_35%36938035643809`, 'imei_rejected'],
+    ['grouped hyphen', 'IMEI_NOT_ALLOWED', '356938-03-564380-9'],
+    ['grouped space', '356938 03 564380 9', 'imei_rejected'],
+    ['percent + grouped', 'IMEI_NOT_ALLOWED', '356938%2D03%2D564380%2D9'],
+    ['max decode depth exceeded', deepEncode(DEFAULT_ORIGIN_LOOKUP_IMEI, 5), 'imei_rejected'],
+  ]) {
+    const body = JSON.stringify({
+      ok: false,
+      code: codeVal,
+      reason: reasonVal,
+      error: 'Rejected.',
+    });
+    const res = evaluateOriginLookupImeiNegative(body, {
+      httpStatus: 400,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(res.pass, false, `${label} must fail`);
+    const expectedRedactedField = codeVal !== 'IMEI_NOT_ALLOWED' ? 'code' : 'reason';
+    assert.equal(
+      res.details[expectedRedactedField],
+      '[REDACTED:imei]',
+      `${label} must redact details.${expectedRedactedField}`
+    );
+    assert.equal(JSON.stringify(res).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+  }
+});
+
+test('issue #6309: isUrlKey grouped IMEI matching avoids random Luhn-15 FPs and itemId is in WAVE205_OPAQUE_ID_KEYS', () => {
+  const fixture = buildDryRunFixtures().originLookup;
+
+  // Non-IMEI 5-5-5 grouping of a Luhn-15 valid number (356938035643809) without IMEI context must PASS.
+  const fpPayload = JSON.parse(fixture.body);
+  fpPayload.data.match.sourceUrl = 'https://cdn.rate.vn/products/item-35693-80356-43809.jpg';
+  const fpRes = evaluateOriginLookup(JSON.stringify(fpPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(fpRes.pass, true, JSON.stringify(fpRes.checks));
+  assert.equal(checkById(fpRes, 'pii_redaction')?.pass, true);
+
+  // Non-IMEI grouping WITH IMEI context and INVALID Luhn-15 check digit must PASS.
+  const badLuhnPayload = JSON.parse(fixture.body);
+  badLuhnPayload.data.match.sourceUrl = 'https://rate.vn/ref?imei=35693-80356-43800';
+  const badLuhnRes = evaluateOriginLookup(JSON.stringify(badLuhnPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(badLuhnRes.pass, true, JSON.stringify(badLuhnRes.checks));
+
+  // Non-standard grouping WITH IMEI query/path context and valid Luhn-15 must FAIL.
+  for (const url of [
+    'https://rate.vn/ref?imei=35693-80356-43809',
+    'https://rate.vn/ref?imei_number=35693-80356-43809',
+    'https://rate.vn/ref?imeiNumber=35693-80356-43809',
+    'https://rate.vn/ref?userImei=35693-80356-43809',
+    'https://rate.vn/ref#imei=35693-80356-43809',
+    'https://rate.vn/imei/35693-80356-43809',
+    'https://rate.vn/ref?device_imei=35693.80356.43809',
+    'https://rate.vn/ref?x=356938-03-564380-9',
+  ]) {
+    const imeiUrlPayload = JSON.parse(fixture.body);
+    imeiUrlPayload.data.match.sourceUrl = url;
+    const imeiUrlRes = evaluateOriginLookup(JSON.stringify(imeiUrlPayload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(
+      checkById(imeiUrlRes, 'pii_redaction')?.pass,
+      false,
+      `${url} must fail pii_redaction`
+    );
+  }
+
+  // itemId parity in WAVE205_OPAQUE_ID_KEYS: phone-like opaque itemId must not trigger phone PII FP.
+  const opaqueItemPayload = JSON.parse(fixture.body);
+  opaqueItemPayload.data.match.matchedIdentifier.itemId = '0912345678';
+  const opaqueItemRes = evaluateOriginLookup(JSON.stringify(opaqueItemPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fixture.headers,
+  });
+  assert.equal(opaqueItemRes.pass, true, JSON.stringify(opaqueItemRes.checks));
+  assert.equal(checkById(opaqueItemRes, 'pii_redaction')?.pass, true);
+});
+
+test('issue #6318: discovery URL redaction preserves credential boundaries and structured IMEI params are detected', () => {
+  const dry = buildDryRunFixtures();
+
+  // Codex P1 #2: %23 / literal # / nested double-encoding / double-slash inside userinfo must never leak.
+  const credCases = [
+    'https://user:my%23password@rate.vn',
+    'https://user:my%23password@rate.vn/openapi.json',
+    '//user:my%23password@rate.vn/logo.png',
+    'https://user:my#password@rate.vn/logo.png',
+    '/r/https%3A%2F%2Fuser:my%23password@evil.example',
+    'https://evil.example/r/https%3A%2F%2Fuser:my%23password@other.example',
+    '/r/https%253A%252F%252Fuser:my%23password@evil.example',
+    '/r/https%3A%2F%2Fuser:my%2F%2Fpassword@evil.example',
+    'https://evil.example/r/https%3A%2F%2Fuser:my#password@other.example',
+    '/r/https%3A%2F%2Fuser:my#password@evil.example',
+    '/r/https%3A%2F%2Fuser:my?password@evil.example',
+    'https://evil.example/r/https://user:my#password@other.example',
+    'https://evil.example/r/https://user:my?password@other.example',
+    '/r/https%3A/%2Fuser:my#password%40evil.example',
+    'https://evil.example/r/https%3A%2F%2Fuser:my#password%40other.example',
+    'https://user:123#password@rate.vn/logo.png',
+    'https://user:123?password@rate.vn/logo.png',
+    'https://user#password@rate.vn/logo.png',
+    'https://user?password@rate.vn/logo.png',
+    '//user:my pass@rate.vn/logo.png',
+    '/r/https:/%2Fuser:my%20pass@evil.example',
+  ];
+  for (const badLogo of credCases) {
+    const fx = JSON.parse(dry.wellKnownAiPlugin.body);
+    fx.logo_url = badLogo;
+    const res = evaluateWellKnownAiPlugin(JSON.stringify(fx), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownAiPlugin.headers,
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of ['user', 'my%23', 'my#', 'password']) {
+      assert.equal(serialized.includes(secret), false, `${badLogo} leaked "${secret}" in ${serialized}`);
+    }
+    const sample = checkById(res, 'canonical_rate_urls')?.sample;
+    assert.equal(typeof sample, 'string', `${badLogo} sample must be string`);
+    assert.equal(
+      sample === '[REDACTED]' || sample.includes('[REDACTED:credentials]'),
+      true,
+      `${badLogo} expected redacted marker, got ${sample}`
+    );
+    // Explicitly check "my" does not leak as part of a userinfo fragment.
+    assert.equal(sample.includes('my'), false, `${badLogo} leaked "my" in ${sample}`);
+  }
+
+  // Codex P2 #4: structured query parameter names with IMEI values must fail pii_redaction.
+  const fixture = buildDryRunFixtures().originLookup;
+  for (const url of [
+    'https://rate.vn/ref?device[imei]=35693-80356-43809',
+    'https://rate.vn/ref?device.imei=35693-80356-43809',
+    'https://rate.vn/ref?imei[]=35693-80356-43809',
+    'https://rate.vn/ref?a=1&device[0][imei]=35693-80356-43809',
+    'https://rate.vn/ref?device%5Bimei%5D=35693-80356-43809',
+  ]) {
+    const payload = JSON.parse(fixture.body);
+    payload.data.match.sourceUrl = url;
+    const res = evaluateOriginLookup(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(checkById(res, 'pii_redaction')?.pass, false, `${url} must fail pii_redaction`);
+  }
+
+  // Invalid Luhn and unrelated param names still pass.
+  for (const safeUrl of [
+    'https://rate.vn/ref?device[imei]=35693-80356-43800',
+    'https://rate.vn/search?q=imei&id=35693-80356-43809',
+  ]) {
+    const payload = JSON.parse(fixture.body);
+    payload.data.match.sourceUrl = safeUrl;
+    const res = evaluateOriginLookup(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fixture.headers,
+    });
+    assert.equal(checkById(res, 'pii_redaction')?.pass, true, `${safeUrl} must pass pii_redaction`);
+  }
+});
