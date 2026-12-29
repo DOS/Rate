@@ -2683,3 +2683,178 @@ test('issue #6608: parseBlockquotePrefix wide list-exit indent check and outerPo
     true
   );
 });
+
+test('issue #6609: track list depth and restore lists on lazy paragraph continuations', () => {
+  // Same-marker sibling empty items open per CommonMark 5.2 (matching `#6594` `- a\n-`).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> -\n>   ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>   ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> -\n>   ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>   ```'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 1. item\n> 2.\n>    ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>    ```'
+    ),
+    true
+  );
+
+  // Per commonmark.js (parseListMarker), popping the item makes the deepest matched container
+  // the list rather than the paragraph, so empty markers of any kind start a new empty list item.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> *\n>   ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>   ```'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> +\n>   ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>   ```'
+    ),
+    true
+  );
+  // Content indent is 4 for `10.` and 3 for `2)`.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> 10.\n>     ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>     ```'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 1. item\n> 2)\n>    ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>    ```'
+    ),
+    true
+  );
+
+  // Empty nested marker inside the active list paragraph cannot interrupt it (container is paragraph).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n>   -\n>     ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>     ```'
+    ),
+    false
+  );
+
+  // Empty sibling resets prevPara, so a subsequent nested empty marker opens a list.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> -\n>   -\n>     ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>     ```'
+    ),
+    true
+  );
+
+  // Lazy continuation keeps enclosing list items open (CommonMark 4.8):
+  // empty markers at col 0 (< 2) match the list container and open an item...
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> lazy\n> 10.\n>     ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>     ```'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> lazy\n> *\n>   ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>   ```'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> lazy\n> -\n>   ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>   ```'
+    ),
+    true
+  );
+  // ...whereas an empty marker at col 2 stays inside the open item (content indent 2),
+  // so the col-4 fence sits 2 columns into the item and swallows the col-4 table.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> lazy\n>   -\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    false
+  );
+
+  // Setext underlines cannot be lazy continuations (CommonMark 4.3), so list-pop `===` keeps
+  // the outer item (content indent 2) open: `  -` is a setext underline inside the item, and
+  // the col-4 fence is 2 columns into the item (swallowing the col-4 table).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> lazy\n> ===\n>   -\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n> ===\n>   -\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- item\n===\n  -\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+  // After a lazy continuation, `  ===` matches the still-open item's indent of 2, closes the
+  // paragraph as a setext heading, lets `  -` open a nested item, and the col-4 fence is real.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- item\nlazy\n  ===\n  -\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+  // Same-container setext underline DOES close prevPara, so `>   -` opens [2, 4] and the
+  // col-4 fence swallows the col-4 table (and exits cleanly on col 2).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n>   ===\n>   -\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - item\n>   ===\n>   -\n>     ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>     ```'
+    ),
+    true
+  );
+
+  // Multi-level list pops: col 0 (< 2) and col 2 (< 4) pop a list item and open an empty list item.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n  * b\n*\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n  * b\n  *\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n  * b\n-\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```'
+    ),
+    true
+  );
+  // Two-step lazy pop keeps both enclosing items open so a later col-0 marker opens a list item.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- a\n  * b\n  lazy\n-\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```'
+    ),
+    true
+  );
+
+  // Indented code across a list pop keeps the item open (CommonMark 4.4); a later col-2 marker
+  // still pops the wide item (content indent 7) and opens a sibling empty list item.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10000. item\n>     code\n>   -\n>     ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>     ```'
+    ),
+    true
+  );
+});

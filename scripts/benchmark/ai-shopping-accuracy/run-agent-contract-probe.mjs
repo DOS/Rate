@@ -729,7 +729,7 @@ function buildGfmTableLineStates(text) {
   let pendingHeaderStart = -1;
   const listStacks = new Map();
   let prevBqDepth = 0;
-  let prevParaBqDepth = -1;
+  let prevPara = null;
   let emptyListItemBqDepth = -1;
 
   function getListStack(depth) {
@@ -820,7 +820,7 @@ function buildGfmTableLineStates(text) {
         tableState = 'none';
         tableBqDepth = -1;
         pendingHeaderStart = -1;
-        prevParaBqDepth = -1;
+        prevPara = null;
         emptyListItemBqDepth = -1;
         if (nextNl === -1) break;
         lineStart = nextNl + 1;
@@ -842,7 +842,7 @@ function buildGfmTableLineStates(text) {
           }
           if (poppedOuter) {
             clearDeeperListStacks(d);
-            prevParaBqDepth = -1;
+            prevPara = null;
             emptyListItemBqDepth = -1;
             tableState = 'none';
             tableBqDepth = -1;
@@ -865,13 +865,17 @@ function buildGfmTableLineStates(text) {
       }
       emptyListItemBqDepth = -1;
     }
-    let poppedList = false;
+    const poppedIndents = [];
     if (trimmedContent.length > 0) {
       while (listStack.length > 0 && lineIndent < listStack[listStack.length - 1]) {
-        listStack.pop();
-        poppedList = true;
+        poppedIndents.push(listStack.pop());
       }
     }
+    const sameBqAsPrevPara = prevPara !== null && prevPara.bqDepth === bq.depth;
+    const sameContainerAsPrevPara =
+      sameBqAsPrevPara &&
+      prevPara.listDepth === listStack.length &&
+      poppedIndents.length === 0;
     const baseListIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
     const relIndent = lineIndent - baseListIndent;
 
@@ -897,8 +901,7 @@ function buildGfmTableLineStates(text) {
           if (
             nestedDepth === 0 &&
             nextList.rest.length === 0 &&
-            !poppedList &&
-            prevParaBqDepth === bq.depth
+            sameContainerAsPrevPara
           ) {
             break;
           }
@@ -940,7 +943,7 @@ function buildGfmTableLineStates(text) {
       tableState = 'none';
       tableBqDepth = -1;
       pendingHeaderStart = -1;
-      prevParaBqDepth = -1;
+      prevPara = null;
       if (nextNl === -1) break;
       lineStart = nextNl + 1;
       continue;
@@ -1007,11 +1010,11 @@ function buildGfmTableLineStates(text) {
     const hasPushedList = pushedListIndents.length > 0;
     const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
     const isSetextUnderline =
-      prevParaBqDepth === bq.depth && /^(?:=+|-+)$/.test(trimmedContent);
+      sameContainerAsPrevPara && /^(?:=+|-+)$/.test(trimmedContent);
     const isEmptyListMarker = hasPushedList && lastListRestEmpty;
     const isIndentedCode = hasPushedList
       ? lastListExtraSpaces > 3
-      : relIndent >= 4 && prevParaBqDepth !== bq.depth;
+      : relIndent >= 4 && !sameBqAsPrevPara;
     const isNonParaBlock =
       trimmedContent.length === 0 ||
       isTableBody ||
@@ -1021,7 +1024,15 @@ function buildGfmTableLineStates(text) {
       GFM_NON_TABLE_BLOCK_RE.test(paraText) ||
       isEmptyListMarker ||
       isIndentedCode;
-    prevParaBqDepth = isNonParaBlock ? -1 : bq.depth;
+    if (!isNonParaBlock && !hasPushedList && sameBqAsPrevPara && poppedIndents.length > 0) {
+      // Lazy paragraph continuation keeps enclosing list items open (CommonMark 4.8).
+      for (let i = poppedIndents.length - 1; i >= 0; i -= 1) {
+        listStack.push(poppedIndents[i]);
+      }
+    }
+    prevPara = isNonParaBlock
+      ? null
+      : { bqDepth: bq.depth, listDepth: listStack.length };
     if (isEmptyListMarker) {
       emptyListItemBqDepth = bq.depth;
     }
