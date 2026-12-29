@@ -6909,6 +6909,7 @@ const WAVE210_LLMS_TXT_REQUIRED_MARKERS = Object.freeze([
   '## REST API v1',
   '## AI Discovery',
   '/llms-full.txt',
+  '/.well-known/ai-plugin.json',
   'origin-lookup',
   'origin-evidence',
 ]);
@@ -9225,10 +9226,7 @@ export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
     )
   );
 
-  const allowedOpenApiUrls = new Set([
-    `${CANONICAL_API_ORIGIN}/v1/openapi.json`,
-    `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
-  ]);
+  const canonicalOpenApiUrl = `${CANONICAL_API_ORIGIN}/v1/openapi.json`;
   const schemaErrors = [];
   if (!isPlainObject(parsed)) {
     schemaErrors.push('body must be JSON object');
@@ -9249,9 +9247,9 @@ export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
       !isPlainObject(parsed.api) ||
       parsed.api.type !== 'openapi' ||
       parsed.api.is_user_authenticated !== false ||
-      !allowedOpenApiUrls.has(parsed.api.url)
+      parsed.api.url !== canonicalOpenApiUrl
     ) {
-      schemaErrors.push('api must declare unauthenticated Rate OpenAPI spec URL');
+      schemaErrors.push('api must declare canonical unauthenticated Rate OpenAPI spec URL');
     }
     if (parsed.contact_email !== 'security@rate.vn') {
       schemaErrors.push('contact_email must be security@rate.vn');
@@ -9566,8 +9564,11 @@ export function evaluateWellKnownMcpJson(rawBody, options = {}) {
     if (parsed.transport !== 'streamable-http') {
       schemaErrors.push('transport must be "streamable-http"');
     }
-    if (parsed.url !== CANONICAL_MCP_ORIGIN && parsed.url !== `${CANONICAL_RATE_ORIGIN}/api/mcp`) {
+    if (parsed.url !== CANONICAL_MCP_ORIGIN) {
       schemaErrors.push('url must match canonical MCP endpoint');
+    }
+    if (parsed.openApiUrl !== `${CANONICAL_API_ORIGIN}/v1/openapi.json`) {
+      schemaErrors.push('openApiUrl must match canonical OpenAPI spec URL');
     }
     if (
       !isPlainObject(parsed.endpoints) ||
@@ -11397,6 +11398,7 @@ export function buildDryRunFixtures({
         '## AI Discovery',
         '',
         `- Full AI Knowledge Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+        `- AI Plugin manifest: ${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json`,
         `- RFC 9727 API Catalog: ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
         '',
       ].join('\n'),
