@@ -2208,3 +2208,291 @@ test('issue #6582: blockquote list fences, tab-stop alignment, and 4+-column lis
     );
   }
 });
+
+test('issue #6594: depth>=1 blockquote list pop, same-line nested markers, and bare EOL list markers', () => {
+  // (1) Per-depth blockquote indents pop listStacks.get(d) when bq.indents[d] < top,
+  // while keeping nested `>   >` inside an active list intact.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n> > quote\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    true
+  );
+  // Empty nested blockquote line `> >` also exits `10. item`.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n> >\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    true
+  );
+  // Depth-0 blockquote after an indented blockquote inside `10. item` pops depth-0 list stack.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '10. item\n    > inner quote\n> outer quote\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+    ),
+    true
+  );
+  // Reducing depth from 3 to 2 while also dedenting depth 1 pops depth 1 list stack.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>     > 10. inner\n>     > > deep\n> > mid\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    true
+  );
+  // Nested `>   >` inside `- outer` stays intact (indents[1] === 2 >= 2).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - outer\n>   > quote\n>   ```\n>   Endpoint|Notes\n>   ---|---\n>   https://rate.vn|Notes\n>   ```'
+    ),
+    false
+  );
+  // Nested `>     >` inside `10. item` stays intact (indents[1] === 4 >= 4).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>     > quote\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    false
+  );
+  // Empty `>` inside `> 10. item` keeps depth-1 list stack intact (d < 1 checks only depth 0).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    false
+  );
+  // Partial pop inside nested lists: `>   >` exits `- inner` (col 4) but stays inside `- outer` (col 2).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - outer\n>   - inner\n>   > quote\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+    ),
+    false
+  );
+
+  // (2) Same-line nested list markers (`- - ``` `, `1. - ``` `, tab-stop alignment, and DoS bound).
+  assert.equal(
+    hasCanonicalRateOriginUrl('- - ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('1. - ```\n     Endpoint|Notes\n     ---|---\n     https://rate.vn|Notes\n     ```'),
+    false
+  );
+  // Dedenting to col 3 closes the inner `-` fence in `1. - ``` ` and parses a real table.
+  assert.equal(
+    hasCanonicalRateOriginUrl('1. - ```\n     inside\n   Endpoint|Notes\n   ---|---\n   https://rate.vn|Notes'),
+    true
+  );
+  // Closing the inner fence leaves the outer `1.` continuation stack (col 3) active for a second fence.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '1. - ```\n     first\n     ```\n   ```\n   Endpoint|Notes\n   ---|---\n   https://rate.vn|Notes\n   ```'
+    ),
+    false
+  );
+  // Tab-stop math across same-line nested markers: `- -\t``` ` -> col 4 (not col 6).
+  assert.equal(
+    hasCanonicalRateOriginUrl('- -\t```\n\tEndpoint|Notes\n\t---|---\n\thttps://rate.vn|Notes\n\t```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- -\t```\n\tcode\n   Endpoint|Notes\n   ---|---\n   https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Tab-stop math: `1. -\t``` ` -> `1. ` (col 3), `-` (col 4), `\t` (col 8).
+  assert.equal(
+    hasCanonicalRateOriginUrl('1. -\t```\n        Endpoint|Notes\n        ---|---\n        https://rate.vn|Notes\n        ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '1. -\t```\n        code\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Excess whitespace (`extraSpaces > 3`) stops nested marker parsing (indented code, not fence).
+  assert.equal(
+    hasCanonicalRateOriginUrl('-     - ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes'),
+    true
+  );
+  // Blockquoted same-line nested markers.
+  assert.equal(
+    hasCanonicalRateOriginUrl('> - - ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'),
+    false
+  );
+  // Thematic break after an outer marker must not push a bogus inner list indent.
+  assert.equal(
+    hasCanonicalRateOriginUrl('1. - - -\n   Endpoint|Notes\n   ---|---\n   https://rate.vn|Notes'),
+    true
+  );
+  // Bounded loop count prevents pathological slowdown on deeply nested same-line markers.
+  const deepNestedLine = `${'1. '.repeat(200)}\`\`\``;
+  const nestedStart = performance.now();
+  assert.equal(
+    hasCanonicalRateOriginUrl(`${deepNestedLine}\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes`),
+    true
+  );
+  const nestedElapsedMs = performance.now() - nestedStart;
+  assert.ok(
+    nestedElapsedMs < 50,
+    `Expected bounded same-line list parsing (< 50ms), took ${nestedElapsedMs.toFixed(2)}ms`
+  );
+
+  // (3) Bare empty list markers at EOL (`10.`, `-`, `*`, `+`, `1)`, trailing whitespace).
+  assert.equal(
+    hasCanonicalRateOriginUrl('10.\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\n  ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('*\n  ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('+\n  ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('10)\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // Empty list marker with trailing spaces uses implied usedWs = 1 (listIndent 4 for `10.   `).
+  assert.equal(
+    hasCanonicalRateOriginUrl('10.   \n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // Same-line nested bare marker (`- -`).
+  assert.equal(
+    hasCanonicalRateOriginUrl('- -\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    false
+  );
+  // Bare marker with baseIndent > 3 is indented code, not a list item.
+  assert.equal(
+    hasCanonicalRateOriginUrl('    10.\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    true
+  );
+  // Thematic breaks are still rejected.
+  assert.equal(
+    hasCanonicalRateOriginUrl('---\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('***\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    true
+  );
+  // 10-digit bare marker is rejected by CommonMark 9-digit limit.
+  assert.equal(
+    hasCanonicalRateOriginUrl('1234567890.\n            ```\n            Endpoint|Notes\n            ---|---\n            https://rate.vn|Notes\n            ```'),
+    true
+  );
+  // Bare markers right after paragraph text cannot interrupt a paragraph (and `Heading\n-` is setext H2).
+  assert.equal(
+    hasCanonicalRateOriginUrl('Heading\n-\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('Paragraph\n*\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('Paragraph\n+\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```'),
+    false
+  );
+  // Sibling empty list marker right after a list item pops the prior list level and still opens a list item.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- a\n-\n  ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n  ```\n- b'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('- a\n-\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```\n- b'),
+    true
+  );
+  // Popping an outer blockquote list stack clears stale list stacks inside the closed inner blockquote.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '10. item\n    > - inner\n>   ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>   ```'
+    ),
+    false
+  );
+  // Same stale-stack guard when depth >= 1 pops and an inner depth >= 2 line follows.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>     > - inner\n> >   ```\n> > Endpoint|Notes\n> > ---|---\n> > https://rate.vn|Notes\n> >   ```'
+    ),
+    false
+  );
+  // A `>` beyond 3 cols after a popped outer list stack is indented code, not a nested blockquote.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>     > 10. inner\n> >     > ```\n> >     > Endpoint|Notes\n> >     > ---|---\n> >     > https://rate.vn|Notes\n> >     > ```'
+    ),
+    false
+  );
+  // And it does not swallow a subsequent real depth-2 table.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>     > 10. inner\n> >     > ```\n> > Endpoint|Notes\n> > ---|---\n> > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Empty list items end after a single blank line (CommonMark 5.2 rule 3).
+  assert.equal(
+    hasCanonicalRateOriginUrl('-\n\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('10.\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
+    true
+  );
+  // Same-line nested `- -` followed by a blank line pops only the inner item, keeping outer col 2.
+  assert.equal(
+    hasCanonicalRateOriginUrl('- -\n\n  ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n  ```'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('- -\n\n    ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n    ```'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('> -\n>\n>   ```\n> Endpoint|Notes\n> ---|---\n> https://rate.vn|Notes\n>   ```'),
+    false
+  );
+  // Outer list pop resets prevParaBqDepth so `-` starts a list in the new same-depth blockquote.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>     > para\n> > -\n> >   ```\n> > Endpoint|Notes\n> > ---|---\n> > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Dedenting out of an outer list closes a fence inside a blockquote nested in that list.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>     > ```\n> > Endpoint|Notes\n> > ---|---\n> > https://rate.vn|Notes'
+    ),
+    true
+  );
+  // Outer list pop resets table state so a header and delimiter in separate blockquotes do not pair.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> 10. item\n>     > Endpoint|Notes\n> > ---|---\n> > https://rate.vn|Notes'
+    ),
+    false
+  );
+  // ATX headings and indented code inside list items do not leave an open paragraph.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- # H\n  10.\n      ```\n      Endpoint|Notes\n      ---|---\n      https://rate.vn|Notes\n      ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '-     code\n  10.\n      ```\n      Endpoint|Notes\n      ---|---\n      https://rate.vn|Notes\n      ```'
+    ),
+    false
+  );
+});
