@@ -44,7 +44,7 @@ function assertDiscoveryClean(text: string, label: string) {
   );
 }
 
-describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 8 resource templates', () => {
+describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resource templates', () => {
   it('aligns llms.txt wording for rate://digest/deals/{category} to 19 Deal Radar categories', () => {
     const llmsTxt = buildRateLlmsTxt();
     assertDiscoveryClean(llmsTxt, 'llms.txt');
@@ -165,7 +165,7 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 8 resou
     }
   });
 
-  it('exposes completions capability, 8 resourceTemplates, and completions summary in /.well-known/mcp/server-card.json', async () => {
+  it('exposes completions capability, 9 resourceTemplates, and completions summary in /.well-known/mcp/server-card.json', async () => {
     const res = await serverCardRoute.GET();
     assert.equal(res.status, 200);
     const rawText = await res.text();
@@ -227,7 +227,7 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 8 resou
     );
   });
 
-  it('advertises completion/complete, 8 resource templates, and 19 Deal Radar categories in /.well-known/agent-card.json', async () => {
+  it('advertises completion/complete, 9 resource templates, and 19 Deal Radar categories in /.well-known/agent-card.json', async () => {
     const res = await agentCardRoute.GET();
     assert.equal(res.status, 200);
     const rawText = await res.text();

@@ -364,6 +364,7 @@ import {
   ORIGIN_PII_LABEL_RE,
   ORIGIN_SERIAL_LABEL_RE,
   isSeparatedPhoneOrCccdPii,
+  isUnprefixedVnMobilePhonePii,
   resolveMcpCompletion,
 } from './mcp-completions';
 import {
@@ -5521,7 +5522,9 @@ export function formatOriginTruthCardMarkdown(
       const status =
         sanitizeMarkdownCell(cert.verification_status ?? 'unknown', 32) ||
         'unknown';
-      const lookupUrl = safeMarkdownExternalUrl(cert.official_lookup_url);
+      const lookupUrl = safeMarkdownExternalUrl(cert.official_lookup_url, {
+        maxLen: 1000,
+      });
       const lookupCell = lookupUrl ? `[Verify](${lookupUrl})` : '-';
       lines.push(
         `| ${certType} | ${certNumber} | ${authority} | ${vnSubLabel} | ${status} | ${lookupCell} |`
@@ -13231,6 +13234,7 @@ function detectOriginPiiRejection(rawCode: string): {
   if (
     ORIGIN_PII_LABEL_RE.test(rawCode) ||
     isSeparatedPhoneOrCccdPii(rawCode) ||
+    isUnprefixedVnMobilePhonePii(rawCode) ||
     ORIGIN_EMAIL_RE.test(rawCode) ||
     ORIGIN_INTL_PHONE_RE.test(rawCode)
   ) {

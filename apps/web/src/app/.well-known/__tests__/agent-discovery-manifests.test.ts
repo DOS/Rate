@@ -313,6 +313,23 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
       assert.ok(skill.tags.length > 0);
       assert.ok(skill.examples.length > 0);
     }
+
+    const originSkill = card.skills.find(
+      (skill) => skill.id === 'verify-product-origin'
+    );
+    assert.ok(originSkill, 'agent card must advertise verify-product-origin');
+    assert.ok(originSkill.description.includes('verify_product_origin'));
+    assert.ok(
+      originSkill.description.includes('/api/v1/rate/origin-lookup?code=<gtin>')
+    );
+    assert.match(originSkill.description, /GTIN-8\/12\/13\/14.*only/i);
+    assert.ok(originSkill.description.includes(CANONICAL_RATE_ORIGIN));
+    assert.ok(originSkill.description.includes('5-star'));
+    assert.ok(originSkill.description.includes('Zero-PII'));
+    assert.match(
+      originSkill.description,
+      /GS1 prefix registration country separate from physical manufacturing Country of Origin/i
+    );
   });
 
   it('OPTIONS /.well-known/agent-card.json returns 204 with CORS and nosniff headers', async () => {
@@ -386,6 +403,18 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
       manifest.description_for_model.includes(
         `${CANONICAL_RATE_ORIGIN}/api/v1/rate`
       )
+    );
+    assert.ok(manifest.description_for_model.includes('verify_product_origin'));
+    assert.ok(
+      manifest.description_for_model.includes(
+        '/api/v1/rate/origin-lookup?code=<gtin>'
+      )
+    );
+    assert.match(manifest.description_for_model, /GTIN-8\/12\/13\/14 only/i);
+    assert.ok(manifest.description_for_model.includes('Zero-PII'));
+    assert.match(
+      manifest.description_for_model,
+      /GS1 prefix registration country separate from physical manufacturing Country of Origin/i
     );
     assert.deepEqual(manifest.auth, { type: 'none' });
     assert.deepEqual(manifest.api, {

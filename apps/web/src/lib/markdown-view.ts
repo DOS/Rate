@@ -585,6 +585,7 @@ const MARKDOWN_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const MARKDOWN_URL_DISALLOWED_RE = /[\s\p{Cc}\p{Cf}<>[\]()\\`|*]/u;
 const MARKDOWN_UNSAFE_FORMAT_CHAR_RE = /(?!\u200D)\p{Cf}/gu;
 const MAX_MARKDOWN_EXTERNAL_URL_LENGTH = 500;
+const PRIVATE_172_HOST_RE = /^172\.(1[6-9]|2\d|3[01])\./;
 const IPV4_QUAD_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const MAX_PLACE_CUSTOM_FIELD_ROWS = 16;
 const MAX_PLACE_RELATIONS = 8;
@@ -678,13 +679,50 @@ function safeDenseArray<T>(input: unknown, maxItems = 128): T[] {
   return out;
 }
 
-export function safeMarkdownExternalUrl(raw: unknown): string | null {
+function isSafeExternalHttpHost(host: string): boolean {
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === 'localhost.localdomain' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.home.arpa') ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    host.startsWith('169.254.') ||
+    PRIVATE_172_HOST_RE.test(host) ||
+    host.startsWith('[') ||
+    !host.includes('.') ||
+    isNonGlobalIpv4Host(host)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function safeMarkdownExternalUrl(
+  raw: unknown,
+  options?: { maxLen?: number }
+): string | null {
   if (typeof raw !== 'string') return null;
+  if (stripLoneUtf16Surrogates(raw) !== raw) return null;
+  const maxLen =
+    typeof options?.maxLen === 'number' &&
+    Number.isSafeInteger(options.maxLen) &&
+    options.maxLen > 0
+      ? options.maxLen
+      : MAX_MARKDOWN_EXTERNAL_URL_LENGTH;
   const trimmed = raw.trim();
   if (
     !trimmed ||
-    trimmed.length > MAX_MARKDOWN_EXTERNAL_URL_LENGTH ||
-    stripLoneUtf16Surrogates(trimmed) !== trimmed ||
+    trimmed.length > maxLen ||
     MARKDOWN_URL_DISALLOWED_RE.test(trimmed) ||
     trimmed.includes('~~')
   ) {
@@ -693,8 +731,14 @@ export function safeMarkdownExternalUrl(raw: unknown): string | null {
   let fullSerialized: string;
   try {
     const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
     const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-    if (isNonGlobalIpv4Host(host)) {
+    if (!isSafeExternalHttpHost(host)) {
       return null;
     }
     fullSerialized = parsed.toString();
@@ -703,18 +747,14 @@ export function safeMarkdownExternalUrl(raw: unknown): string | null {
   }
   if (
     !fullSerialized ||
-    fullSerialized.length > MAX_MARKDOWN_EXTERNAL_URL_LENGTH ||
+    fullSerialized.length > maxLen ||
     stripLoneUtf16Surrogates(fullSerialized) !== fullSerialized ||
     MARKDOWN_URL_DISALLOWED_RE.test(fullSerialized) ||
     fullSerialized.includes('~~')
   ) {
     return null;
   }
-  const safe = safeExternalHttpUrl(trimmed);
-  if (!safe || safe !== fullSerialized) {
-    return null;
-  }
-  return safe;
+  return fullSerialized;
 }
 
 function safeMarkdownHttpsUrl(raw: unknown): string | null {
