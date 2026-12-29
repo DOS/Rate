@@ -1115,6 +1115,13 @@ export function evaluateAiDigestJson(rawBody, options = {}) {
     })
   );
 
+  checks.push(
+    buildRateLimitPolicyHeaderCheck(safeHeaders, 'ratelimit_policy_valid', {
+      expectedPolicy: REST_STANDARD_EXPECTED_RATELIMIT_POLICY,
+      rawPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
+    })
+  );
+
   const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
   checks.push(
     makeCheck(
@@ -1407,6 +1414,13 @@ export function evaluateAiDigestMarkdown(rawMarkdown, options = {}) {
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_present', {
       requireTimestampFreshness,
       rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
+    })
+  );
+
+  checks.push(
+    buildRateLimitPolicyHeaderCheck(safeHeaders, 'ratelimit_policy_valid', {
+      expectedPolicy: REST_STANDARD_EXPECTED_RATELIMIT_POLICY,
+      rawPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
     })
   );
 
@@ -1711,6 +1725,13 @@ export function evaluateBuyOrWait(rawBody, options = {}) {
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
       requireTimestampFreshness,
       rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
+    })
+  );
+
+  checks.push(
+    buildRateLimitPolicyHeaderCheck(safeHeaders, 'ratelimit_policy_valid', {
+      expectedPolicy: REST_STANDARD_EXPECTED_RATELIMIT_POLICY,
+      rawPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
     })
   );
 
@@ -2139,6 +2160,85 @@ function sanitizeFreshnessDiagnosticValue(value) {
   return typeof value === 'string'
     ? redactProbeText(sanitizeHeaderValue(value), 80)
     : value;
+}
+
+export const ORIGIN_EXPECTED_RATELIMIT_POLICY = '30;w=60';
+export const REST_STANDARD_EXPECTED_RATELIMIT_POLICY = '60;w=60';
+export const REST_PUBLIC_EXPECTED_RATELIMIT_POLICY = '120;w=60';
+const RATELIMIT_POLICY_RE = /^(\d+);w=(\d+)$/;
+
+/**
+ * Validates an RFC `RateLimit-Policy` header value (`<quota>;w=<window>`).
+ * Returns static diagnostic tokens so untrusted header content is never echoed.
+ */
+export function validateRateLimitPolicyHeader(rawValue, options = {}) {
+  const { expectedPolicy = null } = options;
+  const hasExpectedPolicy =
+    typeof expectedPolicy === 'string' && expectedPolicy.length > 0;
+  if (typeof rawValue !== 'string') {
+    return { valid: false, kind: 'missing', value: null };
+  }
+  if (CONTROL_CHAR_RE.test(rawValue) || hasLoneSurrogate(rawValue)) {
+    return { valid: false, kind: 'malformed', value: 'malformed' };
+  }
+  if (rawValue.length > 64) {
+    return { valid: false, kind: 'malformed', value: 'malformed' };
+  }
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) {
+    return { valid: false, kind: 'missing', value: null };
+  }
+  const match = RATELIMIT_POLICY_RE.exec(trimmed);
+  if (!match) {
+    return { valid: false, kind: 'malformed', value: 'malformed' };
+  }
+  const quota = Number(match[1]);
+  const windowSeconds = Number(match[2]);
+  if (
+    !Number.isSafeInteger(quota) ||
+    quota < 1 ||
+    !Number.isSafeInteger(windowSeconds) ||
+    windowSeconds < 1
+  ) {
+    return { valid: false, kind: 'malformed', value: 'malformed' };
+  }
+  if (hasExpectedPolicy && trimmed !== expectedPolicy) {
+    return { valid: false, kind: 'wrong_policy', value: 'policy_mismatch' };
+  }
+  return { valid: true, kind: 'valid', value: trimmed };
+}
+
+function buildRateLimitPolicyHeaderCheck(
+  safeHeaders,
+  checkId = 'ratelimit_policy_valid',
+  { expectedPolicy = null, rawPolicyValue } = {}
+) {
+  const valueToValidate =
+    rawPolicyValue !== undefined
+      ? rawPolicyValue
+      : safeHeaders['ratelimit-policy'];
+  const policyResult = validateRateLimitPolicyHeader(valueToValidate, {
+    expectedPolicy,
+  });
+  const hasExpectedPolicy =
+    typeof expectedPolicy === 'string' && expectedPolicy.length > 0;
+  let policyMessage;
+  if (policyResult.valid) {
+    policyMessage = hasExpectedPolicy
+      ? `RateLimit-Policy header matches expected policy (${expectedPolicy}).`
+      : `RateLimit-Policy header matches RFC format (${policyResult.value}).`;
+  } else if (policyResult.kind === 'missing') {
+    policyMessage = hasExpectedPolicy
+      ? `Missing RateLimit-Policy header (expected ${expectedPolicy}).`
+      : 'Missing RateLimit-Policy header.';
+  } else if (policyResult.kind === 'wrong_policy') {
+    policyMessage = `RateLimit-Policy header does not match expected policy (${expectedPolicy}).`;
+  } else {
+    policyMessage = hasExpectedPolicy
+      ? `Malformed RateLimit-Policy header (expected ${expectedPolicy}).`
+      : 'Malformed RateLimit-Policy header.';
+  }
+  return makeCheck(checkId, policyResult.valid, policyMessage, policyResult.value);
 }
 
 function buildFreshnessHeaderCheck(
@@ -2621,6 +2721,8 @@ function buildWave205RestCommonChecks({
   maxLatencyMs,
   safeHeaders,
   rawFreshnessValue,
+  expectedRateLimitPolicy = null,
+  rawRateLimitPolicyValue,
   rawPayload,
   parsed,
   piiScanValue = parsed,
@@ -2677,6 +2779,13 @@ function buildWave205RestCommonChecks({
   }
   checks.push(
     makeCheck('freshness_header_valid', freshnessResult.valid, freshnessMessage, freshnessResult.value)
+  );
+
+  checks.push(
+    buildRateLimitPolicyHeaderCheck(safeHeaders, 'ratelimit_policy_valid', {
+      expectedPolicy: expectedRateLimitPolicy,
+      rawPolicyValue: rawRateLimitPolicyValue,
+    })
   );
 
   let piiIssues;
@@ -2892,6 +3001,8 @@ export function evaluateComboCart(rawBody, options = {}) {
     maxLatencyMs,
     safeHeaders,
     rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
+    expectedRateLimitPolicy: REST_STANDARD_EXPECTED_RATELIMIT_POLICY,
+    rawRateLimitPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
     rawPayload,
     parsed,
     requireTimestampFreshness,
@@ -3064,6 +3175,8 @@ export function evaluateLeaderboard(rawBody, options = {}) {
     maxLatencyMs,
     safeHeaders,
     rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
+    expectedRateLimitPolicy: REST_PUBLIC_EXPECTED_RATELIMIT_POLICY,
+    rawRateLimitPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
     rawPayload,
     parsed,
     requireTimestampFreshness,
@@ -3197,6 +3310,8 @@ export function evaluateMerchantsDirectory(rawBody, options = {}) {
     maxLatencyMs,
     safeHeaders,
     rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
+    expectedRateLimitPolicy: REST_PUBLIC_EXPECTED_RATELIMIT_POLICY,
+    rawRateLimitPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
     rawPayload,
     parsed,
     requireTimestampFreshness,
@@ -8303,6 +8418,8 @@ export function evaluateOriginLookup(rawBody, options = {}) {
     maxLatencyMs,
     safeHeaders,
     rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
+    expectedRateLimitPolicy: ORIGIN_EXPECTED_RATELIMIT_POLICY,
+    rawRateLimitPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
     rawPayload,
     parsed,
     piiScanValue,
@@ -8515,6 +8632,13 @@ export function evaluateOriginLookupImeiNegative(rawBody, options = {}) {
     })
   );
 
+  checks.push(
+    buildRateLimitPolicyHeaderCheck(safeHeaders, 'ratelimit_policy_valid', {
+      expectedPolicy: ORIGIN_EXPECTED_RATELIMIT_POLICY,
+      rawPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
+    })
+  );
+
   const { mediaType } = parseMediaTypeAndCharset(readRawHeaderValue(headers, 'content-type'));
   checks.push(
     makeCheck(
@@ -8675,6 +8799,13 @@ export function evaluateOriginEvidence(rawBody, options = {}) {
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
       requireTimestampFreshness: httpStatus === 200 ? requireTimestampFreshness : false,
       rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
+    })
+  );
+
+  checks.push(
+    buildRateLimitPolicyHeaderCheck(safeHeaders, 'ratelimit_policy_valid', {
+      expectedPolicy: ORIGIN_EXPECTED_RATELIMIT_POLICY,
+      rawPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
     })
   );
 
@@ -8846,6 +8977,13 @@ export function evaluateOriginEvidenceBadUidNegative(rawBody, options = {}) {
     buildFreshnessHeaderCheck(safeHeaders, 'freshness_header_valid', {
       requireTimestampFreshness: false,
       rawFreshnessValue: readRawHeaderValue(headers, 'x-rate-data-freshness'),
+    })
+  );
+
+  checks.push(
+    buildRateLimitPolicyHeaderCheck(safeHeaders, 'ratelimit_policy_valid', {
+      expectedPolicy: ORIGIN_EXPECTED_RATELIMIT_POLICY,
+      rawPolicyValue: readRawHeaderValue(headers, 'ratelimit-policy'),
     })
   );
 
@@ -10869,6 +11007,7 @@ export function buildDryRunFixtures({
           'cache-control': 'public, s-maxage=300, stale-while-revalidate=600',
           'x-content-type-options': 'nosniff',
           'x-rate-data-freshness': freshness,
+          'ratelimit-policy': '120;w=60',
         },
         body: JSON.stringify({
           ok: true,
@@ -10925,6 +11064,7 @@ export function buildDryRunFixtures({
           'cache-control': 'public, s-maxage=60, stale-while-revalidate=300',
           'x-content-type-options': 'nosniff',
           'x-rate-data-freshness': freshness,
+          'ratelimit-policy': '120;w=60',
         },
         body: JSON.stringify({
           ok: true,
@@ -10964,6 +11104,7 @@ export function buildDryRunFixtures({
         'cache-control': 'public, s-maxage=60, stale-while-revalidate=60',
         'x-content-type-options': 'nosniff',
         'x-rate-data-freshness': freshness,
+        'ratelimit-policy': '30;w=60',
       },
       body: JSON.stringify({
         ok: true,
@@ -11015,6 +11156,7 @@ export function buildDryRunFixtures({
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
         'x-rate-data-freshness': 'unknown',
+        'ratelimit-policy': '30;w=60',
       },
       body: JSON.stringify({
         ok: false,
@@ -11054,6 +11196,7 @@ export function buildDryRunFixtures({
           'x-content-type-options': 'nosniff',
           'x-content-sha256': computeUtf8Sha256Hex32(canonicalBytes),
           'x-rate-data-freshness': freshness,
+          'ratelimit-policy': '30;w=60',
         },
         body: canonicalBytes,
       };
@@ -11066,6 +11209,7 @@ export function buildDryRunFixtures({
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
         'x-rate-data-freshness': 'unknown',
+        'ratelimit-policy': '30;w=60',
       },
       body: JSON.stringify({
         ok: false,

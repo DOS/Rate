@@ -6,12 +6,18 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_COMBO_CART_ITEMS,
+  REST_PUBLIC_EXPECTED_RATELIMIT_POLICY,
+  REST_STANDARD_EXPECTED_RATELIMIT_POLICY,
   buildDryRunFixtures,
+  evaluateAiDigestJson,
+  evaluateAiDigestMarkdown,
+  evaluateBuyOrWait,
   evaluateComboCart,
   evaluateLeaderboard,
   evaluateMerchantsDirectory,
   runAgentContractProbe,
   validateDataFreshnessHeader,
+  validateRateLimitPolicyHeader,
 } from './run-agent-contract-probe.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -175,8 +181,8 @@ test('default and --wave200-vi dry-run parity remain untouched when wave205Rest 
     includeWave200ViProbes: true,
   });
   assert.equal(wave200Report.summary.allPassed, true);
-  assert.equal(wave200Report.summary.totalChecks, 199);
-  assert.equal(wave200Report.summary.passedChecks, 199);
+  assert.equal(wave200Report.summary.totalChecks, 204);
+  assert.equal(wave200Report.summary.passedChecks, 204);
   assert.equal(wave200Report.thresholds.wave205RestProbesEnabled, false);
 
   const wave205Report = await runAgentContractProbe({
@@ -224,7 +230,10 @@ test('evaluators pass on valid Wave 203-204 payloads including unknown freshness
   const comboRes = evaluateComboCart(fixtures.comboCart.body, {
     httpStatus: 200,
     latencyMs: 12,
-    headers: makeHeaders({ 'x-rate-data-freshness': 'unknown' }),
+    headers: makeHeaders({
+      'x-rate-data-freshness': 'unknown',
+      'ratelimit-policy': REST_STANDARD_EXPECTED_RATELIMIT_POLICY,
+    }),
     items: DEFAULT_COMBO_CART_ITEMS,
   });
   assert.equal(comboRes.pass, true);
@@ -233,7 +242,9 @@ test('evaluators pass on valid Wave 203-204 payloads including unknown freshness
   const leaderboardRes = evaluateLeaderboard(fixtures.leaderboard.body, {
     httpStatus: 200,
     latencyMs: 15,
-    headers: makeHeaders(),
+    headers: makeHeaders({
+      'ratelimit-policy': REST_PUBLIC_EXPECTED_RATELIMIT_POLICY,
+    }),
     expectedCategory: 'smartphones',
     limit: 5,
   });
@@ -243,7 +254,9 @@ test('evaluators pass on valid Wave 203-204 payloads including unknown freshness
   const directoryRes = evaluateMerchantsDirectory(fixtures.merchantsDirectory.body, {
     httpStatus: 200,
     latencyMs: 10,
-    headers: makeHeaders(),
+    headers: makeHeaders({
+      'ratelimit-policy': REST_PUBLIC_EXPECTED_RATELIMIT_POLICY,
+    }),
     offset: 0,
     limit: 5,
   });
@@ -1424,4 +1437,102 @@ test('probe source and wave205 test contain zero Unicode em/en-dashes', () => {
   const testSource = fs.readFileSync(TEST_SOURCE_PATH, 'utf8');
   assert.equal(UNICODE_DASH_RE.test(probeSource), false);
   assert.equal(UNICODE_DASH_RE.test(testSource), false);
+});
+
+test('issue #6424: REST evaluators enforce RateLimit-Policy without echoing untrusted header content', () => {
+  assert.deepEqual(validateRateLimitPolicyHeader('60;w=60', { expectedPolicy: '60;w=60' }), {
+    valid: true,
+    kind: 'valid',
+    value: '60;w=60',
+  });
+  assert.deepEqual(validateRateLimitPolicyHeader('120;w=60'), {
+    valid: true,
+    kind: 'valid',
+    value: '120;w=60',
+  });
+  const sentinel = 'secret@example.com-0901234567';
+  const helperBadCases = [
+    ['missing', undefined, 'missing', null],
+    ['null', null, 'missing', null],
+    ['empty', '   ', 'missing', null],
+    ['malformed-no-window', '60', 'malformed', 'malformed'],
+    ['malformed-zero-quota', '0;w=60', 'malformed', 'malformed'],
+    ['malformed-zero-window', '60;w=0', 'malformed', 'malformed'],
+    ['malformed-extra', `60;w=60;extra=${sentinel}`, 'malformed', 'malformed'],
+    ['malformed-crlf', `60;w=60\r\nX-Leak: ${sentinel}`, 'malformed', 'malformed'],
+    ['malformed-surrogate', '60;w=60\uD800', 'malformed', 'malformed'],
+    ['malformed-oversized', `60;w=60;${'a'.repeat(70)}`, 'malformed', 'malformed'],
+    ['wrong-quota', '30;w=60', 'wrong_policy', 'policy_mismatch'],
+    ['wrong-window', '60;w=120', 'wrong_policy', 'policy_mismatch'],
+    ['wrong-leading-zero', '060;w=60', 'wrong_policy', 'policy_mismatch'],
+  ];
+  for (const [label, rawValue, expectedKind, expectedValue] of helperBadCases) {
+    const res = validateRateLimitPolicyHeader(rawValue, { expectedPolicy: '60;w=60' });
+    assert.equal(res.valid, false, `${label} should fail`);
+    assert.equal(res.kind, expectedKind, `${label} kind`);
+    assert.equal(res.value, expectedValue, `${label} value`);
+    assert.equal(JSON.stringify(res).includes(sentinel), false, `${label} must not echo sentinel`);
+  }
+
+  const fixtures = buildDryRunFixtures({ filteredCategory: 'smartphones', limit: 5 });
+  const cases = [
+    [
+      'ai_digest_json',
+      (headers) => evaluateAiDigestJson(fixtures.aiDigestJson.body, { httpStatus: 200, latencyMs: 10, headers }),
+      fixtures.aiDigestJson.headers,
+      '120;w=60',
+    ],
+    [
+      'ai_digest_markdown',
+      (headers) => evaluateAiDigestMarkdown(fixtures.aiDigestMarkdown.body, { httpStatus: 200, latencyMs: 10, headers }),
+      fixtures.aiDigestMarkdown.headers,
+      '120;w=60',
+    ],
+    [
+      'buy_or_wait',
+      (headers) => evaluateBuyOrWait(fixtures.buyOrWait.body, { httpStatus: 200, latencyMs: 10, headers }),
+      fixtures.buyOrWait.headers,
+      '120;w=60',
+    ],
+    [
+      'combo_cart',
+      (headers) => evaluateComboCart(fixtures.comboCart.body, { httpStatus: 200, latencyMs: 10, headers, items: DEFAULT_COMBO_CART_ITEMS }),
+      fixtures.comboCart.headers,
+      '120;w=60',
+    ],
+    [
+      'leaderboard',
+      (headers) => evaluateLeaderboard(fixtures.leaderboard.body, { httpStatus: 200, latencyMs: 10, headers, expectedCategory: 'smartphones', limit: 5 }),
+      fixtures.leaderboard.headers,
+      '60;w=60',
+    ],
+    [
+      'merchants_directory',
+      (headers) => evaluateMerchantsDirectory(fixtures.merchantsDirectory.body, { httpStatus: 200, latencyMs: 10, headers, offset: 0, limit: 5 }),
+      fixtures.merchantsDirectory.headers,
+      '60;w=60',
+    ],
+  ];
+  for (const [label, run, baseHeaders, wrongPolicy] of cases) {
+    assert.equal(run(baseHeaders).pass, true, `${label} valid fixture should pass`);
+
+    const missingHeaders = { ...baseHeaders };
+    delete missingHeaders['ratelimit-policy'];
+    const missingRes = run(missingHeaders);
+    const missingCheck = missingRes.checks.find((c) => c.id === 'ratelimit_policy_valid');
+    assert.equal(missingRes.pass, false, `${label} missing should fail`);
+    assert.equal(missingCheck?.pass, false, `${label} missing check`);
+
+    const malformedRes = run({ ...baseHeaders, 'ratelimit-policy': `bad-${sentinel}` });
+    const malformedCheck = malformedRes.checks.find((c) => c.id === 'ratelimit_policy_valid');
+    assert.equal(malformedRes.pass, false, `${label} malformed should fail`);
+    assert.equal(malformedCheck?.pass, false, `${label} malformed check`);
+    assert.equal(JSON.stringify(malformedCheck).includes(sentinel), false, `${label} malformed must not echo sentinel`);
+
+    const wrongRes = run({ ...baseHeaders, 'ratelimit-policy': wrongPolicy });
+    const wrongCheck = wrongRes.checks.find((c) => c.id === 'ratelimit_policy_valid');
+    assert.equal(wrongRes.pass, false, `${label} wrong quota should fail`);
+    assert.equal(wrongCheck?.pass, false, `${label} wrong quota check`);
+    assert.equal(JSON.stringify(wrongCheck).includes(wrongPolicy), false, `${label} wrong quota must not echo observed policy`);
+  }
 });

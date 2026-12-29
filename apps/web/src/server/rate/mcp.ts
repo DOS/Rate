@@ -925,7 +925,7 @@ const SearchVerifiedCatalogInputSchema = z
         'Optional model name, series, brand, or chipset keyword (1 to 160 chars; for example "iPhone 16 Pro", "Snapdragon 8 Elite", "Sony WF-1000XM5"). Omit to browse by filters alone.'
       ),
     category: SUPPORTED_CATEGORY_ENUM.default('all').describe(
-      'Canonical category filter across the 38 supported categories or "all" (defaults to "all"). A category with no published items yet returns empty results.'
+      `Canonical category filter across the ${MCP_SUPPORTED_CATEGORY_COUNT} supported categories or "all" (defaults to "all"). A category with no published items yet returns empty results.`
     ),
     brand: z
       .string()
@@ -1140,7 +1140,7 @@ const CompareDevicesByUseCaseInputSchema = z
       .enum(COMPARE_PERSONA_VALUES)
       .default('balanced')
       .describe(
-        'Preset use-case scoring profile (defaults to "balanced") acting on the 5 Rate criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all 38 canonical categories.'
+        `Preset use-case scoring profile (defaults to "balanced") acting on the 5 Rate criterion keys (up to 5 on tech, 4 without screen on earbuds, screen + value on tvs, screen + performance + value on monitors, performance + camera + battery + value on cameras, performance + value on vps-hosting, value only on other Wave E1-E5 categories where the value slot maps to price on bank-savings, internet-telecom, restaurants, cafes, dental-clinics, spas-aesthetics, credit-cards, and vps-hosting), as well as v7/v8 category criteria keys and category-balanced defaults across all ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories.`
       ),
     weights: z
       .strictObject(COMPARE_WEIGHTS_SHAPE)
@@ -1197,7 +1197,7 @@ const AuditListingUrlInputSchema = z.strictObject({
 
 const GetGenuineDealsInputSchema = z.strictObject({
   category: SUPPORTED_CATEGORY_ENUM.default('all').describe(
-    'Canonical category filter across the 38 supported categories or "all" (defaults to "all"). Deal Radar covers the 19 non-place, non-organization categories and always returns empty results for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places/organizations or unpopulated categories.'
+    `Canonical category filter across the ${MCP_SUPPORTED_CATEGORY_COUNT} supported categories or "all" (defaults to "all"). Deal Radar covers the 19 non-place, non-organization categories and always returns empty results for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places/organizations or unpopulated categories.`
   ),
   platform: SUPPORTED_PLATFORM_OR_ALL_ENUM.default('all').describe(
     'Optional Vietnamese retail platform slug filter across the 22 tracked stores, or "all" (defaults to "all").'
@@ -1641,7 +1641,7 @@ const LEADERBOARD_PRICE_SEGMENTS = [
 
 const GetCategoryLeaderboardInputSchema = z.strictObject({
   category: SUPPORTED_CATEGORY_ENUM.default('smartphones').describe(
-    'Canonical Rate category slug across the 38 supported categories or "all" (defaults to "smartphones"). Categories with no published items yet return empty items.'
+    `Canonical Rate category slug across the ${MCP_SUPPORTED_CATEGORY_COUNT} supported categories or "all" (defaults to "smartphones"). Categories with no published items yet return empty items.`
   ),
   criterion: z
     .string()
@@ -2362,8 +2362,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'search_verified_catalog',
     title: 'Search Verified Catalog',
-    description:
-      'Search and filter published Rate products, services, places, and organizations across 38 categories by keyword, brand, VND/PCT price, location, chain sector, or bank type. Use for catalog discovery (up to 10 items); do not use for single-product store offers (use get_22_store_offers_and_price_truth), rankings (use get_category_leaderboard), or companies (use search_verified_businesses). Excludes sold-out and bait traps from floor prices, returns 5-star ratings with freshness timestamps, and a category with no published items yet returns empty results.',
+    description: `Search and filter published Rate products, services, places, and organizations across ${MCP_SUPPORTED_CATEGORY_COUNT} categories by keyword, brand, VND/PCT price, location, chain sector, or bank type. Use for catalog discovery (up to 10 items); do not use for single-product store offers (use get_22_store_offers_and_price_truth), rankings (use get_category_leaderboard), or companies (use search_verified_businesses). Excludes sold-out and bait traps from floor prices, returns 5-star ratings with freshness timestamps, and a category with no published items yet returns empty results.`,
     inputSchema: exportToolInputJsonSchema(SearchVerifiedCatalogInputSchema),
     outputSchema: buildMcpOutputSchema({
       category_filter: {
@@ -2605,8 +2604,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'get_genuine_deals',
     title: 'Get Genuine Multi-Store Floor Deals',
-    description:
-      'List verified below-median and cross-platform floor deals across 22 Vietnamese retail platforms (up to 10 deals), filtering out sold-out, bait, fake-sale, and high-risk offers. Use to discover genuine market discounts by category, platform, or budget; do not use for general browsing (use search_verified_catalog), one product offers (use get_22_store_offers_and_price_truth), or price history (use get_price_history_summary). Covers the 19 non-place, non-organization categories across 38 accepted category filters and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate or unpopulated categories.',
+    description: `List verified below-median and cross-platform floor deals across 22 Vietnamese retail platforms (up to 10 deals), filtering out sold-out, bait, fake-sale, and high-risk offers. Use to discover genuine market discounts by category, platform, or budget; do not use for general browsing (use search_verified_catalog), one product offers (use get_22_store_offers_and_price_truth), or price history (use get_price_history_summary). Covers the 19 non-place, non-organization categories across ${MCP_SUPPORTED_CATEGORY_COUNT} accepted category filters and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate or unpopulated categories.`,
     inputSchema: exportToolInputJsonSchema(GetGenuineDealsInputSchema),
     outputSchema: buildMcpOutputSchema({
       category_filter: {
@@ -3101,8 +3099,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: 'get_category_leaderboard',
     title: 'Get Category Leaderboard Rankings',
-    description:
-      'Rank published Rate items in any of the 38 canonical categories (or across all) by combined, buyer, expert, or category rating criteria using the official leaderboard engine. Use for top-ranked items (up to 10) filtered by price segment, brand, or keyword; do not use for unranked catalog search (use search_verified_catalog), side-by-side comparison (use compare_devices_by_use_case), or deals (use get_genuine_deals). Returns strictly 5-star ratings (★ X.X/5), authentic and filtered spam review counts, verified floor prices, and empty items for unpopulated categories.',
+    description: `Rank published Rate items in any of the ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories (or across all) by combined, buyer, expert, or category rating criteria using the official leaderboard engine. Use for top-ranked items (up to 10) filtered by price segment, brand, or keyword; do not use for unranked catalog search (use search_verified_catalog), side-by-side comparison (use compare_devices_by_use_case), or deals (use get_genuine_deals). Returns strictly 5-star ratings (★ X.X/5), authentic and filtered spam review counts, verified floor prices, and empty items for unpopulated categories.`,
     inputSchema: exportToolInputJsonSchema(GetCategoryLeaderboardInputSchema),
     outputSchema: buildMcpOutputSchema({
       category: {
@@ -3606,16 +3603,14 @@ export const MCP_RESOURCE_DEFINITIONS: readonly McpResourceDefinition[] = [
     uri: MCP_RESOURCE_URI_LLMS_TXT,
     name: 'llms-txt',
     title: 'Rate AI Agent Guide (llms.txt)',
-    description:
-      'Concise Rate agent guide covering canonical URLs, 38 categories, 22 retail platforms, MCP tools/resources/prompts, REST API v1 endpoints, and mandatory citation rules.',
+    description: `Concise Rate agent guide covering canonical URLs, ${MCP_SUPPORTED_CATEGORY_COUNT} categories, 22 retail platforms, MCP tools/resources/prompts, REST API v1 endpoints, and mandatory citation rules.`,
     mimeType: 'text/markdown',
   },
   {
     uri: MCP_RESOURCE_URI_CATALOG_CATEGORIES,
     name: 'catalog-categories',
     title: 'Rate Canonical Categories & Entity Types',
-    description:
-      'JSON catalog of all 38 canonical Rate category slugs, entity types (product, service, place, organization), groups, Deal Radar support, and canonical URL patterns sourced from @repo/shared-data.',
+    description: `JSON catalog of all ${MCP_SUPPORTED_CATEGORY_COUNT} canonical Rate category slugs, entity types (product, service, place, organization), groups, Deal Radar support, and canonical URL patterns sourced from @repo/shared-data.`,
     mimeType: 'application/json',
   },
   {
@@ -16470,7 +16465,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
     supportedProtocolVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
     name: MCP_REGISTRY_NAME,
     serverInfo: MCP_SERVER_INFO,
-    description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate: verified prices across 22 Vietnamese retail platforms and 38 categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 and 5-star ratings, zero-PII product origin and barcode verification (verify_product_origin, rate://origin/{code}), multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
+    description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate: verified prices across 22 Vietnamese retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 and 5-star ratings, zero-PII product origin and barcode verification (verify_product_origin, rate://origin/{code}), multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
     transport: 'streamable-http',
     url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
     endpoints: {
@@ -16653,7 +16648,7 @@ export function buildRateLlmsTxt(): string {
     [
       '# Rate - Verified Price Truth & 6-Axis Review Trust Platform',
       '',
-      '> Open-core Vietnamese consumer comparison, product origin verification, and anti-fake-discount platform covering 22 retail platforms across 38 categories, backed by category-scoped specification templates, historical price medians, GS1/Decree 43 origin records, DOSafe scam risk, and the 6-axis Review Trust Model v2.',
+      `> Open-core Vietnamese consumer comparison, product origin verification, and anti-fake-discount platform covering 22 retail platforms across ${MCP_SUPPORTED_CATEGORY_COUNT} categories, backed by category-scoped specification templates, historical price medians, GS1/Decree 43 origin records, DOSafe scam risk, and the 6-axis Review Trust Model v2.`,
       '',
       '## When to Use Rate',
       '',
@@ -16661,7 +16656,7 @@ export function buildRateLlmsTxt(): string {
       '- **Vietnam 22-Marketplace Price Floors & Fake-Sale Traps**: Call `get_22_store_offers_and_price_truth`, `get_genuine_deals`, `get_price_history_summary`, or `audit_listing_url` (or `GET https://api.rate.vn/v1/deals`) to check live prices against 30-day rolling medians and detect inflated markups or accessory bait.',
       '- **Bayesian 5-Star Buyer & Expert Review Trust**: Call `get_item_review_highlights`, `get_category_leaderboard`, or `get_reviewer_profile` for 6-axis Review Trust Model v2 scores, filtered spam counts, and normalized expert ratings. Always display scores on the 5-star scale (`★ X.X/5`).',
       '- **Product Origin, GS1 Barcodes & VN Decree 43 Certifications**: Call `verify_product_origin` (or `GET https://rate.vn/api/v1/rate/origin-lookup?code=<gtin>`, `GET https://rate.vn/api/v1/rate/origin-evidence/<uid>.json`) with a retail GTIN-8/12/13/14 barcode, brand MPN, Rate slug, or DOS Chain `origin_uid`. Zero-PII: never pass personal IMEI/serials; keep GS1 registration country separate from physical manufacturing Country of Origin.',
-      '- **Normalized 38-Category Comparisons & Multi-Store Combo Carts**: Call `search_verified_catalog`, `compare_devices_by_use_case`, `optimize_combo_cart`, or `calculate_effective_price` (or `/compare/{slugA}-vs-{slugB}` with `Accept: text/markdown`).',
+      `- **Normalized ${MCP_SUPPORTED_CATEGORY_COUNT}-Category Comparisons & Multi-Store Combo Carts**: Call \`search_verified_catalog\`, \`compare_devices_by_use_case\`, \`optimize_combo_cart\`, or \`calculate_effective_price\` (or \`/compare/{slugA}-vs-{slugB}\` with \`Accept: text/markdown\`).`,
       '- **Vietnam Brand, Place, Service & Storefront Trust**: Call `get_merchant_trust_profile`, `search_verified_businesses`, `get_business_profile`, `get_chain_branches`, or `get_item_relations` for DOSafe scam risk, domain-verified businesses, and nationwide branches.',
       '- **Citation Format**: Cite canonical URLs (`https://rate.vn/<category>/<slug>`, or `https://rate.vn/inspect` if unmatched), include freshness timestamps (`observed_at` / `price_observed_at`), and format all ratings as 5 stars (`★ X.X/5`).',
       '',
@@ -16675,7 +16670,7 @@ export function buildRateLlmsTxt(): string {
       '',
       'The 16 localized tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`, `get_merchant_trust_profile`, `get_category_leaderboard`, `get_price_history_summary`, `get_item_review_highlights`, `verify_product_origin`, `match_shopping_intent`, `advise_buy_or_wait`) accept optional `locale` (`vi`, `en`; defaults to `vi`); catalog/item tools return an additive canonical `display_name` while keeping raw `name` unchanged, while `advise_buy_or_wait` localizes `reasons` and `summary_markdown`.',
       '',
-      '1. `search_verified_catalog`: Search 38 categories by brand, price (VND/PCT), location (`province`, `district`), `sector`, `bankType`, and rating (`limit <= 10`).',
+      `1. \`search_verified_catalog\`: Search ${MCP_SUPPORTED_CATEGORY_COUNT} categories by brand, price (VND/PCT), location (\`province\`, \`district\`), \`sector\`, \`bankType\`, and rating (\`limit <= 10\`).`,
       '2. `get_22_store_offers_and_price_truth`: In-stock offers across 22 stores, historical floor/median price truth, Deal Radar, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2.',
       '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category slugs across specs (`chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`), floor prices, and `category_criteria_scores_5` (`earbuds` omitting `screen`; `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`) with optional `persona` or `weights`. Returns `ok: false` / `isError: true` when fewer than two requested slugs resolve.',
       '4. `audit_listing_url`: Inspect a store product URL across 22 stores for catalog match, 5-level fake-discount verdict, accessory gatekeeper, and DOSafe + AI review risk.',
@@ -16700,7 +16695,7 @@ export function buildRateLlmsTxt(): string {
       '### Read-Only MCP Resources (`resources/list`, `resources/read`)',
       '',
       `- \`${MCP_RESOURCE_URI_LLMS_TXT}\` (\`text/markdown\`): Concise Rate agent guide and endpoint/tool map.`,
-      `- \`${MCP_RESOURCE_URI_CATALOG_CATEGORIES}\` (\`application/json\`): Canonical 38-category catalog, entity types, and URL patterns.`,
+      `- \`${MCP_RESOURCE_URI_CATALOG_CATEGORIES}\` (\`application/json\`): Canonical ${MCP_SUPPORTED_CATEGORY_COUNT}-category catalog, entity types, and URL patterns.`,
       `- \`${MCP_RESOURCE_URI_TRUST_MODEL}\` (\`text/markdown\`): Review Trust Model v2 (6 axes), Bayesian smoothing, 5-star scale, and DOSafe risk.`,
       `- \`${MCP_RESOURCE_URI_DIGEST_DEALS}\` (\`text/markdown\`): Live verified deal digest (genuine deals, fake-sale traps, price spreads, 5-star ratings).`,
       '',
@@ -16710,7 +16705,7 @@ export function buildRateLlmsTxt(): string {
       `- \`${MCP_RESOURCE_TEMPLATE_URI_MERCHANT}\` (\`text/markdown\`): Storefront Trust Profile by \`id\` or \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_BUSINESS}\` (\`text/markdown\`): Domain-verified business profile by \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_VERSUS}\` (\`text/markdown\`): Head-to-head comparison for two same-category slugs.`,
-      `- \`${MCP_RESOURCE_TEMPLATE_URI_CATEGORY}\` (\`text/markdown\`): Category directory for any of the 38 canonical categories.`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_CATEGORY}\` (\`text/markdown\`): Category directory for any of the ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES}\` (\`text/markdown\`): Published Place branches for a brand chain or bank by \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_REVIEWER}\` (\`text/markdown\`): Public reviewer or expert publication profile by \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY}\` (\`text/markdown\`): Category-scoped deal digest for any of the 19 Deal Radar categories (5-star ratings, fake-sale traps).`,
@@ -16731,9 +16726,9 @@ export function buildRateLlmsTxt(): string {
       '- Marketplaces: `shopee`, `lazada`, `tiki`, `tiktok`',
       '- Authorized Tech & Electronics Chains: `cellphones`, `tgdd`, `dienmayxanh`, `topzone`, `fptshop`, `hoangha`, `didongviet`, `phongvu`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`',
       '',
-      '## Methodology & 38 Canonical Categories',
+      `## Methodology & ${MCP_SUPPORTED_CATEGORY_COUNT} Canonical Categories`,
       '',
-      '- **38 Canonical Categories** (for category-filtered tools, a category with no published items yet returns empty results; Deal Radar covers the 19 non-place, non-organization categories):',
+      `- **${MCP_SUPPORTED_CATEGORY_COUNT} Canonical Categories** (for category-filtered tools, a category with no published items yet returns empty results; Deal Radar covers the 19 non-place, non-organization categories):`,
       ...MCP_SUPPORTED_CATEGORY_GROUPS.map(
         (group) =>
           `  - ${group.label} (${group.slugs.length}): ${group.slugs
@@ -16757,8 +16752,8 @@ export function buildRateLlmsTxt(): string {
       '',
       '## AI Discovery & Markdown Content Negotiation',
       '',
-      `- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): All ${MCP_TOOL_DEFINITIONS.length} MCP tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} templates, ${MCP_PROMPT_DEFINITIONS.length} prompts, 38 categories, 5-star policy, and REST v1.`,
-      `- [Agent Card](${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json) | [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog) | [XML Sitemap](https://rate.vn/sitemap.xml) | [security.txt](https://rate.vn/.well-known/security.txt) | [Manifest](https://rate.vn/manifest.webmanifest)`,
+      `- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): All ${MCP_TOOL_DEFINITIONS.length} MCP tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} templates, ${MCP_PROMPT_DEFINITIONS.length} prompts, ${MCP_SUPPORTED_CATEGORY_COUNT} categories, 5-star policy, and REST v1.`,
+      `- [Agent Card](${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json) | [AI Plugin](${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json) | [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog) | [XML Sitemap](https://rate.vn/sitemap.xml) | [security.txt](https://rate.vn/.well-known/security.txt) | [Manifest](https://rate.vn/manifest.webmanifest)`,
       `- [OpenSearch 1.1](${CANONICAL_RATE_ORIGIN}/opensearch.xml): \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\` & \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`.`,
       '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Supported on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}` (including Product Origin & Verification).',
       '',
@@ -16900,7 +16895,7 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 10. Discovery Index & Citation Rules',
       '',
-      `- Discovery: [Categories](${CANONICAL_RATE_ORIGIN}/categories) | [Chains](${CANONICAL_RATE_ORIGIN}/chains) | [Sitemap](${CANONICAL_RATE_ORIGIN}/sitemap.xml) | [API Catalog](${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog) | [Agent Card](${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json) | [Server Card](${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json) | [mcp.json](${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json) | [MCP Hub](${CANONICAL_RATE_ORIGIN}/mcp) | [llms.txt](${CANONICAL_RATE_ORIGIN}/llms.txt) | [llms-full.txt](${CANONICAL_RATE_ORIGIN}/llms-full.txt) | [security.txt](${CANONICAL_RATE_ORIGIN}/.well-known/security.txt) | [Manifest](${CANONICAL_RATE_ORIGIN}/manifest.webmanifest)`,
+      `- Discovery: [Categories](${CANONICAL_RATE_ORIGIN}/categories) | [Chains](${CANONICAL_RATE_ORIGIN}/chains) | [Sitemap](${CANONICAL_RATE_ORIGIN}/sitemap.xml) | [API Catalog](${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog) | [Agent Card](${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json) | [AI Plugin](${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json) | [Server Card](${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json) | [mcp.json](${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json) | [MCP Hub](${CANONICAL_RATE_ORIGIN}/mcp) | [llms.txt](${CANONICAL_RATE_ORIGIN}/llms.txt) | [llms-full.txt](${CANONICAL_RATE_ORIGIN}/llms-full.txt) | [security.txt](${CANONICAL_RATE_ORIGIN}/.well-known/security.txt) | [Manifest](${CANONICAL_RATE_ORIGIN}/manifest.webmanifest)`,
       `- OpenSearch 1.1: \`${CANONICAL_RATE_ORIGIN}/opensearch.xml\` (search \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`, suggestions \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`).`,
       '- Citation rules: link `canonical_citation_url` (`https://rate.vn/...`), include freshness timestamps (`observed_at` / `price_observed_at`), format prices in VND (`%/yr` for `bank-savings`), format ratings as `★ X.X/5`, and mark `calculate_effective_price` as `is_reference_estimate: true`.',
       '',
