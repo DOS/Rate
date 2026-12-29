@@ -345,6 +345,10 @@ export async function OPTIONS() {
     status: 204,
     headers: {
       ...PUBLIC_API_NOSNIFF_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        RATE_LIMIT_MAX_REQUESTS,
+        RATE_LIMIT_WINDOW_SECONDS
+      ),
     },
   });
 }
@@ -562,11 +566,15 @@ async function handleAiDigestGet(
     };
 
     if (format === 'markdown') {
-      return new NextResponse(formatAiDigestMarkdown(digest), {
+      const safeBody = sanitizeLoneSurrogates(formatAiDigestMarkdown(digest));
+      const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
+      return new NextResponse(safeBody, {
         status: 200,
         headers: {
           ...headers,
           'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+          'X-Markdown-Tokens': String(tokenEstimate),
         },
       });
     }

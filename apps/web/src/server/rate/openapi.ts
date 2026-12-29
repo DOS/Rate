@@ -7586,6 +7586,39 @@ function buildBaseRateOpenApiSpec(
                     example: 'nosniff',
                   },
                 },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60s window (static policy value on healthy cacheable 200 responses).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit on healthy cacheable 200 responses (60), or caller remaining requests when degraded (`no-store`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds on healthy cacheable 200 responses (60), or seconds until reset when degraded (`no-store`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+                'Content-Signal': {
+                  description:
+                    'Machine-readable AI content usage signal (emitted on `format=markdown` responses).',
+                  schema: {
+                    type: 'string',
+                    example: 'ai-train=yes, search=yes, ai-input=yes',
+                  },
+                },
+                'X-Markdown-Tokens': {
+                  description:
+                    'Approximate LLM token count estimate for the Markdown response body (emitted on `format=markdown` responses).',
+                  schema: { type: 'integer', example: 420 },
+                },
               },
               content: {
                 'application/json': {

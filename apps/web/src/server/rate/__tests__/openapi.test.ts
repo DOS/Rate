@@ -3615,8 +3615,40 @@ async function main() {
     0.1
   );
 
+  // DOS/Rate#6558: /api/v1/rate/ai-digest 200 headers include RateLimit-*, Content-Signal, and X-Markdown-Tokens.
+  const aiDigest200Headers = aiDigestGet.responses['200']?.headers ?? {};
+  assert.equal(aiDigest200Headers['RateLimit-Limit']?.schema?.example, 60);
+  assert.equal(aiDigest200Headers['RateLimit-Remaining']?.schema?.example, 60);
+  assert.equal(aiDigest200Headers['RateLimit-Reset']?.schema?.example, 60);
+  assert.equal(
+    aiDigest200Headers['RateLimit-Policy']?.schema?.example,
+    '60;w=60'
+  );
+  assert.equal(
+    aiDigest200Headers['Content-Signal']?.schema?.example,
+    'ai-train=yes, search=yes, ai-input=yes'
+  );
+  assert.equal(
+    aiDigest200Headers['X-Markdown-Tokens']?.schema?.type,
+    'integer'
+  );
+  for (const hName of [
+    'RateLimit-Limit',
+    'RateLimit-Remaining',
+    'RateLimit-Reset',
+    'RateLimit-Policy',
+    'Content-Signal',
+    'X-Markdown-Tokens',
+  ]) {
+    assert.doesNotMatch(
+      String(aiDigest200Headers[hName]?.description ?? ''),
+      /[\u2013\u2014]/,
+      `ai-digest 200 header ${hName} description must use ASCII hyphens only`
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6560)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560)`
   );
 }
 

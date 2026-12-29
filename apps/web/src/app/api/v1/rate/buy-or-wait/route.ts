@@ -165,6 +165,10 @@ export async function OPTIONS() {
     status: 204,
     headers: {
       ...PUBLIC_API_NOSNIFF_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        RATE_LIMIT_MAX_REQUESTS,
+        RATE_LIMIT_WINDOW_SECONDS
+      ),
     },
   });
 }
