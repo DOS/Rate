@@ -830,7 +830,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
           [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
         }),
         60,
-        rateLimitCheck
+        { ...rateLimitCheck, windowSeconds: 60 }
       );
     }
 
