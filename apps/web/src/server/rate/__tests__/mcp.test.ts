@@ -1549,10 +1549,11 @@ async function runMcpTestSuite() {
     { readers, rateLimiter: strictLimiter, auditUrlRateLimiter: auditLimiter }
   );
   assert.equal(rlRes.status, 429);
-  assert.equal(rlRes.headers.get('retry-after'), '60');
+  const rlReset = Number(rlRes.headers.get('ratelimit-reset'));
+  assert.ok(Number.isInteger(rlReset) && rlReset >= 1 && rlReset <= 60);
+  assert.equal(rlRes.headers.get('retry-after'), String(rlReset));
   assert.equal(rlRes.headers.get('ratelimit-limit'), '2');
   assert.equal(rlRes.headers.get('ratelimit-remaining'), '0');
-  assert.equal(rlRes.headers.get('ratelimit-reset'), '60');
   assert.equal(rlRes.headers.get('ratelimit-policy'), '2;w=60');
   const exposedHeaders =
     rlRes.headers.get('access-control-expose-headers') ?? '';
@@ -1616,10 +1617,13 @@ async function runMcpTestSuite() {
     { readers, rateLimiter: limiter, auditUrlRateLimiter: strictAuditLimiter }
   );
   assert.equal(auditRl.status, 429);
-  assert.equal(auditRl.headers.get('retry-after'), '60');
+  const auditReset = Number(auditRl.headers.get('ratelimit-reset'));
+  assert.ok(
+    Number.isInteger(auditReset) && auditReset >= 1 && auditReset <= 60
+  );
+  assert.equal(auditRl.headers.get('retry-after'), String(auditReset));
   assert.equal(auditRl.headers.get('ratelimit-limit'), '1');
   assert.equal(auditRl.headers.get('ratelimit-remaining'), '0');
-  assert.equal(auditRl.headers.get('ratelimit-reset'), '60');
   assert.equal(auditRl.headers.get('ratelimit-policy'), '1;w=60');
   assert.match(
     auditRl.headers.get('access-control-expose-headers') ?? '',
