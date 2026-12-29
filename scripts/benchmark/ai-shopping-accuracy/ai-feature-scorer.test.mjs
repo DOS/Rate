@@ -1576,6 +1576,8 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     'CCCD 001-234-567-890-1990-01',
     'CCCD 001.234.567.890-1990/01',
     'CCCD 001.234.567.890-1990.5',
+    'Cần CCCD. 100.000.000 VND',
+    'CCCD (100.000.000đ)',
   ];
   for (const safe of negatives) {
     assert.equal(
