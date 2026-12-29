@@ -6,6 +6,15 @@ import { fileURLToPath } from 'node:url';
 
 import { checkStructuredHygiene } from './ai-feature-scorer.mjs';
 import {
+  buildDryRunFixtures,
+  evaluateMcpPromptsList,
+  evaluateMcpResourceTemplatesList,
+  evaluateMcpResourcesList,
+  evaluateMcpToolsList,
+  evaluateWellKnownMcpServerCard,
+  runAgentContractProbe,
+} from './run-agent-contract-probe.mjs';
+import {
   buildOfflineAiToolsDryRunFixtures,
   buildOfflineExtendedMcpToolsDryRunFixtures,
   checkCitationHttpStatus,
@@ -2362,4 +2371,231 @@ test('issue #6333: redactAndBoundErrorText and raw JSON checks handle CMND+phone
     redactAndBoundErrorText('CCCD sốc 079203001234'),
     'CCCD sốc 079203001234'
   );
+});
+
+test('issue #6338: evaluateMcpResourceTemplatesList sanitizes live templateUris and duplicateTemplateUris while preserving raw parity', () => {
+  const fixtures = buildDryRunFixtures();
+  const baseTplPayload = JSON.parse(fixtures.mcpResourceTemplatesList.body);
+  const baseCard = JSON.parse(fixtures.wellKnownMcpServerCard.body);
+
+  const credsTemplate = 'rate://user:secretpass@extra/{slug}';
+  const encodedEmailTemplate = 'rate://extra/alice%40example.com/{slug}';
+  const doubleEncodedEmailTemplate = 'rate://extra/alice%2540example.com/{slug}';
+  const queryTemplate = 'rate://extra/{slug}?access_token=sample_token';
+  const hashTemplate = 'rate://extra/{slug}#secret_fragment_token';
+  const overflowTemplate = 'rate://extra/alice%25252525252540example.com/{slug}';
+  const ambiguousSplitTemplate = 'rate://extra/a//b?x=@c/{slug}';
+  const authorityCredsTemplate = 'rate://user%3Aencodedpass%40extra/{slug}';
+
+  const hostileTemplates = [
+    credsTemplate,
+    encodedEmailTemplate,
+    doubleEncodedEmailTemplate,
+    queryTemplate,
+    hashTemplate,
+    overflowTemplate,
+    ambiguousSplitTemplate,
+    authorityCredsTemplate,
+  ];
+
+  // Include duplicates of credentialed, encoded-email, and query templates.
+  const livePayload = {
+    ...baseTplPayload,
+    result: {
+      resourceTemplates: [
+        ...baseTplPayload.result.resourceTemplates,
+        ...hostileTemplates.map((uriTemplate, idx) => ({ uriTemplate, name: `hostile-${idx}` })),
+        { uriTemplate: credsTemplate, name: 'hostile-dup-creds' },
+        { uriTemplate: encodedEmailTemplate, name: 'hostile-dup-email' },
+        { uriTemplate: queryTemplate, name: 'hostile-dup-query' },
+      ],
+    },
+  };
+
+  const liveEval = evaluateMcpResourceTemplatesList(livePayload, { latencyMs: 5 });
+  assert.equal(liveEval.pass, false);
+  const dupCheck = liveEval.checks.find((c) => c.id === 'templates_valid_and_unique');
+  assert.equal(dupCheck.pass, false);
+  assert.equal(liveEval.details.duplicateTemplateUris.length, 3);
+
+  const serializedLive = JSON.stringify(liveEval);
+  for (const secret of [
+    'secretpass',
+    'encodedpass',
+    'alice@example.com',
+    'alice%40example.com',
+    'alice%2540example.com',
+    'sample_token',
+    'access_token',
+    'secret_fragment_token',
+    'user:secretpass',
+  ]) {
+    assert.equal(serializedLive.includes(secret), false, `liveEval leaked ${secret}`);
+  }
+  assert.equal(
+    liveEval.details.duplicateTemplateUris.some((uri) => uri.includes('[REDACTED:credentials]')),
+    true
+  );
+  assert.equal(
+    liveEval.details.duplicateTemplateUris.some((uri) => uri.includes('[REDACTED:email]')),
+    true
+  );
+  assert.equal(dupCheck.message.includes('[REDACTED:credentials]'), true);
+  assert.equal(dupCheck.sample.includes('[REDACTED:credentials]'), true);
+  assert.equal(
+    liveEval.details.templateUris.some((uri) => uri === '[REDACTED]'),
+    true
+  );
+
+  const mcpToolsDetails = evaluateMcpToolsList(fixtures.mcpToolsList.body, { latencyMs: 5 }).details;
+  const mcpResourcesDetails = evaluateMcpResourcesList(fixtures.mcpResourcesList.body, {
+    latencyMs: 5,
+  }).details;
+  const mcpPromptsDetails = evaluateMcpPromptsList(fixtures.mcpPromptsList.body, {
+    latencyMs: 5,
+  }).details;
+
+  // Live-vs-card parity still compares raw strings: matching raw query template passes parity.
+  const matchingUniqueLive = evaluateMcpResourceTemplatesList(
+    {
+      ...baseTplPayload,
+      result: {
+        resourceTemplates: [
+          ...baseTplPayload.result.resourceTemplates,
+          { uriTemplate: queryTemplate, name: 'query-extra' },
+        ],
+      },
+    },
+    { latencyMs: 5 }
+  );
+  assert.equal(matchingUniqueLive.pass, true);
+  assert.equal(JSON.stringify(matchingUniqueLive).includes('sample_token'), false);
+
+  const matchingCard = {
+    ...baseCard,
+    resourceTemplates: [
+      ...baseCard.resourceTemplates,
+      { uriTemplate: queryTemplate, name: 'query-extra' },
+    ],
+  };
+  const parityMatch = evaluateWellKnownMcpServerCard(JSON.stringify(matchingCard), {
+    headers: fixtures.wellKnownMcpServerCard.headers,
+    mcpToolsDetails,
+    mcpResourcesDetails,
+    mcpPromptsDetails,
+    mcpResourceTemplatesDetails: matchingUniqueLive.details,
+    latencyMs: 5,
+  });
+  assert.equal(parityMatch.details.resourceTemplatesParityPassed, true);
+
+  // Live-vs-card parity detects drift when card omits the raw query string even though both sanitize identically.
+  const driftedCard = {
+    ...baseCard,
+    resourceTemplates: [
+      ...baseCard.resourceTemplates,
+      { uriTemplate: 'rate://extra/{slug}', name: 'clean-extra' },
+    ],
+  };
+  const parityDrift = evaluateWellKnownMcpServerCard(JSON.stringify(driftedCard), {
+    headers: fixtures.wellKnownMcpServerCard.headers,
+    mcpToolsDetails,
+    mcpResourcesDetails,
+    mcpPromptsDetails,
+    mcpResourceTemplatesDetails: matchingUniqueLive.details,
+    latencyMs: 5,
+  });
+  assert.equal(parityDrift.details.resourceTemplatesParityPassed, false);
+  assert.equal(JSON.stringify(parityDrift).includes('sample_token'), false);
+});
+
+test('issue #6338: performPacedFetch and buildErrorProbeRecord redact URLs and error messages on 302 redirect, 429 retry exhaustion, and thrown errors', async () => {
+  const email = 'redirect.user@example.com';
+  const queryVal = 'sample_param_value';
+  const phone = '0912345678';
+  const badUid = `${email}?access_token=${queryVal}`;
+
+  // 302 redirect error on URL with encoded email + query string and query-bearing REST URL.
+  const redirectReport = await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'https://rate.vn',
+    delayMs: 0,
+    maxRetries: 0,
+    includeWave210OriginDiscoveryProbes: true,
+    originEvidenceBadUid: badUid,
+    fetchImpl: async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: `https://evil.example/?token=${queryVal}` },
+      }),
+  });
+
+  const redirectDigest = redirectReport.probes.find((p) => p.id === 'ai_digest_json');
+  assert.equal(redirectDigest.pass, false);
+  assert.match(redirectDigest.error, /^Disallowed HTTP redirect \(302\) from https:\/\/rate\.vn\/api\/v1\/rate\/ai-digest\.$/);
+  assert.equal(redirectDigest.error.includes('?format='), false);
+
+  const redirectBadUid = redirectReport.probes.find((p) => p.id === 'origin_evidence_bad_uid_negative');
+  assert.equal(redirectBadUid.pass, false);
+  assert.equal(redirectBadUid.error.includes('[REDACTED:email]'), true);
+  assert.equal(redirectBadUid.error.includes(email), false);
+  assert.equal(redirectBadUid.error.includes(queryVal), false);
+  assert.equal(redirectBadUid.error.includes('access_token'), false);
+  const redirectBadUidCheck = redirectBadUid.checks.find((c) => c.id === 'request_completed');
+  assert.equal(redirectBadUidCheck.message.includes(email), false);
+  assert.equal(redirectBadUidCheck.sample.includes(queryVal), false);
+  const redirectBadUidJson = JSON.stringify(redirectBadUid);
+  assert.equal(redirectBadUidJson.includes(email), false);
+  assert.equal(redirectBadUidJson.includes(queryVal), false);
+  assert.equal(redirectBadUidJson.includes('access_token'), false);
+
+  // 429 retry-exhaustion error (maxRetries: -1 hits the exhaustedError path directly).
+  const exhaustedReport = await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'https://rate.vn',
+    delayMs: 0,
+    maxRetries: -1,
+    includeWave210OriginDiscoveryProbes: true,
+    originEvidenceBadUid: badUid,
+    fetchImpl: async () => new Response('Too Many Requests', { status: 429 }),
+  });
+
+  const exhaustedDigest = exhaustedReport.probes.find((p) => p.id === 'ai_digest_json');
+  assert.equal(exhaustedDigest.pass, false);
+  assert.equal(exhaustedDigest.error, 'Exhausted retries for GET https://rate.vn/api/v1/rate/ai-digest');
+
+  const exhaustedBadUid = exhaustedReport.probes.find((p) => p.id === 'origin_evidence_bad_uid_negative');
+  assert.equal(exhaustedBadUid.pass, false);
+  assert.equal(exhaustedBadUid.error.includes('[REDACTED:email]'), true);
+  assert.equal(exhaustedBadUid.error.includes(email), false);
+  assert.equal(exhaustedBadUid.error.includes(queryVal), false);
+  assert.equal(exhaustedBadUid.error.includes('access_token'), false);
+  const exhaustedBadUidJson = JSON.stringify(exhaustedBadUid);
+  assert.equal(exhaustedBadUidJson.includes(email), false);
+  assert.equal(exhaustedBadUidJson.includes(queryVal), false);
+  assert.equal(exhaustedBadUidJson.includes('access_token'), false);
+
+  // buildErrorProbeRecord wraps arbitrary thrown error messages with redactProbeText(..., 200).
+  const padding = 'x'.repeat(260);
+  const thrownReport = await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'https://rate.vn',
+    delayMs: 0,
+    maxRetries: 0,
+    fetchImpl: async () => {
+      throw new Error(`Socket failed for ${email} phone ${phone} \u2014 ${padding}`);
+    },
+  });
+
+  const thrownProbe = thrownReport.probes[0];
+  assert.equal(thrownProbe.pass, false);
+  assert.ok(thrownProbe.error.length <= 200);
+  assert.equal(thrownProbe.error.includes(email), false);
+  assert.equal(thrownProbe.error.includes(phone), false);
+  assert.equal(thrownProbe.error.includes('\u2014'), false);
+  assert.equal(thrownProbe.error.includes('[REDACTED:email]'), true);
+  assert.equal(thrownProbe.error.includes('[REDACTED:phone]'), true);
+  const thrownCheck = thrownProbe.checks.find((c) => c.id === 'request_completed');
+  assert.equal(thrownCheck.message.includes(email), false);
+  assert.equal(thrownCheck.sample.includes(phone), false);
+  assert.ok(thrownCheck.sample.length <= 200);
 });

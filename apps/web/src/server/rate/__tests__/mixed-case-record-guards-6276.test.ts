@@ -22,6 +22,14 @@ const MIXED_CASE_UNSAFE_KEYS = [
   'Constructor',
   'Prototype',
 ] as const;
+const LONE_SURROGATE_UNSAFE_KEYS = [
+  '\uD800__proto__',
+  '__PRO\uDC00TO__',
+  'constructor\uDFFF',
+  '\uDBFFConstructor\uD800',
+  'proto\uD83Dtype',
+  '\uDC00Prototype',
+] as const;
 const SAMPLE_UID =
   '0x9a4f1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2e81c';
 const SAMPLE_PLACE_ID = '22222222-2222-4222-8222-222222222222';
@@ -98,10 +106,13 @@ function makeHostileObjects<T extends object>(
   readonly value: T;
 }> {
   const cases: Array<{ readonly label: string; readonly value: T }> = [];
-  for (const key of MIXED_CASE_UNSAFE_KEYS) {
+  for (const key of [
+    ...MIXED_CASE_UNSAFE_KEYS,
+    ...LONE_SURROGATE_UNSAFE_KEYS,
+  ]) {
     for (const enumerable of [true, false]) {
       cases.push({
-        label: `own "${key}" (enumerable=${String(enumerable)})`,
+        label: `own ${JSON.stringify(key)} (enumerable=${String(enumerable)})`,
         value: attachOwnKey(baseFactory(), key, enumerable),
       });
     }
@@ -144,22 +155,24 @@ describe('Mixed-case unsafe own keys and throwing ownKeys (DOS/Rate#6276)', () =
       'constructor',
       'prototype',
       ...MIXED_CASE_UNSAFE_KEYS,
+      ...LONE_SURROGATE_UNSAFE_KEYS,
     ]) {
+      const label = JSON.stringify(key);
       assert.equal(
         hasUnsafeOwnKey(attachOwnKey({ ok: true }, key, true)),
         true,
-        `expected enumerable "${key}" to be rejected`
+        `expected enumerable ${label} to be rejected`
       );
       assert.equal(
         hasUnsafeOwnKey(attachOwnKey({ ok: true }, key, false)),
         true,
-        `expected non-enumerable "${key}" to be rejected`
+        `expected non-enumerable ${label} to be rejected`
       );
       const nullProto = Object.create(null) as Record<string, unknown>;
       assert.equal(
         hasUnsafeOwnKey(attachOwnKey(nullProto, key, false)),
         true,
-        `expected null-proto "${key}" to be rejected`
+        `expected null-proto ${label} to be rejected`
       );
     }
 
@@ -172,6 +185,25 @@ describe('Mixed-case unsafe own keys and throwing ownKeys (DOS/Rate#6276)', () =
       ),
       true
     );
+    assert.equal(
+      hasUnsafeOwnKey(
+        attachOwnKey({ ok: true }, 'to\uD800String', false),
+        new Set(['tostring'])
+      ),
+      true,
+      'custom unsafeKeys must also match after lone surrogates are stripped'
+    );
+    for (const key of [
+      '\uD800name',
+      'constructor\u{1F600}',
+      'my_constructor',
+    ]) {
+      assert.equal(
+        hasUnsafeOwnKey(attachOwnKey({ ok: true }, key, true)),
+        false,
+        `expected safe key ${JSON.stringify(key)} to be accepted`
+      );
+    }
   });
 
   it('1. item-view-telemetry rejects mixed-case unsafe own keys and throwing ownKeys on envelopes and arrays', () => {

@@ -247,13 +247,13 @@ function createMixedCategoryDealRadar(): CrossPlatformDealRadarResponse {
 describe('DOS/Rate#6041 Wave 195 rate://digest/deals/{category} template & AI discovery sync', () => {
   it('registers template #8 rate://digest/deals/{category}, updates server instructions, and keeps tool count at 21', async () => {
     assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
-    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 8);
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
     assert.equal(
       MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY,
       'rate://digest/deals/{category}'
     );
     assert.ok(
-      MCP_SERVER_INSTRUCTIONS.includes('8 dynamic Markdown resource templates')
+      MCP_SERVER_INSTRUCTIONS.includes('9 dynamic Markdown resource templates')
     );
     assert.ok(
       MCP_SERVER_INSTRUCTIONS.includes(
@@ -281,7 +281,7 @@ describe('DOS/Rate#6041 Wave 195 rate://digest/deals/{category} template & AI di
         }>;
       };
     };
-    assert.equal(listJson.result.resourceTemplates.length, 8);
+    assert.equal(listJson.result.resourceTemplates.length, 9);
     const tpl = listJson.result.resourceTemplates[7]!;
     assert.equal(
       tpl.uriTemplate,
@@ -301,7 +301,7 @@ describe('DOS/Rate#6041 Wave 195 rate://digest/deals/{category} template & AI di
     };
     const descriptor = buildRateWellKnownMcpDescriptor();
     assert.equal(wellKnownJson.tools.length, 21);
-    assert.equal(wellKnownJson.resourceTemplates.length, 8);
+    assert.equal(wellKnownJson.resourceTemplates.length, 9);
     assert.deepEqual(
       wellKnownJson.resourceTemplates,
       descriptor.resourceTemplates

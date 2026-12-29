@@ -131,11 +131,11 @@ async function callComplete(
 }
 
 describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', () => {
-  it('advertises capabilities.completions: {} in initialize and well-known server card while keeping 21/4/8/5 counts', async () => {
+  it('advertises capabilities.completions: {} in initialize and well-known server card while keeping 21/4/9/6 counts', async () => {
     assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
     assert.equal(MCP_RESOURCE_DEFINITIONS.length, 4);
-    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 8);
-    assert.equal(MCP_PROMPT_DEFINITIONS.length, 5);
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 6);
     assert.equal(DEAL_RADAR_CATEGORY_SLUGS.length, 19);
 
     for (const version of ['2025-06-18', '2025-03-26', '2024-11-05'] as const) {
@@ -172,8 +172,8 @@ describe('DOS/Rate#6057 Wave 196 MCP completion/complete autocomplete engine', (
     assert.deepEqual(descriptor.capabilities.completions, {});
     assert.equal(descriptor.tools.length, 21);
     assert.equal(descriptor.resources.length, 4);
-    assert.equal(descriptor.resourceTemplates.length, 8);
-    assert.equal(descriptor.prompts.length, 5);
+    assert.equal(descriptor.resourceTemplates.length, 9);
+    assert.equal(descriptor.prompts.length, 6);
   });
 
   it('documents completion/complete in MCP_SERVER_INSTRUCTIONS, llms.txt (<= 20 KB), and llms-full.txt (<= 30 KB)', () => {

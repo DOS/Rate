@@ -201,8 +201,8 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 8 resou
 
     assert.deepEqual(card.capabilities.completions, {});
     assert.deepEqual(card.capabilities, descriptor.capabilities);
-    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 8);
-    assert.equal(card.resourceTemplates.length, 8);
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
+    assert.equal(card.resourceTemplates.length, 9);
     assert.deepEqual(card.resourceTemplates, descriptor.resourceTemplates);
     assert.deepEqual(
       card.resourceTemplates.map((t) => t.uriTemplate),
@@ -251,7 +251,7 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 8 resou
       mcpExt.params.resourceTemplateCount,
       MCP_RESOURCE_TEMPLATE_DEFINITIONS.length
     );
-    assert.equal(mcpExt.params.resourceTemplateCount, 8);
+    assert.equal(mcpExt.params.resourceTemplateCount, 9);
     assert.equal(
       mcpExt.params.digestDealCategories,
       DEAL_RADAR_CATEGORY_SLUGS.length

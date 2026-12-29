@@ -6903,10 +6903,11 @@ async function runMcpTestSuite() {
     '/llms.txt must contain zero em-dashes or en-dashes'
   );
 
-  // DOS/Rate#4107: Gemini / OpenAPI 3.0 subset schema hygiene across all 16 MCP tools
+  // DOS/Rate#4107 & #6336: Gemini / OpenAPI 3.0 subset schema hygiene across all MCP tools
+  // (boolean additionalProperties remains forbidden; object-valued map schemas are allowed
+  // and recursively validated for dynamic dictionary fields like compare weights).
   const FORBIDDEN_GEMINI_SCHEMA_KEYS = new Set([
     '$schema',
-    'additionalProperties',
     'exclusiveMinimum',
     'exclusiveMaximum',
     'propertyNames',
@@ -6932,6 +6933,17 @@ async function runMcpTestSuite() {
     }
     const record = node as Record<string, unknown>;
     for (const [key, value] of Object.entries(record)) {
+      if (key === 'additionalProperties') {
+        assert.ok(
+          value !== null && typeof value === 'object' && !Array.isArray(value),
+          `${nodePath}.additionalProperties must be a schema object (boolean values are forbidden for Gemini compatibility)`
+        );
+        assertGeminiCompatibleSchemaNode(
+          value,
+          `${nodePath}.additionalProperties`
+        );
+        continue;
+      }
       assert.equal(
         FORBIDDEN_GEMINI_SCHEMA_KEYS.has(key),
         false,
@@ -7053,10 +7065,17 @@ async function runMcpTestSuite() {
       .inputSchema as { properties: Record<string, Record<string, unknown>> }
   ).properties;
   assert.equal(compareProps.weights?.type, 'object');
-  assert.equal('additionalProperties' in (compareProps.weights ?? {}), false);
-  assert.ok(
-    compareProps.weights?.properties !== null &&
-      typeof compareProps.weights?.properties === 'object'
+  assert.deepEqual(compareProps.weights?.properties, {});
+  assert.equal(compareProps.weights?.maxProperties, 16);
+  assert.deepEqual(compareProps.weights?.additionalProperties, {
+    type: 'number',
+    minimum: 0,
+    maximum: 100,
+    description: 'Relative weight (0 to 100) for the criterion key.',
+  });
+  assert.match(
+    String(compareProps.weights?.description ?? ''),
+    /category_criteria_keys/
   );
 
   // Direct unit coverage for sanitizeMcpInputJsonSchema edge cases
@@ -7553,16 +7572,19 @@ async function runMcpTestSuite() {
     }
   }
 
-  // Confirm compare_devices_by_use_case.weights nested keys (86 keys) are all described
+  // DOS/Rate#6336: compare_devices_by_use_case.weights is published as a compact
+  // numeric map (0..100, maxProperties: 16) pointing to category_criteria_keys
+  // rather than expanding 86 near-identical nested properties into tools/list.
   const compareWeightsProps = (compareProps.weights?.properties ??
     {}) as Record<string, { description?: string }>;
-  assert.ok(
-    Object.keys(compareWeightsProps).length >= 85,
-    'compare_devices_by_use_case.weights must expose all canonical criteria keys'
+  assert.equal(
+    Object.keys(compareWeightsProps).length,
+    0,
+    'compare_devices_by_use_case.weights must stay a compact map without expanded criterion keys'
   );
   assert.ok(
-    totalDescribedSchemaNodes >= 160,
-    `expected >= 160 described inputSchema nodes across all 21 tools, got ${totalDescribedSchemaNodes}`
+    totalDescribedSchemaNodes >= 90,
+    `expected >= 90 described inputSchema nodes across all 21 tools, got ${totalDescribedSchemaNodes}`
   );
 
   // Runtime structuredContent <-> outputSchema conformance on success AND isError: true
@@ -7722,8 +7744,222 @@ async function runMcpTestSuite() {
     assertPayloadMatchesOutputSchema(check.name, body.result.structuredContent);
   }
 
+  // =========================================================================
+  // 21. DOS/Rate#6336: Compact compare weights map & tools/list size budget
+  // =========================================================================
+  const compactListRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'tools-list-budget-6336',
+        method: 'tools/list',
+      })
+    ),
+    {
+      readers,
+      rateLimiter: outputSchemaLimiter,
+      auditUrlRateLimiter: outputSchemaLimiter,
+    }
+  );
+  assert.equal(compactListRes.status, 200);
+  const compactListJson = (await compactListRes.json()) as {
+    result: {
+      tools: Array<{
+        name: string;
+        description: string;
+        inputSchema: Record<string, unknown>;
+      }>;
+    };
+  };
+  const compareToolListed = compactListJson.result.tools.find(
+    (t) => t.name === 'compare_devices_by_use_case'
+  )!;
+  const compareInputSchemaChars = JSON.stringify(
+    compareToolListed.inputSchema
+  ).length;
+  assert.ok(
+    compareInputSchemaChars < 3_000,
+    `compare_devices_by_use_case inputSchema must be < 3,000 chars, got ${compareInputSchemaChars}`
+  );
+  const totalDescAndInputChars = compactListJson.result.tools.reduce(
+    (sum, t) =>
+      sum + t.description.length + JSON.stringify(t.inputSchema).length,
+    0
+  );
+  assert.ok(
+    totalDescAndInputChars <= 40_000,
+    `total tools/list descriptions + inputSchemas must stay <= 40,000 chars, got ${totalDescAndInputChars}`
+  );
+
+  // sanitizeMcpInputJsonSchema strips boolean additionalProperties while keeping
+  // and recursively sanitizing object-valued map schemas.
+  const sanitizedMapSchema = sanitizeMcpInputJsonSchema({
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      allowTrue: { type: 'object', additionalProperties: true },
+      weights: {
+        type: 'object',
+        maxProperties: 16,
+        additionalProperties: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'number',
+          exclusiveMinimum: 0,
+          maximum: 100,
+          default: 10,
+        },
+      },
+    },
+  }) as {
+    additionalProperties?: unknown;
+    properties: {
+      allowTrue: { additionalProperties?: unknown };
+      weights: {
+        maxProperties?: number;
+        additionalProperties?: Record<string, unknown>;
+      };
+    };
+  };
+  assert.equal('additionalProperties' in sanitizedMapSchema, false);
+  assert.equal(
+    'additionalProperties' in sanitizedMapSchema.properties.allowTrue,
+    false
+  );
+  assert.equal(sanitizedMapSchema.properties.weights.maxProperties, 16);
+  assert.deepEqual(sanitizedMapSchema.properties.weights.additionalProperties, {
+    type: 'number',
+    minimum: 0,
+    maximum: 100,
+  });
+
+  // Server-side validation still enforces range, type, maxProperties, and unsafe keys.
+  const validWeightKeyList = [
+    'display',
+    'performance',
+    'camera',
+    'battery',
+    'value',
+    'design',
+    'software',
+    'sound',
+    'anc',
+    'comfort',
+    'calls',
+    'cooling',
+    'energy_efficiency',
+    'durability',
+    'noise',
+    'price',
+    'screen',
+  ] as const;
+  const sixteenValidWeights = Object.fromEntries(
+    validWeightKeyList.slice(0, 16).map((k) => [k, 10])
+  );
+  const seventeenValidWeights = Object.fromEntries(
+    validWeightKeyList.map((k) => [k, 10])
+  );
+  const sixteenKeysRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'weights-exactly-16-keys-6336',
+        method: 'tools/call',
+        params: {
+          name: 'compare_devices_by_use_case',
+          arguments: {
+            slugs: [iphoneProduct.slug, galaxyProduct.slug],
+            weights: sixteenValidWeights,
+          },
+        },
+      })
+    ),
+    {
+      readers,
+      rateLimiter: outputSchemaLimiter,
+      auditUrlRateLimiter: outputSchemaLimiter,
+    }
+  );
+  assert.equal(sixteenKeysRes.status, 200);
+  const sixteenKeysJson = (await sixteenKeysRes.json()) as {
+    result?: { structuredContent?: { ok?: boolean } };
+  };
+  assert.equal(sixteenKeysJson.result?.structuredContent?.ok, true);
+
+  for (const [
+    caseId,
+    rawWeightsJson,
+    expectedStatus,
+    expectedCode,
+    expectedMsgRe,
+  ] of [
+    [
+      'weights-too-many-keys-6336',
+      JSON.stringify(seventeenValidWeights),
+      200,
+      -32602,
+      /at most 16 custom weight keys/,
+    ],
+    [
+      'weights-out-of-range-high-6336',
+      '{"performance":101}',
+      200,
+      -32602,
+      undefined,
+    ],
+    [
+      'weights-out-of-range-low-6336',
+      '{"performance":-1}',
+      200,
+      -32602,
+      undefined,
+    ],
+    ['weights-non-number-6336', '{"performance":"50"}', 200, -32602, undefined],
+    [
+      'weights-unsafe-constructor-6336',
+      '{"constructor":50}',
+      400,
+      -32600,
+      undefined,
+    ],
+    [
+      'weights-unsafe-prototype-6336',
+      '{"prototype":50}',
+      400,
+      -32600,
+      undefined,
+    ],
+    ['weights-unsafe-proto-6336', '{"__proto__":50}', 400, -32600, undefined],
+  ] as const) {
+    const res = await handleMcpHttpPost(
+      makeMcpRequest(
+        `{"jsonrpc":"2.0","id":"${caseId}","method":"tools/call","params":{"name":"compare_devices_by_use_case","arguments":{"slugs":[${JSON.stringify(iphoneProduct.slug)},${JSON.stringify(galaxyProduct.slug)}],"weights":${rawWeightsJson}}}}`
+      ),
+      {
+        readers,
+        rateLimiter: outputSchemaLimiter,
+        auditUrlRateLimiter: outputSchemaLimiter,
+      }
+    );
+    assert.equal(res.status, expectedStatus, `${caseId} status`);
+    const body = (await res.json()) as {
+      error?: { code: number; message?: string };
+    };
+    assert.equal(
+      body.error?.code,
+      expectedCode,
+      `${caseId} must return ${expectedCode}`
+    );
+    if (expectedMsgRe) {
+      assert.match(
+        body.error?.message ?? '',
+        expectedMsgRe,
+        `${caseId} error message`
+      );
+    }
+  }
+
   console.warn(
-    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729, #4107, #4555)'
+    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729, #4107, #4555, #6336)'
   );
 }
 

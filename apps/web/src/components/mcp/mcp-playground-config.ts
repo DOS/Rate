@@ -437,6 +437,8 @@ const SAFE_COMPLETION_ARG_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 const METHOD_NOT_FOUND_TEXT_RE = /method not found/i;
 const MCP_RESOURCE_URI_SYNTAX_RE =
   /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
+const MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE =
+  /^rate:\/\/origin\/[a-zA-Z0-9._-](?:[a-zA-Z0-9._-]|%2[fF])*$/;
 const MCP_RESOURCE_TEMPLATE_URI_RE =
   /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/(?:[a-zA-Z0-9._-]|\{[a-zA-Z][a-zA-Z0-9_]*\})+)+$/;
 const PRINTABLE_ASCII_HEADER_RE = /^[\x20-\x7E]+$/;
@@ -2559,7 +2561,8 @@ export function validateMcpResourceUriInput(
     trimmed.includes('..') ||
     trimmed.includes('{') ||
     trimmed.includes('}') ||
-    !MCP_RESOURCE_URI_SYNTAX_RE.test(trimmed)
+    (!MCP_RESOURCE_URI_SYNTAX_RE.test(trimmed) &&
+      !MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE.test(trimmed))
   ) {
     return { ok: false, message: copy.resourcesUriInvalid };
   }
@@ -2575,7 +2578,8 @@ export function buildMcpResourceReadRequest(
     trimmed.length > 0 &&
     trimmed.length <= MCP_RESOURCE_URI_MAX_LENGTH &&
     !trimmed.includes('..') &&
-    MCP_RESOURCE_URI_SYNTAX_RE.test(trimmed)
+    (MCP_RESOURCE_URI_SYNTAX_RE.test(trimmed) ||
+      MCP_ORIGIN_RESOURCE_URI_SYNTAX_RE.test(trimmed))
       ? trimmed
       : 'rate://llms.txt';
   return {
@@ -3743,6 +3747,7 @@ const DEFAULT_PROMPT_ARG_EXAMPLES: Readonly<Record<string, string>> = {
   budget_vnd: '20000000',
   merchant_query: 'cellphones-official',
   slug: 'apple-iphone-16-pro-max-256gb',
+  code: 'apple-iphone-16-pro-max-256gb',
 };
 
 export function buildDefaultPromptArgs(

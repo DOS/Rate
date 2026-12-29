@@ -4,8 +4,9 @@
 // Read-only, zero-cost deterministic probe that verifies:
 //   1. POST /api/mcp (`tools/list`) exposes `match_shopping_intent` and
 //      `advise_buy_or_wait` with the expected 21 read-only tools.
-//   2. POST /api/mcp (`prompts/list`, `prompts/get`) exposes 5 prompts incl.
-//      `advise-buy-or-wait` and renders it cleanly for default slug & locale.
+//   2. POST /api/mcp (`prompts/list`, `prompts/get`) exposes 6 prompts incl.
+//      `advise-buy-or-wait` and `verify-product-origin`, rendering cleanly for
+//      default slug & locale.
 //   3. POST /api/mcp (`resources/list`, `resources/read`) exposes 4 static
 //      resources incl. `rate://digest/deals` and `rate://llms.txt` with strict
 //      5-star, ASCII hyphen, and canonical https://rate.vn compliance.
@@ -18,8 +19,8 @@
 //   7. GET /api/v1/rate/buy-or-wait returns a valid verdict/confidence/signals
 //      schema with canonical https://rate.vn citation URLs.
 //   8. GET /.well-known/agent-card.json and /.well-known/mcp/server-card.json
-//      match live MCP parity (21 tools, 4 resources, 5 prompts, read-only
-//      flags, `advise-buy-or-wait` skill, and hygiene invariants).
+//      match live MCP parity (21 tools, 4 resources, 6 prompts, 9 templates,
+//      read-only flags, `advise-buy-or-wait` skill, and hygiene invariants).
 //
 // Enforces strict HTTPS/allowlisted origin validation (no SSRF), disables
 // redirects, tracks latency thresholds, paces sequential requests, and supports
@@ -45,13 +46,14 @@ export const REQUIRED_MCP_TOOLS = Object.freeze([
   'match_shopping_intent',
   'advise_buy_or_wait',
 ]);
-export const EXPECTED_MCP_PROMPT_COUNT = 5;
+export const EXPECTED_MCP_PROMPT_COUNT = 6;
 export const REQUIRED_MCP_PROMPTS = Object.freeze([
   'compare-products',
   'find-real-deals',
   'audit-merchant-trust',
   'build-shopping-plan',
   'advise-buy-or-wait',
+  'verify-product-origin',
 ]);
 export const EXPECTED_MCP_RESOURCE_COUNT = 4;
 export const REQUIRED_MCP_RESOURCES = Object.freeze([
@@ -75,6 +77,12 @@ export const WAVE198_MCP_RESOURCE_TEMPLATE_COUNT = 8;
 export const WAVE198_MCP_RESOURCE_TEMPLATES = Object.freeze([
   ...BASELINE_MCP_RESOURCE_TEMPLATES,
   COMPLETION_DIGEST_URI_TEMPLATE,
+]);
+export const ORIGIN_URI_TEMPLATE = 'rate://origin/{code}';
+export const WAVE215_MCP_RESOURCE_TEMPLATE_COUNT = 9;
+export const WAVE215_MCP_RESOURCE_TEMPLATES = Object.freeze([
+  ...WAVE198_MCP_RESOURCE_TEMPLATES,
+  ORIGIN_URI_TEMPLATE,
 ]);
 export const EXPECTED_AGENT_COMPLETION_METHOD = 'completion/complete';
 export const COMPLETION_PRODUCT_URI_TEMPLATE = 'rate://product/{category}/{slug}';
@@ -3879,6 +3887,8 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
   };
 }
 
+const RAW_TEMPLATE_URIS_BY_DETAILS = new WeakMap();
+
 /**
  * Evaluates MCP `resources/templates/list` asserting `>= 7` templates and
  * presence of all 7 baseline URI templates (merge-order independent with #6041).
@@ -3890,6 +3900,9 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     headers = {},
     minTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
     baselineTemplates = BASELINE_MCP_RESOURCE_TEMPLATES,
+    requiredTemplates = minTemplateCount >= WAVE215_MCP_RESOURCE_TEMPLATE_COUNT
+      ? [ORIGIN_URI_TEMPLATE]
+      : [],
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -3961,6 +3974,10 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     duplicateTemplateUris.length === 0 &&
     templateUris.length === templates.length;
 
+  const sanitizeTemplateUri = (uri) => sanitizeDiscoveryUrl(uri, 200) ?? '[REDACTED]';
+  const safeTemplateUris = templateUris.map(sanitizeTemplateUri);
+  const safeDuplicateTemplateUris = duplicateTemplateUris.map(sanitizeTemplateUri);
+
   checks.push(
     makeCheck(
       'templates_valid_and_unique',
@@ -3969,14 +3986,14 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
         ? 'Invalid JSON-RPC 2.0 resources/templates/list envelope.'
         : malformedTemplateIndexes.length > 0
           ? `Found ${malformedTemplateIndexes.length} malformed resource template entr(y/ies) without a valid uriTemplate.`
-          : duplicateTemplateUris.length > 0
-            ? `Found duplicate uriTemplate entr(y/ies): ${duplicateTemplateUris.join(', ')}.`
+          : safeDuplicateTemplateUris.length > 0
+            ? `Found duplicate uriTemplate entr(y/ies): ${safeDuplicateTemplateUris.join(', ')}.`
             : `All ${templateUris.length} resource templates have valid unique uriTemplate strings.`,
       !isJsonRpcOk
         ? 'invalid_envelope'
         : malformedTemplateIndexes.length > 0
           ? `malformed_index:${malformedTemplateIndexes[0]}`
-          : duplicateTemplateUris[0] ?? `${templateUris.length}`
+          : safeDuplicateTemplateUris[0] ?? `${templateUris.length}`
     )
   );
 
@@ -3991,15 +4008,23 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     )
   );
 
-  const missingTemplates = baselineTemplates.filter((uri) => !templateSet.has(uri));
+  const requiredTemplateList = Array.isArray(requiredTemplates)
+    ? requiredTemplates.filter((uri) => typeof uri === 'string' && uri.length > 0)
+    : [];
+  const expectedTemplateList = Array.from(
+    new Set([...baselineTemplates, ...requiredTemplateList])
+  );
+  const missingTemplates = expectedTemplateList.filter((uri) => !templateSet.has(uri));
   checks.push(
     makeCheck(
       'baseline_templates_present',
       missingTemplates.length === 0,
       missingTemplates.length === 0
-        ? `All ${baselineTemplates.length} baseline resource URI templates are present.`
-        : `Missing baseline resource template(s): ${missingTemplates.join(', ')}.`,
-      missingTemplates[0] ?? `${baselineTemplates.length}/${baselineTemplates.length}`
+        ? requiredTemplateList.length > 0
+          ? `All ${baselineTemplates.length} baseline and required resource URI templates are present (${requiredTemplateList.join(', ')}).`
+          : `All ${baselineTemplates.length} baseline resource URI templates are present.`
+        : `Missing required resource template(s): ${missingTemplates.join(', ')}.`,
+      missingTemplates[0] ?? `${expectedTemplateList.length}/${expectedTemplateList.length}`
     )
   );
 
@@ -4037,6 +4062,20 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     )
   );
 
+  const details = {
+    templateCount: templates.length,
+    validTemplateCount: templateUris.length,
+    uniqueTemplateCount: templateSet.size,
+    malformedTemplateCount: malformedTemplateIndexes.length,
+    malformedTemplateIndexes,
+    duplicateTemplateUris: safeDuplicateTemplateUris,
+    templatesWellFormed,
+    minTemplateCount,
+    templateUris: safeTemplateUris,
+    missingTemplates,
+  };
+  RAW_TEMPLATE_URIS_BY_DETAILS.set(details, templateUris);
+
   return {
     id: 'mcp_resource_templates_list',
     label: 'MCP resources/templates/list',
@@ -4046,18 +4085,7 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     latencyMs: roundMs(latencyMs),
     safeHeaders: extractSafeHeaders(headers),
     checks,
-    details: {
-      templateCount: templates.length,
-      validTemplateCount: templateUris.length,
-      uniqueTemplateCount: templateSet.size,
-      malformedTemplateCount: malformedTemplateIndexes.length,
-      malformedTemplateIndexes,
-      duplicateTemplateUris,
-      templatesWellFormed,
-      minTemplateCount,
-      templateUris,
-      missingTemplates,
-    },
+    details,
     pass: checks.every((c) => c.pass),
     error: null,
   };
@@ -6066,7 +6094,7 @@ export function evaluateWellKnownAgentCard(rawBody, options = {}) {
     headers = {},
     requiredSkills = REQUIRED_AGENT_CARD_SKILLS,
     expectedCompletionMethod = EXPECTED_AGENT_COMPLETION_METHOD,
-    minResourceTemplateCount = WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+    minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
@@ -6314,7 +6342,7 @@ function sameStringSet(listA, listB) {
 
 /**
  * Evaluates GET /.well-known/mcp/server-card.json and checks live parity with
- * MCP `tools/list` (21), `resources/list` (4), and `prompts/list` (5).
+ * MCP `tools/list` (21), `resources/list` (4), and `prompts/list` (6).
  */
 export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
   const {
@@ -6327,8 +6355,9 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     expectedCompletionMethod = EXPECTED_AGENT_COMPLETION_METHOD,
     expectedMaxCompletionValues = MAX_MCP_COMPLETION_VALUES,
     expectedDigestDealCategories = EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
-    minResourceTemplateCount = WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+    minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     requiredDigestTemplate = COMPLETION_DIGEST_URI_TEMPLATE,
+    requiredOriginTemplate = ORIGIN_URI_TEMPLATE,
     requiredTools = REQUIRED_MCP_TOOLS,
     requiredResources = REQUIRED_MCP_RESOURCES,
     requiredPrompts = REQUIRED_MCP_PROMPTS,
@@ -6499,7 +6528,10 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     .filter((t) => isPlainObject(t) && isValidTemplateUri(t.uriTemplate))
     .map((t) => t.uriTemplate);
   const templateParityEvaluated = Array.isArray(mcpResourceTemplatesDetails?.templateUris);
-  const liveTemplateUris = templateParityEvaluated ? mcpResourceTemplatesDetails.templateUris : [];
+  const liveTemplateUris = templateParityEvaluated
+    ? RAW_TEMPLATE_URIS_BY_DETAILS.get(mcpResourceTemplatesDetails) ??
+      mcpResourceTemplatesDetails.templateUris
+    : [];
   const liveTemplateCount = templateParityEvaluated
     ? typeof mcpResourceTemplatesDetails.templateCount === 'number' &&
       Number.isInteger(mcpResourceTemplatesDetails.templateCount) &&
@@ -6560,6 +6592,9 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     if (requiredDigestTemplate && !cardTemplateUris.includes(requiredDigestTemplate)) {
       templateParityErrors.push(`missing required template ${requiredDigestTemplate}`);
     }
+    if (requiredOriginTemplate && !cardTemplateUris.includes(requiredOriginTemplate)) {
+      templateParityErrors.push(`missing required template ${requiredOriginTemplate}`);
+    }
     templateParityErrors.push(...liveTemplatesErrors);
     if (templateParityEvaluated && !sameStringSet(cardTemplateUris, liveTemplateUris)) {
       templateParityErrors.push(
@@ -6567,6 +6602,9 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       );
     }
   }
+  const requiredTemplatesSummary = [requiredDigestTemplate, requiredOriginTemplate]
+    .filter(Boolean)
+    .join(', ');
   checks.push(
     makeCheck(
       'resource_templates_parity',
@@ -6574,7 +6612,7 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
       templateParityErrors.length === 0
         ? templateParityEvaluated
           ? `server-card.json exposes ${cardTemplateUris.length} resource templates matching live MCP resources/templates/list.`
-          : `server-card.json exposes ${cardTemplateUris.length} resource templates including ${requiredDigestTemplate}.`
+          : `server-card.json exposes ${cardTemplateUris.length} resource templates including ${requiredTemplatesSummary}.`
         : `server-card.json resourceTemplates check failed: ${templateParityErrors.join('; ')}.`,
       templateParityErrors[0] ?? String(cardTemplateUris.length)
     )
@@ -7870,7 +7908,7 @@ export function evaluateOriginEvidenceBadUidNegative(rawBody, options = {}) {
     headers = {},
     badUid = DEFAULT_ORIGIN_EVIDENCE_BAD_UID,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
-    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(redactProbeText(String(badUid), 64))}`,
+    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(sanitizeDiscoveryUrl(String(badUid), 64) ?? '[REDACTED]')}`,
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
@@ -8437,7 +8475,7 @@ export function evaluateWellKnownMcpJson(rawBody, options = {}) {
     expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
-    minResourceTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+    minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
   } = options;
 
@@ -9091,7 +9129,17 @@ export function buildDryRunFixtures({
             { name: 'slug', description: 'Canonical Rate product slug.', required: true },
             { name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false },
           ]
-        : [{ name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false }],
+        : name === 'verify-product-origin'
+          ? [
+              {
+                name: 'code',
+                description:
+                  'Retail GTIN barcode, brand MPN, Rate slug, or DOS Chain UID (zero-PII: no IMEI/serial/CCCD).',
+                required: true,
+              },
+              { name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false },
+            ]
+          : [{ name: 'locale', description: 'Optional output locale ("vi" or "en").', required: false }],
   }));
 
   const resources = [
@@ -9125,7 +9173,7 @@ export function buildDryRunFixtures({
     },
   ];
 
-  const resourceTemplates = WAVE198_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
+  const resourceTemplates = WAVE215_MCP_RESOURCE_TEMPLATES.map((uriTemplate, idx) => ({
     uriTemplate,
     name: `template-${idx + 1}`,
     title: `Rate Template ${idx + 1}`,
@@ -9308,7 +9356,7 @@ export function buildDryRunFixtures({
             readOnly: true,
             completions: true,
             completionMethod: EXPECTED_AGENT_COMPLETION_METHOD,
-            resourceTemplateCount: WAVE198_MCP_RESOURCE_TEMPLATE_COUNT,
+            resourceTemplateCount: WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
             digestDealCategories: EXPECTED_DIGEST_COMPLETION_CATEGORY_COUNT,
           },
         },
@@ -10245,7 +10293,7 @@ export function buildDryRunFixtures({
         },
         tools: tools.map((t) => ({ name: t.name, title: t.title, description: t.description, readOnly: true })),
         resources: serverCardPayload.resources,
-        resourceTemplates: WAVE198_MCP_RESOURCE_TEMPLATES.map((uriTemplate) => ({
+        resourceTemplates: WAVE215_MCP_RESOURCE_TEMPLATES.map((uriTemplate) => ({
           uriTemplate,
           name: uriTemplate,
           title: uriTemplate,
@@ -10316,7 +10364,8 @@ function buildErrorProbeRecord({
   latencyMs = null,
   attemptLatencyMs = null,
 }) {
-  const message = error instanceof Error ? error.message : safeFormatValue(error);
+  const rawMessage = error instanceof Error ? error.message : safeFormatValue(error);
+  const message = redactProbeText(rawMessage, 200);
   const recordedLatency =
     error && typeof error === 'object' ? ATTEMPT_LATENCY_BY_ERROR.get(error) : undefined;
   const effectiveLatency =
@@ -10435,7 +10484,9 @@ async function performPacedFetch(
         if (res.body) {
           await res.body.cancel().catch(() => {});
         }
-        throw new Error(`Disallowed HTTP redirect (${res.status}) from ${url}.`);
+        throw new Error(
+          `Disallowed HTTP redirect (${res.status}) from ${sanitizeDiscoveryUrl(url, 200) ?? '[REDACTED]'}.`
+        );
       }
 
       if (res.status === 429 && attempt < maxRetries) {
@@ -10469,7 +10520,9 @@ async function performPacedFetch(
     }
   }
 
-  const exhaustedError = new Error(`Exhausted retries for ${method} ${url}`);
+  const exhaustedError = new Error(
+    `Exhausted retries for ${method} ${sanitizeDiscoveryUrl(url, 200) ?? '[REDACTED]'}`
+  );
   state.lastAttemptLatencyMs = lastAttemptLatencyMs;
   recordAttemptLatency(exhaustedError, lastAttemptLatencyMs);
   throw exhaustedError;
@@ -10493,7 +10546,7 @@ export async function runAgentContractProbe(options = {}) {
     expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
     expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
     expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
-    minResourceTemplateCount = BASELINE_MCP_RESOURCE_TEMPLATE_COUNT,
+    minResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
     knownProductCategories: callerKnownProductCategories = null,
     categoryMemberSlugs: callerCategoryMemberSlugs = null,
     strictCategoryMembership = undefined,
@@ -10848,6 +10901,10 @@ export async function runAgentContractProbe(options = {}) {
       latencyMs: res.latencyMs,
       headers: res.headers,
       minTemplateCount: minResourceTemplateCount,
+      requiredTemplates:
+        minResourceTemplateCount >= WAVE215_MCP_RESOURCE_TEMPLATE_COUNT
+          ? [ORIGIN_URI_TEMPLATE]
+          : [],
       maxLatencyMs,
     });
     mcpResourceTemplatesDetails = probe.details;
@@ -11923,7 +11980,7 @@ export async function runAgentContractProbe(options = {}) {
         id: 'origin_evidence_bad_uid_negative',
         label: 'REST origin-evidence (malformed UID 400 negative)',
         requestPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(safeOriginEvidenceBadUid)}`,
-        reportPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(redactProbeText(safeOriginEvidenceBadUid, 64))}`,
+        reportPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(sanitizeDiscoveryUrl(safeOriginEvidenceBadUid, 64) ?? '[REDACTED]')}`,
         accept: 'application/json',
         fixtureKey: 'originEvidenceBadUidNegative',
         evaluate: (res, reportPath) =>
@@ -12237,7 +12294,7 @@ async function main() {
       'expected-tools': { type: 'string', default: String(EXPECTED_MCP_TOOL_COUNT) },
       'expected-prompts': { type: 'string', default: String(EXPECTED_MCP_PROMPT_COUNT) },
       'expected-resources': { type: 'string', default: String(EXPECTED_MCP_RESOURCE_COUNT) },
-      'min-templates': { type: 'string', default: String(BASELINE_MCP_RESOURCE_TEMPLATE_COUNT) },
+      'min-templates': { type: 'string', default: String(WAVE215_MCP_RESOURCE_TEMPLATE_COUNT) },
       'wave200-vi': { type: 'boolean', default: false },
       'wave205-rest': { type: 'boolean', default: false },
       'wave210-origin-discovery': { type: 'boolean', default: false },
@@ -12274,7 +12331,7 @@ async function main() {
         `  --expected-tools <int>   Expected MCP tool count (default: ${EXPECTED_MCP_TOOL_COUNT})`,
         `  --expected-prompts <int> Expected MCP prompt count (default: ${EXPECTED_MCP_PROMPT_COUNT})`,
         `  --expected-resources <n> Expected MCP static resource count (default: ${EXPECTED_MCP_RESOURCE_COUNT})`,
-        `  --min-templates <int>    Minimum MCP resource template count (default: ${BASELINE_MCP_RESOURCE_TEMPLATE_COUNT})`,
+        `  --min-templates <int>    Minimum MCP resource template count (default: ${WAVE215_MCP_RESOURCE_TEMPLATE_COUNT})`,
         '  --wave200-vi             Include opt-in Wave 200 VI/business/versus/length probes',
         '  --wave205-rest           Include opt-in Wave 205 REST combo-cart/leaderboard/directory probes',
         '  --wave210-origin-discovery Include opt-in Wave 210 origin & discovery endpoint probes',
@@ -12322,7 +12379,7 @@ async function main() {
     minResourceTemplateCount: parsePositiveInt(
       values['min-templates'],
       '--min-templates',
-      BASELINE_MCP_RESOURCE_TEMPLATE_COUNT
+      WAVE215_MCP_RESOURCE_TEMPLATE_COUNT
     ),
     includeWave200ViProbes: values['wave200-vi'],
     includeWave205RestProbes: values['wave205-rest'],

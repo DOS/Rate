@@ -2233,6 +2233,14 @@ test('issue #6333: redactAndBoundErrorText redacts CMND+phone, CMND+year/count, 
     redactAndBoundErrorText('CCCD: 079 203 001 234-01/01/1990'),
     '[redacted-id]-01/01/1990'
   );
+  assert.equal(
+    redactAndBoundErrorText('CMND 271234000 Đồng Nai'),
+    '[redacted-id] Đồng Nai'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 341.234.000 Đồng Tháp'),
+    '[redacted-id] Đồng Tháp'
+  );
 });
 
 test('verifyCitationUrlLive redacts and bounds fetch redirect and network errors', async () => {
@@ -2971,5 +2979,58 @@ test('issue #6322: redactAndBoundErrorText redacts Vietnamese so/số CCCD quali
       safe,
       `unexpected redaction for "${safe}"`
     );
+  }
+});
+
+test('issue #6339: redactAndBoundErrorText redacts escaped single-quoted credentials and stays linear on long backslash runs', () => {
+  const exactCases = [
+    ["password=\\'super-secret-value\\'", '[redacted-credential]'],
+    ["password=\\'super secret value\\'", '[redacted-credential]'],
+    ["password=\\'secret", '[redacted-credential]'],
+    ["password=\\'secret\\\\", '[redacted-credential]'],
+    ["password=\\'foo\\' safe=ok", '[redacted-credential] safe=ok'],
+    ['password=\\\'a"b\\\' safe=ok', '[redacted-credential] safe=ok'],
+    ['password=\\"a\'b\\" safe=ok', '[redacted-credential] safe=ok'],
+    ["password=\\'a\\\\b\\' safe=ok", '[redacted-credential] safe=ok'],
+    ['password=\\"secret\\\\', '[redacted-credential]'],
+    ["Authorization: Bearer \\'sq-auth-secret with spaces\\'", '[redacted-auth]'],
+    ["Bearer \\'sq-bearer-secret with spaces\\'", 'Bearer [redacted-token]'],
+    ["x-api-key: \\'sq-api-key\\'", '[redacted-api-key]'],
+    ["Cookie: \\'sid=sq-cookie\\'", '[redacted-cookie]'],
+    ["{\\'token\\':\\'sq-json-token\\'}", '{[redacted-credential]}'],
+    ["{\\\\'token\\\\':\\\\'sq-nested-token\\\\'}", '{[redacted-credential]}'],
+  ];
+
+  for (const [input, expected] of exactCases) {
+    assert.equal(
+      redactAndBoundErrorText(input, 500),
+      expected,
+      `unexpected redaction for "${input}"`
+    );
+  }
+
+  // Warm up regex compilation before timing assertions.
+  redactAndBoundErrorText(`password=\\"${'\\'.repeat(64)}`, 500);
+  redactAndBoundErrorText(`password=\\'${'\\'.repeat(64)}`, 500);
+
+  for (const n of [8000, 16000]) {
+    const backslashes = '\\'.repeat(n);
+    const scalingCases = [
+      [`escaped dq unclosed n=${n}`, `password=\\"${backslashes}`, '[redacted-credential]'],
+      [`escaped sq unclosed n=${n}`, `password=\\'${backslashes}`, '[redacted-credential]'],
+      [`escaped dq closed n=${n}`, `password=\\"${backslashes}\\" tail`, '[redacted-credential] tail'],
+      [`escaped sq closed n=${n}`, `password=\\'${backslashes}\\' tail`, '[redacted-credential] tail'],
+      [`unquoted kv n=${n}`, `password=${backslashes}`, `password=${backslashes.slice(0, 188)}...`],
+      [`bare backslashes n=${n}`, `${backslashes}x`, `${backslashes.slice(0, 197)}...`],
+      [`auth digest param n=${n}`, `Authorization: Digest a=\\"${backslashes}`, '[redacted-auth]'],
+    ];
+
+    for (const [label, input, expected] of scalingCases) {
+      const start = performance.now();
+      const out = redactAndBoundErrorText(input, 200);
+      const elapsedMs = performance.now() - start;
+      assert.equal(out, expected, `${label}: unexpected output`);
+      assert.ok(elapsedMs < 20, `${label}: took ${elapsedMs.toFixed(2)}ms (expected < 20ms)`);
+    }
   }
 });
