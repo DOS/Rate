@@ -3988,8 +3988,150 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6648: GET /lookup, /inspect, and /origin-lookup 200 document all 7 runtime headers.
+  const inspectPolicyHeaders = buildPublicPolicyRateLimitHeaders(30, 60);
+  for (const apiPath of [
+    '/api/v1/rate/lookup',
+    '/api/v1/rate/inspect',
+    '/api/v1/rate/origin-lookup',
+  ] as const) {
+    const resp200 = spec.paths[apiPath]?.get?.responses['200'];
+    assert.ok(resp200, `GET ${apiPath} 200 must exist`);
+    const headers200 = resp200.headers ?? {};
+    assert.equal(
+      headers200['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.deepEqual(
+      headers200['X-Rate-Data-Freshness'],
+      RATE_DATA_FRESHNESS_HEADER_SPEC
+    );
+    assert.equal(
+      String(headers200['RateLimit-Limit']?.schema?.example),
+      inspectPolicyHeaders['RateLimit-Limit']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Remaining']?.schema?.example),
+      inspectPolicyHeaders['RateLimit-Remaining']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Reset']?.schema?.example),
+      inspectPolicyHeaders['RateLimit-Reset']
+    );
+    assert.equal(
+      headers200['RateLimit-Policy']?.schema?.example,
+      inspectPolicyHeaders['RateLimit-Policy']
+    );
+    assert.equal(headers200['RateLimit-Policy']?.schema?.example, '30;w=60');
+    assert.equal(
+      headers200['Access-Control-Expose-Headers']?.schema?.example,
+      PUBLIC_API_BASE_EXPOSE_HEADERS
+    );
+    for (const hName of [
+      'X-Content-Type-Options',
+      'X-Rate-Data-Freshness',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'Access-Control-Expose-Headers',
+    ]) {
+      assert.ok(headers200[hName], `${apiPath} 200 must document ${hName}`);
+      assert.doesNotMatch(
+        String(headers200[hName]?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${apiPath} 200 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+    if (apiPath === '/api/v1/rate/origin-lookup') {
+      assert.match(
+        String(headers200['RateLimit-Remaining']?.description ?? ''),
+        /fresh=1.*10\/min/i,
+        '/origin-lookup 200 RateLimit-Remaining must document live ?fresh=1 10/min bucket behavior'
+      );
+      assert.match(
+        String(headers200['RateLimit-Limit']?.description ?? ''),
+        /static policy.*degraded/i,
+        '/origin-lookup 200 RateLimit-Limit must document static policy on normal/degraded 200s'
+      );
+      assert.match(
+        String(headers200['RateLimit-Policy']?.description ?? ''),
+        /10;w=60/,
+        '/origin-lookup 200 RateLimit-Policy must note 10;w=60 on ?fresh=1'
+      );
+    } else {
+      assert.match(
+        String(headers200['RateLimit-Remaining']?.description ?? ''),
+        /static policy/i,
+        `${apiPath} 200 RateLimit-Remaining must document static policy behavior`
+      );
+    }
+  }
+
+  // DOS/Rate#6649: GET /deals, /compare, and /versus 200 document all 7 runtime headers (120;w=60).
+  const public120PolicyHeaders = buildPublicPolicyRateLimitHeaders(120, 60);
+  for (const apiPath of [
+    '/api/v1/rate/deals',
+    '/api/v1/rate/compare',
+    '/api/v1/rate/versus',
+  ] as const) {
+    const resp200 = spec.paths[apiPath]?.get?.responses['200'];
+    assert.ok(resp200, `GET ${apiPath} 200 must exist`);
+    const headers200 = resp200.headers ?? {};
+    assert.equal(
+      headers200['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.deepEqual(
+      headers200['X-Rate-Data-Freshness'],
+      RATE_DATA_FRESHNESS_HEADER_SPEC
+    );
+    assert.equal(
+      String(headers200['RateLimit-Limit']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Limit']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Remaining']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Remaining']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Reset']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Reset']
+    );
+    assert.equal(
+      headers200['RateLimit-Policy']?.schema?.example,
+      public120PolicyHeaders['RateLimit-Policy']
+    );
+    assert.equal(headers200['RateLimit-Policy']?.schema?.example, '120;w=60');
+    assert.equal(
+      headers200['Access-Control-Expose-Headers']?.schema?.example,
+      PUBLIC_API_BASE_EXPOSE_HEADERS
+    );
+    for (const hName of [
+      'X-Content-Type-Options',
+      'X-Rate-Data-Freshness',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'Access-Control-Expose-Headers',
+    ]) {
+      assert.ok(headers200[hName], `${apiPath} 200 must document ${hName}`);
+      assert.doesNotMatch(
+        String(headers200[hName]?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${apiPath} 200 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+    assert.match(
+      String(headers200['RateLimit-Remaining']?.description ?? ''),
+      /static policy/i,
+      `${apiPath} 200 RateLimit-Remaining must document static policy behavior`
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649)`
   );
 }
 
