@@ -200,8 +200,22 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
     assert.ok(optionsStart !== -1 && getStart > optionsStart);
     const optionsBody = routeSrc.slice(optionsStart, getStart);
     assert.equal(optionsBody.includes('PUBLIC_API_CORS_HEADERS'), true);
+    assert.equal(
+      optionsBody.includes('buildPublicPolicyRateLimitHeaders'),
+      true
+    );
     assert.equal(optionsBody.includes('NO_STORE_CORS_HEADERS'), false);
     assert.equal(optionsBody.includes('ERROR_HEADERS'), false);
+    assert.equal(
+      routeSrc.includes('buildPublicPolicyRateLimitHeaders(60, 60)'),
+      false
+    );
+    assert.equal(
+      routeSrc.includes(
+        'buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60)'
+      ),
+      false
+    );
   });
 
   describe('1. X-Content-Type-Options: nosniff and Cache-Control across OPTIONS, 200 healthy, and 200 degraded', () => {
@@ -211,6 +225,10 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(res.headers.get('cache-control'), null);
+      assert.equal(res.headers.get('ratelimit-limit'), '60');
+      assert.equal(res.headers.get('ratelimit-remaining'), '60');
+      assert.equal(res.headers.get('ratelimit-reset'), '60');
+      assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
 
       class ImmutableOptionsResponse extends NextResponse {
         override get headers(): Headers {
@@ -239,6 +257,8 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
             'nosniff'
           );
           assert.equal(immutableRes.headers.get('cache-control'), null);
+          assert.equal(immutableRes.headers.get('ratelimit-limit'), '60');
+          assert.equal(immutableRes.headers.get('ratelimit-policy'), '60;w=60');
         }
       );
 
@@ -259,6 +279,11 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
             'nosniff'
           );
           assert.equal(overriddenRes.headers.get('cache-control'), null);
+          assert.equal(overriddenRes.headers.get('ratelimit-limit'), '60');
+          assert.equal(
+            overriddenRes.headers.get('ratelimit-policy'),
+            '60;w=60'
+          );
         }
       );
     });
@@ -283,6 +308,9 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
             assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
             assert.equal(res.headers.get('access-control-allow-origin'), '*');
             assert.equal(res.headers.get('ratelimit-limit'), '60');
+            // Policy-only on CDN-cached 200 OK: Remaining stays pinned to limit.
+            assert.equal(res.headers.get('ratelimit-remaining'), '60');
+            assert.equal(res.headers.get('ratelimit-reset'), '60');
             assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
             const body = (await res.json()) as { ok: boolean; data: unknown };
             assert.equal(body.ok, true);
@@ -309,6 +337,9 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
           assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
           assert.equal(res.headers.get('access-control-allow-origin'), '*');
           assert.equal(res.headers.get('ratelimit-limit'), '60');
+          assert.equal(res.headers.get('ratelimit-remaining'), '60');
+          assert.equal(res.headers.get('ratelimit-reset'), '60');
+          assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
         }
       );
     });

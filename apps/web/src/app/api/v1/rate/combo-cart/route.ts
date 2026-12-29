@@ -528,6 +528,10 @@ export async function OPTIONS() {
     status: 204,
     headers: {
       ...PUBLIC_API_CORS_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        RATE_LIMIT_MAX_REQUESTS,
+        RATE_LIMIT_WINDOW_SECONDS
+      ),
       'X-Content-Type-Options': 'nosniff',
     },
   });
@@ -562,7 +566,10 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     const fallbackHeaders: Record<string, string> = {
       ...NO_STORE_CORS_HEADERS,
-      ...buildPublicPolicyRateLimitHeaders(60, 60),
+      ...buildPublicPolicyRateLimitHeaders(
+        RATE_LIMIT_MAX_REQUESTS,
+        RATE_LIMIT_WINDOW_SECONDS
+      ),
     };
     if (safeIsRateDataUnavailableError(error)) {
       const outageBody = Object.create(null) as Record<string, unknown>;
@@ -720,7 +727,12 @@ async function handleComboCartGet(request: NextRequest) {
       status: 200,
       headers: {
         ...PUBLIC_API_NOSNIFF_HEADERS,
-        ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
+        // Keep policy-only rate-limit headers on CDN-cached responses
+        // (s-maxage=60) so one caller's Remaining/Reset is never pinned.
+        ...buildPublicPolicyRateLimitHeaders(
+          rateLimitCheck.limit,
+          RATE_LIMIT_WINDOW_SECONDS
+        ),
         [DATA_FRESHNESS_HEADER]: safeExtractComboCartFreshness(result),
         'Cache-Control': isDegraded
           ? 'no-store'
