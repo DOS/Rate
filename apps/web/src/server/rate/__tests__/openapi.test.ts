@@ -3471,8 +3471,81 @@ async function main() {
     'GET /api/v1/rate/markdown 429 must document code: RATE_LIMIT_EXCEEDED'
   );
 
+  // DOS/Rate#6545: deployment-scope 429 header omission on watchlist intent-match and intent-check.
+  for (const intentCase of [
+    {
+      apiPath: '/api/v1/rate/watchlist/intent-match',
+      expectedScopeText: /client-scope 429/,
+      expectedDeploymentMessage:
+        'Shopping intent matching is temporarily at deployment capacity. Please retry shortly.',
+    },
+    {
+      apiPath: '/api/v1/rate/watchlist/intent-check',
+      expectedScopeText: /client-scope and ingress-scope 429/,
+      expectedDeploymentMessage:
+        'Shopping intent checking is temporarily at deployment capacity. Please retry shortly.',
+    },
+  ] as const) {
+    const resp429 = spec.paths[intentCase.apiPath]?.post?.responses['429'];
+    assert.ok(resp429, `POST ${intentCase.apiPath} 429 must exist`);
+    assert.match(resp429.description, /RATE_LIMIT_EXCEEDED/);
+    assert.doesNotMatch(
+      resp429.description,
+      /scope === "deployment"/,
+      `POST ${intentCase.apiPath} 429 description must not reference internal scope === "deployment"`
+    );
+    assert.match(
+      resp429.description,
+      /no `scope` field is returned/i,
+      `POST ${intentCase.apiPath} 429 description must clarify that no scope field is returned`
+    );
+    assert.match(resp429.description, /Retry-After, X-Rate-Data-Freshness/);
+    assert.ok(
+      resp429.description.includes(intentCase.expectedDeploymentMessage),
+      `POST ${intentCase.apiPath} 429 description must include deployment capacity message`
+    );
+    const headers429 = resp429.headers ?? {};
+    assert.equal(headers429['Cache-Control']?.schema?.example, 'no-store');
+    assert.equal(headers429.Vary?.schema?.example, 'Origin');
+    assert.equal(headers429['Retry-After']?.schema?.example, 60);
+    assert.equal(
+      headers429['X-Rate-Data-Freshness']?.schema?.example,
+      'unknown'
+    );
+    assert.equal(
+      headers429['Access-Control-Expose-Headers']?.schema?.example,
+      'Retry-After, X-Rate-Data-Freshness'
+    );
+    assert.match(
+      headers429['Access-Control-Expose-Headers']?.description ?? '',
+      /Retry-After, X-Rate-Data-Freshness.*deployment-scope/
+    );
+    assert.match(
+      headers429['Access-Control-Expose-Headers']?.description ?? '',
+      intentCase.expectedScopeText
+    );
+    for (const rlHeader of [
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+    ] as const) {
+      assert.match(
+        headers429[rlHeader]?.description ?? '',
+        /omitted on deployment-scope 429 denials/,
+        `POST ${intentCase.apiPath} 429 ${rlHeader} must document deployment-scope omission`
+      );
+    }
+    assert.match(
+      headers429['RateLimit-Remaining']?.description ?? '',
+      intentCase.expectedScopeText
+    );
+    assert.equal(headers429['RateLimit-Limit']?.schema?.example, 20);
+    assert.equal(headers429['RateLimit-Policy']?.schema?.example, '20;w=60');
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545)`
   );
 }
 
