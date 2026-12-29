@@ -90,7 +90,7 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
 - **AI Review Anti-Seeding Filter:** Separates genuine buyer reviews from coin-farming, spam, and promotional astroturfing via the 6-axis Review Trust Model v2, Bayesian shrinkage, transparent source-quality breakdowns, and AI pros/cons synthesis.
 - **Deal Radar & Shopping Intent Watch (`/deals`, `/watchlist`):** Tracks historical prices across 22 Vietnamese official retailers and marketplaces to expose below-median bargains and inflated strikethrough traps, paired with natural-language Shopping Intent Watch (Phase 1 0-token deterministic matching, Phase 2 background batch checks, new-deal diff alerts, and 1-click watchlist promotion, plus Phase 3 inline Save-as-Watch in the Rate AI sidebar with zero-401 guest `/watchlist` handoff).
 - **100% Sourced Electronics Catalog & 38 Categories:** Covers 38 canonical categories across 4 entity types (`product`, `service`, `place`, `organization`) in `vi`, `en`, and `cs`, backed by provenance-verified electronics seeds (`seed_not_sourced` electronics = `0`).
-- **Ask Rate AI & AI-Native Protocols:** Built-in DOS Claw push right-sidebar shopping assistant (`Cmd+J` / `Ctrl+J`) with durable PostgreSQL daily/global quotas, partitioned guest sub-caps, 1-tap Watch/Compare citation actions, and inline Save-as-Watch intent capture, alongside the live Streamable HTTP MCP Server (`https://mcp.rate.vn`, `v1.1.0`, 21 read-only tools + 9 dynamic Markdown resource templates + 6 workflow prompts, Official MCP Registry [`server.json`](./server.json), and SEP-1649 `/.well-known/mcp/server-card.json`), OpenAPI 3.1 REST API (`https://api.rate.vn`), and Chrome Browser Extension MV3.
+- **Ask Rate AI & AI-Native Protocols:** Built-in DOS Claw push right-sidebar shopping assistant (`Cmd+J` / `Ctrl+J`) with durable PostgreSQL daily/global quotas, partitioned guest sub-caps, 1-tap Watch/Compare citation actions, and inline Save-as-Watch intent capture, alongside the live Streamable HTTP MCP Server (`https://mcp.rate.vn`, `v1.1.1`, 21 read-only tools + 9 dynamic Markdown resource templates + 6 workflow prompts, Official MCP Registry [`server.json`](./server.json), and SEP-1649 `/.well-known/mcp/server-card.json`), OpenAPI 3.1 REST API (`https://api.rate.vn`), and Chrome Browser Extension MV3.
 - **Modern Web UI/UX (Waves A-F):** Site-wide enforced Content-Security-Policy, zero Bootstrap or `react-icons`, `Cmd+K` Top-Layer `<dialog>` search palette, React 19.3 `<ViewTransition>` morphing, `useOptimistic` watch/compare toggles, sticky PDP jump bar & mobile quick dock, native Top-Layer Popover `InfoTip`, native `<dialog>` filter sheets on category and `/deals` pages, elevated sticky compare headers on `/compare` and `/compare/[versus]`, scroll-snap and 44px touch ergonomics across `/leaderboard`, `/businesses`, and `/categories`, and WAI-ARIA review composer and trust polish.
 
 ---
@@ -159,7 +159,7 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
 
 ### Connect via MCP (`https://mcp.rate.vn`)
 
-Rate.vn exposes a public, zero-auth, read-only **Streamable HTTP** Model Context Protocol server (`v1.1.0`) at **`https://mcp.rate.vn`** (compatibility alias: `https://rate.vn/api/mcp`) with **21 read-only tools**, **9 dynamic Markdown resource templates**, **6 workflow prompts**, **Zero-PII** enforcement, and strict **5-star** display ratings.
+Rate.vn exposes a public, zero-auth, read-only **Streamable HTTP** Model Context Protocol server (`v1.1.1`) at **`https://mcp.rate.vn`** (compatibility alias: `https://rate.vn/api/mcp`) with **21 read-only tools**, **9 dynamic Markdown resource templates**, **6 workflow prompts**, **Zero-PII** enforcement, and strict **5-star** display ratings.
 
 - **Human Docs & Interactive Snippets:** [`https://rate.vn/mcp`](https://rate.vn/mcp)
 - **Claude Connectors Directory (1-Click Install):** [`https://claude.ai/directory/rate-vn`](https://claude.ai/directory/rate-vn) (one-click install on Claude.ai, no sign-in required)
@@ -283,7 +283,7 @@ curl -s "https://api.rate.vn/v1/deals?category=smartphones&limit=5"
 | :------------------------------ | :--------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------- |
 | **Web Application**             | [`https://rate.vn`](https://rate.vn)                                                                       | Public catalog, truth cards, Shopping Intent Watch, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`)         |
 | **REST API v1**                 | [`https://api.rate.vn`](https://api.rate.vn)                                                               | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json)                 |
-| **MCP Server**                  | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                               | Streamable HTTP `v1.1.0`, 21 read-only tools + 9 resource templates + 6 prompts (alias: `https://rate.vn/api/mcp`) |
+| **MCP Server**                  | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                               | Streamable HTTP `v1.1.1`, 21 read-only tools + 9 resource templates + 6 prompts (alias: `https://rate.vn/api/mcp`) |
 | **MCP Setup Hub**               | [`https://rate.vn/mcp`](https://rate.vn/mcp)                                                               | Human guide, client snippets, and live read-only tool catalog (`Accept: text/markdown` supported)                  |
 | **MCP Server Card**             | [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json)     | SEP-1649 Server Card with all 21 tool annotations, `inputSchema` / `outputSchema` definitions, and registry parity |
 | **MCP Registry Manifest**       | [`server.json`](./server.json)                                                                             | Official MCP Registry manifest (`io.github.DOS/Rate`, schema `2025-12-11`)                                         |
@@ -349,7 +349,7 @@ flowchart TB
 
     subgraph AgentSurface["Dedicated API, MCP & AI Surfaces"]
         Api["api.rate.vn - OpenAPI 3.1 REST API v1"]
-        Mcp["mcp.rate.vn - Streamable HTTP MCP v1.1.0 (21 Tools)"]
+        Mcp["mcp.rate.vn - Streamable HTTP MCP v1.1.1 (21 Tools)"]
         Claw["DOS Claw - Push Right-Sidebar Assistant (Cmd+J)"]
     end
 
@@ -382,7 +382,7 @@ flowchart TB
 ```text
 .
 ├── apps/
-│   ├── web/                # @repo/web - Next.js 16.4 storefront, REST API v1, MCP v1.1.0 server, DOS Claw UI
+│   ├── web/                # @repo/web - Next.js 16.4 storefront, REST API v1, MCP v1.1.1 server, DOS Claw UI
 │   ├── extension/          # @repo/extension - Browser Extension (Manifest V3) price & trust overlay (22 platforms)
 │   └── importer/           # @repo/crawlers - Product normalizer, entity matcher, 100% sourced electronics seeds & AI pipelines
 ├── packages/
@@ -411,7 +411,7 @@ flowchart TB
 | **Internationalization**  | `next-intl` `4.14`                           | Full `vi`, `en`, and `cs` localized UI and formatted metrics (`localePrefix: 'never'`)                             |
 | **Monorepo & Tooling**    | `pnpm 10.34.5` + Turborepo `2.11`            | Workspace orchestration, task caching, ESLint 9 (`--max-warnings 0`), and Prettier 3                               |
 | **Database & Auth**       | Supabase Cloud PostgreSQL 17 (`rate` schema) | Item/variant/listing catalog, `pg_trgm` fuzzy search, RLS, durable quotas, DOS.Me Auth                             |
-| **AI & Agent Protocols**  | Streamable HTTP MCP `v1.1.0` + OpenAPI 3.1   | 21 live MCP tools, 9 resource templates, 6 prompts, `server.json`, `.well-known` & `/llms.txt`, DOS Claw (`Cmd+J`) |
+| **AI & Agent Protocols**  | Streamable HTTP MCP `v1.1.1` + OpenAPI 3.1   | 21 live MCP tools, 9 resource templates, 6 prompts, `server.json`, `.well-known` & `/llms.txt`, DOS Claw (`Cmd+J`) |
 | **Testing & CI**          | Playwright `1.65` + Node Test Runner         | 3-shard hermetic E2E, Production perf budgets, CSP/a11y/5-star guards, GitHub Actions CI                           |
 
 ---

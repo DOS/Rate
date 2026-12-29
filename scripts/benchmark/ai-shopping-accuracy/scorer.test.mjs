@@ -653,4 +653,17 @@ test('cases.pilot.json and generated report respect dataset schema, no em/en-das
   const safeHtml = renderPilotReportHtml(dataset, tamperedResults);
   assert.equal(safeHtml.includes('javascript:'), false);
   assert.equal(safeHtml.includes('<img src=x'), false);
+
+  // Missing serverInfo.version must emit neutral 'unknown' without a stray 'v' prefix or fabricated version.
+  const noVersionResults = structuredClone(pilotResults);
+  delete noVersionResults.summary.serverInfo.version;
+  const noVersionHtml = renderPilotReportHtml(dataset, noVersionResults);
+  assert.equal(
+    noVersionHtml.includes(
+      `<code>${noVersionResults.summary.serverInfo.name || 'rate-vn-shopping-mcp'} unknown</code>`
+    ),
+    true
+  );
+  assert.equal(noVersionHtml.includes('vunknown'), false);
+  assert.equal(noVersionHtml.includes('v1.1.1'), false);
 });
