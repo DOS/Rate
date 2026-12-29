@@ -142,7 +142,7 @@ function makeOfferRecord(id: string, price: number): MerchantOffer {
     price_current: price,
     price_original: price + 500_000,
     availability: 'in_stock',
-    observed_at: '2026-12-26T00:00:00Z',
+    observed_at: new Date(Date.now() - 86_400_000).toISOString(),
     url: 'https://shopee.vn/wave123-offer',
     merchant: {
       id: MERCHANT_ID,
@@ -167,7 +167,7 @@ function makeTrustViewRow(masterId: string, id: string, price: number) {
     price_current: price,
     price_original: price + 500_000,
     availability: 'in_stock',
-    last_crawled_at: '2026-12-26T00:00:00Z',
+    last_crawled_at: new Date(Date.now() - 86_400_000).toISOString(),
     updated_at: '2026-12-26T00:00:00Z',
     url: 'https://shopee.vn/wave123-offer',
     merchant_id: MERCHANT_ID,

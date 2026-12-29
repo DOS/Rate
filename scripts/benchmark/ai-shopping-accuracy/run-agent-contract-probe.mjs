@@ -235,7 +235,7 @@ const DIGEST_SECTION_KEYS = Object.freeze([
 ]);
 const MARKDOWN_LINK_RE = /\[[^\]]*\]\(([^)\s]+)\)/g;
 const BARE_URL_RE =
-  /(?:^|[\s<>"'(\[`])(https?:\/\/(?:\[[0-9a-fA-F:.%]+\][^\s<>"')\]`]*|[^\s<>"')\]`]+))/gi;
+  /(?:^|[\s<>"'(\[`*|])(https?:\/\/(?:\[[0-9a-fA-F:.%]+\][^\s<>"')\]`]*|[^\s<>"')\]`]+))/gi;
 const LOCALHOST_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const MAX_SAFE_PATH_LENGTH = 512;
 
@@ -463,10 +463,59 @@ export function findNonCanonicalUrls(urls) {
 
 function stripTrailingUrlPunctuation(rawUrl) {
   let end = rawUrl.length;
-  while (end > 0 && '.,;:!?'.includes(rawUrl[end - 1])) {
+  while (end > 0 && '.,;:!?*|'.includes(rawUrl[end - 1])) {
     end -= 1;
   }
   return rawUrl.slice(0, end);
+}
+
+function findSafePipeBoundary(rawUrl) {
+  const schemeSep = rawUrl.indexOf('://');
+  if (schemeSep === -1) return -1;
+  const afterScheme = schemeSep + 3;
+  let authEnd = rawUrl.length;
+  for (let i = afterScheme; i < rawUrl.length; i += 1) {
+    const ch = rawUrl[i];
+    if (ch === '/' || ch === '?' || ch === '#') {
+      authEnd = i;
+      break;
+    }
+  }
+  let searchFrom = afterScheme;
+  while (searchFrom < rawUrl.length) {
+    const pipeIdx = rawUrl.indexOf('|', searchFrom);
+    if (pipeIdx === -1) return -1;
+    if (pipeIdx >= authEnd) return pipeIdx;
+    const atIdx = rawUrl.indexOf('@', pipeIdx + 1);
+    if (atIdx === -1 || atIdx >= authEnd) return pipeIdx;
+    searchFrom = pipeIdx + 1;
+  }
+  return -1;
+}
+
+function extractBareUrls(text) {
+  if (typeof text !== 'string' || text.length === 0) return [];
+  const urls = [];
+  const re = new RegExp(BARE_URL_RE.source, BARE_URL_RE.flags);
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    const raw = match[1];
+    const prefixLen = match[0].length - raw.length;
+    let candidate = raw;
+    const lineStart = text.lastIndexOf('\n', match.index) + 1;
+    const isTableCell =
+      (prefixLen === 1 && match[0][0] === '|') ||
+      text.slice(lineStart, match.index + prefixLen).trimStart().startsWith('|');
+    if (isTableCell) {
+      const pipeCut = findSafePipeBoundary(raw);
+      if (pipeCut !== -1) {
+        candidate = raw.slice(0, pipeCut);
+        re.lastIndex = match.index + prefixLen + pipeCut;
+      }
+    }
+    urls.push(stripTrailingUrlPunctuation(candidate));
+  }
+  return urls;
 }
 
 /**
@@ -478,10 +527,7 @@ export function hasCanonicalRateOriginUrl(text) {
   for (const candidate of extractMarkdownLinks(text)) {
     if (isCanonicalRateUrl(candidate)) return true;
   }
-  BARE_URL_RE.lastIndex = 0;
-  let match;
-  while ((match = BARE_URL_RE.exec(text)) !== null) {
-    const candidate = stripTrailingUrlPunctuation(match[1]);
+  for (const candidate of extractBareUrls(text)) {
     if (isCanonicalRateUrl(candidate)) return true;
   }
   return false;
@@ -6949,18 +6995,33 @@ const WAVE210_LLMS_TXT_REQUIRED_MARKERS = Object.freeze([
   `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
   `${CANONICAL_API_ORIGIN}/v1/og`,
 ]);
-const WAVE210_LEGACY_ORIGIN_LOOKUP_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn(?::\d+)?)?\/api\/v1\/rate\/origin-lookup(?:[?#/\s>)`"',;.]|$)/i;
-const WAVE210_LEGACY_ORIGIN_EVIDENCE_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn(?::\d+)?)?\/api\/v1\/rate\/origin-evidence(?:[?#/\s>)`"',;.]|$)/i;
+const WAVE210_CANONICAL_CHAINS_BRANCHES_PATH_RE = /^\/v1\/chains\/(?:(?!%7[BbDd])[^/])+\/branches$/;
+const WAVE210_LEGACY_DELIM_CHARS = String.raw`?#/\s<>)\`"';,\]*|`;
+const WAVE210_LEGACY_LEAD_RE = String.raw`(?:^|[\s(<=:\`"'[*|])`;
+const WAVE210_LEGACY_TRAIL_RE = String.raw`(?:[${WAVE210_LEGACY_DELIM_CHARS}]|[.:!]+(?=[${WAVE210_LEGACY_DELIM_CHARS}]|$)|$)`;
+const WAVE210_LEGACY_HOST_RE = String.raw`(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn(?::\d+)?)`;
+const WAVE210_LEGACY_ORIGIN_LOOKUP_RE = new RegExp(
+  `${WAVE210_LEGACY_LEAD_RE}${WAVE210_LEGACY_HOST_RE}?\\/api\\/v1\\/rate\\/origin-lookup${WAVE210_LEGACY_TRAIL_RE}`,
+  'i'
+);
+const WAVE210_LEGACY_ORIGIN_EVIDENCE_RE = new RegExp(
+  `${WAVE210_LEGACY_LEAD_RE}${WAVE210_LEGACY_HOST_RE}?\\/api\\/v1\\/rate\\/origin-evidence${WAVE210_LEGACY_TRAIL_RE}`,
+  'i'
+);
 // Require a full host (scheme/protocol-relative or scheme-less *.rate.vn[:port]) so bare prose
 // like `GET /api/v1/rate/chains/{slug}/branches` in mcp.ts is not rejected.
-const WAVE210_LEGACY_CHAINS_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn(?::\d+)?)\/api\/v1\/rate\/chains\//i;
-const WAVE210_LEGACY_COMBO_CART_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn(?::\d+)?)\/api\/v1\/rate\/combo-cart(?:[?#/\s>)`"',;.]|$)/i;
-const WAVE210_LEGACY_OG_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn(?::\d+)?)\/api\/v1\/rate\/og(?:[?#/\s>)`"',;.]|$)/i;
+const WAVE210_LEGACY_CHAINS_RE = new RegExp(
+  `${WAVE210_LEGACY_LEAD_RE}${WAVE210_LEGACY_HOST_RE}\\/api\\/v1\\/rate\\/chains\\/`,
+  'i'
+);
+const WAVE210_LEGACY_COMBO_CART_RE = new RegExp(
+  `${WAVE210_LEGACY_LEAD_RE}${WAVE210_LEGACY_HOST_RE}\\/api\\/v1\\/rate\\/combo-cart${WAVE210_LEGACY_TRAIL_RE}`,
+  'i'
+);
+const WAVE210_LEGACY_OG_RE = new RegExp(
+  `${WAVE210_LEGACY_LEAD_RE}${WAVE210_LEGACY_HOST_RE}\\/api\\/v1\\/rate\\/og${WAVE210_LEGACY_TRAIL_RE}`,
+  'i'
+);
 const WAVE210_LOCALE_PREFIX_RE = /^\/(?:vi|en|cs)(?:\/|$)/i;
 
 function detectWave210LegacyApiPaths(text, allUrls) {
@@ -7066,14 +7127,7 @@ function hasLocalePrefixOnCanonicalRateUrl(rawUrl) {
 }
 
 function extractHttpUrlsFromText(text) {
-  if (typeof text !== 'string' || text.length === 0) return [];
-  const urls = [];
-  const re = new RegExp(BARE_URL_RE.source, BARE_URL_RE.flags);
-  let match;
-  while ((match = re.exec(text)) !== null) {
-    urls.push(match[1].replace(/[.,;:]+$/, ''));
-  }
-  return urls;
+  return extractBareUrls(text);
 }
 
 function computeUtf8Sha256Hex32(text) {
@@ -9339,10 +9393,7 @@ export function evaluateWellKnownAiPlugin(rawBody, options = {}) {
       const modelDesc = parsed.description_for_model;
       let hasCanonicalOriginLookup = false;
       let hasLegacyOriginLookup = false;
-      BARE_URL_RE.lastIndex = 0;
-      let urlMatch;
-      while ((urlMatch = BARE_URL_RE.exec(modelDesc)) !== null) {
-        const candidate = stripTrailingUrlPunctuation(urlMatch[1]);
+      for (const candidate of extractBareUrls(modelDesc)) {
         try {
           const parsedUrl = new URL(candidate);
           const host = parsedUrl.hostname.toLowerCase();
@@ -9964,7 +10015,7 @@ export function evaluateLlmsTxt(rawBody, options = {}) {
         if (parsedUrl.pathname.startsWith('/v1/origin-evidence/')) {
           hasCanonicalOriginEvidence = true;
         }
-        if (parsedUrl.pathname.startsWith('/v1/chains/')) {
+        if (WAVE210_CANONICAL_CHAINS_BRANCHES_PATH_RE.test(parsedUrl.pathname)) {
           hasCanonicalChains = true;
         }
         if (parsedUrl.pathname === '/v1/combo-cart') {
@@ -11820,7 +11871,7 @@ export function buildDryRunFixtures({
         '',
         `- OpenAPI spec: ${CANONICAL_API_ORIGIN}/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
         `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
-        `- [Chain Branches API](${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches): Paginated \`GET /api/v1/rate/chains/{slug}/branches\``,
+        `- [Chain Branches API](${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches): Paginated \`GET ${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\``,
         `- **Combo Cart Optimizer API** (\`GET ${CANONICAL_API_ORIGIN}/v1/combo-cart\`) | [Truth Card OG Image API](${CANONICAL_API_ORIGIN}/v1/og?type=deals)`,
         '',
         '## AI Discovery',
@@ -11861,7 +11912,7 @@ export function buildDryRunFixtures({
         '',
         `- Canonical OpenAPI 3.1.0 Spec: ${CANONICAL_API_ORIGIN}/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
         `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
-        '- `/api/v1/rate/chains/{slug}/branches`',
+        `- \`${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\``,
         `- \`${CANONICAL_API_ORIGIN}/v1/combo-cart\``,
         `- \`/api/v1/rate/inspect\`, \`${CANONICAL_API_ORIGIN}/v1/origin-lookup\`, \`${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json\`, and \`/api/v1/rate/lookup\``,
         `- \`${CANONICAL_API_ORIGIN}/v1/og\` (\`type=product|versus|deals|combo\`)`,

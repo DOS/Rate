@@ -25,6 +25,7 @@ import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 import { buildRateOpenApiSpec } from '@/server/rate/openapi';
 import * as ogRoute from '../og/route';
 import * as markdownRoute from '../markdown/route';
+import * as comboCartRoute from '../combo-cart/route';
 import * as openapiRoute from '../openapi/route';
 import * as openapiJsonRoute from '../openapi.json/route';
 
@@ -725,9 +726,17 @@ describe('Wave 121 combo degraded OG/Markdown no-store & OpenAPI parity (DOS/Rat
         assert.equal(EM_EN_DASH_RE.test(watchlistCc.description), false);
 
         // 3. /api/v1/rate/combo-cart documents degraded no-store on 200 Cache-Control
-        const comboCc =
-          spec.paths['/api/v1/rate/combo-cart']?.get?.responses['200']
-            ?.headers?.['Cache-Control'];
+        const comboGet = spec.paths['/api/v1/rate/combo-cart']?.get;
+        assert.ok(comboGet);
+        assert.match(
+          comboGet.description ?? '',
+          /Limited to 60 requests per minute/i
+        );
+        assert.doesNotMatch(
+          comboGet.description ?? '',
+          /120 requests per minute/i
+        );
+        const comboCc = comboGet.responses['200']?.headers?.['Cache-Control'];
         assert.ok(comboCc);
         assert.equal(
           comboCc.schema.example,
@@ -759,6 +768,13 @@ describe('Wave 121 combo degraded OG/Markdown no-store & OpenAPI parity (DOS/Rat
         );
         assert.equal(EM_EN_DASH_RE.test(markdownCc.description), false);
       }
+
+      const optionsRes = await comboCartRoute.OPTIONS();
+      assert.equal(optionsRes.status, 204);
+      assert.equal(optionsRes.headers.get('ratelimit-limit'), '60');
+      assert.equal(optionsRes.headers.get('ratelimit-remaining'), '60');
+      assert.equal(optionsRes.headers.get('ratelimit-reset'), '60');
+      assert.equal(optionsRes.headers.get('ratelimit-policy'), '60;w=60');
     });
   });
 });

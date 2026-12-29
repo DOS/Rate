@@ -102,6 +102,11 @@ function assertErrorResponseInvariants(
     '*',
     `${label}: expected Access-Control-Allow-Origin: *`
   );
+  assert.equal(
+    res.headers.get('ratelimit-policy'),
+    '120;w=60',
+    `${label}: expected RateLimit-Policy: 120;w=60`
+  );
 }
 
 interface RouteStubs {
@@ -335,6 +340,7 @@ describe('Wave 179: /api/v1/rate/chains/[slug]/branches 503 outages, URL bounds,
       assert.equal(okRes.headers.get('cache-control'), PUBLIC_CACHE_CONTROL);
       assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(okRes.headers.get('access-control-allow-origin'), '*');
+      assert.equal(okRes.headers.get('ratelimit-policy'), '120;w=60');
       const okRaw = await okRes.text();
       assert.equal(HAS_LONE_SURROGATE_RE.test(okRaw), false);
       assert.equal(/\b\d+(?:\.\d+)?\/10\b/.test(okRaw), false);

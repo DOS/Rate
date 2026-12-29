@@ -76,7 +76,7 @@ function makeOffer(
     price_current: priceCurrent,
     price_original: priceOriginal,
     availability: 'in_stock',
-    observed_at: '2026-12-28T00:00:00.000Z',
+    observed_at: new Date(Date.now() - 86_400_000).toISOString(),
     merchant: {
       id: `merchant-${platform}-${id}`,
       name: `${platform.toUpperCase()} Store ${id}`,
@@ -669,6 +669,7 @@ function makeClientOfferRows(
   clusterId: string,
   prefix: string
 ): Array<Record<string, unknown>> {
+  const observedAt = new Date(Date.now() - 86_400_000).toISOString();
   return [
     {
       id: `${prefix}-1`,
@@ -678,7 +679,7 @@ function makeClientOfferRows(
       price_current: 22_000_000,
       price_original: 24_000_000,
       availability: 'in_stock',
-      observed_at: '2026-12-28T00:00:00.000Z',
+      observed_at: observedAt,
       merchant_id: `merchant-shopee-${prefix}-1`,
       merchant_name: `SHOPEE Store ${prefix}-1`,
       merchant_is_official: true,
@@ -694,7 +695,7 @@ function makeClientOfferRows(
       price_current: 25_000_000,
       price_original: null,
       availability: 'in_stock',
-      observed_at: '2026-12-28T00:00:00.000Z',
+      observed_at: observedAt,
       merchant_id: `merchant-lazada-${prefix}-2`,
       merchant_name: `LAZADA Store ${prefix}-2`,
       merchant_is_official: false,
@@ -710,7 +711,7 @@ function makeClientOfferRows(
       price_current: 26_500_000,
       price_original: 35_000_000,
       availability: 'in_stock',
-      observed_at: '2026-12-28T00:00:00.000Z',
+      observed_at: observedAt,
       merchant_id: `merchant-tiki-${prefix}-3`,
       merchant_name: `TIKI Store ${prefix}-3`,
       merchant_is_official: false,

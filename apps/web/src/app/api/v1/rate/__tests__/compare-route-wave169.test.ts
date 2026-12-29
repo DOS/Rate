@@ -151,6 +151,11 @@ function assertErrorResponseInvariants(
     '*',
     `${label}: expected Access-Control-Allow-Origin: *`
   );
+  assert.equal(
+    res.headers.get('ratelimit-policy'),
+    '120;w=60',
+    `${label}: expected RateLimit-Policy: 120;w=60`
+  );
 }
 
 interface CompareRouteStubs {
@@ -317,6 +322,7 @@ describe('Wave 169: /api/v1/rate/compare outage fail-closed, cache guards, and t
             okRes.headers.get(DATA_FRESHNESS_HEADER),
             '2026-12-27T09:00:00.000Z'
           );
+          assert.equal(okRes.headers.get('ratelimit-policy'), '120;w=60');
           const body = (await okRes.json()) as {
             ok: boolean;
             count: number;

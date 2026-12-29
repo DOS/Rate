@@ -201,7 +201,9 @@ const TRUST_VIEW_ROWS: Row[] = [
     threat_source: 'dosafe',
     dosafe_risk_score: 5,
     review_risk_score: 5,
-    observed_at: '2026-12-20T00:00:00.000Z',
+    get observed_at() {
+      return new Date(Date.now() - 86_400_000).toISOString();
+    },
   },
   {
     id: 'deal-offer-a-2',
@@ -222,7 +224,9 @@ const TRUST_VIEW_ROWS: Row[] = [
     threat_source: 'dosafe',
     dosafe_risk_score: 5,
     review_risk_score: 5,
-    observed_at: '2026-12-20T00:00:00.000Z',
+    get observed_at() {
+      return new Date(Date.now() - 86_400_000).toISOString();
+    },
   },
 ];
 

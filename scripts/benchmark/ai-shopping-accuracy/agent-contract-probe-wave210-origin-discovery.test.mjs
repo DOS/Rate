@@ -3325,6 +3325,11 @@ test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical 
     '- Bare prose /api/v1/rate/combo-cart and /api/v1/rate/og',
     `- Unrelated host suffix notrate.vn/api/v1/rate/combo-cart`,
     `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/og-image`,
+    `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/og.png`,
+    `- Unrelated path **${CANONICAL_RATE_ORIGIN}/api/v1/rate/og.png**`,
+    `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/og.png.`,
+    `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup.json`,
+    `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart.v2`,
     `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart-v2`,
     `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains-info`,
   ].join('\n');
@@ -3371,6 +3376,24 @@ test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical 
       'chains-port',
       `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
       'https://api.rate.vn:8443/v1/chains/highlands-coffee/branches',
+      `${CANONICAL_API_ORIGIN}/v1/chains/`,
+    ],
+    [
+      'chains-incomplete-unrelated',
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
+      `${CANONICAL_API_ORIGIN}/v1/chains/unrelated`,
+      `${CANONICAL_API_ORIGIN}/v1/chains/`,
+    ],
+    [
+      'chains-incomplete-trailing-slash',
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/`,
+      `${CANONICAL_API_ORIGIN}/v1/chains/`,
+    ],
+    [
+      'chains-extra-segment',
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches/extra`,
       `${CANONICAL_API_ORIGIN}/v1/chains/`,
     ],
     [
@@ -3456,6 +3479,17 @@ test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical 
     ['og-schemeless-port', 'rate.vn:443/api/v1/rate/og?type=combo', '/api/v1/rate/og'],
     ['og-evil-host', 'https://evil.example/api/v1/rate/og?type=deals', '/api/v1/rate/og'],
     ['og-sentence-period', 'rate.vn/api/v1/rate/og.', '/api/v1/rate/og'],
+    ['og-html-tag', 'rate.vn/api/v1/rate/og<br>', '/api/v1/rate/og'],
+    ['og-period-html-tag', 'rate.vn/api/v1/rate/og.<br>', '/api/v1/rate/og'],
+    ['og-sentence-exclaim', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/og!`, '/api/v1/rate/og'],
+    ['og-sentence-colon', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/og:`, '/api/v1/rate/og'],
+    ['og-markdown-link-proto-rel', `[//rate.vn/api/v1/rate/og](${CANONICAL_RATE_ORIGIN}/)`, '/api/v1/rate/og'],
+    ['og-pipe-wrapped', `|${CANONICAL_RATE_ORIGIN}/api/v1/rate/og|`, '/api/v1/rate/og'],
+    ['combo-cart-bold-wrapped', `**${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart**`, '/api/v1/rate/combo-cart'],
+    ['combo-cart-pipe-wrapped', `|${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart|`, '/api/v1/rate/combo-cart'],
+    ['origin-lookup-bold-wrapped', `**${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup**`, '/api/v1/rate/origin-lookup'],
+    ['origin-evidence-bold-wrapped', `**${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence**`, '/api/v1/rate/origin-evidence'],
+    ['chains-bold-wrapped', `**${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/highlands-coffee/branches**`, '/api/v1/rate/chains/'],
   ];
 
   for (const [label, badRef, expectedSample] of legacyCases) {
@@ -3472,5 +3506,67 @@ test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical 
     assert.equal(fullLegacy?.pass, false, `llms-full.txt no_legacy_origin_urls should fail for ${label}`);
     assert.equal(fullLegacy?.sample, expectedSample, `llms-full.txt sample for ${label}`);
     assert.equal(fullLegacy?.message?.includes('evil.example'), false, `llms-full.txt must not echo host for ${label}`);
+  }
+
+  // 5. Userinfo URLs containing '*' or '|' must still be parsed in full and rejected by canonical_rate_urls.
+  for (const [label, badCredUrl] of [
+    ['star-evil-host', 'https://rate.vn*@evil.example/'],
+    ['star-userinfo', 'https://a*b@rate.vn/'],
+    ['pipe-evil-host', 'https://rate.vn|@evil.example/'],
+    ['pipe-userinfo', 'https://a|b@rate.vn/'],
+  ]) {
+    const res = evalLlms(`${dry.llmsTxt.body}\n- Bad: ${badCredUrl}\n`);
+    const canonicalCheck = checkById(res, 'canonical_rate_urls');
+    if (badCredUrl.endsWith('@rate.vn/')) {
+      assert.equal(res.pass, false, `llms.txt should fail for ${label}`);
+      assert.equal(canonicalCheck?.pass, false, `canonical_rate_urls should fail for ${label}`);
+    } else {
+      assert.equal(canonicalCheck?.pass, true, `evil host must not be truncated into rate.vn for ${label}`);
+    }
+  }
+
+  // 6. Compact multi-cell Markdown table rows must split at safe pipe boundaries.
+  const comboCellReplaced = dry.llmsTxt.body.replace(
+    `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+    `|${CANONICAL_API_ORIGIN}/v1/combo-cart|Combo|`
+  );
+  assert.notEqual(comboCellReplaced, dry.llmsTxt.body, 'combo-cart table replacement must apply');
+  assert.equal(
+    checkById(evalLlms(comboCellReplaced), 'required_sections_present')?.pass,
+    true,
+    'multi-cell table row must preserve canonical combo-cart marker'
+  );
+  const hiddenHttpRes = evalLlms(`${dry.llmsTxt.body}\n|${CANONICAL_RATE_ORIGIN}/deals|http://rate.vn/x|\n`);
+  assert.equal(hiddenHttpRes.pass, false, 'multi-cell table row must expose second non-canonical URL');
+  assert.equal(
+    checkById(hiddenHttpRes, 'canonical_rate_urls')?.pass,
+    false,
+    'canonical_rate_urls must fail for non-canonical URL in adjacent table cell'
+  );
+  const pipeCredCellRes = evalLlms(`${dry.llmsTxt.body}\n|https://a|b@rate.vn/|next|\n`);
+  assert.equal(
+    checkById(pipeCredCellRes, 'canonical_rate_urls')?.pass,
+    false,
+    'pipe-led credential URL in multi-cell row must not be truncated'
+  );
+  const boldComboCellReplaced = dry.llmsTxt.body.replace(
+    `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+    `\n|**${CANONICAL_API_ORIGIN}/v1/combo-cart**|Combo|\n`
+  );
+  assert.equal(
+    checkById(evalLlms(boldComboCellReplaced), 'required_sections_present')?.pass,
+    true,
+    'bold multi-cell table row must preserve canonical combo-cart marker'
+  );
+  for (const row of [
+    `|**${CANONICAL_RATE_ORIGIN}/deals**|http://rate.vn/x|`,
+    `| ${CANONICAL_RATE_ORIGIN}/deals|http://rate.vn/x|`,
+  ]) {
+    const rowRes = evalLlms(`${dry.llmsTxt.body}\n${row}\n`);
+    assert.equal(
+      checkById(rowRes, 'canonical_rate_urls')?.pass,
+      false,
+      `canonical_rate_urls must catch non-canonical URL in table row: ${row}`
+    );
   }
 });
