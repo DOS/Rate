@@ -477,7 +477,104 @@ const COMMONMARK_HTML_BLOCK_TYPE4_RE = /^<![A-Za-z]/;
 const COMMONMARK_HTML_BLOCK_TYPE6_RE =
   /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
 
-function matchCommonMarkHtmlBlockStart(line) {
+function isAsciiAlphaChar(ch) {
+  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+
+function isAsciiAlnumOrHyphen(ch) {
+  return isAsciiAlphaChar(ch) || (ch >= '0' && ch <= '9') || ch === '-';
+}
+
+function isHtmlAttrNameStart(ch) {
+  return isAsciiAlphaChar(ch) || ch === '_' || ch === ':';
+}
+
+function isHtmlAttrNameChar(ch) {
+  return isAsciiAlnumOrHyphen(ch) || ch === '_' || ch === '.' || ch === ':';
+}
+
+function isUnquotedHtmlAttrValChar(ch) {
+  return (
+    ch !== ' ' &&
+    ch !== '\t' &&
+    ch !== '"' &&
+    ch !== "'" &&
+    ch !== '=' &&
+    ch !== '<' &&
+    ch !== '>' &&
+    ch !== '`'
+  );
+}
+
+function isCommonMarkHtmlBlockType7Start(line) {
+  const len = line.length;
+  if (len < 3 || line[0] !== '<') return false;
+  let i = 1;
+  if (line[1] === '/') {
+    i = 2;
+    if (i >= len || !isAsciiAlphaChar(line[i])) return false;
+    while (i < len && isAsciiAlnumOrHyphen(line[i])) i += 1;
+    while (i < len && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    if (i >= len || line[i] !== '>') return false;
+    i += 1;
+    while (i < len && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    return i === len;
+  }
+  if (!isAsciiAlphaChar(line[i])) return false;
+  const nameStart = i;
+  while (i < len && isAsciiAlnumOrHyphen(line[i])) i += 1;
+  const tagName = line.slice(nameStart, i).toLowerCase();
+  if (
+    tagName === 'pre' ||
+    tagName === 'script' ||
+    tagName === 'style' ||
+    tagName === 'textarea'
+  ) {
+    return false;
+  }
+  while (true) {
+    let wsCount = 0;
+    while (i < len && (line[i] === ' ' || line[i] === '\t')) {
+      i += 1;
+      wsCount += 1;
+    }
+    if (i >= len) return false;
+    if (line[i] === '/') {
+      i += 1;
+      break;
+    }
+    if (line[i] === '>') {
+      break;
+    }
+    if (wsCount === 0 || !isHtmlAttrNameStart(line[i])) return false;
+    while (i < len && isHtmlAttrNameChar(line[i])) i += 1;
+    const afterAttrName = i;
+    while (i < len && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    if (i < len && line[i] === '=') {
+      i += 1;
+      while (i < len && (line[i] === ' ' || line[i] === '\t')) i += 1;
+      if (i >= len) return false;
+      if (line[i] === "'" || line[i] === '"') {
+        const quote = line[i];
+        const closeIdx = line.indexOf(quote, i + 1);
+        if (closeIdx === -1) return false;
+        i = closeIdx + 1;
+      } else {
+        const valStart = i;
+        while (i < len && isUnquotedHtmlAttrValChar(line[i])) i += 1;
+        if (i === valStart) return false;
+      }
+    } else {
+      i = afterAttrName;
+    }
+  }
+  if (i >= len || line[i] !== '>') return false;
+  i += 1;
+  while (i < len && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  return i === len;
+}
+
+function matchCommonMarkHtmlBlockStart(line, { allowType7 = false } = {}) {
   if (typeof line !== 'string' || line.length < 2 || line[0] !== '<') return null;
   if (COMMONMARK_HTML_BLOCK_TYPE1_RE.test(line)) return 1;
   if (line.startsWith('<!--')) return 2;
@@ -485,6 +582,7 @@ function matchCommonMarkHtmlBlockStart(line) {
   if (COMMONMARK_HTML_BLOCK_TYPE4_RE.test(line)) return 4;
   if (line.startsWith('<![CDATA[')) return 5;
   if (COMMONMARK_HTML_BLOCK_TYPE6_RE.test(line)) return 6;
+  if (allowType7 && isCommonMarkHtmlBlockType7Start(line)) return 7;
   return null;
 }
 
@@ -501,6 +599,7 @@ function isCommonMarkHtmlBlockEnd(blockType, content) {
     case 5:
       return content.includes(']]>');
     case 6:
+    case 7:
       return false;
     default:
       return false;
@@ -764,7 +863,7 @@ function isGfmTableCandidateContent(
 
 const MAX_SAME_LINE_LIST_DEPTH = 32;
 
-function buildGfmTableLineStates(text) {
+export function buildGfmTableLineStates(text) {
   const states = new Map();
   let openFence = null;
   let openHtmlBlock = null;
@@ -906,7 +1005,10 @@ function buildGfmTableLineStates(text) {
           contentStartCol = bq.col + lineIndent;
           afterIndent = rawContent.slice(indentInfo.offset);
         }
-      } else if (openHtmlBlock.type === 6 && trimmedContent.length === 0) {
+      } else if (
+        (openHtmlBlock.type === 6 || openHtmlBlock.type === 7) &&
+        trimmedContent.length === 0
+      ) {
         openHtmlBlock = null;
       } else {
         if (
@@ -1057,7 +1159,11 @@ function buildGfmTableLineStates(text) {
     const hasPushedList = pushedListIndents.length > 0;
     const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
     const withinBlockIndent = hasPushedList ? lastListExtraSpaces <= 3 : relIndent <= 3;
-    const htmlBlockType = withinBlockIndent ? matchCommonMarkHtmlBlockStart(paraText) : null;
+    const canStartType7 =
+      hasPushedList || prevPara === null || bq.depth > prevPara.bqDepth;
+    const htmlBlockType = withinBlockIndent
+      ? matchCommonMarkHtmlBlockStart(paraText, { allowType7: canStartType7 })
+      : null;
     const isHtmlBlockStart = htmlBlockType !== null;
     const isIndentedCode = hasPushedList
       ? lastListExtraSpaces > 3
