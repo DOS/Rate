@@ -3650,6 +3650,39 @@ function buildBaseRateOpenApiSpec(
                       'Item slug or compare-pin resolution, or auxiliary item category-slug reads degrade while resolving combo Item links',
                   }
                 ),
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60s window (static policy value emitted on both healthy cacheable and degraded `no-store` 200 responses).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (60) emitted on both healthy cacheable and degraded `no-store` 200 responses.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds (60) emitted on both healthy cacheable and degraded `no-store` 200 responses.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',

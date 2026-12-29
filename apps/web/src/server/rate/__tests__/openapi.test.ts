@@ -3751,8 +3751,84 @@ async function main() {
     /[\u2013\u2014]/
   );
 
+  // DOS/Rate#6611: GET /combo-cart 200 documents runtime rate-limit, freshness, nosniff, and CORS headers.
+  const comboCart200Headers = comboCartGet.responses['200']?.headers ?? {};
+  assert.equal(
+    comboCart200Headers['X-Content-Type-Options']?.schema?.example,
+    'nosniff'
+  );
+  assert.equal(
+    comboCart200Headers['X-Rate-Data-Freshness']?.schema?.type,
+    'string'
+  );
+  assert.equal(comboCart200Headers['RateLimit-Limit']?.schema?.example, 60);
+  assert.equal(comboCart200Headers['RateLimit-Remaining']?.schema?.example, 60);
+  assert.equal(comboCart200Headers['RateLimit-Reset']?.schema?.example, 60);
+  assert.equal(
+    comboCart200Headers['RateLimit-Policy']?.schema?.example,
+    '60;w=60'
+  );
+  assert.equal(
+    comboCart200Headers['Access-Control-Expose-Headers']?.schema?.type,
+    'string'
+  );
+  assert.equal(
+    comboCart200Headers['Access-Control-Expose-Headers']?.schema?.example,
+    PUBLIC_API_BASE_EXPOSE_HEADERS
+  );
+  for (const hName of [
+    'RateLimit-Limit',
+    'RateLimit-Remaining',
+    'RateLimit-Reset',
+  ]) {
+    assert.match(
+      String(comboCart200Headers[hName]?.description ?? ''),
+      /static policy.*degraded/i,
+      `/combo-cart 200 header ${hName} must document static-policy behavior on both healthy and degraded 200s`
+    );
+  }
+  for (const hName of [
+    'X-Content-Type-Options',
+    'X-Rate-Data-Freshness',
+    'RateLimit-Limit',
+    'RateLimit-Remaining',
+    'RateLimit-Reset',
+    'RateLimit-Policy',
+    'Access-Control-Expose-Headers',
+  ]) {
+    assert.ok(
+      comboCart200Headers[hName],
+      `/api/v1/rate/combo-cart 200 must document ${hName}`
+    );
+    assert.doesNotMatch(
+      String(comboCart200Headers[hName]?.description ?? ''),
+      /[\u2013\u2014]/,
+      `/combo-cart 200 header ${hName} description must use ASCII hyphens only`
+    );
+  }
+  // Verify parity with runtime static policy helper used on /combo-cart 200s.
+  const { buildPublicPolicyRateLimitHeaders } =
+    await import('@/server/rate/api-handler');
+  const comboCartPolicyHeaders = buildPublicPolicyRateLimitHeaders(60, 60);
+  assert.equal(
+    String(comboCart200Headers['RateLimit-Limit']?.schema?.example),
+    comboCartPolicyHeaders['RateLimit-Limit']
+  );
+  assert.equal(
+    String(comboCart200Headers['RateLimit-Remaining']?.schema?.example),
+    comboCartPolicyHeaders['RateLimit-Remaining']
+  );
+  assert.equal(
+    String(comboCart200Headers['RateLimit-Reset']?.schema?.example),
+    comboCartPolicyHeaders['RateLimit-Reset']
+  );
+  assert.equal(
+    comboCart200Headers['RateLimit-Policy']?.schema?.example,
+    comboCartPolicyHeaders['RateLimit-Policy']
+  );
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611)`
   );
 }
 
