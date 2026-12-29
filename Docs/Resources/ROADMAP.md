@@ -21,7 +21,7 @@
    - **Unified 5-Star UI Rule** (`#2062`, `#2069`, [`design-system/README.md`](./design-system/README.md)): every user-facing rating renders strictly as stars on a 5-star scale. 10-point numbers exist only in storage and public API schemas.
    - Built-in **Ask Rate AI** sidebar (**DOS Claw**, `rate.assistant`), **Shopping Intent Watch** Phases 1-7 (`/watchlist`, `/deals`), **QR/Barcode & Product Origin Verification** Phases 1-3 (`/inspect`, PDPs, DOS Chain Testnet `3939` pinned, Mainnet `7979` pending owner EOA signing), and **Rate standalone Brevo onboarding email + RFC 8058 unsubscribe** (LIVE on Production).
    - **`https://api.rate.vn`:** OpenAPI 3.1.0 at `/v1/openapi.json`, 28+ endpoints with `X-Rate-Data-Freshness`, RFC `RateLimit-*` headers, zero-PII telemetry, and `/developers` early-access portal.
-   - **`https://mcp.rate.vn`** (also `/api/mcp` and `/[locale]/mcp`): **Rate Shopping MCP Server** (Streamable HTTP, 21 read-only tools, 8 dynamic resource templates, `completion/complete` autocomplete), **LIVE on the Official MCP Registry** (`io.github.DOS/Rate@1.1.0`), **Glama Verified TDQS `A 4.4/5.0`**, **LIVE on Claude Connectors Directory** (`https://claude.ai/directory/rate-vn`), plus `/.well-known/mcp/server-card.json`, `agent-card.json`, `/llms.txt`, and `/llms-full.txt`.
+   - **`https://mcp.rate.vn`** (also `/api/mcp` and `/[locale]/mcp`): **Rate Shopping MCP Server** (Streamable HTTP, 21 read-only tools, 9 dynamic resource templates, `completion/complete` autocomplete), **LIVE on the Official MCP Registry** (`io.github.DOS/Rate@1.1.0`), **Glama Verified TDQS `A 4.4/5.0`**, **LIVE on Claude Connectors Directory** (`https://claude.ai/directory/rate-vn`), plus `/.well-known/mcp/server-card.json`, `agent-card.json`, `/llms.txt`, and `/llms-full.txt`.
 2. **Layer 2 - Open-Core Intelligence Engine (`apps/importer` & `packages/shared-data` in `DOS/Rate`):**
    - **38 canonical categories (`ALL_CANONICAL_CATEGORY_SLUGS`)** across 4 entity types (`product`, `service`, `place`, `organization`):
      - Core tech (5), TV & home appliances (5), finance & telecom services (2), health/beauty/mother-baby (3), food & hospitality (4), local services & credit cards (5), prosumer hardware & cloud (3), real estate (4), brand chains (1), banking & branches (2), digital infra & telecom providers (2), healthcare & education (2).
@@ -128,8 +128,8 @@ Detailed history for Phases 1 to 7 is archived in [`changelog/2026-10-to-11-phas
 
 ## 4. Status On 2026-12-29
 
-- **`main` branch:** `9c340c451c44d50abc418fc0e514096ccf478c0b` (Wave 212 AI, `PR #6337`, `2026-12-29`, `136th consecutive` CI prebuilt deploy, `Deploy Vercel Prebuilt` run `52427693308` `success`, `verify-live.mjs` OK, 18/18 HTTP `200`, `PASS 295/295 (100%) parity=PASS` `p50=141.9ms`).
-- **`dev` branch:** `13c62a66` (promoted to `main` `9c340c45` via `PR #6337` on `2026-12-29`; subsequent commits queued on `dev`).
+- **`main` branch:** `b8e96b81fe3d56c74f79baaefc492df27cb02804` (Wave 213, `PR #6354`, `2026-12-29`, `137th consecutive` CI prebuilt deploy, `Deploy Vercel Prebuilt` run `52441823471` `success`).
+- **`dev` branch:** `95f11a47` (promoted to `main` `b8e96b81` via `PR #6354` on `2026-12-29`; subsequent commits queued on `dev`).
 
 ### 4.1. Release History & Archives (Single Source of Truth)
 
@@ -171,7 +171,7 @@ The open items below require an owner product decision, external credential/poli
 ### 4.3. Active Engineering Queue (2026-12-29)
 
 - **Rate Core & Web (`DOS/Rate`):**
-  - Latest release: **Wave 212 AI (`7.189`)** via `PR #6337` -> `main` `9c340c451c44d50abc418fc0e514096ccf478c0b` (`dev` `13c62a66`); see [`CHANGELOG.md`](./CHANGELOG.md).
+  - Latest release: **Wave 213** via `PR #6354` -> `main` `b8e96b81fe3d56c74f79baaefc492df27cb02804` (`dev` `95f11a47`); see [`CHANGELOG.md`](./CHANGELOG.md).
   - Queued cross-repo & owner-approval items:
     - `DOS/Rate-Services#1882` (`vendor/rate` bump unlocking RS apply runbooks for `#3554`, `#3493`, `#3514`, `#3688`, `#4531`, `#4564` [`DOS/Rate-Services#1640`, `#1571`], `#4676`, and `#4699`).
     - `#3575` Google Place IDs dry-run/apply approval (`open`, `ready`).
