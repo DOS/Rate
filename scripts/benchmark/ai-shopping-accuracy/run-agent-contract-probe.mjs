@@ -1159,7 +1159,8 @@ export function buildGfmTableLineStates(text) {
     const hasPushedList = pushedListIndents.length > 0;
     const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
     const withinBlockIndent = hasPushedList ? lastListExtraSpaces <= 3 : relIndent <= 3;
-    const canStartType7 = hasPushedList || !sameBqAsPrevPara;
+    const canStartType7 =
+      hasPushedList || prevPara === null || bq.depth > prevPara.bqDepth;
     const htmlBlockType = withinBlockIndent
       ? matchCommonMarkHtmlBlockStart(paraText, { allowType7: canStartType7 })
       : null;

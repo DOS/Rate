@@ -3259,6 +3259,28 @@ test('issue #6650: track CommonMark 4.6 type-7 HTML blocks', () => {
     false
   );
 
+  // Lazy continuation exiting a blockquote (depth 1 -> 0 and depth 2 -> 1) cannot start type 7;
+  // otherwise a false type-7 block would swallow the opening fence and expose a fenced table.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> para\n<custom-el>\n```\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes\n```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> > para\n> <custom-el>\n> ```\n>\n> | a | b |\n> | - | - |\n> https://rate.vn|Notes\n> ```'
+    ),
+    false
+  );
+  // Entering a deeper blockquote starts a new container and CAN start type 7.
+  assert.deepEqual(summarizeLineStates('para\n> <custom-el>\n> a | b\n> -|-'), [
+    'none(c=false)',
+    'none(c=false)',
+    'none(c=false)',
+    'none(c=false)',
+  ]);
+
   // Blockquote blank line and blockquote/list exit terminate type 7.
   assert.equal(
     hasCanonicalRateOriginUrl(
