@@ -377,6 +377,11 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         assert.equal(lastRes?.headers.get('cache-control'), 'no-store');
         assert.ok(lastRes?.headers.get('retry-after'));
         assert.equal(lastRes?.headers.get('ratelimit-remaining'), '0');
+        assert.equal(lastRes?.headers.get('ratelimit-policy'), '60;w=60');
+        assert.match(
+          lastRes?.headers.get('access-control-expose-headers') ?? '',
+          /(?:^|,)\s*RateLimit-Policy\s*(?:,|$)/
+        );
       }
     );
   });

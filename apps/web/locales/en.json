@@ -2979,7 +2979,7 @@
     "commercialFreePrice": "0 VND / no API key",
     "commercialFreeTitle": "Free public MCP & read API",
     "commercialFreeDesc": "Built for personal AI assistants, IDE agents, open research, and lightweight consumer tools.",
-    "commercialFreePoint1": "Zero-auth read-only access to POST /api/mcp (21 tools) and GET /api/v1/rate/*.",
+    "commercialFreePoint1": "Zero-auth read-only access to POST https://mcp.rate.vn (alias: POST /api/mcp) with 21 tools and GET https://api.rate.vn/v1/* (alias: /api/v1/rate/*).",
     "commercialFreePoint2": "Standard per-IP sliding-window limits (60 to 120 req/min, max 10 items per MCP tool call).",
     "commercialFreePoint3": "Best-effort CDN cache freshness advertised via the X-Rate-Data-Freshness ISO-8601 UTC response header.",
     "commercialFreePoint4": "Mandatory canonical_citation_url (rate.vn) and observation timestamp attribution on every output.",

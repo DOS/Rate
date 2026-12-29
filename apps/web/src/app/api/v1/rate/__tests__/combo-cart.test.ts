@@ -1260,10 +1260,15 @@ async function main() {
       assert.equal(limitedRes.status, 429);
       assert.equal(limitedRes.headers.get('retry-after'), '60');
       assert.equal(limitedRes.headers.get('ratelimit-reset'), '60');
+      assert.equal(limitedRes.headers.get('ratelimit-policy'), '60;w=60');
       assert.equal(limitedRes.headers.get('cache-control'), 'no-store');
       assert.match(
         limitedRes.headers.get('access-control-expose-headers') ?? '',
         /Retry-After/
+      );
+      assert.match(
+        limitedRes.headers.get('access-control-expose-headers') ?? '',
+        /RateLimit-Policy/
       );
       const limitedJson = (await limitedRes.json()) as {
         ok: boolean;

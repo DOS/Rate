@@ -205,6 +205,9 @@ interface VersioningPolicyCopy {
   breadcrumbAriaLabel: string;
   mcpDedicatedGuideLabel: string;
   mcpServerCardLabel: string;
+  aiPluginLabel: string;
+  agentCardLabel: string;
+  llmsFullLabel: string;
   badge: string;
   heading: string;
   subtitle: string;
@@ -224,6 +227,9 @@ const VERSIONING_POLICY_COPY: Readonly<
     breadcrumbAriaLabel: 'Đường dẫn',
     mcpDedicatedGuideLabel: 'Trang hướng dẫn Rate MCP Server (/mcp)',
     mcpServerCardLabel: 'MCP Server Card chuẩn SEP-1649',
+    aiPluginLabel: 'Manifest AI Plugin (ai-plugin.json)',
+    agentCardLabel: 'Thẻ Agent Card chỉ đọc (agent-card.json)',
+    llmsFullLabel: 'Tài liệu đầy đủ cho LLM (/llms-full.txt)',
     badge: 'Chính sách phiên bản & ngừng hỗ trợ',
     heading: 'Rate API - Chính sách Versioning, Deprecation & Sunset',
     subtitle:
@@ -243,6 +249,9 @@ const VERSIONING_POLICY_COPY: Readonly<
     breadcrumbAriaLabel: 'Breadcrumb',
     mcpDedicatedGuideLabel: 'Dedicated Rate MCP Server Guide (/mcp)',
     mcpServerCardLabel: 'SEP-1649 MCP Server Card',
+    aiPluginLabel: 'AI Plugin Manifest (ai-plugin.json)',
+    agentCardLabel: 'Read-only Agent Card (agent-card.json)',
+    llmsFullLabel: 'Full AI Agent Guide (/llms-full.txt)',
     badge: 'Versioning & Lifecycle Policy',
     heading: 'Rate API - Versioning, Deprecation & Sunset Policy',
     subtitle:
@@ -967,6 +976,33 @@ export default async function DevelopersPage({
                   className="font-semibold text-fg-primary underline hover:text-brand-hover"
                 >
                   {policyCopy.mcpServerCardLabel}
+                </a>
+                <a
+                  data-slot="link"
+                  href="/.well-known/ai-plugin.json"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {policyCopy.aiPluginLabel}
+                </a>
+                <a
+                  data-slot="link"
+                  href="/.well-known/agent-card.json"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {policyCopy.agentCardLabel}
+                </a>
+                <a
+                  data-slot="link"
+                  href="/llms-full.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-fg-primary underline hover:text-brand-hover"
+                >
+                  {policyCopy.llmsFullLabel}
                 </a>
               </div>
             </div>

@@ -201,6 +201,35 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
     );
   });
 
+  it('enforces the 60 req/min rate limit with 429, no-store, and RateLimit-Policy', async () => {
+    await withStubbedRoute(
+      async () => MOCK_RESULT,
+      async (route) => {
+        let lastStatus = 0;
+        let lastRes: Response | null = null;
+        for (let i = 0; i < 61; i += 1) {
+          const res = await route.GET(
+            new NextRequest(`${BASE_URL}?slug=iphone-16-256gb`, {
+              headers: { 'x-forwarded-for': '203.0.113.99' },
+            })
+          );
+          lastStatus = res.status;
+          lastRes = res;
+        }
+        assert.equal(lastStatus, 429);
+        assert.equal(lastRes?.headers.get('cache-control'), 'no-store');
+        assert.ok(lastRes?.headers.get('retry-after'));
+        assert.equal(lastRes?.headers.get('ratelimit-limit'), '60');
+        assert.equal(lastRes?.headers.get('ratelimit-remaining'), '0');
+        assert.equal(lastRes?.headers.get('ratelimit-policy'), '60;w=60');
+        assert.match(
+          lastRes?.headers.get('access-control-expose-headers') ?? '',
+          /(?:^|,)\s*RateLimit-Policy\s*(?:,|$)/
+        );
+      }
+    );
+  });
+
   it('answers 503 SERVICE_UNAVAILABLE on RateDataUnavailableError and PGRST000-PGRST003', async () => {
     const errors: unknown[] = [
       new RateDataUnavailableError('outage', null),

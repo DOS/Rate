@@ -275,15 +275,27 @@ for (const locale of ['vi', 'en'] as const) {
     String(dev.ep20Summary ?? '').includes('9 '),
     `${locale}.developers.ep20Summary must mention 9 dynamic resource templates`
   );
+  const commercialFreePoint1 = String(dev.commercialFreePoint1 ?? '');
   assert.ok(
-    String(dev.commercialFreePoint1 ?? '').includes('21 '),
+    commercialFreePoint1.includes('21 '),
     `${locale}.developers.commercialFreePoint1 must mention 21 tools`
   );
   assert.equal(
-    /\b18\b/.test(String(dev.commercialFreePoint1 ?? '')),
+    /\b18\b/.test(commercialFreePoint1),
     false,
     `${locale}.developers.commercialFreePoint1 must not mention stale 18 tools`
   );
+  for (const expected of [
+    'POST https://mcp.rate.vn',
+    'POST /api/mcp',
+    'GET https://api.rate.vn/v1/*',
+    '/api/v1/rate/*',
+  ] as const) {
+    assert.ok(
+      commercialFreePoint1.includes(expected),
+      `${locale}.developers.commercialFreePoint1 must include "${expected}"`
+    );
+  }
   for (const localeParamKey of [
     'ep1Params',
     'ep2Params',

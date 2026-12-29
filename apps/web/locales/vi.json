@@ -2979,7 +2979,7 @@
     "commercialFreePrice": "0 VNĐ / không cần khóa API",
     "commercialFreeTitle": "MCP & API đọc dữ liệu công khai miễn phí",
     "commercialFreeDesc": "Dành cho trợ lý AI cá nhân, công cụ lập trình IDE, nghiên cứu mở và tiện ích tra cứu tiêu dùng gọn nhẹ.",
-    "commercialFreePoint1": "Truy cập chỉ đọc không cần khóa tới POST /api/mcp (21 công cụ) và GET /api/v1/rate/*.",
+    "commercialFreePoint1": "Truy cập chỉ đọc không cần khóa tới POST https://mcp.rate.vn (alias: POST /api/mcp) với 21 công cụ và GET https://api.rate.vn/v1/* (alias: /api/v1/rate/*).",
     "commercialFreePoint2": "Giới hạn tần suất tiêu chuẩn theo IP (60 đến 120 yêu cầu/phút, tối đa 10 mục mỗi lệnh MCP).",
     "commercialFreePoint3": "Độ mới dữ liệu từ bộ nhớ đệm CDN được công bố minh bạch qua header chuẩn ISO-8601 UTC X-Rate-Data-Freshness.",
     "commercialFreePoint4": "Bắt buộc dẫn nguồn canonical_citation_url (rate.vn) kèm mốc thời gian quan sát trên mọi kết quả hiển thị.",

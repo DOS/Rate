@@ -813,7 +813,7 @@ test('CLI --dry-run --wave210-origin-discovery exits 0 with 31 passing probes', 
     [PROBE_SCRIPT_PATH, '--dry-run', '--wave210-origin-discovery'],
     { encoding: 'utf8' }
   );
-  assert.match(stdout, /status=PASS checks=268\/268 \(100%\)/);
+  assert.match(stdout, /status=PASS checks=269\/269 \(100%\)/);
 });
 
 test('CI workflow wires agent-contract-probe-wave210-origin-discovery.test.mjs into node --test', () => {
@@ -2743,5 +2743,129 @@ test('issue #6446: ai-plugin enforces canonical origin-lookup URL and dry-run fi
     const schemaCheck = checkById(res, 'schema_valid');
     assert.equal(schemaCheck?.pass, false, `schema_valid should fail for ${label}`);
     assert.match(schemaCheck?.message ?? '', expectedMsg, `message for ${label}`);
+  }
+});
+
+test('issue #6458: reject protocol-relative legacy origin-lookup URLs and tighten llms.txt checks', () => {
+  const dry = buildDryRunFixtures();
+
+  // 1. Dry-run llms.txt emits canonical api.rate.vn origin-evidence URL and passes.
+  assert.equal(
+    dry.llmsTxt.body.includes(`${CANONICAL_API_ORIGIN}/v1/origin-evidence/<uid>.json`),
+    true
+  );
+  assert.equal(dry.llmsTxt.body.includes('/api/v1/rate/origin-evidence'), false);
+  const llmsOk = evaluateLlmsTxt(dry.llmsTxt.body, {
+    httpStatus: 200,
+    latencyMs: dry.llmsTxt.latencyMs,
+    headers: dry.llmsTxt.headers,
+  });
+  assert.equal(llmsOk.pass, true);
+  assert.equal(checkById(llmsOk, 'required_sections_present')?.pass, true);
+  assert.equal(checkById(llmsOk, 'no_legacy_origin_urls')?.pass, true);
+
+  // 2. Protocol-relative legacy origin-lookup URLs in ai-plugin.json must fail.
+  const protoRelCases = [
+    [
+      'protocol-relative-rate-vn',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (legacy: //rate.vn/api/v1/rate/origin-lookup?code=<gtin>).`,
+    ],
+    [
+      'protocol-relative-www-rate-vn',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (legacy: //www.rate.vn/api/v1/rate/origin-lookup).`,
+    ],
+    [
+      'protocol-relative-api-rate-vn',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (legacy: //api.rate.vn/api/v1/rate/origin-lookup).`,
+    ],
+    [
+      'protocol-relative-autolink',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> <//rate.vn/api/v1/rate/origin-lookup>`,
+    ],
+    [
+      'colon-prefixed-relative',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> legacy:/api/v1/rate/origin-lookup`,
+    ],
+  ];
+  for (const [label, desc] of protoRelCases) {
+    const mutated = JSON.parse(dry.wellKnownAiPlugin.body);
+    mutated.description_for_model = desc;
+    const res = evaluateWellKnownAiPlugin(JSON.stringify(mutated), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownAiPlugin.headers,
+    });
+    assert.equal(res.pass, false, `ai-plugin.json should fail for ${label}`);
+    const schemaCheck = checkById(res, 'schema_valid');
+    assert.equal(schemaCheck?.pass, false, `schema_valid should fail for ${label}`);
+    assert.match(schemaCheck?.message ?? '', /must not reference legacy/, `message for ${label}`);
+  }
+
+  // 3. llms.txt must require canonical api.rate.vn origin-lookup and origin-evidence URLs.
+  const missingLookup = dry.llmsTxt.body.replace(
+    `${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`,
+    'origin-lookup?code=<gtin>'
+  );
+  const missingLookupRes = evaluateLlmsTxt(missingLookup, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.llmsTxt.headers,
+  });
+  assert.equal(missingLookupRes.pass, false);
+  assert.equal(checkById(missingLookupRes, 'required_sections_present')?.pass, false);
+  assert.equal(
+    checkById(missingLookupRes, 'required_sections_present')?.sample,
+    `${CANONICAL_API_ORIGIN}/v1/origin-lookup`
+  );
+
+  const missingEvidence = dry.llmsTxt.body.replace(
+    `${CANONICAL_API_ORIGIN}/v1/origin-evidence/<uid>.json`,
+    'origin-evidence/<uid>.json'
+  );
+  const missingEvidenceRes = evaluateLlmsTxt(missingEvidence, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.llmsTxt.headers,
+  });
+  assert.equal(missingEvidenceRes.pass, false);
+  assert.equal(checkById(missingEvidenceRes, 'required_sections_present')?.pass, false);
+  assert.equal(
+    checkById(missingEvidenceRes, 'required_sections_present')?.sample,
+    `${CANONICAL_API_ORIGIN}/v1/origin-evidence/`
+  );
+
+  // 4. llms.txt must reject legacy /api/v1/rate/origin-lookup and origin-evidence URLs (incl. protocol-relative).
+  const legacyLlmsCases = [
+    ['legacy-lookup-https', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin>`],
+    ['legacy-lookup-proto-rel', '//rate.vn/api/v1/rate/origin-lookup?code=<gtin>'],
+    ['legacy-lookup-proto-rel-www', '//www.rate.vn/api/v1/rate/origin-lookup'],
+    ['legacy-lookup-proto-rel-api', '//api.rate.vn/api/v1/rate/origin-lookup'],
+    ['legacy-lookup-autolink', '<//rate.vn/api/v1/rate/origin-lookup>'],
+    ['legacy-lookup-colon-relative', 'legacy:/api/v1/rate/origin-lookup'],
+    ['legacy-lookup-relative', '/api/v1/rate/origin-lookup'],
+    ['legacy-lookup-evil-host', 'https://evil.example/api/v1/rate/origin-lookup?code=<gtin>'],
+    ['legacy-evidence-https', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-evidence/<uid>.json`],
+    ['legacy-evidence-proto-rel', '//rate.vn/api/v1/rate/origin-evidence/<uid>.json'],
+    ['legacy-evidence-proto-rel-www', '//www.rate.vn/api/v1/rate/origin-evidence/<uid>.json'],
+    ['legacy-evidence-proto-rel-evil', '//evil.example/api/v1/rate/origin-evidence/x.json'],
+    ['legacy-evidence-relative', '/api/v1/rate/origin-evidence/<uid>.json'],
+    ['legacy-evidence-evil-host', 'https://evil.example/api/v1/rate/origin-evidence/0x1234.json'],
+  ];
+  for (const [label, badRef] of legacyLlmsCases) {
+    const mutated = `${dry.llmsTxt.body}\n- Legacy: ${badRef}\n`;
+    const res = evaluateLlmsTxt(mutated, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.llmsTxt.headers,
+    });
+    assert.equal(res.pass, false, `llms.txt should fail for ${label}`);
+    const legacyCheck = checkById(res, 'no_legacy_origin_urls');
+    assert.equal(legacyCheck?.pass, false, `no_legacy_origin_urls should fail for ${label}`);
+    assert.match(legacyCheck?.message ?? '', /must not reference legacy/, `message for ${label}`);
+    assert.equal(
+      legacyCheck?.message?.includes('evil.example'),
+      false,
+      `no_legacy_origin_urls must not echo untrusted host for ${label}`
+    );
   }
 });
