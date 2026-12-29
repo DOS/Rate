@@ -184,6 +184,7 @@ function makeStrictPostgrestClient(params: {
 
 describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and pagination', () => {
   it('chunks >200 masterIds and paginates offers and sibling variants past 1,000 rows without truncation', async () => {
+    const observedAt = new Date(Date.now() - 86_400_000).toISOString();
     // 230 retail master products -> requires 3 chunks of <=100 masterIds.
     const masters = Array.from({ length: 230 }, (_, i) => makeMaster(i + 1));
 
@@ -225,7 +226,7 @@ describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and paginati
           price_original: null,
           rating_count: 50,
           availability: 'in_stock',
-          observed_at: '2026-12-20T00:00:00.000Z',
+          observed_at: observedAt,
           url: `https://shop.example.test/filler/${offerSeq}`,
           merchant_name: `Filler Mall ${merchId.slice(-4)}`,
           merchant_is_official: true,
@@ -257,7 +258,7 @@ describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and paginati
         price_original: spec.orig,
         rating_count: 100,
         availability: 'in_stock',
-        observed_at: '2026-12-20T00:00:00.000Z',
+        observed_at: observedAt,
         url: `https://shop.example.test/target/${spec.id}`,
         merchant_name: `Target Mall ${spec.id}`,
         merchant_is_official: true,
@@ -287,7 +288,7 @@ describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and paginati
         price_original: spec.orig,
         rating_count: 100,
         availability: 'in_stock',
-        observed_at: '2026-12-20T00:00:00.000Z',
+        observed_at: observedAt,
         url: `https://shop.example.test/chunk3/${spec.id}`,
         merchant_name: `Chunk3 Mall ${spec.id}`,
         merchant_is_official: true,
@@ -466,6 +467,7 @@ describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and paginati
   });
 
   it('preserves compatibility with lightweight mock builders omitting .range and handles PGRST103 / mid-page errors', async () => {
+    const observedAt = new Date(Date.now() - 86_400_000).toISOString();
     const master = makeMaster(1);
     const baseOffers = [
       {
@@ -478,7 +480,7 @@ describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and paginati
         price_original: 21_000_000,
         rating_count: 80,
         availability: 'in_stock',
-        observed_at: '2026-12-20T00:00:00.000Z',
+        observed_at: observedAt,
         url: 'https://shop.example.test/no-range/1',
         merchant_name: 'Shop 1',
         merchant_is_official: true,
@@ -497,7 +499,7 @@ describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and paginati
         price_original: null,
         rating_count: 80,
         availability: 'in_stock',
-        observed_at: '2026-12-20T00:00:00.000Z',
+        observed_at: observedAt,
         url: 'https://shop.example.test/no-range/2',
         merchant_name: 'Shop 2',
         merchant_is_official: true,
@@ -516,7 +518,7 @@ describe('DOS/Rate#4868: deals.ts client offer & item-link chunking and paginati
         price_original: null,
         rating_count: 80,
         availability: 'in_stock',
-        observed_at: '2026-12-20T00:00:00.000Z',
+        observed_at: observedAt,
         url: 'https://shop.example.test/no-range/3',
         merchant_name: 'Shop 3',
         merchant_is_official: true,
