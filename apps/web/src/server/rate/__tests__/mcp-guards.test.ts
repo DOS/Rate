@@ -14,6 +14,7 @@ import { BoundedSlidingWindowRateLimiter } from '../api-handler';
 import type { CrossPlatformDealRadarResponse } from '../deals';
 import {
   CANONICAL_RATE_ORIGIN,
+  MCP_CORS_HEADERS,
   MCP_LATEST_PROTOCOL_VERSION,
   buildMcpCorsPreflightResponse,
   buildMcpMethodNotAllowedResponse,
@@ -24,6 +25,7 @@ import {
   handleMcpHttpPost,
   type McpDataReaders,
 } from '../mcp';
+import * as mcpRoute from '../../../app/api/mcp/route';
 
 const FIXED_NOW_ISO = '2026-12-07T02:00:00.000Z';
 const HAS_LONE_SURROGATE_RE =
@@ -1210,4 +1212,100 @@ test('handleMcpHttpPost emits verified RFC RateLimit-* and RateLimit-Policy head
       assert.equal(pollutedIntentRes.headers.get('ratelimit-policy'), null);
     }
   );
+});
+
+test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and CORS parity with MCP_CORS_HEADERS', async () => {
+  const expectedExpose = MCP_CORS_HEADERS['Access-Control-Expose-Headers'];
+  assert.equal(typeof expectedExpose, 'string');
+  for (const name of [
+    'Retry-After',
+    'MCP-Protocol-Version',
+    'X-Rate-Data-Freshness',
+    'RateLimit-Limit',
+    'RateLimit-Remaining',
+    'RateLimit-Reset',
+    'RateLimit-Policy',
+  ]) {
+    assert.match(expectedExpose!, new RegExp(`(?:^|,\\s*)${name}(?:\\s*,|$)`));
+  }
+
+  const assertCorsParity = (res: Response, label: string) => {
+    for (const key of Object.keys(MCP_CORS_HEADERS)) {
+      assert.equal(
+        res.headers.get(key.toLowerCase()),
+        MCP_CORS_HEADERS[key],
+        `${label} must match MCP_CORS_HEADERS[${key}]`
+      );
+    }
+  };
+
+  const preflight = buildMcpCorsPreflightResponse();
+  assert.equal(preflight.status, 204);
+  assertCorsParity(preflight, 'buildMcpCorsPreflightResponse');
+
+  const methodNotAllowed = buildMcpMethodNotAllowedResponse();
+  assert.equal(methodNotAllowed.status, 405);
+  assertCorsParity(methodNotAllowed, 'buildMcpMethodNotAllowedResponse');
+
+  const routeOptions = await mcpRoute.OPTIONS();
+  assert.equal(routeOptions.status, 204);
+  assertCorsParity(routeOptions, 'OPTIONS /api/mcp');
+
+  const routeGet = await mcpRoute.GET();
+  assert.equal(routeGet.status, 405);
+  assertCorsParity(routeGet, 'GET /api/mcp');
+
+  const routeDelete = await mcpRoute.DELETE();
+  assert.equal(routeDelete.status, 405);
+  assertCorsParity(routeDelete, 'DELETE /api/mcp');
+
+  // Fallback POST 400 responses must match exact CORS headers including all RateLimit-* exposed headers
+  const malformedReqRes = await mcpRoute.POST(
+    makeRevokedProxy<Record<string, unknown>>({}) as unknown as NextRequest
+  );
+  assert.equal(malformedReqRes.status, 400);
+  assertCorsParity(malformedReqRes, 'POST fallback (malformed request)');
+
+  const badProtoReq = {
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'mcp-protocol-version' ? 'bad version' : null,
+    },
+  } as unknown as NextRequest;
+  const badProtoRes = await mcpRoute.POST(badProtoReq);
+  assert.equal(badProtoRes.status, 400);
+  assertCorsParity(
+    badProtoRes,
+    'POST fallback (malformed MCP-Protocol-Version)'
+  );
+
+  const badLenReq = {
+    headers: {
+      get: (name: string) =>
+        name.toLowerCase() === 'content-length' ? 'not-a-number' : null,
+    },
+  } as unknown as NextRequest;
+  const badLenRes = await mcpRoute.POST(badLenReq);
+  assert.equal(badLenRes.status, 400);
+  assertCorsParity(badLenRes, 'POST fallback (malformed Content-Length)');
+
+  // Prototype pollution must not inject headers or break fallback CORS copying
+  await withPollutedObjectPrototype(['X-Polluted-Cors'], async () => {
+    const pollutedFallback = await mcpRoute.POST(
+      makeRevokedProxy<Record<string, unknown>>({}) as unknown as NextRequest
+    );
+    assert.equal(pollutedFallback.status, 400);
+    assertCorsParity(pollutedFallback, 'POST fallback (polluted prototype)');
+    assert.equal(pollutedFallback.headers.get('x-polluted-cors'), null);
+  });
+
+  // route.ts must reuse MCP_CORS_HEADERS instead of hardcoding Access-Control-Expose-Headers
+  const routeSrc = readFileSync(
+    new URL('../../../app/api/mcp/route.ts', import.meta.url),
+    'utf8'
+  );
+  assert.equal(routeSrc.includes('MCP_CORS_HEADERS'), true);
+  assert.equal(routeSrc.includes('Access-Control-Expose-Headers'), false);
+  assert.equal(routeSrc.includes('\u2014'), false);
+  assert.equal(routeSrc.includes('\u2013'), false);
 });
