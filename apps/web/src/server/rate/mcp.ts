@@ -16552,6 +16552,8 @@ export async function handleMcpHttpPost(
                     rawReset > 0
                       ? Math.min(3600, Math.max(1, Math.ceil(rawReset)))
                       : MCP_RETRY_AFTER_SECONDS;
+                  const isDeploymentScope =
+                    safeGetOwn(quotaResult, 'scope') === 'deployment';
                   const verifiedLimit = sanitizeRateLimitPositiveInt(
                     safeGetOwn(quotaResult, 'limit'),
                     100_000,
@@ -16567,7 +16569,7 @@ export async function handleMcpHttpPost(
                       ? MCP_RETRY_AFTER_SECONDS
                       : null);
                   const rateLimitState: McpRateLimitHeaderState | null =
-                    verifiedLimit !== null
+                    !isDeploymentScope && verifiedLimit !== null
                       ? {
                           limit: verifiedLimit,
                           resetSeconds: limitRetry,

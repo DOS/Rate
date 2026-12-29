@@ -2869,6 +2869,7 @@ export interface IntentQuotaCacheStore {
 
 export interface IntentMatchQuotaCheckResult extends RateLimitCheckResult {
   readonly quotaStoreUnavailable?: boolean;
+  readonly scope?: 'client' | 'deployment';
 }
 
 const VERCEL_REQ_CONTEXT_SYMBOL = Symbol.for('@vercel/request-context');
@@ -3129,7 +3130,10 @@ export async function checkIntentMatchDeploymentQuota(
 
   const localClient = clientLimiter.check(clientKey, nowMs, safeCost);
   if (!localClient.allowed) {
-    return localClient;
+    return {
+      ...localClient,
+      scope: 'client',
+    };
   }
 
   const localDeployment = deploymentLimiter.check(
@@ -3143,6 +3147,7 @@ export async function checkIntentMatchDeploymentQuota(
       limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
       remaining: 0,
       resetSeconds: localDeployment.resetSeconds,
+      scope: 'deployment',
     };
   }
 
@@ -3191,6 +3196,7 @@ export async function checkIntentMatchDeploymentQuota(
       limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
       remaining: 0,
       resetSeconds: retryAfterSec,
+      scope: 'client',
     };
   }
 
@@ -3216,6 +3222,7 @@ export async function checkIntentMatchDeploymentQuota(
       limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
       remaining: 0,
       resetSeconds: retryAfterSec,
+      scope: 'deployment',
     };
   }
 
