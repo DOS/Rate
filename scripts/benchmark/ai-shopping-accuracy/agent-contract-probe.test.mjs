@@ -3419,3 +3419,157 @@ test('issue #6651: terminate GFM table body on list-marker lines', () => {
     'delimiter(c=true)',
   ]);
 });
+
+test('issue #6659: track effective blockquote depth for list-opened blockquotes in prevPara', () => {
+  // List-opened blockquote continuation cannot start a CommonMark 4.6 type-7 HTML block;
+  // line 3 must still be evaluated normally instead of being swallowed.
+  assert.deepEqual(
+    summarizeLineStates('- > para\n  > <custom-el>\n  > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- > para\n  > <custom-el>\n  > | a | b |\n  > | - | - |\n  > https://rate.vn|Notes'
+    ),
+    true
+  );
+
+  // Nested blockquote + list + blockquote reaches effectiveBqDepth = 2.
+  assert.deepEqual(
+    summarizeLineStates('> - > para\n>   > <custom-el>\n>   > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> - > para\n>   > <custom-el>\n>   > | a | b |\n>   > | - | - |\n>   > https://rate.vn|Notes'
+    ),
+    true
+  );
+
+  // Multiple nested `>` markers on the list-marker line (`- > > para` and `- >> para`).
+  assert.deepEqual(
+    summarizeLineStates('- > > para\n  > > <custom-el>\n  > > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+  assert.deepEqual(
+    summarizeLineStates('- >> para\n  >> <custom-el>\n  >> https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+
+  // Same-line nested list before blockquote (`- - > para`, effectiveBqDepth = 1).
+  assert.deepEqual(
+    summarizeLineStates('- - > para\n    > <custom-el>\n    > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+
+  // Tab after `>` inside ordered list marker (`1. >\t> para` reaches effectiveBqDepth = 2).
+  assert.deepEqual(
+    summarizeLineStates('1. >\t> para\n   >   > <custom-el>\n   >   > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+
+  // Lazy continuation exiting the list-opened blockquote (0 > 1 and 1 > 2 are both false).
+  assert.deepEqual(
+    summarizeLineStates('- > para\n  <custom-el>\n  https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+  assert.deepEqual(
+    summarizeLineStates('> - > para\n>   <custom-el>\n>   https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+
+  // Positive control: empty list-opened blockquotes keep prevPara = null so a type-7 block can open.
+  for (const opener of ['- >', '- > ', '- >\t', '- > > ']) {
+    assert.deepEqual(
+      summarizeLineStates(`${opener}\n  > <custom-el>\n  > https://bad.example|x`),
+      ['none(c=false)', 'none(c=false)', 'none(c=false)'],
+      `Expected ${JSON.stringify(opener)} to treat empty list-opened blockquote as non-paragraph`
+    );
+  }
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- > \n  > <custom-el>\n  > | a | b |\n  > | - | - |\n  > https://rate.vn|Notes'
+    ),
+    false
+  );
+
+  // Positive control: indented code inside a list-opened blockquote is not a paragraph.
+  assert.deepEqual(
+    summarizeLineStates('- >     para\n  > <custom-el>\n  > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=false)']
+  );
+  assert.deepEqual(
+    summarizeLineStates('1. >\t para\n   > <custom-el>\n   > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=false)']
+  );
+
+  // Positive control: entering a deeper nested blockquote (depth 2 > 1) starts a valid type-7 block.
+  assert.deepEqual(
+    summarizeLineStates('- > para\n  > > <custom-el>\n  > > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=false)']
+  );
+
+  // Positive control: exiting the list item into a new top-level blockquote clears prevPara
+  // and starts a valid type-7 block.
+  assert.deepEqual(
+    summarizeLineStates('- > para\n> <custom-el>\n> https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=false)']
+  );
+
+  // Positive control: blank line closes the list-opened blockquote paragraph so type-7 can open.
+  assert.deepEqual(
+    summarizeLineStates('- > para\n  >\n  > <custom-el>\n  > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=false)', 'none(c=false)']
+  );
+
+  // Positive controls: non-paragraph blocks inside a list-opened blockquote leave prevPara = null,
+  // so a type-7 HTML block on the next blockquote line still opens and swallows the table.
+  for (const innerBlock of ['# Heading', '---', '```', '<div>', '<custom-el>', '-']) {
+    assert.equal(
+      hasCanonicalRateOriginUrl(
+        `- > ${innerBlock}\n  > <custom-el>\n  > | a | b |\n  > | - | - |\n  > https://rate.vn|Notes`
+      ),
+      false,
+      `Expected list-opened blockquote with ${JSON.stringify(innerBlock)} to remain non-paragraph`
+    );
+  }
+
+  // Lazy continuation out of a list-opened blockquote keeps the enclosing list item open
+  // so 4-space continuation blockquotes remain inside the list item.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '10. > para\nlazy\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'
+    ),
+    true
+  );
+
+  // 4+-col indented lazy continuation text out of a list-opened blockquote stays paragraph
+  // continuation (not indented code), so a following <custom-el> does not open type-7.
+  assert.deepEqual(
+    summarizeLineStates('- > para\n      more text\n  <custom-el>\n  https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+
+  // Lazy continuation line preserves the deeper blockquote prevPara.bqDepth.
+  assert.deepEqual(
+    summarizeLineStates('- > para\nlazy\n  > <custom-el>\n  > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+
+  // Alternating containers (`- > - > para`) accumulate effectiveBqDepth = 2.
+  assert.deepEqual(
+    summarizeLineStates('- > - > para\n  >   > <custom-el>\n  >   > https://bad.example|x'),
+    ['none(c=false)', 'none(c=false)', 'none(c=true)']
+  );
+
+  // Non-paragraph blocks inside a nested list inside a list-opened blockquote remain non-paragraph.
+  for (const nestedInner of ['- # Heading', '- <div>', '- ---', '1. # Heading', '- ']) {
+    assert.equal(
+      hasCanonicalRateOriginUrl(
+        `- > ${nestedInner}\n  > <custom-el>\n  > | a | b |\n  > | - | - |\n  > https://rate.vn|Notes`
+      ),
+      false,
+      `Expected list-opened blockquote with nested ${JSON.stringify(nestedInner)} to remain non-paragraph`
+    );
+  }
+});
