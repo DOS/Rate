@@ -49,7 +49,11 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key.toLowerCase());
+  if (UNSAFE_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_KEYS.has(cleaned.toLowerCase());
 }
 
 const TRANSIENT_GATEWAY_HTTP_STATUSES = new Set<number>([502, 503, 504]);

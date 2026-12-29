@@ -42,7 +42,11 @@ import {
   type AuthenticatedRateRequest,
   type RejectedRateRequest,
 } from './request-auth';
-import { hasUnsafeOwnKey, isPlainRecord } from '@/lib/client-guards';
+import {
+  hasUnsafeOwnKey,
+  isPlainRecord,
+  sanitizeLoneSurrogates,
+} from '@/lib/client-guards';
 
 export type {
   ExpertClaimMethod,
@@ -103,7 +107,11 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key.toLowerCase());
+  if (UNSAFE_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_KEYS.has(cleaned.toLowerCase());
 }
 
 const VALID_PROFILE_KINDS: ReadonlySet<ReviewerProfileKind> = new Set([

@@ -5,6 +5,7 @@ import {
   isPlainRecord,
   normalizeZero,
   safeIsArray,
+  sanitizeLoneSurrogates,
   setSafeOwnProperty,
 } from '@/lib/client-guards';
 
@@ -185,7 +186,11 @@ export const DEFAULT_MAX_FRESHNESS_OFFERS = 20_000;
 const MAX_FRESHNESS_OFFER_GROUPS = DEFAULT_MAX_FRESHNESS_OFFERS;
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key.toLowerCase());
+  if (UNSAFE_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_KEYS.has(cleaned.toLowerCase());
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {

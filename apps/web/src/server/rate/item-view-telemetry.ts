@@ -27,6 +27,7 @@ import {
   hasUnsafeOwnKey,
   isPlainRecord,
   safeIsArray,
+  sanitizeLoneSurrogates,
   setSafeOwnProperty,
 } from '@/lib/client-guards';
 
@@ -91,7 +92,11 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key.toLowerCase());
+  if (UNSAFE_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_KEYS.has(cleaned.toLowerCase());
 }
 
 const ALLOWED_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
