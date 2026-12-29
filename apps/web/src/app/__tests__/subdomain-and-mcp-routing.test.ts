@@ -845,6 +845,12 @@ async function main() {
   }
 
   // 6. api.rate.vn dedicated subdomain routing
+  const expectedApiSubdomainContentSignal =
+    'ai-train=yes, search=yes, ai-input=yes';
+  const expectedApiSubdomainExposeHeaders = 'Content-Signal, Link';
+  const expectedApiSubdomainDiscoveryLink =
+    '</.well-known/api-catalog>; rel="api-catalog", </v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", <https://rate.vn/llms.txt>; rel="alternate"; type="text/plain", <https://rate.vn/llms-full.txt>; rel="alternate"; type="text/plain"';
+
   // 6a. GET / compact JSON index
   for (const [hostHeader, fwdHost] of [
     ['api.rate.vn', undefined],
@@ -865,6 +871,22 @@ async function main() {
     assert.equal(indexRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(indexRes.headers.get('cache-control'), 'public, max-age=300');
     assert.equal(indexRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      indexRes.headers.get('access-control-allow-methods'),
+      'GET, HEAD, OPTIONS'
+    );
+    assert.equal(
+      indexRes.headers.get('access-control-expose-headers'),
+      expectedApiSubdomainExposeHeaders
+    );
+    assert.equal(
+      indexRes.headers.get('content-signal'),
+      expectedApiSubdomainContentSignal
+    );
+    assert.equal(
+      indexRes.headers.get('link'),
+      expectedApiSubdomainDiscoveryLink
+    );
     assert.equal(indexRes.headers.get('x-content-type-options'), 'nosniff');
     assert.deepEqual(await indexRes.json(), {
       name: 'Rate API',
@@ -885,6 +907,24 @@ async function main() {
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(headRes.headers.get('cache-control'), 'public, max-age=300');
+    assert.equal(headRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      headRes.headers.get('access-control-allow-methods'),
+      'GET, HEAD, OPTIONS'
+    );
+    assert.equal(
+      headRes.headers.get('access-control-expose-headers'),
+      expectedApiSubdomainExposeHeaders
+    );
+    assert.equal(
+      headRes.headers.get('content-signal'),
+      expectedApiSubdomainContentSignal
+    );
+    assert.equal(
+      headRes.headers.get('link'),
+      expectedApiSubdomainDiscoveryLink
+    );
+    assert.equal(headRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(await headRes.text(), '');
 
     const optionsRes = localeProxy(
@@ -895,7 +935,28 @@ async function main() {
     );
     assert.equal(optionsRes.status, 204);
     assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(
+      optionsRes.headers.get('cache-control'),
+      'public, max-age=300'
+    );
     assert.equal(optionsRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      optionsRes.headers.get('access-control-allow-methods'),
+      'GET, HEAD, OPTIONS'
+    );
+    assert.equal(
+      optionsRes.headers.get('access-control-expose-headers'),
+      expectedApiSubdomainExposeHeaders
+    );
+    assert.equal(
+      optionsRes.headers.get('content-signal'),
+      expectedApiSubdomainContentSignal
+    );
+    assert.equal(
+      optionsRes.headers.get('link'),
+      expectedApiSubdomainDiscoveryLink
+    );
+    assert.equal(optionsRes.headers.get('x-content-type-options'), 'nosniff');
 
     const postRes = localeProxy(
       makeReq('https://api.rate.vn/', {
@@ -906,8 +967,12 @@ async function main() {
     assert.equal(postRes.status, 405);
     assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(postRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+    assert.equal(postRes.headers.get('content-signal'), null);
+    assert.equal(postRes.headers.get('link'), null);
     assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(postRes.headers.get('cache-control'), 'no-store');
+    assert.equal(postRes.headers.get('x-content-type-options'), 'nosniff');
     const postJson = (await postRes.json()) as { error: { code: string } };
     assert.equal(postJson.error.code, 'METHOD_NOT_ALLOWED');
   }
