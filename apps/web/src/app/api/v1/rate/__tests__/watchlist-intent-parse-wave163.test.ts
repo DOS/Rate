@@ -270,6 +270,11 @@ function assertStandardHardenedHeaders(res: Response, label: string): void {
     `${label}: expected Vary: Origin`
   );
   assert.equal(
+    res.headers.get('x-content-type-options'),
+    'nosniff',
+    `${label}: expected X-Content-Type-Options: nosniff`
+  );
+  assert.equal(
     res.headers.get('access-control-expose-headers'),
     EXPECTED_EXPOSED_HEADERS,
     `${label}: expected consistent Access-Control-Expose-Headers`
@@ -507,6 +512,7 @@ describe('Wave 163 OPTIONS fail-closed and CORS header sanitization (DOS/Rate#55
         'Set-Cookie': 'sid=hijack',
         'RateLimit-Limit': '99999',
         'Retry-After': '1',
+        'X-Content-Type-Options': 'sniff',
         'X-Custom-Crlf': 'val\r\nX-Injected: evil',
         'X-Custom-Control': 'val\u0000null',
         'X-Custom-Surrogate': 'val\uD800bad',
@@ -542,6 +548,10 @@ describe('Wave 163 OPTIONS fail-closed and CORS header sanitization (DOS/Rate#55
     );
     assert.equal(optRes.status, 204);
     assertStandardHardenedHeaders(optRes, 'OPTIONS 204 sanitized cors');
+    assert.equal(optRes.headers.get('ratelimit-limit'), '60');
+    assert.equal(optRes.headers.get('ratelimit-remaining'), '60');
+    assert.equal(optRes.headers.get('ratelimit-reset'), '60');
+    assert.equal(optRes.headers.get('ratelimit-policy'), '60;w=60');
     assert.equal(optRes.headers.get('access-control-allow-origin'), null);
     assert.equal(optRes.headers.get('access-control-allow-credentials'), null);
     assert.equal(optRes.headers.get('x-custom-valid'), 'safe-value');
