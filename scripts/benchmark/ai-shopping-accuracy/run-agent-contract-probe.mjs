@@ -542,7 +542,7 @@ function isThematicBreak(afterIndent) {
 }
 
 function parseListMarkerIndent(afterIndent, baseIndent, startCol = baseIndent) {
-  if (baseIndent > 3 || afterIndent.length < 2 || isThematicBreak(afterIndent)) return null;
+  if (baseIndent > 3 || afterIndent.length === 0 || isThematicBreak(afterIndent)) return null;
   let i = 0;
   const ch = afterIndent[0];
   if (ch === '-' || ch === '*' || ch === '+') {
@@ -558,7 +558,15 @@ function parseListMarkerIndent(afterIndent, baseIndent, startCol = baseIndent) {
   } else {
     return null;
   }
-  if (i >= afterIndent.length || (afterIndent[i] !== ' ' && afterIndent[i] !== '\t')) {
+  if (i === afterIndent.length) {
+    return {
+      listIndent: baseIndent + i + 1,
+      extraSpaces: 0,
+      rest: '',
+      endCol: startCol + i + 1,
+    };
+  }
+  if (afterIndent[i] !== ' ' && afterIndent[i] !== '\t') {
     return null;
   }
   const wsStart = i;
@@ -570,12 +578,15 @@ function parseListMarkerIndent(afterIndent, baseIndent, startCol = baseIndent) {
     col += step;
     i += 1;
   }
-  const usedWs = wsWidth > 4 ? 1 : wsWidth;
-  const extraSpaces = wsWidth > 4 ? wsWidth - 1 : 0;
+  const rest = afterIndent.slice(i);
+  const isEmptyItem = rest.length === 0;
+  const usedWs = isEmptyItem || wsWidth > 4 ? 1 : wsWidth;
+  const extraSpaces = isEmptyItem ? 0 : wsWidth > 4 ? wsWidth - 1 : 0;
   return {
     listIndent: baseIndent + wsStart + usedWs,
     extraSpaces,
-    rest: afterIndent.slice(i),
+    rest,
+    endCol: col,
   };
 }
 
@@ -607,10 +618,11 @@ function getLineBounds(text, pos) {
 
 function parseBlockquotePrefix(text, start, end, { maxDepth = Infinity, listStacks = null } = {}) {
   let depth = 0;
-  let firstIndent = 0;
+  const indents = [];
   let i = start;
   let col = 0;
   let virtualSpaces = 0;
+  let outerPopped = false;
   while (i < end && depth < maxDepth) {
     let j = i;
     let c = col;
@@ -629,11 +641,14 @@ function parseBlockquotePrefix(text, start, end, { maxDepth = Infinity, listStac
         break;
       }
     }
-    const stack = listStacks?.get(depth);
+    const stack = outerPopped ? null : listStacks?.get(depth);
     const activeIndent = stack && stack.length > 0 ? stack[stack.length - 1] : 0;
     const leadIndent = c - col;
     if (j < end && text[j] === '>' && leadIndent - activeIndent <= 3) {
-      if (depth === 0) firstIndent = leadIndent;
+      if (activeIndent > 0 && leadIndent < activeIndent) {
+        outerPopped = true;
+      }
+      indents.push(leadIndent);
       depth += 1;
       c += 1;
       j += 1;
@@ -655,8 +670,8 @@ function parseBlockquotePrefix(text, start, end, { maxDepth = Infinity, listStac
       break;
     }
   }
-  if (depth === 0) return { depth: 0, length: 0, col: 0, virtualSpaces: 0, firstIndent: 0 };
-  return { depth, length: i - start, col, virtualSpaces, firstIndent };
+  if (depth === 0) return { depth: 0, length: 0, col: 0, virtualSpaces: 0, indents: [] };
+  return { depth, length: i - start, col, virtualSpaces, indents };
 }
 
 function hasUnescapedPipe(text, start, end) {
@@ -695,6 +710,8 @@ function isGfmTableCandidateContent(text, contentStart, lineTextEnd, trimmedCont
   return hasUnescapedPipe(text, contentStart, lineTextEnd);
 }
 
+const MAX_SAME_LINE_LIST_DEPTH = 32;
+
 function buildGfmTableLineStates(text) {
   const states = new Map();
   let openFence = null;
@@ -703,6 +720,8 @@ function buildGfmTableLineStates(text) {
   let pendingHeaderStart = -1;
   const listStacks = new Map();
   let prevBqDepth = 0;
+  let prevParaBqDepth = -1;
+  let emptyListItemBqDepth = -1;
 
   function getListStack(depth) {
     let stack = listStacks.get(depth);
@@ -743,8 +762,22 @@ function buildGfmTableLineStates(text) {
     let afterIndent = rawContent.slice(indentInfo.offset);
 
     if (openFence !== null) {
+      let exitedOuterBqList = false;
+      const checkDepth = Math.min(bq.depth, openFence.bqDepth);
+      for (let d = 0; d < checkDepth; d += 1) {
+        const outerStack = listStacks.get(d);
+        if (
+          outerStack &&
+          outerStack.length > 0 &&
+          bq.indents[d] < outerStack[outerStack.length - 1]
+        ) {
+          exitedOuterBqList = true;
+          break;
+        }
+      }
       if (
         bq.depth < openFence.bqDepth ||
+        exitedOuterBqList ||
         (openFence.listIndent > 0 &&
           trimmedContent.length > 0 &&
           lineIndent < openFence.listIndent)
@@ -778,6 +811,8 @@ function buildGfmTableLineStates(text) {
         tableState = 'none';
         tableBqDepth = -1;
         pendingHeaderStart = -1;
+        prevParaBqDepth = -1;
+        emptyListItemBqDepth = -1;
         if (nextNl === -1) break;
         lineStart = nextNl + 1;
         continue;
@@ -786,20 +821,46 @@ function buildGfmTableLineStates(text) {
 
     if (bq.depth < prevBqDepth) {
       clearDeeperListStacks(bq.depth);
-    } else if (prevBqDepth === 0 && bq.depth > 0 && trimmedContent.length > 0) {
-      const outerStack = listStacks.get(0);
-      if (outerStack) {
-        while (outerStack.length > 0 && bq.firstIndent < outerStack[outerStack.length - 1]) {
-          outerStack.pop();
+    }
+    if (bq.depth > 0) {
+      for (let d = 0; d < bq.depth; d += 1) {
+        const outerStack = listStacks.get(d);
+        if (outerStack) {
+          let poppedOuter = false;
+          while (outerStack.length > 0 && bq.indents[d] < outerStack[outerStack.length - 1]) {
+            outerStack.pop();
+            poppedOuter = true;
+          }
+          if (poppedOuter) {
+            clearDeeperListStacks(d);
+            prevParaBqDepth = -1;
+            emptyListItemBqDepth = -1;
+            tableState = 'none';
+            tableBqDepth = -1;
+            pendingHeaderStart = -1;
+            break;
+          }
         }
       }
     }
     prevBqDepth = bq.depth;
 
     const listStack = getListStack(bq.depth);
+    if (emptyListItemBqDepth !== -1) {
+      if (
+        trimmedContent.length === 0 &&
+        bq.depth === emptyListItemBqDepth &&
+        listStack.length > 0
+      ) {
+        listStack.pop();
+      }
+      emptyListItemBqDepth = -1;
+    }
+    let poppedList = false;
     if (trimmedContent.length > 0) {
       while (listStack.length > 0 && lineIndent < listStack[listStack.length - 1]) {
         listStack.pop();
+        poppedList = true;
       }
     }
     const baseListIndent = listStack.length > 0 ? listStack[listStack.length - 1] : 0;
@@ -807,24 +868,52 @@ function buildGfmTableLineStates(text) {
 
     let opened = null;
     let openedListIndent = 0;
-    let listInfo = null;
+    let lastListRest = '';
+    let lastListExtraSpaces = 0;
+    let lastListRestEmpty = false;
+    const pushedListIndents = [];
     if (relIndent >= 0) {
       opened = matchOpeningFence(afterIndent, relIndent);
       if (opened !== null) {
         openedListIndent = baseListIndent;
       } else {
-        listInfo = parseListMarkerIndent(afterIndent, relIndent, contentStartCol);
-        if (listInfo !== null) {
-          opened = matchOpeningFence(listInfo.rest, listInfo.extraSpaces);
-          if (opened !== null) {
-            openedListIndent = baseListIndent + listInfo.listIndent;
+        let curAfter = afterIndent;
+        let curBase = relIndent;
+        let curCol = contentStartCol;
+        let accumListIndent = 0;
+        let nestedDepth = 0;
+        while (nestedDepth < MAX_SAME_LINE_LIST_DEPTH) {
+          const nextList = parseListMarkerIndent(curAfter, curBase, curCol);
+          if (nextList === null) break;
+          if (
+            nestedDepth === 0 &&
+            nextList.rest.length === 0 &&
+            !poppedList &&
+            prevParaBqDepth === bq.depth
+          ) {
+            break;
           }
+          nestedDepth += 1;
+          accumListIndent += nextList.listIndent;
+          pushedListIndents.push(baseListIndent + accumListIndent);
+          lastListRest = nextList.rest;
+          lastListExtraSpaces = nextList.extraSpaces;
+          lastListRestEmpty = nextList.rest.length === 0;
+          opened = matchOpeningFence(nextList.rest, nextList.extraSpaces);
+          if (opened !== null) {
+            openedListIndent = baseListIndent + accumListIndent;
+            break;
+          }
+          if (nextList.extraSpaces > 3 || nextList.rest.length === 0) break;
+          curAfter = nextList.rest;
+          curBase = nextList.extraSpaces;
+          curCol = nextList.endCol;
         }
       }
     }
     if (opened !== null) {
-      if (listInfo !== null) {
-        listStack.push(openedListIndent);
+      for (const indent of pushedListIndents) {
+        listStack.push(indent);
       }
       openFence = {
         char: opened.char,
@@ -842,6 +931,7 @@ function buildGfmTableLineStates(text) {
       tableState = 'none';
       tableBqDepth = -1;
       pendingHeaderStart = -1;
+      prevParaBqDepth = -1;
       if (nextNl === -1) break;
       lineStart = nextNl + 1;
       continue;
@@ -852,8 +942,10 @@ function buildGfmTableLineStates(text) {
     const isTableBody = tableState === 'body' && bq.depth === tableBqDepth && isCandidate;
     const isTableDelimiter =
       tableState === 'pending-header' && bq.depth === tableBqDepth && isDelimiter;
-    if (listInfo !== null && !isTableBody && !isTableDelimiter) {
-      listStack.push(baseListIndent + listInfo.listIndent);
+    if (!isTableBody && !isTableDelimiter) {
+      for (const indent of pushedListIndents) {
+        listStack.push(indent);
+      }
     }
     const startsWithPipe = trimmedContent.startsWith('|');
 
@@ -901,6 +993,28 @@ function buildGfmTableLineStates(text) {
       tableState = 'none';
       tableBqDepth = -1;
       pendingHeaderStart = -1;
+    }
+
+    const hasPushedList = pushedListIndents.length > 0;
+    const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
+    const isSetextUnderline =
+      prevParaBqDepth === bq.depth && /^(?:=+|-+)$/.test(trimmedContent);
+    const isEmptyListMarker = hasPushedList && lastListRestEmpty;
+    const isIndentedCode = hasPushedList
+      ? lastListExtraSpaces > 3
+      : relIndent >= 4 && prevParaBqDepth !== bq.depth;
+    const isNonParaBlock =
+      trimmedContent.length === 0 ||
+      isTableBody ||
+      isTableDelimiter ||
+      isSetextUnderline ||
+      isThematicBreak(hasPushedList ? lastListRest : afterIndent) ||
+      GFM_NON_TABLE_BLOCK_RE.test(paraText) ||
+      isEmptyListMarker ||
+      isIndentedCode;
+    prevParaBqDepth = isNonParaBlock ? -1 : bq.depth;
+    if (isEmptyListMarker) {
+      emptyListItemBqDepth = bq.depth;
     }
 
     if (nextNl === -1) break;
