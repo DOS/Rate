@@ -101,10 +101,16 @@ async function main() {
     allSlugs.length >= 33,
     `expected at least 33 categories, got ${allSlugs.length}`
   );
+  const canonicalRateOrigin = new URL(CANONICAL_RATE_ORIGIN).origin;
+  const llmsFullCanonicalPaths = new Set(
+    extractCanonicalUrls(llmsFullBody, canonicalRateOrigin).map(
+      (url) => url.pathname
+    )
+  );
   for (const slug of allSlugs) {
     assert.ok(
-      llmsFullBody.includes(`\`${slug}\``),
-      `/llms-full.txt must list category slug ${slug}`
+      llmsFullCanonicalPaths.has(`/${slug}`),
+      `/llms-full.txt must list canonical category URL ${canonicalRateOrigin}/${slug}`
     );
   }
 
