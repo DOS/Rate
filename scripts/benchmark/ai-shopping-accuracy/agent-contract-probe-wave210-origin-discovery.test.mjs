@@ -1960,3 +1960,361 @@ test('issue #6359: live runner redacts submitted PII if fetch throws on negative
     assert.equal(combined.includes(secret.toLowerCase()), false, `Thrown error leaked ${secret}`);
   }
 });
+
+test('issue #6371: (1) negative completion scans original response header values before truncation and redacts header echoes', () => {
+  const dry = buildDryRunFixtures();
+
+  // Case A: allowlisted header exceeding extractSafeHeaders 256-char cap with serial echoed past index 256.
+  const paddedHeaderValue = `nosniff; note=${'a'.repeat(270)} ${DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL}`;
+  const longHeaderRes = evaluateMcpOriginCompletionZeroPiiNegative(
+    dry.mcpCompletionOriginSerialNegative.body,
+    {
+      probeId: 'mcp_completion_origin_serial_negative',
+      expectedId: 'dry-run-completion-origin-serial-negative',
+      submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+      redactionTag: '[REDACTED:serial]',
+      headers: {
+        ...dry.mcpCompletionOriginSerialNegative.headers,
+        'retry-after': paddedHeaderValue,
+      },
+    }
+  );
+  assert.equal(longHeaderRes.pass, false, 'Header echo past 256-char truncation must fail');
+  assert.equal(checkById(longHeaderRes, 'no_pii_echo')?.pass, false);
+  assert.equal(checkById(longHeaderRes, 'no_pii_echo')?.sample, '[REDACTED:serial]');
+  assert.equal(longHeaderRes.details.echoedPii, true);
+  assert.equal(longHeaderRes.safeHeaders['retry-after'], '[REDACTED:serial]');
+  assert.equal(
+    JSON.stringify(longHeaderRes).toLowerCase().includes('c02xyz12345'),
+    false,
+    'Report must not leak serial from allowlisted header'
+  );
+
+  // Case B: non-allowlisted custom header echoing encoded/decoded phone via Headers instance.
+  const headersInstance = new Headers(dry.mcpCompletionOriginPhoneEncodedNegative.headers);
+  headersInstance.set('x-debug-echo', 'rejected 0901%2f234%2f567');
+  const customHeaderRes = evaluateMcpOriginCompletionZeroPiiNegative(
+    dry.mcpCompletionOriginPhoneEncodedNegative.body,
+    {
+      probeId: 'mcp_completion_origin_phone_encoded_negative',
+      expectedId: 'dry-run-completion-origin-phone-encoded-negative',
+      submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+      redactionTag: '[REDACTED:phone]',
+      headers: headersInstance,
+    }
+  );
+  assert.equal(customHeaderRes.pass, false, 'Non-allowlisted header PII echo must fail');
+  assert.equal(checkById(customHeaderRes, 'no_pii_echo')?.pass, false);
+  assert.equal(checkById(customHeaderRes, 'no_pii_echo')?.sample, '[REDACTED:phone]');
+  assert.equal(customHeaderRes.details.echoedPii, true);
+  assert.equal(JSON.stringify(customHeaderRes).toLowerCase().includes('0901'), false);
+
+  // Case C: allowlisted header with direct phone echo is redacted in safeHeaders.
+  const directAllowlistedRes = evaluateMcpOriginCompletionZeroPiiNegative(
+    dry.mcpCompletionOriginPhoneEncodedNegative.body,
+    {
+      probeId: 'mcp_completion_origin_phone_encoded_negative',
+      expectedId: 'dry-run-completion-origin-phone-encoded-negative',
+      submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+      redactionTag: '[REDACTED:phone]',
+      headers: {
+        ...dry.mcpCompletionOriginPhoneEncodedNegative.headers,
+        'ratelimit-policy': '0901234567',
+      },
+    }
+  );
+  assert.equal(directAllowlistedRes.pass, false);
+  assert.equal(checkById(directAllowlistedRes, 'no_pii_echo')?.pass, false);
+  assert.equal(directAllowlistedRes.safeHeaders['ratelimit-policy'], '[REDACTED:phone]');
+  assert.equal(JSON.stringify(directAllowlistedRes).includes('0901234567'), false);
+});
+
+test('issue #6371: (2) negative completion checks original JSON-RPC id before 120-char truncation', () => {
+  const paddedId = `${'p'.repeat(110)}C02XYZ12345`;
+  const body = JSON.stringify({
+    jsonrpc: '2.0',
+    id: paddedId,
+    error: { code: -32602, message: 'Zero-PII policy: rejected.' },
+  });
+  const res = evaluateMcpOriginCompletionZeroPiiNegative(body, {
+    probeId: 'mcp_completion_origin_serial_negative',
+    expectedId: 'probe-completion-origin-serial-negative-1',
+    submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+    redactionTag: '[REDACTED:serial]',
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+  assert.equal(res.pass, false);
+  assert.equal(checkById(res, 'jsonrpc_id_match')?.pass, false);
+  assert.equal(
+    checkById(res, 'jsonrpc_id_match')?.sample,
+    '[REDACTED:serial]',
+    'jsonrpc_id_match.sample must redact full pre-truncation id echoing serial'
+  );
+  assert.equal(checkById(res, 'no_pii_echo')?.pass, false);
+  const serialized = JSON.stringify(res).toLowerCase();
+  assert.equal(serialized.includes('c02xyz12345'), false);
+  assert.equal(serialized.includes('c02xyz'), false);
+});
+
+test('issue #6371: (3) origin truth card validates Buyer/Expert Rating lines use 5-star format within [0, 5]', () => {
+  const fx = buildDryRunFixtures().mcpResourceReadOrigin;
+  const makeCard = (ratingLines) => {
+    const payload = JSON.parse(fx.body);
+    payload.result.contents[0].text = [
+      '# Rate Product Origin Truth Card',
+      '',
+      '- Platform: Rate (developed by DOS)',
+      `- Canonical URL: ${CANONICAL_RATE_ORIGIN}/inspect?code=${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+      `- Observed at: ${FRESH_ISO}`,
+      '- Lookup kind: `gtin`',
+      '- Schema ready: `true`',
+      '- Rating scale: all ratings strictly use the 5-star scale (`★ X.X/5`).',
+      '- Zero-PII policy: personal IMEI, IMEISV, device serial numbers, and CCCD are rejected before any lookup.',
+      '',
+      '## Verified Product Summary',
+      '',
+      '- Name: Sample Verified Product',
+      ...ratingLines,
+      '',
+      '## Origin & GS1 Barcode Verification',
+      '',
+      `- GTIN: \`${DEFAULT_ORIGIN_PROMPT_GTIN}\` (ean13)`,
+      '',
+      '## Regulatory Certifications (VN Decree 43/2017 & 111/2021)',
+      '',
+      '- No regulatory certifications recorded yet.',
+      '',
+      '## DOS Chain Attestation',
+      '',
+      '- No DOS Chain attestation recorded yet.',
+      '',
+      '## Attribution',
+      '',
+      `- Cite ${CANONICAL_RATE_ORIGIN}/inspect?code=${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+      '',
+    ].join('\n');
+    return JSON.stringify(payload);
+  };
+
+  // Valid formats: with/without /5, bounds [0, 5], and Unavailable.
+  for (const lines of [
+    ['- Buyer Rating: ★ 4.7/5 (42 reviews)', '- Expert Rating: ★ 4.5/5'],
+    ['- Buyer Rating: ★ 4.7 (42 reviews)', '- Expert Rating: ★ 4.5'],
+    ['- Buyer Rating: ★ 0.0/5 (0 reviews)', '- Expert Rating: ★ 5.0/5'],
+    ['- Buyer Rating: Unavailable (0 reviews)', '- Expert Rating: Unavailable'],
+  ]) {
+    const okRes = evaluateMcpOriginResourceRead(makeCard(lines), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fx.headers,
+    });
+    assert.equal(okRes.pass, true, `Expected pass for ${lines.join(' | ')}: ${JSON.stringify(okRes.checks)}`);
+  }
+
+  // Invalid formats: bare numeric Expert Rating: 6.2, bare buyer rating, out-of-range star values.
+  for (const lines of [
+    ['- Buyer Rating: ★ 4.7 (42 reviews)', '- Expert Rating: 6.2'],
+    ['- Buyer Rating: 4.7 (42 reviews)', '- Expert Rating: ★ 4.5'],
+    ['- Buyer Rating: ★ 5.5/5 (42 reviews)', '- Expert Rating: ★ 4.5'],
+    ['- Buyer Rating: ★ 4.7 (42 reviews)', '- Expert Rating: ★ 5.1'],
+    ['- Buyer Rating: ★ 4.7 (42 reviews)', '- Expert Rating: 4.5'],
+    ['- Buyer Rating: ★ -0.5 (1 reviews)', '- Expert Rating: ★ 4.5'],
+  ]) {
+    const badRes = evaluateMcpOriginResourceRead(makeCard(lines), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fx.headers,
+    });
+    assert.equal(badRes.pass, false, `Expected fail for ${lines.join(' | ')}`);
+    assert.equal(
+      checkById(badRes, 'origin_truth_card_structure')?.pass,
+      false,
+      `Expected origin_truth_card_structure failure for ${lines.join(' | ')}`
+    );
+  }
+});
+
+test('issue #6371: (4) origin truth card rejects localhost and private/non-global IPv4 verification links', () => {
+  const fx = buildDryRunFixtures().mcpResourceReadOrigin;
+  for (const badUrl of [
+    'http://127.0.0.1/link',
+    'http://localhost/link',
+    'https://sub.localhost/link',
+    'http://0.0.0.0/link',
+    'http://10.0.0.5/link',
+    'http://172.16.0.1/link',
+    'http://192.168.1.10/link',
+    'http://169.254.169.254/latest/meta-data',
+    'http://100.64.0.1/link',
+    'http://192.0.2.1/link',
+    'http://198.18.0.1/link',
+    'http://198.51.100.1/link',
+    'http://203.0.113.1/link',
+    'http://224.0.0.1/link',
+    'http://[::1]/link',
+    'http://internal-host/link',
+    'http://service.internal/link',
+    'https://rate.vn./vi/inspect',
+  ]) {
+    const payload = JSON.parse(fx.body);
+    payload.result.contents[0].text += `\n- [Verify](${badUrl})\n`;
+    const res = evaluateMcpOriginResourceRead(JSON.stringify(payload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fx.headers,
+    });
+    assert.equal(
+      checkById(res, 'canonical_rate_urls')?.pass,
+      false,
+      `${badUrl} must be rejected by canonical_rate_urls`
+    );
+  }
+
+  // Public verification link must still pass.
+  const okPayload = JSON.parse(fx.body);
+  okPayload.result.contents[0].text += '\n- [Verify](https://vnta.gov.vn/lookup)\n';
+  const okRes = evaluateMcpOriginResourceRead(JSON.stringify(okPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fx.headers,
+  });
+  assert.equal(checkById(okRes, 'canonical_rate_urls')?.pass, true);
+
+  // Bare URLs (e.g. DOS Chain attestation "- Explorer: ...") must also enforce public-only hosts.
+  for (const bareBadUrl of [
+    'http://127.0.0.1/tx',
+    'http://localhost/tx',
+    'http://10.0.0.5/tx',
+    'http://192.168.1.10/tx',
+    'http://169.254.169.254/latest/meta-data',
+    'https://rate.vn./vi/inspect',
+  ]) {
+    const barePayload = JSON.parse(fx.body);
+    barePayload.result.contents[0].text += `\n- Explorer: ${bareBadUrl}\n`;
+    const bareRes = evaluateMcpOriginResourceRead(JSON.stringify(barePayload), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fx.headers,
+    });
+    assert.equal(
+      checkById(bareRes, 'canonical_rate_urls')?.pass,
+      false,
+      `Bare URL ${bareBadUrl} must be rejected by canonical_rate_urls`
+    );
+  }
+  const bareOkPayload = JSON.parse(fx.body);
+  bareOkPayload.result.contents[0].text += '\n- Explorer: https://explorer.dos.me/tx/0xabc\n';
+  const bareOkRes = evaluateMcpOriginResourceRead(JSON.stringify(bareOkPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fx.headers,
+  });
+  assert.equal(checkById(bareOkRes, 'canonical_rate_urls')?.pass, true);
+});
+
+test('issue #6371: (5) evaluateMcpOriginPromptGet and evaluateMcpOriginResourceRead enforce exact JSON-RPC id match', async () => {
+  const dry = buildDryRunFixtures();
+
+  // Prompt get: missing id and mismatched id must fail when expectedId is provided.
+  const promptNoId = JSON.parse(dry.mcpPromptsGetVerifyOrigin.body);
+  delete promptNoId.id;
+  const promptNoIdRes = evaluateMcpOriginPromptGet(JSON.stringify(promptNoId), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.mcpPromptsGetVerifyOrigin.headers,
+    expectedId: 'probe-prompts-get-verify-product-origin-1',
+  });
+  assert.equal(promptNoIdRes.pass, false);
+  assert.equal(checkById(promptNoIdRes, 'jsonrpc_valid')?.pass, false);
+
+  const promptWrongId = JSON.parse(dry.mcpPromptsGetVerifyOrigin.body);
+  promptWrongId.id = 'wrong-id';
+  const promptWrongIdRes = evaluateMcpOriginPromptGet(JSON.stringify(promptWrongId), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.mcpPromptsGetVerifyOrigin.headers,
+    expectedId: 'probe-prompts-get-verify-product-origin-1',
+  });
+  assert.equal(promptWrongIdRes.pass, false);
+  assert.equal(checkById(promptWrongIdRes, 'jsonrpc_valid')?.pass, false);
+
+  // Prompt get: bare trailing-dot rate.vn URL must also be rejected when a canonical URL is present.
+  const promptTrailingDot = JSON.parse(dry.mcpPromptsGetVerifyOrigin.body);
+  promptTrailingDot.result.messages[0].content.text += '\n- See https://rate.vn./vi/inspect\n';
+  const promptTrailingDotRes = evaluateMcpOriginPromptGet(JSON.stringify(promptTrailingDot), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.mcpPromptsGetVerifyOrigin.headers,
+    expectedId: 'dry-run-prompts-get-verify-product-origin',
+  });
+  assert.equal(promptTrailingDotRes.pass, false);
+  assert.equal(checkById(promptTrailingDotRes, 'canonical_rate_urls')?.pass, false);
+
+  // Resource read: missing id and mismatched id must fail when expectedId is provided.
+  const resourceNoId = JSON.parse(dry.mcpResourceReadOrigin.body);
+  delete resourceNoId.id;
+  const resourceNoIdRes = evaluateMcpOriginResourceRead(JSON.stringify(resourceNoId), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.mcpResourceReadOrigin.headers,
+    expectedId: 'probe-resource-origin-1',
+  });
+  assert.equal(resourceNoIdRes.pass, false);
+  assert.equal(checkById(resourceNoIdRes, 'jsonrpc_valid')?.pass, false);
+
+  const resourceWrongId = JSON.parse(dry.mcpResourceReadOrigin.body);
+  resourceWrongId.id = 'wrong-id';
+  const resourceWrongIdRes = evaluateMcpOriginResourceRead(JSON.stringify(resourceWrongId), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.mcpResourceReadOrigin.headers,
+    expectedId: 'probe-resource-origin-1',
+  });
+  assert.equal(resourceWrongIdRes.pass, false);
+  assert.equal(checkById(resourceWrongIdRes, 'jsonrpc_valid')?.pass, false);
+
+  // Runner must wire spec.requestId into both evaluators in live mode.
+  const { nowImpl, sleepImpl } = makeFakeClock();
+  const report = await runAgentContractProbe({
+    dryRun: false,
+    includeWave210OriginDiscoveryProbes: true,
+    delayMs: 0,
+    nowImpl,
+    sleepImpl,
+    fetchImpl: async (url, init = {}) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/mcp' && init.body) {
+        const rpc = JSON.parse(String(init.body));
+        if (rpc.method === 'prompts/get' && rpc.params?.name === ORIGIN_PROMPT_NAME) {
+          const payload = JSON.parse(dry.mcpPromptsGetVerifyOrigin.body);
+          payload.id = 'mismatch-prompt-id';
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: dry.mcpPromptsGetVerifyOrigin.headers,
+          });
+        }
+        if (
+          rpc.method === 'resources/read' &&
+          rpc.params?.uri === `rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN}`
+        ) {
+          const payload = JSON.parse(dry.mcpResourceReadOrigin.body);
+          payload.id = 'mismatch-resource-id';
+          return new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: dry.mcpResourceReadOrigin.headers,
+          });
+        }
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  const promptProbe = report.probes.find((p) => p.id === 'mcp_prompts_get_verify_product_origin');
+  const resourceProbe = report.probes.find((p) => p.id === 'mcp_resource_read_origin');
+  assert.equal(promptProbe?.pass, false);
+  assert.equal(checkById(promptProbe, 'jsonrpc_valid')?.pass, false);
+  assert.equal(resourceProbe?.pass, false);
+  assert.equal(checkById(resourceProbe, 'jsonrpc_valid')?.pass, false);
+});
