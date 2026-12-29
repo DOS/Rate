@@ -6,6 +6,9 @@ import {
   parseAiDigestFormatStrict,
   parseAiDigestLimitStrict,
   parseAiDigestLocaleStrict,
+  parseAiDigestMinTrustStrict,
+  parseAiDigestOfficialOnlyStrict,
+  parseAiDigestPlatformStrict,
 } from '@/lib/ai-digest';
 import {
   HAS_CONTROL_CHAR_RE,
@@ -43,6 +46,7 @@ const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
 const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
 const MAX_HEADER_VALUE_LENGTH = 256;
+const RADAR_FILTER_SCAN_LIMIT = 50;
 const RATE_LIMIT_WINDOW_SECONDS = 60;
 const RATE_LIMIT_MAX_REQUESTS = 60;
 const HEALTHY_CACHE_CONTROL =
@@ -347,7 +351,7 @@ export async function OPTIONS() {
 }
 
 /**
- * GET /api/v1/rate/ai-digest?format=json|markdown&locale=vi|en&category=<slug>&limit=1..20
+ * GET /api/v1/rate/ai-digest?format=json|markdown&locale=vi|en&category=<slug>&limit=1..20&officialOnly=true|false&platform=<slug|all>&minTrust=0..100
  * Lightweight, cacheable, machine-readable digest of verified genuine deals,
  * fake-sale traps, cross-platform price spreads, and category counts for RAG
  * pipelines and AI agents.
@@ -457,10 +461,70 @@ async function handleAiDigestGet(
       );
     }
 
+    const officialOnlyValues = extracted.params.getAll('officialOnly');
+    if (officialOnlyValues.length > 1) {
+      return buildErrorResponse(
+        400,
+        'Duplicate officialOnly query parameter',
+        'INVALID_OFFICIAL_ONLY',
+        rateLimitCheck
+      );
+    }
+    const officialOnly = parseAiDigestOfficialOnlyStrict(officialOnlyValues[0]);
+    if (officialOnly === null) {
+      return buildErrorResponse(
+        400,
+        'Invalid officialOnly parameter. Expected true or false.',
+        'INVALID_OFFICIAL_ONLY',
+        rateLimitCheck
+      );
+    }
+
+    const platformValues = extracted.params.getAll('platform');
+    if (platformValues.length > 1) {
+      return buildErrorResponse(
+        400,
+        'Duplicate platform query parameter',
+        'INVALID_PLATFORM',
+        rateLimitCheck
+      );
+    }
+    const platform = parseAiDigestPlatformStrict(platformValues[0]);
+    if (platform === null) {
+      return buildErrorResponse(
+        400,
+        'Invalid platform parameter. Expected an allowlisted platform slug or all.',
+        'INVALID_PLATFORM',
+        rateLimitCheck
+      );
+    }
+
+    const minTrustValues = extracted.params.getAll('minTrust');
+    if (minTrustValues.length > 1) {
+      return buildErrorResponse(
+        400,
+        'Duplicate minTrust query parameter',
+        'INVALID_MIN_TRUST',
+        rateLimitCheck
+      );
+    }
+    const minTrust = parseAiDigestMinTrustStrict(minTrustValues[0]);
+    if (minTrust === null) {
+      return buildErrorResponse(
+        400,
+        'Invalid minTrust parameter. Expected a finite number between 0 and 100.',
+        'INVALID_MIN_TRUST',
+        rateLimitCheck
+      );
+    }
+
+    const radarLimit =
+      officialOnly || minTrust > 0 ? RADAR_FILTER_SCAN_LIMIT : limit;
+
     const radarResult = await getCrossPlatformDealRadarWithStatus({
       categorySlug: categoryResult.value,
-      platform: 'all',
-      limit,
+      platform,
+      limit: radarLimit,
     });
 
     if (!isPlainRecord(radarResult) || !isPlainRecord(radarResult.radar)) {
@@ -481,6 +545,9 @@ async function handleAiDigestGet(
         locale,
         category: categoryResult.value,
         limit,
+        officialOnly,
+        platform,
+        minTrust,
       }
     );
 

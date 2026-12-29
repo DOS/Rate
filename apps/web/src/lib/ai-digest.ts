@@ -1,4 +1,8 @@
 import {
+  EXTENSION_MARKETPLACES,
+  type ExtensionMarketplace,
+} from '@repo/shared-data/rules';
+import {
   HAS_CONTROL_CHAR_RE,
   isPlainRecord,
   normalizeZero,
@@ -36,6 +40,14 @@ export const AI_DIGEST_SCHEMA_VERSION = '1.0';
 export const AI_DIGEST_MIN_LIMIT = 1;
 export const AI_DIGEST_MAX_LIMIT = 20;
 export const AI_DIGEST_DEFAULT_LIMIT = 10;
+export const AI_DIGEST_MIN_TRUST = 0;
+export const AI_DIGEST_MAX_TRUST = 100;
+export const AI_DIGEST_DEFAULT_OFFICIAL_ONLY = false;
+export const AI_DIGEST_DEFAULT_PLATFORM = 'all' as const;
+export const AI_DIGEST_DEFAULT_MIN_TRUST = 0;
+
+export const AI_DIGEST_PLATFORMS = EXTENSION_MARKETPLACES;
+export type AiDigestPlatform = ExtensionMarketplace | 'all';
 
 export const AI_DIGEST_FORMATS = ['json', 'markdown'] as const;
 export type AiDigestFormat = (typeof AI_DIGEST_FORMATS)[number];
@@ -58,7 +70,10 @@ const VALID_RATING_SOURCES: ReadonlySet<DealRadarRatingSource> =
 
 const FORMAT_SET: ReadonlySet<string> = new Set(AI_DIGEST_FORMATS);
 const LOCALE_SET: ReadonlySet<string> = new Set(AI_DIGEST_LOCALES);
+const PLATFORM_SET: ReadonlySet<string> = new Set<string>(AI_DIGEST_PLATFORMS);
 const POSITIVE_INT_RE = /^[1-9]\d{0,2}$/;
+const TRUST_NUMBER_RE = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const RISK_SCALE_FACTOR = 1_000_000;
 const EM_EN_DASH_RE = /[\u2013\u2014]/g;
 const BIDI_OR_FORMAT_CHAR_RE =
   /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
@@ -154,6 +169,9 @@ export interface AiDigestPayload {
   locale: AiDigestLocale;
   category: CanonicalCategorySlug | 'all';
   limit: number;
+  officialOnly: boolean;
+  platform: AiDigestPlatform;
+  minTrust: number;
   ratingScale: '5-star';
   canonicalUrl: string;
   summary: AiDigestSummary;
@@ -167,6 +185,9 @@ export interface BuildAiDigestOptions {
   locale?: AiDigestLocale;
   category?: CanonicalCategorySlug | 'all';
   limit?: number;
+  officialOnly?: boolean;
+  platform?: AiDigestPlatform;
+  minTrust?: number;
 }
 
 function readFiniteNumber(raw: unknown, fallback = 0): number {
@@ -399,6 +420,77 @@ export function parseAiDigestLimitStrict(
     !Number.isSafeInteger(parsed) ||
     parsed < AI_DIGEST_MIN_LIMIT ||
     parsed > AI_DIGEST_MAX_LIMIT
+  ) {
+    return null;
+  }
+  return normalizeZero(parsed);
+}
+
+/** Strict parser for `officialOnly=true|false` (defaults to `false`). */
+export function parseAiDigestOfficialOnlyStrict(
+  raw: string | undefined
+): boolean | null {
+  if (raw === undefined) return AI_DIGEST_DEFAULT_OFFICIAL_ONLY;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_PARAM_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    sanitizeLoneSurrogates(raw) !== raw
+  ) {
+    return null;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+  return null;
+}
+
+/**
+ * Strict parser for optional `platform=<allowlisted slug|all>` (case-insensitive,
+ * defaults to `'all'`).
+ */
+export function parseAiDigestPlatformStrict(
+  raw: string | undefined
+): AiDigestPlatform | null {
+  if (raw === undefined) return AI_DIGEST_DEFAULT_PLATFORM;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_PARAM_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    sanitizeLoneSurrogates(raw) !== raw
+  ) {
+    return null;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'all') return 'all';
+  if (!PLATFORM_SET.has(normalized)) return null;
+  return normalized as ExtensionMarketplace;
+}
+
+/**
+ * Strict parser for `minTrust=0..100` (finite number, defaults to `0`).
+ * Maps to `merchantRiskScore <= 100 - minTrust`, failing closed on null/unknown
+ * merchant risk when `minTrust > 0`.
+ */
+export function parseAiDigestMinTrustStrict(
+  raw: string | undefined
+): number | null {
+  if (raw === undefined) return AI_DIGEST_DEFAULT_MIN_TRUST;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_PARAM_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    sanitizeLoneSurrogates(raw) !== raw
+  ) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!TRUST_NUMBER_RE.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (
+    !Number.isFinite(parsed) ||
+    parsed < AI_DIGEST_MIN_TRUST ||
+    parsed > AI_DIGEST_MAX_TRUST
   ) {
     return null;
   }
@@ -866,36 +958,138 @@ function buildCategoryCounts(
   return out;
 }
 
+function clampMinTrust(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return AI_DIGEST_DEFAULT_MIN_TRUST;
+  }
+  return normalizeZero(
+    Math.min(AI_DIGEST_MAX_TRUST, Math.max(AI_DIGEST_MIN_TRUST, raw))
+  );
+}
+
+function normalizePlatformFilter(raw: unknown): AiDigestPlatform {
+  if (typeof raw !== 'string') return AI_DIGEST_DEFAULT_PLATFORM;
+  const normalized = sanitizeAiDigestText(raw, MAX_PARAM_LENGTH).toLowerCase();
+  if (!normalized || normalized === 'all') return AI_DIGEST_DEFAULT_PLATFORM;
+  if (!PLATFORM_SET.has(normalized)) return AI_DIGEST_DEFAULT_PLATFORM;
+  return normalized as ExtensionMarketplace;
+}
+
+function formatMaxRiskScore(minTrust: number): number {
+  return normalizeZero(Number((AI_DIGEST_MAX_TRUST - minTrust).toFixed(6)));
+}
+
+function matchesDealFilters(
+  item: AiDigestDealItem,
+  officialOnly: boolean,
+  platform: AiDigestPlatform,
+  minTrust: number
+): boolean {
+  if (officialOnly && item.isOfficialMall !== true) {
+    return false;
+  }
+  if (platform !== 'all' && item.platform !== platform) {
+    return false;
+  }
+  if (minTrust > 0) {
+    if (
+      typeof item.merchantRiskScore !== 'number' ||
+      !Number.isFinite(item.merchantRiskScore)
+    ) {
+      return false;
+    }
+    const maxRiskScaled = Math.round(
+      (AI_DIGEST_MAX_TRUST - minTrust) * RISK_SCALE_FACTOR
+    );
+    const itemRiskScaled = Math.round(
+      item.merchantRiskScore * RISK_SCALE_FACTOR
+    );
+    if (itemRiskScaled > maxRiskScaled) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readSafeOption(
+  options: Record<string, unknown> | null,
+  key: string
+): unknown {
+  if (!options || !Object.hasOwn(options, key)) return undefined;
+  return options[key];
+}
+
 /**
  * Transforms a Deal Radar snapshot into a compact, deterministic, 5-star-only,
  * ASCII-hyphen-only payload suitable for RAG pipelines and AI agents.
+ *
+ * When `officialOnly=true` or `minTrust > 0`, `genuineDeals` and
+ * `fakeSaleTraps` are filtered accordingly (with `minTrust` mapped to
+ * `merchantRiskScore <= 100 - minTrust`, failing closed on unknown risk).
+ * `priceSpreadLeaders` is omitted under those two filters because spread
+ * entries do not carry per-merchant official/trust metadata.
  */
 export function buildAiDigestPayload(
   radar: CrossPlatformDealRadarResponse,
   options: BuildAiDigestOptions = {}
 ): AiDigestPayload {
-  const locale: AiDigestLocale = options.locale === 'en' ? 'en' : 'vi';
-  const limit = clampLimit(options.limit);
+  const safeOptions = isPlainRecord(options)
+    ? (options as Record<string, unknown>)
+    : null;
+  const rawLocale = readSafeOption(safeOptions, 'locale');
+  const locale: AiDigestLocale = rawLocale === 'en' ? 'en' : 'vi';
+  const rawLimit = readSafeOption(safeOptions, 'limit');
+  const limit = clampLimit(typeof rawLimit === 'number' ? rawLimit : undefined);
+  const rawCategory = readSafeOption(safeOptions, 'category');
   const category: CanonicalCategorySlug | 'all' =
-    options.category && isCanonicalCategorySlug(options.category)
-      ? options.category
+    typeof rawCategory === 'string' && isCanonicalCategorySlug(rawCategory)
+      ? rawCategory
       : isCanonicalCategorySlug(radar?.categoryFilter)
         ? radar.categoryFilter
         : 'all';
+  const officialOnly = readSafeOption(safeOptions, 'officialOnly') === true;
+  const platform = normalizePlatformFilter(
+    readSafeOption(safeOptions, 'platform')
+  );
+  const minTrust = clampMinTrust(readSafeOption(safeOptions, 'minTrust'));
 
-  const genuineDeals = collectBoundedList(radar?.genuineDeals, limit, (entry) =>
-    normalizeDealItem(entry, locale)
+  const genuineDeals = collectBoundedList(
+    radar?.genuineDeals,
+    limit,
+    (entry) => {
+      const item = normalizeDealItem(entry, locale);
+      if (!item) return null;
+      return matchesDealFilters(item, officialOnly, platform, minTrust)
+        ? item
+        : null;
+    }
   );
   const fakeSaleTraps = collectBoundedList(
     radar?.fakeSaleTraps,
     limit,
-    (entry) => normalizeDealItem(entry, locale)
+    (entry) => {
+      const item = normalizeDealItem(entry, locale);
+      if (!item) return null;
+      return matchesDealFilters(item, officialOnly, platform, minTrust)
+        ? item
+        : null;
+    }
   );
-  const priceSpreadLeaders = collectBoundedList(
-    radar?.priceSpreadLeaders,
-    limit,
-    (entry) => normalizeSpreadItem(entry, locale)
-  );
+  const omitSpreadsForTrustOrOfficial = officialOnly || minTrust > 0;
+  const priceSpreadLeaders = omitSpreadsForTrustOrOfficial
+    ? []
+    : collectBoundedList(radar?.priceSpreadLeaders, limit, (entry) => {
+        const item = normalizeSpreadItem(entry, locale);
+        if (!item) return null;
+        if (
+          platform !== 'all' &&
+          item.cheapestPlatform !== platform &&
+          item.priciestPlatform !== platform
+        ) {
+          return null;
+        }
+        return item;
+      });
   const categoryCounts = buildCategoryCounts(
     genuineDeals,
     fakeSaleTraps,
@@ -915,6 +1109,9 @@ export function buildAiDigestPayload(
   setOwnProperty(payload, 'locale', locale);
   setOwnProperty(payload, 'category', category);
   setOwnProperty(payload, 'limit', limit);
+  setOwnProperty(payload, 'officialOnly', officialOnly);
+  setOwnProperty(payload, 'platform', platform);
+  setOwnProperty(payload, 'minTrust', minTrust);
   setOwnProperty(payload, 'ratingScale', '5-star');
   setOwnProperty(payload, 'canonicalUrl', canonicalUrl);
   setOwnProperty(payload, 'summary', {
@@ -966,6 +1163,20 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
     `- ${isEn ? 'Canonical URL' : 'URL chính thức'}: ${payload.canonicalUrl}`
   );
   lines.push(`- ${isEn ? 'Category' : 'Danh mục'}: ${payload.category}`);
+  const platform = normalizePlatformFilter(payload.platform);
+  const officialOnly = payload.officialOnly === true;
+  const minTrust = clampMinTrust(payload.minTrust);
+  lines.push(`- ${isEn ? 'Platform' : 'Sàn'}: ${platform}`);
+  lines.push(
+    `- ${isEn ? 'Official Mall only' : 'Chỉ Official Mall'}: ${
+      officialOnly ? (isEn ? 'yes' : 'có') : isEn ? 'no' : 'không'
+    }`
+  );
+  lines.push(
+    minTrust > 0
+      ? `- ${isEn ? 'Minimum trust' : 'Độ tin cậy tối thiểu'}: ${minTrust}/100 (merchantRiskScore <= ${formatMaxRiskScore(minTrust)})`
+      : `- ${isEn ? 'Minimum trust' : 'Độ tin cậy tối thiểu'}: 0/100`
+  );
   lines.push(
     `- ${isEn ? 'Clusters analyzed' : 'Cụm sản phẩm đã phân tích'}: ${payload.summary.totalClustersAnalyzed}`
   );
@@ -1099,11 +1310,19 @@ export function formatAiDigestMarkdown(payload: AiDigestPayload): string {
   );
   lines.push('');
   if (payload.priceSpreadLeaders.length === 0) {
-    lines.push(
-      isEn
-        ? '- No cross-platform price spread leaders for this filter.'
-        : '- Không có dữ liệu chênh lệch giá với bộ lọc này.'
-    );
+    if (officialOnly || minTrust > 0) {
+      lines.push(
+        isEn
+          ? '- Omitted when officialOnly=true or minTrust > 0 because spread entries lack per-merchant official/trust metadata.'
+          : '- Bỏ qua khi officialOnly=true hoặc minTrust > 0 vì mục chênh lệch giá không có dữ liệu Official Mall/độ tin cậy theo cửa hàng.'
+      );
+    } else {
+      lines.push(
+        isEn
+          ? '- No cross-platform price spread leaders for this filter.'
+          : '- Không có dữ liệu chênh lệch giá với bộ lọc này.'
+      );
+    }
   } else {
     lines.push(
       isEn

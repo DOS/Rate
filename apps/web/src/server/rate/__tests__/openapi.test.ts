@@ -71,6 +71,7 @@ async function main() {
   const {
     BANK_TYPE_CODES,
     EXTENSION_EXTRACTOR_SOURCES,
+    EXTENSION_MARKETPLACES,
     EXTENSION_OBSERVATION_LIMITS,
     EXTENSION_STOCK_STATES,
   } = await import('@repo/shared-data/rules');
@@ -3544,8 +3545,49 @@ async function main() {
     assert.equal(headers429['RateLimit-Policy']?.schema?.example, '20;w=60');
   }
 
+  // DOS/Rate#6560: /api/v1/rate/ai-digest optional filter query parameters.
+  const aiDigestGet = spec.paths['/api/v1/rate/ai-digest']?.get;
+  assert.ok(aiDigestGet, 'GET /api/v1/rate/ai-digest must exist');
+  const aiDigestOfficialOnly = aiDigestGet.parameters?.find(
+    (p) => p.name === 'officialOnly'
+  );
+  const aiDigestPlatform = aiDigestGet.parameters?.find(
+    (p) => p.name === 'platform'
+  );
+  const aiDigestMinTrust = aiDigestGet.parameters?.find(
+    (p) => p.name === 'minTrust'
+  );
+  assert.equal(aiDigestOfficialOnly?.in, 'query');
+  assert.equal(aiDigestOfficialOnly?.required, false);
+  assert.equal(aiDigestOfficialOnly?.schema?.type, 'boolean');
+  assert.equal(aiDigestOfficialOnly?.schema?.default, false);
+  assert.equal(aiDigestPlatform?.in, 'query');
+  assert.equal(aiDigestPlatform?.required, false);
+  assert.equal(aiDigestPlatform?.schema?.type, 'string');
+  assert.equal(aiDigestPlatform?.schema?.default, 'all');
+  assert.deepEqual(aiDigestPlatform?.schema?.enum, [
+    ...EXTENSION_MARKETPLACES,
+    'all',
+  ]);
+  assert.equal(aiDigestMinTrust?.in, 'query');
+  assert.equal(aiDigestMinTrust?.required, false);
+  assert.equal(aiDigestMinTrust?.schema?.type, 'number');
+  assert.equal(aiDigestMinTrust?.schema?.minimum, 0);
+  assert.equal(aiDigestMinTrust?.schema?.maximum, 100);
+  assert.equal(aiDigestMinTrust?.schema?.default, 0);
+  for (const code of [
+    'INVALID_OFFICIAL_ONLY',
+    'INVALID_PLATFORM',
+    'INVALID_MIN_TRUST',
+  ]) {
+    assert.ok(
+      aiDigestGet.responses['400']?.description.includes(code),
+      `ai-digest 400 description must mention ${code}`
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6560)`
   );
 }
 

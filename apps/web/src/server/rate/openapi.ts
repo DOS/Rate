@@ -7527,6 +7527,42 @@ function buildBaseRateOpenApiSpec(
                 default: 10,
               },
             },
+            {
+              name: 'officialOnly',
+              in: 'query',
+              required: false,
+              description:
+                'Filter deal and trap entries to Official Mall merchants only (`isOfficialMall === true`; accepts `true` or `false`, defaults to `false`). When `true`, `priceSpreadLeaders` is omitted because spread entries lack per-merchant official status.',
+              schema: {
+                type: 'boolean',
+                default: false,
+              },
+            },
+            {
+              name: 'platform',
+              in: 'query',
+              required: false,
+              description:
+                'Optional allowlisted retailer/marketplace slug (case-insensitive) or `all` (defaults to `all`). Matches `platform` on deal/trap entries and `cheapestPlatform` or `priciestPlatform` on spread entries.',
+              schema: {
+                type: 'string',
+                enum: [...supportedPlatforms, 'all'],
+                default: 'all',
+              },
+            },
+            {
+              name: 'minTrust',
+              in: 'query',
+              required: false,
+              description:
+                'Minimum merchant trust score (`0` to `100`, default `0`), mapped to `merchantRiskScore <= 100 - minTrust` (where `merchantRiskScore` is on the 0-100 risk scale, higher = riskier). When `minTrust > 0`, null/unknown `merchantRiskScore` fails closed and `priceSpreadLeaders` is omitted because spread entries lack per-merchant trust metadata.',
+              schema: {
+                type: 'number',
+                minimum: 0,
+                maximum: 100,
+                default: 0,
+              },
+            },
           ],
           responses: {
             '200': {
@@ -7570,7 +7606,7 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '400': publicNoStoreErrorResponse(
-              'Invalid or duplicate `format`, `locale`, `category`, or `limit` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, or `INVALID_LIMIT`).'
+              'Invalid or duplicate `format`, `locale`, `category`, `limit`, `officialOnly`, `platform`, or `minTrust` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, `INVALID_LIMIT`, `INVALID_OFFICIAL_ONLY`, `INVALID_PLATFORM`, or `INVALID_MIN_TRUST`).'
             ),
             '429': publicRateLimitedResponse(
               'More than 60 requests per minute from this client IP.',
