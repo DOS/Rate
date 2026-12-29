@@ -21,6 +21,7 @@ import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
   PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
   extractClientRateLimitKey,
   jsonApiError,
@@ -455,18 +456,57 @@ function safeIsRateDataUnavailableError(error: unknown): boolean {
   }
 }
 
-function safeBuildRateLimitHeaders(
-  rateLimitCheck: RateLimitCheckResult | null
+const DEFAULT_PRODUCTS_RATE_LIMIT = 120;
+const DEFAULT_PRODUCTS_WINDOW_SECONDS = 60;
+
+function safeBuildPublicPolicyRateLimitHeaders(
+  limit: unknown
 ): Record<string, string> | undefined {
-  if (!rateLimitCheck) return undefined;
+  const safeLimit =
+    typeof limit === 'number' && Number.isFinite(limit) && limit >= 1
+      ? limit
+      : DEFAULT_PRODUCTS_RATE_LIMIT;
   try {
-    const headers = buildRateLimitHeaders(rateLimitCheck);
+    const headers = buildPublicPolicyRateLimitHeaders(
+      safeLimit,
+      DEFAULT_PRODUCTS_WINDOW_SECONDS
+    );
     return isPlainRecord(headers)
       ? (headers as Record<string, string>)
       : undefined;
   } catch {
     return undefined;
   }
+}
+
+function withActiveRateLimitHeaders(
+  rateLimitCheck: RateLimitCheckResult | null
+): Record<string, string> | undefined {
+  if (rateLimitCheck) {
+    try {
+      const headers = buildRateLimitHeaders(rateLimitCheck);
+      if (isPlainRecord(headers)) {
+        const out = Object.create(null) as Record<string, string>;
+        copySafeOwnProperties(out, headers);
+        const limitHeader = safeGetOwn(out, 'RateLimit-Limit');
+        if (typeof limitHeader === 'string' && isSafeHeaderValue(limitHeader)) {
+          const cleanLimit = limitHeader.trim();
+          if (cleanLimit.length > 0) {
+            setOwnProperty(
+              out,
+              'RateLimit-Policy',
+              `${cleanLimit};w=${DEFAULT_PRODUCTS_WINDOW_SECONDS}`
+            );
+            return out;
+          }
+        }
+        return out;
+      }
+    } catch {
+      // Fall back to default public policy headers below.
+    }
+  }
+  return safeBuildPublicPolicyRateLimitHeaders(DEFAULT_PRODUCTS_RATE_LIMIT);
 }
 
 function safeExtractRecordsFreshness(
@@ -719,7 +759,7 @@ async function answerItemGroup(
       400,
       `Filters not available with group=item: ${combined.join(', ')}`,
       undefined,
-      buildCorsHeaders(safeBuildRateLimitHeaders(rateLimitCheck))
+      buildCorsHeaders(withActiveRateLimitHeaders(rateLimitCheck))
     );
   }
   const sort = filterParams.sort ?? 'default';
@@ -742,7 +782,7 @@ async function answerItemGroup(
       400,
       `Filters not available with group=item: ${specFilters.join(', ')}`,
       undefined,
-      buildCorsHeaders(safeBuildRateLimitHeaders(rateLimitCheck))
+      buildCorsHeaders(withActiveRateLimitHeaders(rateLimitCheck))
     );
   }
   const data: unknown[] = [];
@@ -772,6 +812,7 @@ async function answerItemGroup(
   return NextResponse.json(payload, {
     status: 200,
     headers: buildCorsHeaders({
+      ...safeBuildPublicPolicyRateLimitHeaders(rateLimitCheck.limit),
       'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
       [DATA_FRESHNESS_HEADER]: safeExtractRecordsFreshness(rows),
     }),
@@ -821,7 +862,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
     rateLimitCheck = productsCatalogRateLimiter.check(
       extractClientRateLimitKey(requestHeaders)
     );
-    const liveRateLimitHeaders = safeBuildRateLimitHeaders(rateLimitCheck);
+    const liveRateLimitHeaders = withActiveRateLimitHeaders(rateLimitCheck);
     if (!rateLimitCheck.allowed) {
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 120 catalog requests per minute.',
@@ -1161,6 +1202,10 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
     }
 
     const extraHeaders = Object.create(null) as Record<string, string>;
+    copySafeOwnProperties(
+      extraHeaders,
+      safeBuildPublicPolicyRateLimitHeaders(rateLimitCheck.limit)
+    );
     setOwnProperty(
       extraHeaders,
       'Cache-Control',
@@ -1184,7 +1229,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
     });
   } catch (error) {
     const errorHeaders = buildErrorHeaders(
-      safeBuildRateLimitHeaders(rateLimitCheck)
+      withActiveRateLimitHeaders(rateLimitCheck)
     );
 
     if (safeIsRateDataUnavailableError(error)) {

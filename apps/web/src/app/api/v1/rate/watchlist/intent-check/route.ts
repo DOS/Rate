@@ -301,6 +301,19 @@ function normalizeRateLimitCheck(
   if (!limitProp.ok || !remainingProp.ok || !resetProp.ok) {
     return null;
   }
+  let safeScope: 'client' | 'deployment' | undefined;
+  if (checkQuotaStoreFlag) {
+    const scopeProp = readOwnPropSafe(raw, 'scope');
+    if (!scopeProp.ok) {
+      return null;
+    }
+    if (
+      scopeProp.present &&
+      (scopeProp.value === 'client' || scopeProp.value === 'deployment')
+    ) {
+      safeScope = scopeProp.value;
+    }
+  }
   const safeLimit =
     typeof limitProp.value === 'number' &&
     Number.isFinite(limitProp.value) &&
@@ -319,6 +332,17 @@ function normalizeRateLimitCheck(
     remaining: safeRemaining,
     resetSeconds: safeResetSeconds,
     quotaStoreUnavailable,
+    ...(safeScope ? { scope: safeScope } : {}),
+  };
+}
+
+function buildClientRateLimitHeaders(
+  rateLimitCheck: IntentMatchQuotaCheckResult
+): Record<string, string> {
+  const headers = buildRateLimitHeaders(rateLimitCheck);
+  return {
+    ...headers,
+    'RateLimit-Policy': `${headers['RateLimit-Limit']};w=60`,
   };
 }
 
@@ -473,7 +497,10 @@ function safeIsRateDataUnavailableError(
   }
 }
 
-function ensureFreshnessHeader(response: NextResponse): NextResponse {
+function ensureFreshnessHeader(
+  response: NextResponse,
+  omitRateLimitHeaders = false
+): NextResponse {
   const existingFreshness = response.headers.get(DATA_FRESHNESS_HEADER);
   if (
     typeof existingFreshness !== 'string' ||
@@ -490,10 +517,19 @@ function ensureFreshnessHeader(response: NextResponse): NextResponse {
   }
   response.headers.set('Cache-Control', 'no-store');
   response.headers.set('Vary', 'Origin');
-  response.headers.set(
-    'Access-Control-Expose-Headers',
-    EXPOSED_INTENT_CHECK_HEADERS
-  );
+  if (omitRateLimitHeaders) {
+    if (!response.headers.has('Access-Control-Expose-Headers')) {
+      response.headers.set(
+        'Access-Control-Expose-Headers',
+        'Retry-After, X-Rate-Data-Freshness'
+      );
+    }
+  } else {
+    response.headers.set(
+      'Access-Control-Expose-Headers',
+      EXPOSED_INTENT_CHECK_HEADERS
+    );
+  }
   return response;
 }
 
@@ -508,7 +544,7 @@ function quotaUnavailableResponse(
       undefined,
       {
         ...baseNoStoreHeaders,
-        ...buildRateLimitHeaders(rateLimitCheck),
+        ...buildClientRateLimitHeaders(rateLimitCheck),
         'Retry-After': String(
           clampRetryAfterSeconds(rateLimitCheck.resetSeconds)
         ),
@@ -522,6 +558,26 @@ function quotaExceededResponse(
   baseNoStoreHeaders: Record<string, string>,
   rateLimitCheck: IntentMatchQuotaCheckResult
 ): NextResponse {
+  if (
+    Object.hasOwn(rateLimitCheck, 'scope') &&
+    rateLimitCheck.scope === 'deployment'
+  ) {
+    return ensureFreshnessHeader(
+      rateLimitExceededResponse(
+        'Shopping intent checking is temporarily at deployment capacity. Please retry shortly.',
+        {
+          ...baseNoStoreHeaders,
+          [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+        },
+        60,
+        {
+          omitRateLimitHeaders: true,
+          resetSeconds: rateLimitCheck.resetSeconds,
+        }
+      ),
+      true
+    );
+  }
   return ensureFreshnessHeader(
     rateLimitExceededResponse(
       `Rate limit exceeded. Maximum ${INTENT_MATCH_CLIENT_LIMIT_PER_MIN} shopping intent match units per minute.`,
@@ -764,7 +820,7 @@ async function handleIntentCheckPost(
       return quotaExceededResponse(baseNoStoreHeaders, rateLimitCheck);
     }
 
-    const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
+    const rlHeaders = buildClientRateLimitHeaders(rateLimitCheck);
     const result = await checkShoppingIntents(validated);
     if (!isPlainRecord(result) || hasUnsafeOwnKey(result)) {
       return ensureFreshnessHeader(
@@ -807,7 +863,7 @@ async function handleIntentCheckPost(
     const errorHeaders: Record<string, string> = {
       ...baseNoStoreHeaders,
       ...(rateLimitCheck
-        ? buildRateLimitHeaders(rateLimitCheck)
+        ? buildClientRateLimitHeaders(rateLimitCheck)
         : buildPublicPolicyRateLimitHeaders(
             INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
             60

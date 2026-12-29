@@ -121,6 +121,11 @@ function assertErrorResponseInvariants(
     '*',
     `${label}: expected Access-Control-Allow-Origin: *`
   );
+  assert.equal(
+    res.headers.get('ratelimit-policy'),
+    '120;w=60',
+    `${label}: expected RateLimit-Policy: 120;w=60`
+  );
 }
 
 interface ProductsRouteStubs {
@@ -319,6 +324,8 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
             variantRes.headers.get('access-control-allow-origin'),
             '*'
           );
+          assert.equal(variantRes.headers.get('ratelimit-limit'), '120');
+          assert.equal(variantRes.headers.get('ratelimit-policy'), '120;w=60');
           const rawText = await variantRes.text();
           assert.equal(HAS_LONE_SURROGATE_RE.test(rawText), false);
           const body = JSON.parse(rawText) as {
@@ -355,6 +362,8 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
             itemRes.headers.get(DATA_FRESHNESS_HEADER),
             '2026-12-27T10:45:00.000Z'
           );
+          assert.equal(itemRes.headers.get('ratelimit-limit'), '120');
+          assert.equal(itemRes.headers.get('ratelimit-policy'), '120;w=60');
           const itemBody = (await itemRes.json()) as {
             ok: boolean;
             group: string;
@@ -1100,6 +1109,143 @@ describe('Wave 173: /api/v1/rate/products 503 outages, URL bounds, nosniff, and 
           const body = (await res.json()) as { ok: boolean; count: number };
           assert.equal(body.ok, true);
           assert.equal(body.count, 1);
+        }
+      );
+    });
+
+    it('derives RateLimit-Policy from the active limiter on 200, 400, 500, and 503 responses (DOS/Rate#6533)', async () => {
+      const customLimiter = {
+        check: () => ({
+          allowed: true,
+          limit: 42,
+          remaining: 41,
+          resetSeconds: 55,
+        }),
+      };
+
+      await withStubbedProductsRoute(
+        {
+          apiHandler: {
+            productsCatalogRateLimiter: customLimiter,
+          },
+          itemApi: {
+            listApiItems: async () => [ITEM_1],
+          },
+        },
+        async (route) => {
+          const variantRes = await route.GET(
+            makeProductsRequest('category=smartphones&limit=5')
+          );
+          assert.equal(variantRes.status, 200);
+          assert.equal(variantRes.headers.get('ratelimit-limit'), '42');
+          assert.equal(variantRes.headers.get('ratelimit-remaining'), '42');
+          assert.equal(variantRes.headers.get('ratelimit-reset'), '60');
+          assert.equal(variantRes.headers.get('ratelimit-policy'), '42;w=60');
+
+          const itemRes = await route.GET(
+            makeProductsRequest('category=smartphones&group=item')
+          );
+          assert.equal(itemRes.status, 200);
+          assert.equal(itemRes.headers.get('ratelimit-limit'), '42');
+          assert.equal(itemRes.headers.get('ratelimit-policy'), '42;w=60');
+
+          const item400LocationRes = await route.GET(
+            makeProductsRequest(
+              'category=smartphones&group=item&province=hanoi'
+            )
+          );
+          assert.equal(item400LocationRes.status, 400);
+          assert.equal(item400LocationRes.headers.get('ratelimit-limit'), '42');
+          assert.equal(
+            item400LocationRes.headers.get('ratelimit-remaining'),
+            '41'
+          );
+          assert.equal(item400LocationRes.headers.get('ratelimit-reset'), '55');
+          assert.equal(
+            item400LocationRes.headers.get('ratelimit-policy'),
+            '42;w=60'
+          );
+
+          const item400SpecRes = await route.GET(
+            makeProductsRequest('category=smartphones&group=item&has5g=1')
+          );
+          assert.equal(item400SpecRes.status, 400);
+          assert.equal(item400SpecRes.headers.get('ratelimit-limit'), '42');
+          assert.equal(item400SpecRes.headers.get('ratelimit-remaining'), '41');
+          assert.equal(
+            item400SpecRes.headers.get('ratelimit-policy'),
+            '42;w=60'
+          );
+
+          const invalidQueryRes = await route.GET({
+            url: '//evil.example/api/v1/rate/products?category=laptops',
+            headers: new Headers(nextIpHeader()),
+          } as unknown as NextRequest);
+          assert.equal(invalidQueryRes.status, 400);
+          assert.equal(invalidQueryRes.headers.get('ratelimit-limit'), '42');
+          assert.equal(
+            invalidQueryRes.headers.get('ratelimit-remaining'),
+            '41'
+          );
+          assert.equal(
+            invalidQueryRes.headers.get('ratelimit-policy'),
+            '42;w=60'
+          );
+
+          const invalidCatRes = await route.GET(
+            makeProductsRequest('category=not-a-real-category')
+          );
+          assert.equal(invalidCatRes.status, 400);
+          assert.equal(invalidCatRes.headers.get('ratelimit-limit'), '42');
+          assert.equal(invalidCatRes.headers.get('ratelimit-remaining'), '41');
+          assert.equal(
+            invalidCatRes.headers.get('ratelimit-policy'),
+            '42;w=60'
+          );
+        }
+      );
+
+      await withStubbedProductsRoute(
+        {
+          apiHandler: {
+            productsCatalogRateLimiter: customLimiter,
+          },
+          serverRate: {
+            getMasterProducts: async () => {
+              throw new RateDataUnavailableError('products catalog', {
+                message: '503',
+              });
+            },
+          },
+        },
+        async (route) => {
+          const res503 = await route.GET(makeProductsRequest());
+          assert.equal(res503.status, 503);
+          assert.equal(res503.headers.get('ratelimit-limit'), '42');
+          assert.equal(res503.headers.get('ratelimit-remaining'), '41');
+          assert.equal(res503.headers.get('ratelimit-reset'), '55');
+          assert.equal(res503.headers.get('ratelimit-policy'), '42;w=60');
+        }
+      );
+
+      await withStubbedProductsRoute(
+        {
+          apiHandler: {
+            productsCatalogRateLimiter: customLimiter,
+          },
+          serverRate: {
+            getMasterProducts: async () => {
+              throw new Error('boom');
+            },
+          },
+        },
+        async (route) => {
+          const res500 = await route.GET(makeProductsRequest());
+          assert.equal(res500.status, 500);
+          assert.equal(res500.headers.get('ratelimit-limit'), '42');
+          assert.equal(res500.headers.get('ratelimit-remaining'), '41');
+          assert.equal(res500.headers.get('ratelimit-reset'), '55');
+          assert.equal(res500.headers.get('ratelimit-policy'), '42;w=60');
         }
       );
     });

@@ -3291,3 +3291,186 @@ test('minResourceTemplateCount is decoupled from llms_full_txt expectedResourceT
     }
   );
 });
+
+test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical llms.txt markers without rejecting bare prose', () => {
+  const dry = buildDryRunFixtures();
+  const evalLlms = (body) =>
+    evaluateLlmsTxt(body, {
+      httpStatus: 200,
+      latencyMs: dry.llmsTxt.latencyMs,
+      headers: dry.llmsTxt.headers,
+    });
+  const evalFull = (body) =>
+    evaluateLlmsFullTxt(body, {
+      httpStatus: 200,
+      latencyMs: dry.llmsFullTxt.latencyMs,
+      headers: dry.llmsFullTxt.headers,
+    });
+
+  // 1. Happy paths pass, including intentional bare prose and openapi.json alias lines.
+  const llmsOk = evalLlms(dry.llmsTxt.body);
+  assert.equal(llmsOk.pass, true, JSON.stringify(llmsOk.checks));
+  assert.equal(checkById(llmsOk, 'required_sections_present')?.pass, true);
+  assert.equal(checkById(llmsOk, 'no_legacy_origin_urls')?.pass, true);
+
+  const fullOk = evalFull(dry.llmsFullTxt.body);
+  assert.equal(fullOk.pass, true, JSON.stringify(fullOk.checks));
+  assert.equal(checkById(fullOk, 'no_legacy_origin_urls')?.pass, true);
+
+  // Bare prose, openapi.json alias notes, and unrelated path suffixes must not trigger false positives.
+  const allowedNoteLines = [
+    '- Paginated `GET /api/v1/rate/chains/{slug}/branches`',
+    '- `/api/v1/rate/chains/{slug}/branches`',
+    `- Canonical spec (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
+    '- Bare prose /api/v1/rate/combo-cart and /api/v1/rate/og',
+    `- Unrelated host suffix notrate.vn/api/v1/rate/combo-cart`,
+    `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/og-image`,
+    `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart-v2`,
+    `- Unrelated path ${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains-info`,
+  ].join('\n');
+  assert.equal(checkById(evalLlms(`${dry.llmsTxt.body}\n${allowedNoteLines}\n`), 'no_legacy_origin_urls')?.pass, true);
+  assert.equal(checkById(evalFull(`${dry.llmsFullTxt.body}\n${allowedNoteLines}\n`), 'no_legacy_origin_urls')?.pass, true);
+
+  // 2. Missing canonical markers in llms.txt must fail required_sections_present.
+  const missingCanonicalCases = [
+    [
+      'chains',
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
+      `${CANONICAL_API_ORIGIN}/v1/chains/`,
+    ],
+    [
+      'combo-cart',
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+    ],
+    [
+      'og',
+      `${CANONICAL_API_ORIGIN}/v1/og?type=deals`,
+      `${CANONICAL_API_ORIGIN}/v1/og`,
+    ],
+  ];
+  for (const [label, target, expectedSample] of missingCanonicalCases) {
+    const mutated = dry.llmsTxt.body.replace(target, '');
+    assert.notEqual(mutated, dry.llmsTxt.body, `expected target ${label} in llmsTxt fixture`);
+    const res = evalLlms(mutated);
+    assert.equal(res.pass, false, `llms.txt should fail when missing ${label}`);
+    const sectionsCheck = checkById(res, 'required_sections_present');
+    assert.equal(sectionsCheck?.pass, false, `required_sections_present should fail for ${label}`);
+    assert.equal(sectionsCheck?.sample, expectedSample, `sample for missing ${label}`);
+  }
+
+  // 3. Spoofed canonical markers in llms.txt must fail required_sections_present.
+  const spoofedLlmsCases = [
+    [
+      'chains-http',
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
+      'http://api.rate.vn/v1/chains/highlands-coffee/branches',
+      `${CANONICAL_API_ORIGIN}/v1/chains/`,
+    ],
+    [
+      'chains-port',
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
+      'https://api.rate.vn:8443/v1/chains/highlands-coffee/branches',
+      `${CANONICAL_API_ORIGIN}/v1/chains/`,
+    ],
+    [
+      'chains-query-embedded',
+      `${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
+      `https://evil.example/?next=${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches`,
+      `${CANONICAL_API_ORIGIN}/v1/chains/`,
+    ],
+    [
+      'combo-cart-creds',
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+      'https://user:pass@api.rate.vn/v1/combo-cart',
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+    ],
+    [
+      'combo-cart-suffix',
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart-evil`,
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+    ],
+    [
+      'combo-cart-query-embedded',
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+      `https://evil.example/?next=${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+      `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
+    ],
+    [
+      'og-http',
+      `${CANONICAL_API_ORIGIN}/v1/og?type=deals`,
+      'http://api.rate.vn/v1/og?type=deals',
+      `${CANONICAL_API_ORIGIN}/v1/og`,
+    ],
+    [
+      'og-port',
+      `${CANONICAL_API_ORIGIN}/v1/og?type=deals`,
+      'https://api.rate.vn:8443/v1/og?type=deals',
+      `${CANONICAL_API_ORIGIN}/v1/og`,
+    ],
+    [
+      'og-suffix',
+      `${CANONICAL_API_ORIGIN}/v1/og?type=deals`,
+      `${CANONICAL_API_ORIGIN}/v1/og-evil?type=deals`,
+      `${CANONICAL_API_ORIGIN}/v1/og`,
+    ],
+    [
+      'og-query-embedded',
+      `${CANONICAL_API_ORIGIN}/v1/og?type=deals`,
+      `https://evil.example/?next=${CANONICAL_API_ORIGIN}/v1/og?type=deals`,
+      `${CANONICAL_API_ORIGIN}/v1/og`,
+    ],
+  ];
+  for (const [label, target, replacement, expectedSample] of spoofedLlmsCases) {
+    const mutated = dry.llmsTxt.body.replace(target, replacement);
+    assert.notEqual(mutated, dry.llmsTxt.body, `replacement must apply for ${label}`);
+    const res = evalLlms(mutated);
+    assert.equal(res.pass, false, `llms.txt should fail for spoof ${label}`);
+    const sectionsCheck = checkById(res, 'required_sections_present');
+    assert.equal(sectionsCheck?.pass, false, `required_sections_present should fail for ${label}`);
+    assert.equal(sectionsCheck?.sample, expectedSample, `sample for spoof ${label}`);
+  }
+
+  // 4. Legacy full-host regressions (full URL, proto-rel, scheme-less, explicit-port, spoofed host)
+  // must fail no_legacy_origin_urls in both llms.txt and llms-full.txt without echoing untrusted hosts.
+  const legacyCases = [
+    ['chains-https', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/highlands-coffee/branches`, '/api/v1/rate/chains/'],
+    ['chains-trailing-slash', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/`, '/api/v1/rate/chains/'],
+    ['chains-proto-rel', '//rate.vn/api/v1/rate/chains/highlands-coffee/branches', '/api/v1/rate/chains/'],
+    ['chains-schemeless', 'api.rate.vn/api/v1/rate/chains/highlands-coffee/branches', '/api/v1/rate/chains/'],
+    ['chains-schemeless-port', 'rate.vn:443/api/v1/rate/chains/highlands-coffee/branches', '/api/v1/rate/chains/'],
+    ['chains-api-port', 'api.rate.vn:8443/api/v1/rate/chains/{slug}/branches', '/api/v1/rate/chains/'],
+    ['chains-evil-host', 'https://evil.example/api/v1/rate/chains/highlands-coffee/branches', '/api/v1/rate/chains/'],
+    ['chains-query-embedded', `https://evil.example/?next=rate.vn/api/v1/rate/chains/x/branches`, '/api/v1/rate/chains/'],
+    ['combo-cart-https', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart?items=1`, '/api/v1/rate/combo-cart'],
+    ['combo-cart-http-port', 'http://rate.vn:8080/api/v1/rate/combo-cart', '/api/v1/rate/combo-cart'],
+    ['combo-cart-proto-rel', '//www.rate.vn/api/v1/rate/combo-cart', '/api/v1/rate/combo-cart'],
+    ['combo-cart-schemeless', 'api.rate.vn/api/v1/rate/combo-cart', '/api/v1/rate/combo-cart'],
+    ['combo-cart-schemeless-port', 'api.rate.vn:8443/api/v1/rate/combo-cart?items=a,b', '/api/v1/rate/combo-cart'],
+    ['combo-cart-evil-host', '//evil.example/api/v1/rate/combo-cart', '/api/v1/rate/combo-cart'],
+    ['combo-cart-query-embedded', `https://evil.example/?next=${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`, '/api/v1/rate/combo-cart'],
+    ['og-https', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/og?type=deals`, '/api/v1/rate/og'],
+    ['og-proto-rel', '//rate.vn/api/v1/rate/og?type=product', '/api/v1/rate/og'],
+    ['og-schemeless', 'v1.api.rate.vn/api/v1/rate/og', '/api/v1/rate/og'],
+    ['og-schemeless-port', 'rate.vn:443/api/v1/rate/og?type=combo', '/api/v1/rate/og'],
+    ['og-evil-host', 'https://evil.example/api/v1/rate/og?type=deals', '/api/v1/rate/og'],
+    ['og-sentence-period', 'rate.vn/api/v1/rate/og.', '/api/v1/rate/og'],
+  ];
+
+  for (const [label, badRef, expectedSample] of legacyCases) {
+    const llmsRes = evalLlms(`${dry.llmsTxt.body}\n- Legacy: ${badRef}\n`);
+    assert.equal(llmsRes.pass, false, `llms.txt should fail for ${label}`);
+    const llmsLegacy = checkById(llmsRes, 'no_legacy_origin_urls');
+    assert.equal(llmsLegacy?.pass, false, `llms.txt no_legacy_origin_urls should fail for ${label}`);
+    assert.equal(llmsLegacy?.sample, expectedSample, `llms.txt sample for ${label}`);
+    assert.equal(llmsLegacy?.message?.includes('evil.example'), false, `llms.txt must not echo host for ${label}`);
+
+    const fullRes = evalFull(`${dry.llmsFullTxt.body}\n- Legacy: ${badRef}\n`);
+    assert.equal(fullRes.pass, false, `llms-full.txt should fail for ${label}`);
+    const fullLegacy = checkById(fullRes, 'no_legacy_origin_urls');
+    assert.equal(fullLegacy?.pass, false, `llms-full.txt no_legacy_origin_urls should fail for ${label}`);
+    assert.equal(fullLegacy?.sample, expectedSample, `llms-full.txt sample for ${label}`);
+    assert.equal(fullLegacy?.message?.includes('evil.example'), false, `llms-full.txt must not echo host for ${label}`);
+  }
+});
