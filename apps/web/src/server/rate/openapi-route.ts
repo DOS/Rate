@@ -674,13 +674,12 @@ function buildSanitizedOpenApiSpec(origin: string): Record<string, unknown> {
 }
 
 export async function handleOpenApiOptions(): Promise<NextResponse> {
-  return new NextResponse(null, {
+  const response = new NextResponse(null, {
     status: 204,
-    headers: {
-      ...PUBLIC_API_CORS_HEADERS,
-      'X-Content-Type-Options': 'nosniff',
-    },
+    headers: PUBLIC_API_CORS_HEADERS,
   });
+  response.headers.set('X-Content-Type-Options', 'nosniff');
+  return response;
 }
 
 /**
