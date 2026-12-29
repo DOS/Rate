@@ -67,12 +67,14 @@ const FORBIDDEN_COPIED_CORS_HEADERS: ReadonlySet<string> = new Set([
   'access-control-expose-headers',
   DATA_FRESHNESS_HEADER.toLowerCase(),
   'set-cookie',
+  'x-content-type-options',
 ]);
 
 const FALLBACK_NO_STORE_HEADERS: Readonly<Record<string, string>> =
   Object.freeze({
     'Cache-Control': 'no-store',
     Vary: 'Origin',
+    'X-Content-Type-Options': 'nosniff',
   });
 
 type SafePropRead =
@@ -188,6 +190,7 @@ function buildSafeBaseNoStoreHeaders(
   }
   setSafeOwnProperty(out, 'Cache-Control', 'no-store');
   setSafeOwnProperty(out, 'Vary', 'Origin');
+  setSafeOwnProperty(out, 'X-Content-Type-Options', 'nosniff');
   setSafeOwnProperty(
     out,
     'Access-Control-Expose-Headers',
@@ -517,6 +520,7 @@ function ensureFreshnessHeader(
   }
   response.headers.set('Cache-Control', 'no-store');
   response.headers.set('Vary', 'Origin');
+  response.headers.set('X-Content-Type-Options', 'nosniff');
   if (omitRateLimitHeaders) {
     if (!response.headers.has('Access-Control-Expose-Headers')) {
       response.headers.set(
@@ -612,10 +616,22 @@ export async function OPTIONS(request?: NextRequest) {
         )
       );
     }
-    return new NextResponse(null, {
+    const policyHeaders = buildPublicPolicyRateLimitHeaders(
+      INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      60
+    );
+    const response = new NextResponse(null, {
       status: 204,
       headers: cors.headers,
     });
+    for (const key of Object.keys(policyHeaders)) {
+      const value = policyHeaders[key];
+      if (typeof value === 'string') {
+        response.headers.set(key, value);
+      }
+    }
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+    return response;
   } catch {
     return ensureFreshnessHeader(
       NextResponse.json(

@@ -471,6 +471,22 @@ function stripTrailingUrlPunctuation(rawUrl) {
 
 const GFM_DELIMITER_CELL_RE = /^:?-+:?$/;
 const GFM_NON_TABLE_BLOCK_RE = /^(?:`{3}|~{3}|#{1,6}(?:[ \t]|$))/;
+const COMMONMARK_HTML_BLOCK_TYPE1_RE = /^<(?:pre|script|style|textarea)(?:[ \t>]|$)/i;
+const COMMONMARK_HTML_BLOCK_TYPE4_RE = /^<![A-Za-z]/;
+const COMMONMARK_HTML_BLOCK_TYPE6_RE =
+  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
+
+function isCommonMarkHtmlBlockStart(line) {
+  if (typeof line !== 'string' || line.length < 2 || line[0] !== '<') return false;
+  if (line.startsWith('<!--') || line.startsWith('<?') || line.startsWith('<![CDATA[')) {
+    return true;
+  }
+  return (
+    COMMONMARK_HTML_BLOCK_TYPE1_RE.test(line) ||
+    COMMONMARK_HTML_BLOCK_TYPE4_RE.test(line) ||
+    COMMONMARK_HTML_BLOCK_TYPE6_RE.test(line)
+  );
+}
 
 function trimAsciiWs(str) {
   let start = 0;
@@ -714,8 +730,16 @@ function isGfmTableDelimiterContent(trimmedContent) {
   return true;
 }
 
-function isGfmTableCandidateContent(text, contentStart, lineTextEnd, trimmedContent) {
-  if (!trimmedContent || GFM_NON_TABLE_BLOCK_RE.test(trimmedContent)) return false;
+function isGfmTableCandidateContent(
+  text,
+  contentStart,
+  lineTextEnd,
+  trimmedContent,
+  isIndentedCode = false
+) {
+  if (isIndentedCode || !trimmedContent || GFM_NON_TABLE_BLOCK_RE.test(trimmedContent)) {
+    return false;
+  }
   return hasUnescapedPipe(text, contentStart, lineTextEnd);
 }
 
@@ -949,7 +973,17 @@ function buildGfmTableLineStates(text) {
       continue;
     }
 
-    const isCandidate = isGfmTableCandidateContent(text, contentStart, lineTextEnd, trimmedContent);
+    const hasPushedList = pushedListIndents.length > 0;
+    const isIndentedCode = hasPushedList
+      ? lastListExtraSpaces > 3
+      : relIndent >= 4 && !sameBqAsPrevPara;
+    const isCandidate = isGfmTableCandidateContent(
+      text,
+      contentStart,
+      lineTextEnd,
+      trimmedContent,
+      isIndentedCode
+    );
     const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
     const isTableBody = tableState === 'body' && bq.depth === tableBqDepth && isCandidate;
     const isTableDelimiter =
@@ -1007,14 +1041,13 @@ function buildGfmTableLineStates(text) {
       pendingHeaderStart = -1;
     }
 
-    const hasPushedList = pushedListIndents.length > 0;
     const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
     const isSetextUnderline =
       sameContainerAsPrevPara && /^(?:=+|-+)$/.test(trimmedContent);
     const isEmptyListMarker = hasPushedList && lastListRestEmpty;
-    const isIndentedCode = hasPushedList
-      ? lastListExtraSpaces > 3
-      : relIndent >= 4 && !sameBqAsPrevPara;
+    const withinBlockIndent = hasPushedList ? lastListExtraSpaces <= 3 : relIndent <= 3;
+    const isHtmlBlockStart =
+      withinBlockIndent && isCommonMarkHtmlBlockStart(paraText);
     const isNonParaBlock =
       trimmedContent.length === 0 ||
       isTableBody ||
@@ -1022,6 +1055,7 @@ function buildGfmTableLineStates(text) {
       isSetextUnderline ||
       isThematicBreak(hasPushedList ? lastListRest : afterIndent) ||
       GFM_NON_TABLE_BLOCK_RE.test(paraText) ||
+      isHtmlBlockStart ||
       isEmptyListMarker ||
       isIndentedCode;
     if (!isNonParaBlock && !hasPushedList && sameBqAsPrevPara && poppedIndents.length > 0) {

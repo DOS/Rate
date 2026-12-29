@@ -168,6 +168,11 @@ function assertStandardHardenedHeaders(
     `${label}: expected Vary: Origin`
   );
   assert.equal(
+    res.headers.get('x-content-type-options'),
+    'nosniff',
+    `${label}: expected X-Content-Type-Options: nosniff`
+  );
+  assert.equal(
     res.headers.get(DATA_FRESHNESS_HEADER),
     expectedFreshness,
     `${label}: expected ${DATA_FRESHNESS_HEADER}=${expectedFreshness}`
@@ -269,6 +274,7 @@ describe('Wave 160 HTTP 200 freshness, CORS expose, Cache-Control, and Vary enfo
         vary: 'Accept-Encoding',
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'X-Content-Type-Options': 'sniff',
       },
       origin: null,
       originAllowed: true,
@@ -291,6 +297,11 @@ describe('Wave 160 HTTP 200 freshness, CORS expose, Cache-Control, and Vary enfo
     assert.equal(optRes.status, 204);
     assert.equal(optRes.headers.get('cache-control'), 'no-store');
     assert.equal(optRes.headers.get('vary'), 'Origin');
+    assert.equal(optRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(optRes.headers.get('ratelimit-limit'), '20');
+    assert.equal(optRes.headers.get('ratelimit-remaining'), '20');
+    assert.equal(optRes.headers.get('ratelimit-reset'), '60');
+    assert.equal(optRes.headers.get('ratelimit-policy'), '20;w=60');
     assert.equal(optRes.headers.get('access-control-allow-origin'), null);
   });
 
@@ -918,6 +929,7 @@ describe('Wave 227 deployment-scope 429 parity and client RateLimit-Policy heade
       assert.equal(res.status, 429);
       assert.equal(res.headers.get('cache-control'), 'no-store');
       assert.equal(res.headers.get('vary'), 'Origin');
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(
         res.headers.get(DATA_FRESHNESS_HEADER),
         DATA_FRESHNESS_UNKNOWN

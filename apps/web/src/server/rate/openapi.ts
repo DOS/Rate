@@ -160,6 +160,21 @@ const NO_STORE_CACHE_CONTROL_HEADER = {
   schema: { type: 'string', example: 'no-store' },
 } as const;
 
+const INTENT_NO_STORE_CACHE_CONTROL_HEADER = {
+  description: 'Disables browser and CDN caching (`no-store`).',
+  schema: { type: 'string', example: 'no-store' },
+} as const;
+
+const X_CONTENT_TYPE_OPTIONS_HEADER = {
+  description: 'Prevents MIME sniffing (`nosniff`).',
+  schema: { type: 'string', example: 'nosniff' },
+} as const;
+
+const ORIGIN_VARY_HEADER = {
+  description: 'Indicates response CORS headers vary by `Origin`.',
+  schema: { type: 'string', example: 'Origin' },
+} as const;
+
 const PRIVATE_NO_STORE_CACHE_CONTROL_HEADER = {
   description:
     'Disables browser and shared CDN caching (`private, no-store`) for caller-scoped responses.',
@@ -3295,7 +3310,41 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Parsed `ShoppingIntentCriteria` and localized summary chips (`Cache-Control: no-store`).',
+                'Parsed `ShoppingIntentCriteria` and localized summary chips (`Cache-Control: no-store`; omits `X-Rate-Data-Freshness`).',
+              headers: {
+                'Cache-Control': INTENT_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum shopping intent parse requests permitted per minute from this client IP (per-instance sliding window).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining shopping intent parse requests in the active 60s window.',
+                  schema: { type: 'integer', example: 59 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60s rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients (`intent-parse` omits `X-Rate-Data-Freshness`).',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+                  },
+                },
+              },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -3389,6 +3438,38 @@ function buildBaseRateOpenApiSpec(
                 'Ranked live catalog matches with 5-star ratings, merchant trust metadata, and Deal Radar verdicts.',
               headers: {
                 [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                'Cache-Control': INTENT_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum shopping intent match requests permitted per minute from this client IP.',
+                  schema: { type: 'integer', example: 20 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining shopping intent match requests in the active 60s client window.',
+                  schema: { type: 'integer', example: 19 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60s client rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 20 req/min client quota and window duration in seconds.',
+                  schema: { type: 'string', example: '20;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -3515,9 +3596,41 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Batch match results and deterministic deal signatures for each evaluated shopping intent (`Cache-Control: no-store`).',
+                'Batch match results and deterministic deal signatures for each evaluated shopping intent (`Cache-Control: no-store`). Enforces both a `60/min` per-instance ingress burst limit and a `20/min` client match-unit quota; `200` `RateLimit-*` headers reflect the `20/min` client match-unit quota.',
               headers: {
                 [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                'Cache-Control': INTENT_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum shopping intent match units permitted per minute from this client IP (`20/min` client quota; a separate `60/min` per-instance ingress burst limit is also enforced before body validation).',
+                  schema: { type: 'integer', example: 20 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining shopping intent match units in the active 60s client window (charged 1 unit per evaluated intent).',
+                  schema: { type: 'integer', example: 19 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60s client match-unit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the `20/min` client match-unit quota (`20;w=60`); `60;w=60` is emitted only on separate per-instance ingress-scope 429 denials.',
+                  schema: { type: 'string', example: '20;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -8224,6 +8337,22 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=3600, stale-while-revalidate=86400'
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -8268,6 +8397,22 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=3600, stale-while-revalidate=86400'
                 ),
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',

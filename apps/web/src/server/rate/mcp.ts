@@ -14391,6 +14391,12 @@ function mcpResponseHeaders(
   }
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Robots-Tag', 'noindex, nofollow');
+  setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
+  setOwnProperty(
+    headers,
+    'Content-Signal',
+    'ai-train=yes, search=yes, ai-input=yes'
+  );
   const safeVersion =
     safeSanitizeHeaderValue(protocolVersion) ?? MCP_LATEST_PROTOCOL_VERSION;
   setOwnProperty(headers, 'MCP-Protocol-Version', safeVersion);
@@ -14672,7 +14678,10 @@ export function buildMcpMethodNotAllowedResponse(): NextResponse {
     -32600,
     'Method Not Allowed: /api/mcp is a stateless Streamable HTTP MCP endpoint. Send JSON-RPC 2.0 requests via POST.',
     undefined,
-    { Allow: 'POST, OPTIONS' }
+    {
+      Allow: 'POST, OPTIONS',
+      'RateLimit-Policy': `${MCP_RATE_LIMIT_MAX_REQUESTS};w=${MCP_RATE_LIMIT_WINDOW_MS / 1000}`,
+    }
   );
 }
 
@@ -14681,6 +14690,7 @@ export function buildMcpCorsPreflightResponse(): NextResponse {
     status: 204,
     headers: mcpResponseHeaders(MCP_LATEST_PROTOCOL_VERSION, {
       Allow: 'POST, OPTIONS',
+      'RateLimit-Policy': `${MCP_RATE_LIMIT_MAX_REQUESTS};w=${MCP_RATE_LIMIT_WINDOW_MS / 1000}`,
     }),
   });
 }
@@ -16719,7 +16729,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
     supportedProtocolVersions: [...SUPPORTED_MCP_PROTOCOL_VERSIONS],
     name: MCP_REGISTRY_NAME,
     serverInfo: MCP_SERVER_INFO,
-    description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate: verified prices across 22 Vietnamese retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 and 5-star ratings, zero-PII product origin and barcode verification (verify_product_origin, rate://origin/{code}), multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
+    description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate: verified prices across 22 Vietnamese retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 and 5-star ratings, zero-PII product origin and barcode verification (verify_product_origin, rate://origin/{code}), natural-language shopping intent matching (match_shopping_intent), buy-or-wait timing advice (advise_buy_or_wait), multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
     transport: 'streamable-http',
     url: CANONICAL_MCP_ORIGIN,
     endpoints: {
@@ -17025,7 +17035,7 @@ export function buildRateLlmsTxt(): string {
       `- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): All ${MCP_TOOL_DEFINITIONS.length} MCP tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} templates, ${MCP_PROMPT_DEFINITIONS.length} prompts, ${MCP_SUPPORTED_CATEGORY_COUNT} categories, 5-star policy, and REST v1.`,
       `- [Agent Card](${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json) | [AI Plugin](${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json) | [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog) | [XML Sitemap](https://rate.vn/sitemap.xml) | [security.txt](https://rate.vn/.well-known/security.txt) | [Manifest](https://rate.vn/manifest.webmanifest)`,
       `- [OpenSearch 1.1](${CANONICAL_RATE_ORIGIN}/opensearch.xml): \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\` & \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`.`,
-      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Supported on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}` (including Product Origin & Verification).',
+      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`; `Vary: Accept, Accept-Language`, `Content-Signal: ai-train=yes, search=yes, ai-input=yes`, `X-Markdown-Tokens`, and `X-Robots-Tag: noindex` on direct API): Supported on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}` (including Product Origin & Verification).',
       '',
     ].join('\n')
   );

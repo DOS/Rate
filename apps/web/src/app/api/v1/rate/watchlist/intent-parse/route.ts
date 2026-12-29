@@ -72,6 +72,7 @@ const FORBIDDEN_COPIED_CORS_HEADERS: ReadonlySet<string> = new Set([
   'content-type',
   'content-length',
   'transfer-encoding',
+  'x-content-type-options',
 ]);
 
 const ALLOWED_RATE_LIMIT_HEADER_NAMES: ReadonlySet<string> = new Set([
@@ -103,6 +104,7 @@ const FALLBACK_NO_STORE_HEADERS: Readonly<Record<string, string>> =
   Object.freeze({
     'Cache-Control': 'no-store',
     Vary: 'Origin',
+    'X-Content-Type-Options': 'nosniff',
   });
 
 type SafePropRead =
@@ -204,6 +206,7 @@ function buildSafeBaseNoStoreHeaders(
   } catch {
     setSafeOwnProperty(out, 'Cache-Control', 'no-store');
     setSafeOwnProperty(out, 'Vary', 'Origin');
+    setSafeOwnProperty(out, 'X-Content-Type-Options', 'nosniff');
     setSafeOwnProperty(
       out,
       'Access-Control-Expose-Headers',
@@ -245,6 +248,7 @@ function buildSafeBaseNoStoreHeaders(
   }
   setSafeOwnProperty(out, 'Cache-Control', 'no-store');
   setSafeOwnProperty(out, 'Vary', 'Origin');
+  setSafeOwnProperty(out, 'X-Content-Type-Options', 'nosniff');
   setSafeOwnProperty(
     out,
     'Access-Control-Expose-Headers',
@@ -490,6 +494,7 @@ function mergeSafeResponseHeaders(
   }
   setSafeOwnProperty(merged, 'Cache-Control', 'no-store');
   setSafeOwnProperty(merged, 'Vary', 'Origin');
+  setSafeOwnProperty(merged, 'X-Content-Type-Options', 'nosniff');
   setSafeOwnProperty(
     merged,
     'Access-Control-Expose-Headers',
@@ -932,6 +937,7 @@ function ensureIntentParseHeaders(
   }
   response.headers.set('Cache-Control', 'no-store');
   response.headers.set('Vary', 'Origin');
+  response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set(
     'Access-Control-Expose-Headers',
     EXPOSED_INTENT_PARSE_HEADERS
@@ -991,10 +997,17 @@ export async function OPTIONS(request?: NextRequest) {
       );
     }
     const allowOriginEcho = cors.origin !== null && cors.originAllowed;
+    const rlHeaders = safeBuildRateLimitHeaders(null);
+    const optionsHeaders = mergeSafeResponseHeaders(
+      cors.headers,
+      rlHeaders,
+      allowOriginEcho,
+      allowOriginEcho ? cors.origin : null
+    );
     return ensureIntentParseHeaders(
       new NextResponse(null, {
         status: 204,
-        headers: cors.headers,
+        headers: optionsHeaders,
       }),
       allowOriginEcho,
       allowOriginEcho ? cors.origin : null
