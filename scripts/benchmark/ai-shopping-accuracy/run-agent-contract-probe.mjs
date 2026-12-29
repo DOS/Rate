@@ -6920,6 +6920,22 @@ const WAVE210_API_CATALOG_LINK_RELS = Object.freeze([
   'status',
   'describedby',
 ]);
+const LLMS_FULL_TXT_HEADROOM_MAX_BYTES = 29 * 1024;
+const LLMS_FULL_TXT_HARD_MAX_BYTES = 30 * 1024;
+const WAVE210_LLMS_FULL_TXT_REQUIRED_API_URLS = Object.freeze([
+  { key: 'openapi.json', label: `${CANONICAL_API_ORIGIN}/v1/openapi.json`, match: (p) => p === '/v1/openapi.json' },
+  { key: 'origin-lookup', label: `${CANONICAL_API_ORIGIN}/v1/origin-lookup`, match: (p) => p === '/v1/origin-lookup' },
+  {
+    key: 'origin-evidence/',
+    label: `${CANONICAL_API_ORIGIN}/v1/origin-evidence/`,
+    match: (p) => p.startsWith('/v1/origin-evidence/'),
+  },
+  { key: 'combo-cart', label: `${CANONICAL_API_ORIGIN}/v1/combo-cart`, match: (p) => p === '/v1/combo-cart' },
+  { key: 'og', label: `${CANONICAL_API_ORIGIN}/v1/og`, match: (p) => p === '/v1/og' },
+]);
+const WAVE210_LLMS_FULL_SURFACE_COUNTS_RE =
+  /\b(\d+)\s+tools\b[^.\n]{0,40}\b(\d+)\s+(?:static\s+)?resources\b[^.\n]{0,40}\b(\d+)\s+(?:dynamic\s+)?templates\b[^.\n]{0,40}\b(\d+)\s+(?:workflow\s+)?prompts\b/i;
+const WAVE210_LLMS_FULL_SURFACE_LINE_RE = /Surface\s+Counts\s*:\s*([^\n]+)/i;
 const WAVE210_LLMS_TXT_REQUIRED_MARKERS = Object.freeze([
   '## When to Use Rate',
   '## Model Context Protocol (MCP) Server',
@@ -9994,6 +10010,244 @@ export function evaluateLlmsTxt(rawBody, options = {}) {
 }
 
 /**
+ * Evaluates GET /llms-full.txt (text/plain; charset=utf-8) against byte headroom,
+ * canonical api.rate.vn/v1 links, legacy origin absence, MCP surface parity, and hygiene.
+ */
+export function evaluateLlmsFullTxt(rawBody, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedToolCount = EXPECTED_MCP_TOOL_COUNT,
+    expectedResourceCount = EXPECTED_MCP_RESOURCE_COUNT,
+    expectedResourceTemplateCount = WAVE215_MCP_RESOURCE_TEMPLATE_COUNT,
+    expectedPromptCount = EXPECTED_MCP_PROMPT_COUNT,
+    maxBytes = LLMS_FULL_TXT_HEADROOM_MAX_BYTES,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawBody);
+  const text = typeof rawBody === 'string' ? rawBody : '';
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? 'llms-full.txt returned HTTP 200.'
+        : `Expected HTTP 200 from llms-full.txt, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const nosniff = (safeHeaders['x-content-type-options'] ?? '').toLowerCase() === 'nosniff';
+  checks.push(
+    makeCheck(
+      'nosniff_header',
+      nosniff,
+      nosniff
+        ? 'X-Content-Type-Options: nosniff header present.'
+        : 'Missing X-Content-Type-Options: nosniff header.',
+      safeHeaders['x-content-type-options'] ?? null
+    )
+  );
+
+  const rawContentType = readRawHeaderValue(headers, 'content-type');
+  const { mediaType, charset } = parseMediaTypeAndCharset(rawContentType);
+  const contentTypeOk = mediaType === 'text/plain' && charset === 'utf-8';
+  checks.push(
+    makeCheck(
+      'content_type_text_plain',
+      contentTypeOk,
+      contentTypeOk
+        ? 'Content-Type is text/plain; charset=utf-8.'
+        : `Expected Content-Type text/plain; charset=utf-8, got ${redactProbeText(rawContentType ?? 'missing', 80)}.`,
+      rawContentType ? redactProbeText(rawContentType, 80) : null
+    )
+  );
+
+  const trimmed = text.trim();
+  const nonEmptyOk = trimmed.length >= 200 && trimmed.startsWith('# Rate');
+  checks.push(
+    makeCheck(
+      'content_non_empty',
+      nonEmptyOk,
+      nonEmptyOk
+        ? `llms-full.txt starts with "# Rate" (${trimmed.length} chars).`
+        : 'llms-full.txt is empty, too short, or missing "# Rate" heading.',
+      String(trimmed.length)
+    )
+  );
+
+  const byteLength = Buffer.byteLength(text, 'utf8');
+  const byteHeadroomOk = byteLength <= maxBytes;
+  checks.push(
+    makeCheck(
+      'utf8_byte_headroom',
+      byteHeadroomOk,
+      byteHeadroomOk
+        ? `llms-full.txt UTF-8 size ${byteLength} bytes is within ${maxBytes}-byte headroom guard (hard limit ${LLMS_FULL_TXT_HARD_MAX_BYTES}).`
+        : byteLength > LLMS_FULL_TXT_HARD_MAX_BYTES
+          ? `llms-full.txt UTF-8 size ${byteLength} bytes exceeds hard limit ${LLMS_FULL_TXT_HARD_MAX_BYTES} bytes (headroom guard ${maxBytes}).`
+          : `llms-full.txt UTF-8 size ${byteLength} bytes exceeds ${maxBytes}-byte headroom guard (hard limit ${LLMS_FULL_TXT_HARD_MAX_BYTES}).`,
+      String(byteLength)
+    )
+  );
+
+  const allUrls = extractHttpUrlsFromText(text);
+  const foundApiUrls = new Set();
+  let hasLegacyOriginLookup = WAVE210_LEGACY_ORIGIN_LOOKUP_RE.test(text);
+  let hasLegacyOriginEvidence = WAVE210_LEGACY_ORIGIN_EVIDENCE_RE.test(text);
+  for (const rawUrl of allUrls) {
+    try {
+      const parsedUrl = new URL(rawUrl);
+      const isHttps443 =
+        parsedUrl.protocol === 'https:' &&
+        (parsedUrl.port === '' || parsedUrl.port === '443');
+      const hasNoCreds = !parsedUrl.username && !parsedUrl.password;
+      const host = parsedUrl.hostname.toLowerCase();
+      if (isHttps443 && hasNoCreds && host === 'api.rate.vn') {
+        for (const req of WAVE210_LLMS_FULL_TXT_REQUIRED_API_URLS) {
+          if (req.match(parsedUrl.pathname)) {
+            foundApiUrls.add(req.key);
+          }
+        }
+      }
+      const pathname = parsedUrl.pathname.toLowerCase().replace(/\/+$/, '');
+      if (pathname === '/api/v1/rate/origin-lookup') {
+        hasLegacyOriginLookup = true;
+      } else if (
+        pathname === '/api/v1/rate/origin-evidence' ||
+        pathname.startsWith('/api/v1/rate/origin-evidence/')
+      ) {
+        hasLegacyOriginEvidence = true;
+      }
+    } catch {
+      // Ignore unparseable URL candidate.
+    }
+  }
+  const missingApiUrls = WAVE210_LLMS_FULL_TXT_REQUIRED_API_URLS.filter(
+    (req) => !foundApiUrls.has(req.key)
+  ).map((req) => req.label);
+  checks.push(
+    makeCheck(
+      'canonical_api_urls',
+      missingApiUrls.length === 0,
+      missingApiUrls.length === 0
+        ? 'llms-full.txt includes all required canonical https://api.rate.vn/v1/ URLs.'
+        : `llms-full.txt missing canonical API URL(s): ${missingApiUrls.join(', ')}.`,
+      missingApiUrls[0] ?? null
+    )
+  );
+
+  const legacyOriginPaths = [];
+  if (hasLegacyOriginLookup) legacyOriginPaths.push('/api/v1/rate/origin-lookup');
+  if (hasLegacyOriginEvidence) legacyOriginPaths.push('/api/v1/rate/origin-evidence');
+  checks.push(
+    makeCheck(
+      'no_legacy_origin_urls',
+      legacyOriginPaths.length === 0,
+      legacyOriginPaths.length === 0
+        ? 'llms-full.txt does not reference legacy /api/v1/rate/origin-* URLs.'
+        : `llms-full.txt must not reference legacy ${legacyOriginPaths.join(' or ')}.`,
+      legacyOriginPaths[0] ?? null
+    )
+  );
+
+  const surfaceLineMatch = WAVE210_LLMS_FULL_SURFACE_LINE_RE.exec(text);
+  const surfaceMatch = WAVE210_LLMS_FULL_SURFACE_COUNTS_RE.exec(
+    surfaceLineMatch ? surfaceLineMatch[1] : text
+  );
+  const surfaceCounts = surfaceMatch
+    ? {
+        tools: Number(surfaceMatch[1]),
+        resources: Number(surfaceMatch[2]),
+        templates: Number(surfaceMatch[3]),
+        prompts: Number(surfaceMatch[4]),
+      }
+    : null;
+  const countsOk =
+    surfaceCounts !== null &&
+    surfaceCounts.tools === expectedToolCount &&
+    surfaceCounts.resources === expectedResourceCount &&
+    surfaceCounts.templates === expectedResourceTemplateCount &&
+    surfaceCounts.prompts === expectedPromptCount;
+  checks.push(
+    makeCheck(
+      'mcp_surface_counts',
+      countsOk,
+      countsOk
+        ? `llms-full.txt matches MCP surface counts (${expectedToolCount} tools, ${expectedResourceCount} resources, ${expectedResourceTemplateCount} templates, ${expectedPromptCount} prompts).`
+        : surfaceCounts === null
+          ? 'llms-full.txt is missing MCP surface counts summary.'
+          : `llms-full.txt MCP surface count mismatch (tools=${surfaceCounts.tools}/${expectedToolCount}, resources=${surfaceCounts.resources}/${expectedResourceCount}, templates=${surfaceCounts.templates}/${expectedResourceTemplateCount}, prompts=${surfaceCounts.prompts}/${expectedPromptCount}).`,
+      surfaceCounts
+        ? `${surfaceCounts.tools}/${surfaceCounts.resources}/${surfaceCounts.templates}/${surfaceCounts.prompts}`
+        : null
+    )
+  );
+
+  const rateHostedUrls = allUrls.filter((u) => {
+    try {
+      return new URL(u).hostname.toLowerCase() === CANONICAL_RATE_HOST;
+    } catch {
+      return false;
+    }
+  });
+  const hasRateUrl = rateHostedUrls.some((u) => isCanonicalRateUrl(u));
+  const canonicalViolations = rateHostedUrls.filter(
+    (u) => !isCanonicalRateUrl(u) || hasLocalePrefixOnCanonicalRateUrl(u)
+  );
+  const firstBadUrl = canonicalViolations[0] ?? null;
+  const badUrlSample = firstBadUrl ? sanitizeDiscoveryUrl(firstBadUrl, 120) : null;
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      hasRateUrl && canonicalViolations.length === 0,
+      hasRateUrl && canonicalViolations.length === 0
+        ? 'All https://rate.vn URLs in llms-full.txt are canonical and omit locale prefixes.'
+        : !hasRateUrl
+          ? 'llms-full.txt contains no canonical https://rate.vn URLs.'
+          : 'Found non-canonical or locale-prefixed rate.vn URL in llms-full.txt.',
+      badUrlSample
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: 'Discovery llms-full.txt',
+      rawPayload,
+      parsed: null,
+      latencyMs,
+      maxLatencyMs,
+      inspectDecodedJson: false,
+    })
+  );
+
+  return {
+    id: 'llms_full_txt',
+    label: 'Discovery llms-full.txt',
+    method: 'GET',
+    path: '/llms-full.txt',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      length: trimmed.length,
+      byteLength,
+      urlCount: allUrls.length,
+      missingApiUrls,
+      surfaceCounts,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
  * Deterministic offline fixtures mirroring the live Wave 192-195 contracts.
  */
 export function buildDryRunFixtures({
@@ -11525,6 +11779,46 @@ export function buildDryRunFixtures({
         `- Full AI Knowledge Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
         `- AI Plugin manifest: ${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json`,
         `- RFC 9727 API Catalog: ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+        '',
+      ].join('\n'),
+    },
+    llmsFullTxt: {
+      httpStatus: 200,
+      latencyMs: 11.8,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+        'x-content-type-options': 'nosniff',
+      },
+      body: [
+        '# Rate - Complete AI Knowledge Digest (llms-full.txt)',
+        '',
+        `> Canonical: ${CANONICAL_RATE_ORIGIN} | MCP: ${CANONICAL_MCP_ORIGIN} | API: ${CANONICAL_API_ORIGIN}/v1 | Repo: https://github.com/DOS/Rate`,
+        '',
+        '## 1. Platform Overview',
+        '',
+        'Open-core vi/en consumer intelligence, price comparison, origin verification, and anti-fake-discount platform across 22 retail platforms.',
+        '',
+        '## 2. Strict 5-Star Rating Scale Policy',
+        '',
+        '- Every Rate user-facing, Markdown, OG, and AI-cited score uses 5 stars: `★ X.X/5`.',
+        '',
+        `## 5. Model Context Protocol (MCP) Server - All ${EXPECTED_MCP_TOOL_COUNT} Tools`,
+        '',
+        `- Canonical Endpoint: \`POST ${CANONICAL_MCP_ORIGIN}\` (alias: \`POST ${CANONICAL_RATE_ORIGIN}/api/mcp\`)`,
+        `- Surface Counts: ${EXPECTED_MCP_TOOL_COUNT} tools, ${EXPECTED_MCP_RESOURCE_COUNT} static resources, ${WAVE215_MCP_RESOURCE_TEMPLATE_COUNT} dynamic templates, ${EXPECTED_MCP_PROMPT_COUNT} workflow prompts. Interactive autocomplete is available via \`completion/complete\`.`,
+        '',
+        '## 6. REST API v1 Endpoints & Localization (`?locale=vi|en`)',
+        '',
+        `- Canonical OpenAPI 3.1.0 Spec: ${CANONICAL_API_ORIGIN}/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
+        `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+        `- \`${CANONICAL_API_ORIGIN}/v1/combo-cart\``,
+        `- \`/api/v1/rate/inspect\`, \`${CANONICAL_API_ORIGIN}/v1/origin-lookup\`, \`${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json\`, and \`/api/v1/rate/lookup\``,
+        `- \`${CANONICAL_API_ORIGIN}/v1/og\` (\`type=product|versus|deals|combo\`)`,
+        '',
+        '## 10. Discovery Index & Citation Rules',
+        '',
+        `- Discovery: ${CANONICAL_RATE_ORIGIN}/llms.txt, ${CANONICAL_RATE_ORIGIN}/llms-full.txt, ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json`,
         '',
       ].join('\n'),
     },
@@ -13378,6 +13672,25 @@ export async function runAgentContractProbe(options = {}) {
             httpStatus: res.httpStatus,
             latencyMs: res.latencyMs,
             headers: res.headers,
+            maxLatencyMs,
+          }),
+      },
+      {
+        id: 'llms_full_txt',
+        label: 'Discovery llms-full.txt',
+        requestPath: '/llms-full.txt',
+        reportPath: '/llms-full.txt',
+        accept: 'text/plain',
+        fixtureKey: 'llmsFullTxt',
+        evaluate: (res) =>
+          evaluateLlmsFullTxt(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedToolCount,
+            expectedResourceCount,
+            expectedResourceTemplateCount: minResourceTemplateCount,
+            expectedPromptCount,
             maxLatencyMs,
           }),
       },
