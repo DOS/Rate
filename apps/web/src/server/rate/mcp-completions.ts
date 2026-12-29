@@ -149,6 +149,13 @@ export function matchesOriginIntlPhone(rawCode: string): boolean {
 }
 
 const UNPREFIXED_VN_MOBILE_DIGITS_RE = /^\+?(?:0|84)[35789]\d{8}$/;
+// Match 10-11 digit 02... landlines, 11-digit (+)?842..., and explicit +842... (12 digits).
+// Bare 12-digit 842... without '+' or parens must stay allowed so UPC-A barcodes remain valid.
+const UNPREFIXED_VN_LANDLINE_DIGITS_RE =
+  /^(?:02\d{8,9}|\+?842\d{8}|\+842\d{9})$/;
+// Also reject space-/hyphen-separated "84 2..." / "84-2..." landlines (11-12 digits),
+// while keeping bare 842438251230 and standard UPC-A grouping (8 42438 25123 0) valid.
+const UNPREFIXED_VN_LANDLINE_CC_SEPARATED_RE = /^84[\s-]+2(?:[\s-]*\d){8,9}$/;
 const VN_MOBILE_TRUNK_ZERO_DIGITS_RE = /^\+?840[35789]\d{8}$/;
 const VN_PHONE_TRUNK_ZERO_DIGITS_RE = /^\+?840\d{9,10}$/;
 const VN_MOBILE_TRUNK_ZERO_MARKER_RE = /[+()]/;
@@ -169,9 +176,15 @@ export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
 export function isUnprefixedVnMobilePhonePii(rawCode: string): boolean {
   const trimmed = rawCode.trim();
   if (!ORIGIN_UNPREFIXED_PHONE_CHARS_RE.test(trimmed)) return false;
+  if (UNPREFIXED_VN_LANDLINE_CC_SEPARATED_RE.test(trimmed)) return true;
   // Keep '+' unstripped so it is only allowed at the leading prefix position.
   const compact = trimmed.replace(/[\s()._/-]/g, '');
-  if (UNPREFIXED_VN_MOBILE_DIGITS_RE.test(compact)) return true;
+  if (
+    UNPREFIXED_VN_MOBILE_DIGITS_RE.test(compact) ||
+    UNPREFIXED_VN_LANDLINE_DIGITS_RE.test(compact)
+  ) {
+    return true;
+  }
   // Require explicit '+' or parenthesized '(0)' so bare 12-digit UPC-A codes starting with 840 stay valid.
   return (
     VN_MOBILE_TRUNK_ZERO_MARKER_RE.test(trimmed) &&
@@ -610,10 +623,11 @@ function classifyOriginCompletionCode(
       }
     }
     // Check GTIN validation/partial digits before generic phone-like checks so
-    // valid 12-digit UPC-A barcodes starting with 0 or 84 and non-mobile
+    // valid 12-digit UPC-A barcodes starting with 0 or 84 and non-phone
     // partial EAN-13 prefixes are never falsely rejected as phone numbers.
-    // Unprefixed 10/11-digit VN mobile numbers are rejected above because
-    // valid GTINs are strictly 8, 12, 13, or 14 digits.
+    // Unprefixed 10/11-digit VN mobiles, 10/11-digit 02... landlines, and
+    // 11-digit 842... landlines are deliberately rejected above because valid
+    // GTINs are strictly 8, 12, 13, or 14 digits.
     return { kind: 'digits_only' };
   }
   if (PHONE_LIKE_DIGITS_RE.test(trimmed.replace(/[\s()-]/g, ''))) {
