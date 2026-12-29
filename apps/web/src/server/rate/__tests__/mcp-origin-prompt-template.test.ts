@@ -1531,4 +1531,299 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     }
     assertHygiene(e2eMd, 'e2e long cert URL origin markdown');
   });
+
+  it('rejects unprefixed VN mobile phone numbers across completion, prompt, resource, and tool Zero-PII gates (DOS/Rate#6374)', async () => {
+    let readerCalls = 0;
+    const guardReaders: Partial<McpDataReaders> = {
+      lookupMasterProductByGtin: async () => {
+        readerCalls += 1;
+        return null;
+      },
+      getCachedMasterProductBySlug: async () => {
+        readerCalls += 1;
+        return null;
+      },
+      getProductOriginProfile: async () => {
+        readerCalls += 1;
+        return {
+          identifiers: [],
+          certifications: [],
+          attestation: null,
+          originProfile: null,
+          schemaReady: false,
+        };
+      },
+      lookupOriginByMpnOrCode: async () => {
+        readerCalls += 1;
+        return null;
+      },
+      lookupOriginByAttestationUid: async () => {
+        readerCalls += 1;
+        return null;
+      },
+    };
+    const guardCompletionReaders = {
+      getCachedMasterProducts: async () => {
+        readerCalls += 1;
+        return [makeSampleProduct()];
+      },
+    };
+
+    const unprefixedVnPhones = [
+      '0901234567',
+      '090 123 4567',
+      '090-123-4567',
+      '84901234567',
+      '84 901 234 567',
+      '84-901-234-567',
+      '0321234567',
+      '056 123 4567',
+      '070-123-4567',
+      '0811234567',
+      '84321234567',
+      '84 701 234 567',
+      '84-811-234-567',
+      '(090) 123 4567',
+      '(84) 901 234 567',
+      `0${' '.repeat(70)}901234567`,
+    ] as const;
+
+    const refs = [
+      { type: 'ref/prompt' as const, name: 'verify-product-origin' },
+      { type: 'ref/resource' as const, uri: 'rate://origin/{code}' },
+    ];
+
+    // 1. completion/complete (both refs, 0 DB reads, 0 PII echo)
+    for (const ref of refs) {
+      for (const phone of unprefixedVnPhones) {
+        const outcome = await resolveMcpCompletion(
+          { ref, argument: { name: 'code', value: phone } },
+          guardCompletionReaders
+        );
+        assert.equal(
+          outcome.kind,
+          'invalid_params',
+          `expected invalid_params on completion (${ref.type}) for "${phone}"`
+        );
+        assert.equal(
+          outcome.message.includes(phone.trim()),
+          false,
+          `must not echo "${phone}"`
+        );
+        assertHygiene(outcome.message, `completion error (${ref.type})`);
+      }
+    }
+
+    // 2. prompts/get and verify_product_origin tool (0 DB reads, 0 PII echo)
+    for (const phone of unprefixedVnPhones) {
+      const promptRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: 'prompt-vn-phone',
+          method: 'prompts/get',
+          params: {
+            name: 'verify-product-origin',
+            arguments: { code: phone },
+          },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(promptRes.status, 200);
+      const promptJson = (await promptRes.json()) as {
+        error?: { code: number; message: string };
+      };
+      assert.equal(
+        promptJson.error?.code,
+        -32602,
+        `expected -32602 on prompts/get for "${phone}"`
+      );
+      assert.equal(
+        promptJson.error?.message.includes(phone.trim()),
+        false,
+        `must not echo "${phone}" in prompts/get error`
+      );
+      assertHygiene(promptJson.error?.message ?? '', 'prompts/get vn phone');
+
+      const toolRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: 'tool-vn-phone',
+          method: 'tools/call',
+          params: {
+            name: 'verify_product_origin',
+            arguments: { code: phone },
+          },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(toolRes.status, 200);
+      const toolJson = (await toolRes.json()) as {
+        result?: {
+          isError?: boolean;
+          content?: Array<{ type: string; text: string }>;
+          structuredContent?: {
+            ok?: boolean;
+            code?: string;
+            reason?: string;
+            error?: string;
+          };
+        };
+      };
+      assert.equal(toolJson.result?.isError, true);
+      assert.equal(toolJson.result?.structuredContent?.ok, false);
+      assert.equal(
+        toolJson.result?.structuredContent?.code,
+        'PII_IDENTIFIER_REJECTED',
+        `expected PII_IDENTIFIER_REJECTED for "${phone}"`
+      );
+      assert.equal(
+        toolJson.result?.structuredContent?.reason,
+        'pii_rejected',
+        `expected pii_rejected for "${phone}"`
+      );
+      assert.equal(
+        (toolJson.result?.content?.[0]?.text ?? '').includes(phone.trim()),
+        false,
+        `must not echo "${phone}" in verify_product_origin response`
+      );
+      assertHygiene(
+        toolJson.result?.structuredContent?.error ?? '',
+        'verify_product_origin vn phone'
+      );
+    }
+
+    // 3. resources/read rate://origin/{code} for URI-safe phone inputs
+    for (const phone of [
+      '0901234567',
+      '090-123-4567',
+      '84901234567',
+      '84-901-234-567',
+      '0321234567',
+      '070-123-4567',
+      '0811234567',
+    ]) {
+      const readRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `read-vn-phone-${phone}`,
+          method: 'resources/read',
+          params: { uri: `rate://origin/${phone}` },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(readRes.status, 200);
+      const readJson = (await readRes.json()) as {
+        error?: { code: number; message: string };
+      };
+      assert.equal(
+        readJson.error?.code,
+        -32602,
+        `expected -32602 on resources/read for "${phone}"`
+      );
+      assert.equal(
+        readJson.error?.message.includes(phone),
+        false,
+        `must not echo "${phone}" in resources/read error`
+      );
+      assertHygiene(readJson.error?.message ?? '', 'resources/read vn phone');
+    }
+
+    assert.equal(
+      readerCalls,
+      0,
+      'unprefixed VN mobile phone rejections must perform 0 DB reads'
+    );
+
+    // 4. Preserve valid 8/12/13/14-digit GTINs (incl. UPC-A starting with 0 or 84)
+    const validGtins = [
+      '96385074', // EAN-8
+      '036000291452', // UPC-A starting with 03
+      '840000000002', // UPC-A starting with 840
+      '849012345675', // UPC-A starting with 849
+      VALID_VN_EAN13, // EAN-13
+      `0${VALID_VN_EAN13}`, // GTIN-14
+    ] as const;
+
+    for (const ref of refs) {
+      for (const gtin of validGtins) {
+        const outcome = await resolveMcpCompletion(
+          { ref, argument: { name: 'code', value: gtin } },
+          guardCompletionReaders
+        );
+        assert.equal(
+          outcome.kind,
+          'ok',
+          `valid GTIN "${gtin}" must remain accepted on completion (${ref.type})`
+        );
+        assert.deepEqual(outcome.result.completion.values, []);
+      }
+
+      // Partial EAN-13 prefixes remain accepted without DB reads
+      for (const prefix of [
+        '8934',
+        '8934563138',
+        '8400000000',
+        '84000000000',
+      ]) {
+        const outcome = await resolveMcpCompletion(
+          { ref, argument: { name: 'code', value: prefix } },
+          guardCompletionReaders
+        );
+        assert.equal(
+          outcome.kind,
+          'ok',
+          `partial prefix "${prefix}" must remain accepted on completion (${ref.type})`
+        );
+        assert.deepEqual(outcome.result.completion.values, []);
+      }
+    }
+
+    for (const gtin of validGtins) {
+      const promptRes = await handleMcpHttpPost(
+        makeMcpRequest({
+          jsonrpc: '2.0',
+          id: `prompt-valid-gtin-${gtin}`,
+          method: 'prompts/get',
+          params: {
+            name: 'verify-product-origin',
+            arguments: { code: gtin },
+          },
+        }),
+        {
+          readers: guardReaders,
+          rateLimiter: makeLimiter(),
+          auditUrlRateLimiter: makeLimiter(),
+        }
+      );
+      assert.equal(promptRes.status, 200);
+      const promptJson = (await promptRes.json()) as {
+        error?: { code: number; message: string };
+        result?: { messages?: Array<{ content: { text: string } }> };
+      };
+      assert.equal(
+        promptJson.error,
+        undefined,
+        `valid GTIN "${gtin}" must remain accepted on prompts/get`
+      );
+      assert.ok((promptJson.result?.messages?.length ?? 0) > 0);
+    }
+
+    assert.equal(
+      readerCalls,
+      0,
+      'valid GTIN completion and prompt checks must perform 0 DB reads'
+    );
+  });
 });

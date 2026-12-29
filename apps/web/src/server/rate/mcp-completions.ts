@@ -141,10 +141,20 @@ export const ORIGIN_SERIAL_LABEL_RE =
 export const ORIGIN_PII_LABEL_RE =
   /^(?:(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[:#=]\s*|EMAIL(?:\s*[:#=._/-]\s*|\s+)|(?:TEL|PHONE|MOBILE)(?:(?:\s*[._/-]\s*|\s+)(?:[A-Za-z]{1,6}[\s._/-]?)?)?\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:\s*[._/-]\s*(?=.*\d)[A-Za-z0-9\s._/-]+|\s+(?=.*\d)[A-Za-z0-9\s._/-]+|\d{5,}[A-Za-z0-9._/-]*)$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s+|\d))/i;
 
+const UNPREFIXED_VN_MOBILE_DIGITS_RE = /^(?:0|84)[35789]\d{8}$/;
+const ORIGIN_UNPREFIXED_PHONE_CHARS_RE = /^[0-9(][0-9\s()-]*$/;
+
 export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
   if (!/[._/]/.test(rawCode)) return false;
   const compact = rawCode.replace(/[\s._/-]/g, '');
   return /^\+?(?:(?:84|0)\d{8,10}|0\d{11})$/.test(compact);
+}
+
+export function isUnprefixedVnMobilePhonePii(rawCode: string): boolean {
+  const trimmed = rawCode.trim();
+  if (!ORIGIN_UNPREFIXED_PHONE_CHARS_RE.test(trimmed)) return false;
+  const compact = trimmed.replace(/[\s()-]/g, '');
+  return UNPREFIXED_VN_MOBILE_DIGITS_RE.test(compact);
 }
 const ORIGIN_GTIN_COMPLETE_LENGTHS = new Set([8, 12, 13, 14]);
 
@@ -545,6 +555,7 @@ function classifyOriginCompletionCode(
   if (
     ORIGIN_PII_LABEL_RE.test(trimmed) ||
     isSeparatedPhoneOrCccdPii(trimmed) ||
+    isUnprefixedVnMobilePhonePii(trimmed) ||
     trimmed.includes('@') ||
     UUID_RE.test(trimmed)
   ) {
@@ -575,9 +586,11 @@ function classifyOriginCompletionCode(
         };
       }
     }
-    // Check GTIN validation/partial digits before phone-like checks so valid
-    // UPC-A barcodes starting with 84 (12 digits) and partial EAN-13 prefixes
-    // are never falsely rejected as phone numbers.
+    // Check GTIN validation/partial digits before generic phone-like checks so
+    // valid 12-digit UPC-A barcodes starting with 0 or 84 and non-mobile
+    // partial EAN-13 prefixes are never falsely rejected as phone numbers.
+    // Unprefixed 10/11-digit VN mobile numbers are rejected above because
+    // valid GTINs are strictly 8, 12, 13, or 14 digits.
     return { kind: 'digits_only' };
   }
   if (PHONE_LIKE_DIGITS_RE.test(trimmed.replace(/[\s-]/g, ''))) {
