@@ -1146,6 +1146,9 @@ test('issue #6333: server-card resourceTemplateUris sanitize query/hash/credenti
   const encodedQueryTemplate = 'rate://extra/{slug}%3Faccess_token=encoded_token';
   const overflowTemplate = 'rate://extra/alice%25252525252540example.com/{slug}';
   const ambiguousSplitTemplate = 'rate://extra/a//b?x=@c/{slug}';
+  const authorityEmailTemplate = 'rate://alice%40example.com/{slug}';
+  const authorityDoubleEmailTemplate = 'rate://alice%2540example.com/{slug}';
+  const authorityCredsTemplate = 'rate://user%3Aencodedpass%40extra/{slug}';
 
   const cardWithExtras = {
     ...baseCard,
@@ -1159,6 +1162,9 @@ test('issue #6333: server-card resourceTemplateUris sanitize query/hash/credenti
       { uriTemplate: encodedQueryTemplate, name: 'encoded-query-extra' },
       { uriTemplate: overflowTemplate, name: 'overflow-extra' },
       { uriTemplate: ambiguousSplitTemplate, name: 'ambiguous-extra' },
+      { uriTemplate: authorityEmailTemplate, name: 'authority-email-extra' },
+      { uriTemplate: authorityDoubleEmailTemplate, name: 'authority-double-email-extra' },
+      { uriTemplate: authorityCredsTemplate, name: 'authority-creds-extra' },
     ],
   };
 
@@ -1178,8 +1184,11 @@ test('issue #6333: server-card resourceTemplateUris sanitize query/hash/credenti
         encodedQueryTemplate,
         overflowTemplate,
         ambiguousSplitTemplate,
+        authorityEmailTemplate,
+        authorityDoubleEmailTemplate,
+        authorityCredsTemplate,
       ],
-      templateCount: baseLiveTemplates.length + 8,
+      templateCount: baseLiveTemplates.length + 11,
       templatesWellFormed: true,
     },
   });
@@ -1196,11 +1205,13 @@ test('issue #6333: server-card resourceTemplateUris sanitize query/hash/credenti
     'alice%2540example.com',
     'alice@example.com',
     'alice',
-    'example.com',
     'secretpass',
+    'encodedpass',
     'secret_fragment_token',
     'encoded_token',
     '%25252525252540',
+    '%3A',
+    '%40',
   ]) {
     assert.equal(serialized.includes(secret), false, `serialized report leaked ${secret}`);
   }
@@ -1211,6 +1222,10 @@ test('issue #6333: server-card resourceTemplateUris sanitize query/hash/credenti
   );
   assert.equal(
     driftRes.details.resourceTemplateUris.includes('rate://[REDACTED:credentials]@extra/{slug}'),
+    true
+  );
+  assert.equal(
+    driftRes.details.resourceTemplateUris.includes('rate://[REDACTED:credentials]@example.com/{slug}'),
     true
   );
   assert.equal(driftRes.details.resourceTemplateUris.includes('[REDACTED]'), true);

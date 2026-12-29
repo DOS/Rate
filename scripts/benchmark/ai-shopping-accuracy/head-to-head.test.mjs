@@ -2166,6 +2166,22 @@ test('issue #6333: redactAndBoundErrorText redacts CMND+phone, CMND+year/count, 
     '[redacted-id]'
   );
   assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234-1'),
+    '[redacted-id]-1'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234.429'),
+    '[redacted-id].429'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CCCD: 079203001234-01/01/1990'),
+    '[redacted-id]-01/01/1990'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND 025123456-0901234567'),
+    '[redacted-id]-[redacted-phone]'
+  );
+  assert.equal(
     redactAndBoundErrorText('CCCD: 079203001234đã được sử dụng'),
     '[redacted-id]đã được sử dụng'
   );

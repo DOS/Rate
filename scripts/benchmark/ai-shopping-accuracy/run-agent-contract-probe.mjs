@@ -8067,7 +8067,7 @@ function sanitizeDiscoveryUrl(rawUrl, maxLength = 120) {
     if (
       parsed.protocol === 'http:' ||
       parsed.protocol === 'https:' ||
-      parsed.protocol === 'rate:'
+      (parsed.protocol === 'rate:' && !parsed.host.includes('%'))
     ) {
       if (
         hasAmbiguousSplitAuthority(
