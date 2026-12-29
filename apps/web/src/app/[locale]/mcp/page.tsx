@@ -95,7 +95,10 @@ interface McpPageCopy {
   discoveryClaudeDirectoryLabel: string;
   discoveryGlamaDirectoryLabel: string;
   discoveryLegacyMcpLabel: string;
+  discoveryAiPluginLabel: string;
+  discoveryAgentCardLabel: string;
   discoveryLlmsLabel: string;
+  discoveryLlmsFullLabel: string;
   discoveryDevelopersLabel: string;
   discoveryGithubLabel: string;
   breadcrumbAriaLabel: string;
@@ -163,7 +166,10 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryGlamaDirectoryLabel:
       'Danh bạ Glama MCP (Connector chính chủ đã xác minh)',
     discoveryLegacyMcpLabel: 'Mô tả MCP tương thích ngược',
+    discoveryAiPluginLabel: 'Manifest AI Plugin (ai-plugin.json)',
+    discoveryAgentCardLabel: 'Thẻ Agent Card chỉ đọc (agent-card.json)',
     discoveryLlmsLabel: 'Hướng dẫn ngắn gọn cho LLM',
+    discoveryLlmsFullLabel: 'Tài liệu đầy đủ cho LLM (/llms-full.txt)',
     discoveryDevelopersLabel: 'Cổng tài liệu Rate API & Playground',
     discoveryGithubLabel: 'Mã nguồn mở Open-Core trên GitHub',
     breadcrumbAriaLabel: 'Đường dẫn',
@@ -229,7 +235,10 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     discoveryGlamaDirectoryLabel:
       'Glama MCP Directory (Verified First-Party Connector)',
     discoveryLegacyMcpLabel: 'Legacy MCP Discovery Descriptor',
+    discoveryAiPluginLabel: 'AI Plugin Manifest (ai-plugin.json)',
+    discoveryAgentCardLabel: 'Read-only Agent Card (agent-card.json)',
     discoveryLlmsLabel: 'Concise AI Agent Guide (/llms.txt)',
+    discoveryLlmsFullLabel: 'Full AI Agent Guide (/llms-full.txt)',
     discoveryDevelopersLabel: 'Rate API Portal & Interactive Playground',
     discoveryGithubLabel: 'Open-Core Source Code on GitHub',
     breadcrumbAriaLabel: 'Breadcrumb',
@@ -896,11 +905,43 @@ export default async function McpServerPage({
             <li>
               <Card className="h-full p-[16px]">
                 <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  /.well-known/ai-plugin.json
+                </div>
+                <a
+                  data-slot="link"
+                  href="/.well-known/ai-plugin.json"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                >
+                  {copy.discoveryAiPluginLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  /.well-known/agent-card.json
+                </div>
+                <a
+                  data-slot="link"
+                  href="/.well-known/agent-card.json"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                >
+                  {copy.discoveryAgentCardLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
                   {OPENAPI_URL}
                 </div>
                 <a
                   data-slot="link"
-                  href="/api/v1/rate/openapi.json"
+                  href={OPENAPI_URL}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
@@ -922,6 +963,22 @@ export default async function McpServerPage({
                   className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
                 >
                   {copy.discoveryLlmsLabel}
+                </a>
+              </Card>
+            </li>
+            <li>
+              <Card className="h-full p-[16px]">
+                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                  /llms-full.txt
+                </div>
+                <a
+                  data-slot="link"
+                  href="/llms-full.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                >
+                  {copy.discoveryLlmsFullLabel}
                 </a>
               </Card>
             </li>

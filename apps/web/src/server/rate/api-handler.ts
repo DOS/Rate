@@ -1945,6 +1945,8 @@ export function rateLimitExceededResponse(
   rateLimit?: {
     readonly limit?: number;
     readonly resetSeconds?: number;
+    /** Opt-in policy window in seconds; when valid, emits `RateLimit-Policy`. */
+    readonly windowSeconds?: number;
   }
 ): NextResponse {
   const cleanedMessage =
@@ -1985,6 +1987,18 @@ export function rateLimitExceededResponse(
     remaining: 0,
     resetSeconds: effectiveResetSeconds,
   });
+  const rawWindowSeconds =
+    rateLimit != null &&
+    typeof rateLimit === 'object' &&
+    Object.prototype.hasOwnProperty.call(rateLimit, 'windowSeconds')
+      ? rateLimit.windowSeconds
+      : undefined;
+  const effectiveWindowSeconds =
+    typeof rawWindowSeconds === 'number' &&
+    Number.isFinite(rawWindowSeconds) &&
+    rawWindowSeconds >= 1
+      ? Math.min(86_400, Math.trunc(rawWindowSeconds))
+      : null;
   setOwnProperty(
     mergedHeaders,
     'RateLimit-Limit',
@@ -2000,11 +2014,20 @@ export function rateLimitExceededResponse(
     'RateLimit-Reset',
     rlHeaders['RateLimit-Reset']
   );
+  if (effectiveWindowSeconds !== null) {
+    setOwnProperty(
+      mergedHeaders,
+      'RateLimit-Policy',
+      `${rlHeaders['RateLimit-Limit']};w=${effectiveWindowSeconds}`
+    );
+  }
   setOwnProperty(mergedHeaders, 'Retry-After', String(effectiveResetSeconds));
   setOwnProperty(
     mergedHeaders,
     'Access-Control-Expose-Headers',
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
+    effectiveWindowSeconds !== null
+      ? 'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+      : 'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
   );
   return NextResponse.json(
     { ok: false, error: safeMessage, code: 'RATE_LIMIT_EXCEEDED' },

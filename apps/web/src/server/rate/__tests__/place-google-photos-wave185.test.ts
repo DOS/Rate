@@ -331,7 +331,7 @@ describe('Wave 185: /api/v1/rate/places/[id]/google-photos URL, 429, nosniff, an
         assert.equal(res429Allow.headers.get('ratelimit-remaining'), '0');
         assert.equal(res429Allow.headers.get('ratelimit-reset'), '60');
         assert.equal(res429Allow.headers.get('retry-after'), '60');
-        assert.equal(res429Allow.headers.get('ratelimit-policy'), null);
+        assert.equal(res429Allow.headers.get('ratelimit-policy'), '12;w=60');
         assert.deepEqual(await res429Allow.json(), {
           ok: false,
           code: 'RATE_LIMIT_EXCEEDED',
@@ -374,10 +374,10 @@ describe('Wave 185: /api/v1/rate/places/[id]/google-photos URL, 429, nosniff, an
         assert.equal(limitedRes.headers.get('ratelimit-remaining'), '0');
         assert.equal(limitedRes.headers.get('ratelimit-reset'), '35');
         assert.equal(limitedRes.headers.get('retry-after'), '35');
-        assert.equal(limitedRes.headers.get('ratelimit-policy'), null);
+        assert.equal(limitedRes.headers.get('ratelimit-policy'), '12;w=60');
         assert.match(
           limitedRes.headers.get('access-control-expose-headers') ?? '',
-          /Retry-After.*RateLimit-Limit.*RateLimit-Remaining.*RateLimit-Reset/
+          /Retry-After.*RateLimit-Limit.*RateLimit-Remaining.*RateLimit-Reset.*RateLimit-Policy/
         );
         assert.deepEqual(await limitedRes.json(), {
           ok: false,
@@ -412,6 +412,7 @@ describe('Wave 185: /api/v1/rate/places/[id]/google-photos URL, 429, nosniff, an
       assertBaseSecurityHeaders(resCheck, 'custom checkRateLimit 429');
       assert.equal(resCheck.headers.get('ratelimit-limit'), '12');
       assert.equal(resCheck.headers.get('ratelimit-reset'), '19');
+      assert.equal(resCheck.headers.get('ratelimit-policy'), '12;w=60');
       assert.equal(resCheck.headers.get('retry-after'), '19');
       assert.equal(allowCalled, false);
       assert.equal(checkDeps.loadCalls, 0);

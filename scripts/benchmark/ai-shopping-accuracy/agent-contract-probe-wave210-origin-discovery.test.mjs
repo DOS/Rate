@@ -2637,3 +2637,111 @@ test('issue #6433: llms.txt requires ai-plugin.json and mcp.json / ai-plugin.jso
     );
   }
 });
+
+test('issue #6446: ai-plugin enforces canonical origin-lookup URL and dry-run fixtures use Rate casing', () => {
+  const dry = buildDryRunFixtures();
+
+  // Dry-run mcp.json uses canonical io.github.DOS/Rate casing and evaluator enforces it.
+  const mcpJson = JSON.parse(dry.wellKnownMcpJson.body);
+  assert.equal(mcpJson.name, 'io.github.DOS/Rate');
+  const mcpOk = evaluateWellKnownMcpJson(dry.wellKnownMcpJson.body, {
+    httpStatus: 200,
+    latencyMs: dry.wellKnownMcpJson.latencyMs,
+    headers: dry.wellKnownMcpJson.headers,
+  });
+  assert.equal(mcpOk.pass, true);
+  assert.equal(checkById(mcpOk, 'schema_valid')?.pass, true);
+
+  for (const badName of ['io.github.DOS/rate', 'io.github.DOS/rate-vn']) {
+    const mutatedMcp = JSON.parse(dry.wellKnownMcpJson.body);
+    mutatedMcp.name = badName;
+    const res = evaluateWellKnownMcpJson(JSON.stringify(mutatedMcp), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownMcpJson.headers,
+    });
+    assert.equal(res.pass, false, `mcp.json should fail for name=${badName}`);
+    const schemaCheck = checkById(res, 'schema_valid');
+    assert.equal(schemaCheck?.pass, false, `schema_valid should fail for name=${badName}`);
+    assert.match(schemaCheck?.message ?? '', /name must be "io\.github\.DOS\/Rate"/);
+    assert.equal(schemaCheck?.message?.includes(badName), false);
+  }
+
+  // Dry-run llms.txt uses canonical api.rate.vn origin-lookup URL.
+  assert.equal(
+    dry.llmsTxt.body.includes(`${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin>`),
+    true
+  );
+  assert.equal(dry.llmsTxt.body.includes('/api/v1/rate/origin-lookup'), false);
+
+  // Positive: dry-run ai-plugin.json passes with canonical origin-lookup URL.
+  const okRes = evaluateWellKnownAiPlugin(dry.wellKnownAiPlugin.body, {
+    httpStatus: 200,
+    latencyMs: dry.wellKnownAiPlugin.latencyMs,
+    headers: dry.wellKnownAiPlugin.headers,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(checkById(okRes, 'schema_valid')?.pass, true);
+
+  // Negative cases: missing, spoofed host, non-https, path suffix, legacy URL (alone or alongside canonical).
+  const badDescCases = [
+    [
+      'missing-origin-lookup',
+      `Strictly read-only intelligence from Rate via ${CANONICAL_API_ORIGIN}/v1.`,
+      /must reference canonical/,
+    ],
+    [
+      'legacy-origin-lookup-only',
+      `Query GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin> for origin checks.`,
+      /must reference canonical/,
+    ],
+    [
+      'legacy-alongside-canonical',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (legacy: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup).`,
+      /must not reference legacy/,
+    ],
+    [
+      'legacy-trailing-slash-alongside-canonical',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (legacy: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup/).`,
+      /must not reference legacy/,
+    ],
+    [
+      'legacy-schemeless-alongside-canonical',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (legacy: rate.vn/api/v1/rate/origin-lookup).`,
+      /must not reference legacy/,
+    ],
+    [
+      'legacy-relative-path',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup?code=<gtin> (alias /api/v1/rate/origin-lookup).`,
+      /must not reference legacy/,
+    ],
+    [
+      'spoofed-host-origin-lookup',
+      'Query GET https://api.rate.vn.evil.example/v1/origin-lookup?code=<gtin>.',
+      /must reference canonical/,
+    ],
+    [
+      'http-origin-lookup',
+      'Query GET http://api.rate.vn/v1/origin-lookup?code=<gtin>.',
+      /must reference canonical/,
+    ],
+    [
+      'wrong-path-suffix',
+      `Query GET ${CANONICAL_API_ORIGIN}/v1/origin-lookup-v2?code=<gtin>.`,
+      /must reference canonical/,
+    ],
+  ];
+  for (const [label, desc, expectedMsg] of badDescCases) {
+    const mutated = JSON.parse(dry.wellKnownAiPlugin.body);
+    mutated.description_for_model = desc;
+    const res = evaluateWellKnownAiPlugin(JSON.stringify(mutated), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownAiPlugin.headers,
+    });
+    assert.equal(res.pass, false, `ai-plugin.json should fail for ${label}`);
+    const schemaCheck = checkById(res, 'schema_valid');
+    assert.equal(schemaCheck?.pass, false, `schema_valid should fail for ${label}`);
+    assert.match(schemaCheck?.message ?? '', expectedMsg, `message for ${label}`);
+  }
+});
