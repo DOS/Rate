@@ -489,7 +489,7 @@ const RATING_SCORE_5 = {
   minimum: 0,
   maximum: 5,
   description:
-    'The product rating every Rate page shows: the stored Bayesian `rating_score` (k = 3, prior 4.2, weighted reviews) at one decimal; for a product without one, the weighted user rating, then the marketplace average. `null` when there is none ("Chưa có đánh giá"). `user_score_5` and `combined_score_5` stay for older clients; the combined score only breaks ties between equal ratings.',
+    'The product rating every Rate page shows: the stored Bayesian `rating_score` (k = 3, prior ★ 4.2/5, weighted reviews) at one decimal; for a product without one, the weighted user rating, then the marketplace average. `null` when there is none ("Chưa có đánh giá"). `user_score_5` and `combined_score_5` stay for older clients; the combined score only breaks ties between equal ratings.',
 } as const;
 
 const VERSUS_OVERALL_SCORE_5 = {
