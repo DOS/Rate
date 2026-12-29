@@ -213,14 +213,19 @@ function buildNullProtoRateLimitResponse(
     rateLimit.resetSeconds >= 1
       ? Math.min(86_400, Math.trunc(rateLimit.resetSeconds))
       : safeRetryAfterSeconds;
+  const effectiveLimit =
+    typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
+      ? rateLimit.limit
+      : INSPECT_ORIGIN_EVIDENCE_MAX_REQUESTS;
   const rlHeaders = buildRateLimitHeaders({
-    limit:
-      typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
-        ? rateLimit.limit
-        : INSPECT_ORIGIN_EVIDENCE_MAX_REQUESTS,
+    limit: effectiveLimit,
     remaining: 0,
     resetSeconds: effectiveResetSeconds,
   });
+  const rlPolicyHeaders = buildPublicPolicyRateLimitHeaders(
+    effectiveLimit,
+    safeRetryAfterSeconds
+  );
 
   const headers = Object.create(null) as Record<string, string>;
   const baseKeys = Object.keys(PUBLIC_API_ERROR_HEADERS);
@@ -251,12 +256,17 @@ function buildNullProtoRateLimitResponse(
     rlHeaders['RateLimit-Remaining']
   );
   setOwnProperty(headers, 'RateLimit-Reset', rlHeaders['RateLimit-Reset']);
+  setOwnProperty(
+    headers,
+    'RateLimit-Policy',
+    rlPolicyHeaders['RateLimit-Policy']
+  );
   setOwnProperty(headers, 'Retry-After', String(effectiveResetSeconds));
   setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   setOwnProperty(
     headers,
     'Access-Control-Expose-Headers',
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
   );
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
