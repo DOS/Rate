@@ -1800,6 +1800,8 @@ async function runMcpTestSuite() {
     'canonical_citation_url',
     'observed_at',
     '★ X.X/5',
+    'https://api.rate.vn/v1/combo-cart',
+    'https://api.rate.vn/v1/og',
   ]) {
     assert.ok(
       llmsFullBody.includes(expectedFullFragment),
