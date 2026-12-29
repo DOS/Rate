@@ -7,7 +7,7 @@
  * - /api/v1/rate/og: fail-fast 400 INVALID_QUERY URL bounds (<= 8,192 chars,
  *   <= 64 params, http:/https:, rejecting protocol-relative/backslash/
  *   control-char/lone-surrogate inputs before charging the 60/min limiter),
- *   RateLimit-Policy: 60;w=60 on 200/400/404/500/503 and omitted on 429,
+ *   RateLimit-Policy: 60;w=60 on 200/400/404/429/500/503 (exposed on 429),
  *   X-Content-Type-Options: nosniff across all responses, X-Robots-Tag:
  *   noindex, nofollow on errors, and guarded 503 SERVICE_UNAVAILABLE across
  *   all 5 card types (product, versus, deals, combo, business).
@@ -254,8 +254,8 @@ function assertOgOperationContract(
   );
   assert.match(
     desc,
-    /429 omits `RateLimit-Policy`/i,
-    `${sourceLabel}: /og description notes 429 omits RateLimit-Policy`
+    /429 returns `code: "RATE_LIMIT_EXCEEDED"`.*`RateLimit-Policy: 60;w=60`/i,
+    `${sourceLabel}: /og description notes 429 emits RateLimit-Policy: 60;w=60`
   );
 
   const responses = ogGet.responses ?? {};
@@ -331,7 +331,7 @@ function assertOgOperationContract(
     );
   }
 
-  // 429 omits RateLimit-Policy and includes Retry-After + RateLimit-* + nosniff + noindex, nofollow
+  // 429 emits and exposes RateLimit-Policy: 60;w=60 alongside Retry-After + RateLimit-* + nosniff + noindex, nofollow
   const resp429 = responses['429'];
   assert.ok(resp429, `${sourceLabel}: /og 429 must exist`);
   assert.equal(
@@ -339,7 +339,8 @@ function assertOgOperationContract(
     '#/components/schemas/ApiError'
   );
   assert.match(resp429.description ?? '', /code: "RATE_LIMIT_EXCEEDED"/);
-  assert.match(resp429.description ?? '', /RateLimit-Policy` is omitted/i);
+  assert.match(resp429.description ?? '', /RateLimit-Policy:\s*60;w=60/i);
+  assert.match(resp429.description ?? '', /Access-Control-Expose-Headers/i);
   assert.equal(resp429.headers?.['Cache-Control']?.schema?.example, 'no-store');
   assert.equal(
     resp429.headers?.['X-Content-Type-Options']?.schema?.example,
@@ -354,9 +355,9 @@ function assertOgOperationContract(
   assert.equal(resp429.headers?.['RateLimit-Remaining']?.schema?.example, 0);
   assert.equal(resp429.headers?.['RateLimit-Reset']?.schema?.example, 60);
   assert.equal(
-    Object.hasOwn(resp429.headers ?? {}, 'RateLimit-Policy'),
-    false,
-    `${sourceLabel}: /og 429 must omit RateLimit-Policy header`
+    resp429.headers?.['RateLimit-Policy']?.schema?.example,
+    '60;w=60',
+    `${sourceLabel}: /og 429 must document RateLimit-Policy: 60;w=60`
   );
 
   // Strict copy hygiene
@@ -661,7 +662,7 @@ describe('Wave 185 OpenAPI parity for /api/v1/rate/og and /api/v1/rate/markdown 
       assert.equal(badQueryBody.ok, false);
       assert.equal(badQueryBody.code, 'INVALID_QUERY');
 
-      // 3. Second request from same IP triggers 429 RATE_LIMIT_EXCEEDED with RateLimit-Policy OMITTED
+      // 3. Second request from same IP triggers 429 RATE_LIMIT_EXCEEDED with RateLimit-Policy emitted and exposed
       const limitedRes = await ogRoute.handleOgTruthCardRequest(
         new Request(`${OG_BASE_URL}?type=deals`, {
           headers: { 'x-forwarded-for': ip },
@@ -672,7 +673,17 @@ describe('Wave 185 OpenAPI parity for /api/v1/rate/og and /api/v1/rate/markdown 
       assert.equal(limitedRes.headers.get('cache-control'), 'no-store');
       assert.equal(limitedRes.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(limitedRes.headers.get('x-robots-tag'), 'noindex, nofollow');
-      assert.equal(limitedRes.headers.get('ratelimit-policy'), null);
+      assert.equal(limitedRes.headers.get('ratelimit-policy'), '1;w=60');
+      const exposedLimited = (
+        limitedRes.headers.get('access-control-expose-headers') ?? ''
+      )
+        .split(',')
+        .map((token) => token.trim());
+      assert.ok(exposedLimited.includes('RateLimit-Policy'));
+      assert.ok(exposedLimited.includes('Retry-After'));
+      assert.ok(exposedLimited.includes('RateLimit-Limit'));
+      assert.ok(exposedLimited.includes('RateLimit-Remaining'));
+      assert.ok(exposedLimited.includes('RateLimit-Reset'));
       assert.ok(limitedRes.headers.get('retry-after'));
       assert.equal(limitedRes.headers.get('ratelimit-limit'), '1');
       assert.equal(limitedRes.headers.get('ratelimit-remaining'), '0');

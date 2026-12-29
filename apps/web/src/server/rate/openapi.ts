@@ -1432,7 +1432,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render dynamic PNG OpenGraph and 4:5 social truth cards for products, versus, deals, combos, and businesses',
           description:
-            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Fail-fast validates bounded request URLs before charging the 60/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Also applies strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, lone surrogates, or query strings exceeding 512 chars (800 chars for `type=combo`) return HTTP 400 (`INVALID_QUERY`). All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance); advertises `RateLimit-Policy: 60;w=60` on 200, 400, 404, 500, and 503 responses (plus per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` on degraded `no-store` renders and post-limiter error responses), while 429 omits `RateLimit-Policy` and returns `code: "RATE_LIMIT_EXCEEDED"` with `Retry-After` and `RateLimit-*`. Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across all 5 card types (`product`, `versus`, `deals`, `combo`, `business`) when upstream data is temporarily unavailable. Every response includes `X-Content-Type-Options: nosniff`, and error responses include `X-Robots-Tag: noindex, nofollow`.',
+            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Fail-fast validates bounded request URLs before charging the 60/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Also applies strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, lone surrogates, or query strings exceeding 512 chars (800 chars for `type=combo`) return HTTP 400 (`INVALID_QUERY`). All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance); advertises `RateLimit-Policy: 60;w=60` on 200, 400, 404, 429, 500, and 503 responses (plus per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` on degraded `no-store` renders and post-limiter error responses), and 429 returns `code: "RATE_LIMIT_EXCEEDED"` with `Retry-After`, `RateLimit-*`, `RateLimit-Policy: 60;w=60`, and `Access-Control-Expose-Headers` exposing `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy`. Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across all 5 card types (`product`, `versus`, `deals`, `combo`, `business`) when upstream data is temporarily unavailable. Every response includes `X-Content-Type-Options: nosniff`, and error responses include `X-Robots-Tag: noindex, nofollow`.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1638,7 +1638,7 @@ function buildBaseRateOpenApiSpec(
               }
             ),
             '429': errorResponse(
-              'More than 60 OG card renders per minute from this client IP (counted per server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` (`RateLimit-Policy` is omitted on 429).',
+              'More than 60 OG card renders per minute from this client IP (counted per server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy: 60;w=60` (all exposed in `Access-Control-Expose-Headers`).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -1668,6 +1668,11 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Seconds until the active rate-limit window resets.',
                   schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
+                  schema: { type: 'string', example: '60;w=60' },
                 },
               }
             ),

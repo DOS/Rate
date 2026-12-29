@@ -669,7 +669,7 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
           assert.equal(res404Degraded.headers.get('ratelimit-remaining'), '59');
           assert.equal(Object.getPrototypeOf(capturedBodies.at(-1)), null);
 
-          // 429 RATE_LIMIT_EXCEEDED: null-proto, omits RateLimit-Policy, exposes Retry-After
+          // 429 RATE_LIMIT_EXCEEDED: null-proto, emits and exposes RateLimit-Policy alongside Retry-After and RateLimit-*
           const origNow = Date.now;
           const pinnedNow = origNow();
           Date.now = () => pinnedNow;
@@ -703,14 +703,25 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
             assert.equal(res429.headers.get('ratelimit-limit'), '3');
             assert.equal(res429.headers.get('ratelimit-remaining'), '0');
             assert.equal(res429.headers.get('ratelimit-reset'), '60');
-            assert.equal(res429.headers.get('ratelimit-policy'), null);
+            assert.equal(res429.headers.get('ratelimit-policy'), '3;w=60');
             assert.equal(res429.headers.get('retry-after'), '60');
-            assert.ok(
-              res429.headers
-                .get('access-control-expose-headers')
-                ?.includes('Retry-After'),
-              'expected Retry-After in Access-Control-Expose-Headers on 429'
-            );
+            const exposed429 = (
+              res429.headers.get('access-control-expose-headers') ?? ''
+            )
+              .split(',')
+              .map((token) => token.trim());
+            for (const headerName of [
+              'Retry-After',
+              'RateLimit-Limit',
+              'RateLimit-Remaining',
+              'RateLimit-Reset',
+              'RateLimit-Policy',
+            ]) {
+              assert.ok(
+                exposed429.includes(headerName),
+                `expected ${headerName} in Access-Control-Expose-Headers on 429`
+              );
+            }
             assert.deepEqual(await res429.json(), {
               ok: false,
               code: 'RATE_LIMIT_EXCEEDED',
