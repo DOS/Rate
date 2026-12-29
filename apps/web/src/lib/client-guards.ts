@@ -62,7 +62,8 @@ export function isPlainRecord(
 
 /**
  * Checks whether an object exposes any own string key whose lowercased name
- * matches `unsafeKeys` (defaults to `UNSAFE_OBJECT_KEYS`). Inspects
+ * matches `unsafeKeys` (defaults to `UNSAFE_OBJECT_KEYS`), either as written
+ * or after lone surrogates are stripped (DOS/Rate#6341). Inspects
  * `Reflect.ownKeys` inside `try/catch` and fails closed (returns `true`) on
  * revoked or throwing Proxies.
  */
@@ -74,7 +75,10 @@ export function hasUnsafeOwnKey(
     const keys = Reflect.ownKeys(value);
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i];
-      if (typeof key === 'string' && unsafeKeys.has(key.toLowerCase())) {
+      if (typeof key !== 'string') continue;
+      if (unsafeKeys.has(key.toLowerCase())) return true;
+      const cleaned = sanitizeLoneSurrogates(key);
+      if (cleaned !== key && unsafeKeys.has(cleaned.toLowerCase())) {
         return true;
       }
     }
