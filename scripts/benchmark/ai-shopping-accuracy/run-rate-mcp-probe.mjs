@@ -2094,7 +2094,11 @@ function summarizeProbeToolError(name, res) {
             (typeof val === 'string' && !isStandaloneUrlString(val)))
         ) {
           const joined = `${key}: ${val}`.replace(/\p{Cf}+/gu, '');
-          if (CCCD_PII_RE.test(joined)) {
+          const joinedCollapsed = joined
+            .replace(/[\r\n\t]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (CCCD_PII_RE.test(joined) || CCCD_PII_RE.test(joinedCollapsed)) {
             rawJsonFindings.push('national_id_detected');
           }
           if (IMEI_LABEL_PII_RE.test(joined)) {
@@ -2111,23 +2115,23 @@ function summarizeProbeToolError(name, res) {
         const val = JSON.parse(tok);
         if (typeof val === 'string') {
           const cleaned = val.replace(/\p{Cf}+/gu, '');
+          const collapsed = cleaned
+            .replace(/[\r\n\t]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
           if (EMAIL_PII_RE.test(cleaned)) {
             rawJsonFindings.push('email_detected');
           }
           if (IMEI_LABEL_PII_RE.test(cleaned)) {
             rawJsonFindings.push('imei_detected');
           }
-          if (CCCD_PII_RE.test(cleaned)) {
+          if (CCCD_PII_RE.test(cleaned) || CCCD_PII_RE.test(collapsed)) {
             rawJsonFindings.push('national_id_detected');
           }
           if (JWT_PII_RE.test(cleaned)) {
             rawJsonFindings.push('jwt_token_detected');
           }
           if (!isStandaloneUrlString(val)) {
-            const collapsed = cleaned
-              .replace(/[\r\n\t]+/g, ' ')
-              .replace(/\s+/g, ' ')
-              .trim();
             if (TEST_VN_PHONE_RE.test(collapsed)) {
               rawJsonFindings.push('phone_detected');
             }
