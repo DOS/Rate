@@ -193,6 +193,15 @@ function normalizeRateLimitCheck(
   if (!limitProp.ok || !remainingProp.ok || !resetProp.ok) {
     return null;
   }
+  const scopeProp = readOwnPropSafe(raw, 'scope');
+  if (!scopeProp.ok) {
+    return null;
+  }
+  const safeScope: 'client' | 'deployment' | undefined =
+    scopeProp.present &&
+    (scopeProp.value === 'client' || scopeProp.value === 'deployment')
+      ? scopeProp.value
+      : undefined;
   const safeLimit =
     typeof limitProp.value === 'number' &&
     Number.isFinite(limitProp.value) &&
@@ -211,6 +220,17 @@ function normalizeRateLimitCheck(
     remaining: safeRemaining,
     resetSeconds: safeResetSeconds,
     quotaStoreUnavailable: unavailableProp.value === true,
+    ...(safeScope ? { scope: safeScope } : {}),
+  };
+}
+
+function buildClientRateLimitHeaders(
+  rateLimitCheck: IntentMatchQuotaCheckResult
+): Record<string, string> {
+  const headers = buildRateLimitHeaders(rateLimitCheck);
+  return {
+    ...headers,
+    'RateLimit-Policy': `${headers['RateLimit-Limit']};w=60`,
   };
 }
 
@@ -258,7 +278,10 @@ function safeIsRateDataUnavailableError(
   }
 }
 
-function ensureFreshnessHeader(response: NextResponse): NextResponse {
+function ensureFreshnessHeader(
+  response: NextResponse,
+  omitRateLimitHeaders = false
+): NextResponse {
   const existingFreshness = response.headers.get(DATA_FRESHNESS_HEADER);
   if (
     typeof existingFreshness !== 'string' ||
@@ -271,10 +294,19 @@ function ensureFreshnessHeader(response: NextResponse): NextResponse {
   }
   response.headers.set('Cache-Control', 'no-store');
   response.headers.set('Vary', 'Origin');
-  response.headers.set(
-    'Access-Control-Expose-Headers',
-    EXPOSED_INTENT_MATCH_HEADERS
-  );
+  if (omitRateLimitHeaders) {
+    if (!response.headers.has('Access-Control-Expose-Headers')) {
+      response.headers.set(
+        'Access-Control-Expose-Headers',
+        'Retry-After, X-Rate-Data-Freshness'
+      );
+    }
+  } else {
+    response.headers.set(
+      'Access-Control-Expose-Headers',
+      EXPOSED_INTENT_MATCH_HEADERS
+    );
+  }
   return response;
 }
 
@@ -434,13 +466,33 @@ async function handleIntentMatchPost(
             undefined,
             {
               ...baseNoStoreHeaders,
-              ...buildRateLimitHeaders(rateLimitCheck),
+              ...buildClientRateLimitHeaders(rateLimitCheck),
               'Retry-After': String(
                 clampRetryAfterSeconds(rateLimitCheck.resetSeconds)
               ),
               [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
             }
           )
+        );
+      }
+      if (
+        Object.hasOwn(rateLimitCheck, 'scope') &&
+        rateLimitCheck.scope === 'deployment'
+      ) {
+        return ensureFreshnessHeader(
+          rateLimitExceededResponse(
+            'Shopping intent matching is temporarily at deployment capacity. Please retry shortly.',
+            {
+              ...baseNoStoreHeaders,
+              [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+            },
+            60,
+            {
+              omitRateLimitHeaders: true,
+              resetSeconds: rateLimitCheck.resetSeconds,
+            }
+          ),
+          true
         );
       }
       return ensureFreshnessHeader(
@@ -456,7 +508,7 @@ async function handleIntentMatchPost(
       );
     }
 
-    const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
+    const rlHeaders = buildClientRateLimitHeaders(rateLimitCheck);
     const errorBaseHeaders: Record<string, string> = {
       ...baseNoStoreHeaders,
       ...rlHeaders,
@@ -537,7 +589,7 @@ async function handleIntentMatchPost(
     const errorHeaders: Record<string, string> = {
       ...baseNoStoreHeaders,
       ...(rateLimitCheck
-        ? buildRateLimitHeaders(rateLimitCheck)
+        ? buildClientRateLimitHeaders(rateLimitCheck)
         : buildPublicPolicyRateLimitHeaders(
             INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
             60
