@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { signAlertUnsubscribeToken } from '@/lib/alert-unsubscribe-token';
 import { unsubscribePostRateLimiter } from '@/lib/alert-unsubscribe-webhook';
 import { RateDataUnavailableError } from '@/lib/rate-api';
+import { buildRateOpenApiSpec } from '@/server/rate/openapi';
 import * as unsubscribeRoute from '../watchlist/unsubscribe/route';
 
 const BASE_URL = 'https://rate.vn/api/v1/rate/watchlist/unsubscribe';
@@ -845,6 +846,35 @@ describe('Wave 190: /api/v1/rate/watchlist/unsubscribe URL bounds, check() rate-
           error:
             'Rate limit exceeded. Maximum 20 unsubscribe requests per minute.',
         });
+
+        // Verify OpenAPI 429 header spec matches runtime headers (DOS/Rate#6501)
+        const spec = buildRateOpenApiSpec('https://rate.vn');
+        const openapi429 =
+          spec.paths['/api/v1/rate/watchlist/unsubscribe']?.post?.responses[
+            '429'
+          ];
+        assert.ok(openapi429);
+        assert.equal(
+          openapi429.headers?.['Cache-Control']?.schema?.example,
+          limitedRes.headers.get('cache-control')
+        );
+        assert.equal(
+          openapi429.headers?.['RateLimit-Policy']?.schema?.example,
+          limitedRes.headers.get('ratelimit-policy')
+        );
+        assert.equal(
+          String(openapi429.headers?.['RateLimit-Limit']?.schema?.example),
+          limitedRes.headers.get('ratelimit-limit')
+        );
+        assert.equal(
+          String(openapi429.headers?.['RateLimit-Remaining']?.schema?.example),
+          limitedRes.headers.get('ratelimit-remaining')
+        );
+        assert.equal(openapi429.headers?.['Retry-After']?.schema?.example, 60);
+        assert.equal(
+          openapi429.headers?.['RateLimit-Reset']?.schema?.example,
+          60
+        );
       } finally {
         Date.now = origNow;
       }

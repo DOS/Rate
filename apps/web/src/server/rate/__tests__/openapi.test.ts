@@ -1909,6 +1909,106 @@ async function main() {
     /QUOTA_STORE_UNAVAILABLE/
   );
 
+  // DOS/Rate#6501: Align 429 headers and Cache-Control specs for watchlist/unsubscribe and assistant/* routes.
+  const unsubscribePost429 =
+    spec.paths['/api/v1/rate/watchlist/unsubscribe']?.post?.responses['429'];
+  assert.ok(unsubscribePost429);
+  assert.equal(
+    unsubscribePost429.headers?.['Cache-Control']?.schema?.example,
+    'no-store'
+  );
+  assert.equal(
+    unsubscribePost429.headers?.['Retry-After']?.schema?.example,
+    60
+  );
+  assert.equal(
+    unsubscribePost429.headers?.['RateLimit-Limit']?.schema?.example,
+    20
+  );
+  assert.equal(
+    unsubscribePost429.headers?.['RateLimit-Remaining']?.schema?.example,
+    0
+  );
+  assert.equal(
+    unsubscribePost429.headers?.['RateLimit-Reset']?.schema?.example,
+    60
+  );
+  assert.equal(
+    unsubscribePost429.headers?.['RateLimit-Policy']?.schema?.example,
+    '20;w=60'
+  );
+
+  const assistant429Cases: Array<{
+    path: string;
+    method: 'get' | 'post';
+    limitExample: number;
+  }> = [
+    {
+      path: '/api/v1/rate/assistant/sessions',
+      method: 'post',
+      limitExample: 30,
+    },
+    {
+      path: '/api/v1/rate/assistant/sessions',
+      method: 'get',
+      limitExample: 30,
+    },
+    {
+      path: '/api/v1/rate/assistant/messages',
+      method: 'post',
+      limitExample: 10,
+    },
+    {
+      path: '/api/v1/rate/assistant/interrupt',
+      method: 'post',
+      limitExample: 30,
+    },
+  ];
+  for (const { path: apiPath, method, limitExample } of assistant429Cases) {
+    const resp429 = spec.paths[apiPath]?.[method]?.responses['429'];
+    assert.ok(resp429, `${method.toUpperCase()} ${apiPath} must document 429`);
+    assert.equal(
+      resp429.headers?.['Cache-Control']?.schema?.example,
+      'private, no-store',
+      `${method.toUpperCase()} ${apiPath} 429 must document private, no-store`
+    );
+    assert.equal(
+      resp429.headers?.['Vary']?.schema?.example,
+      'Origin, Cookie, Authorization',
+      `${method.toUpperCase()} ${apiPath} 429 must document Vary`
+    );
+    assert.equal(
+      resp429.headers?.['Retry-After']?.schema?.example,
+      60,
+      `${method.toUpperCase()} ${apiPath} 429 must document Retry-After`
+    );
+    assert.equal(
+      resp429.headers?.['RateLimit-Limit']?.schema?.example,
+      limitExample,
+      `${method.toUpperCase()} ${apiPath} 429 must document RateLimit-Limit example`
+    );
+    assert.equal(
+      resp429.headers?.['RateLimit-Remaining']?.schema?.example,
+      0,
+      `${method.toUpperCase()} ${apiPath} 429 must document RateLimit-Remaining: 0`
+    );
+    assert.equal(
+      resp429.headers?.['RateLimit-Reset']?.schema?.example,
+      60,
+      `${method.toUpperCase()} ${apiPath} 429 must document RateLimit-Reset`
+    );
+    assert.equal(
+      resp429.headers?.['RateLimit-Policy'],
+      undefined,
+      `${method.toUpperCase()} ${apiPath} 429 must not fabricate RateLimit-Policy`
+    );
+    assert.match(
+      resp429.description ?? '',
+      /UPSTREAM_RATE_LIMITED/,
+      `${method.toUpperCase()} ${apiPath} 429 must note UPSTREAM_RATE_LIMITED`
+    );
+  }
+
   // DOS/Rate#4281: Document in-band priceSpreadLeaders[].platformCount vs cluster-wide offerCount/medianPrice.
   assert.match(
     dealsGet.description ?? '',
