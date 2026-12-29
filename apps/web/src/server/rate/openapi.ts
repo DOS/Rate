@@ -856,7 +856,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Live Google Maps photos for a published place that has no photos of its own',
           description:
-            'The gallery behind the temporary Google photo bridge on a place page: up to 4 photos after the cover, fetched live from Google Places and never stored, each with its author attribution and a Google Maps link. Takes the place master id only (never a Google place id). Answers `photos: []` when the place has 3 or more own photos, has no Google place id, or Google is off (no key, daily cap used, quota stop). Fail-fast validates bounded request URLs and query parameters before charging the 12/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative `//`, backslash `/\\`/`\\`, ASCII control chars, and raw UTF-16 lone surrogates with HTTP 400 `code: "INVALID_QUERY"`). Every response sets `Cache-Control: private, no-store, max-age=0` and `X-Content-Type-Options: nosniff`. Invalid place ids, malformed route params, or unpublished places return HTTP 404 with body `{ "error": "Not found" }` (without `ok` or `code`). Exceeding 12 gallery opens per minute from one client returns HTTP 429 (`code: "RATE_LIMIT_EXCEEDED"`) with `Cache-Control: private, no-store, max-age=0`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset` (`RateLimit-Policy` is omitted). Same-origin use by the place page; not a catalog data endpoint, and the response is never cacheable because a photo URL is short lived.',
+            'The gallery behind the temporary Google photo bridge on a place page: up to 4 photos after the cover, fetched live from Google Places and never stored, each with its author attribution and a Google Maps link. Takes the place master id only (never a Google place id). Answers `photos: []` when the place has 3 or more own photos, has no Google place id, or Google is off (no key, daily cap used, quota stop). Fail-fast validates bounded request URLs and query parameters before charging the 12/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative `//`, backslash `/\\`/`\\`, ASCII control chars, and raw UTF-16 lone surrogates with HTTP 400 `code: "INVALID_QUERY"`). Every response sets `Cache-Control: private, no-store, max-age=0` and `X-Content-Type-Options: nosniff`. Invalid place ids, malformed route params, or unpublished places return HTTP 404 with body `{ "error": "Not found" }` (without `ok` or `code`). Exceeding 12 gallery opens per minute from one client returns HTTP 429 (`code: "RATE_LIMIT_EXCEEDED"`) with `Cache-Control: private, no-store, max-age=0`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 12;w=60`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy`. Same-origin use by the place page; not a catalog data endpoint, and the response is never cacheable because a photo URL is short lived.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -967,7 +967,7 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '429': errorResponse(
-              'More than 12 gallery opens per minute from one client (`code: "RATE_LIMIT_EXCEEDED"`). Always returned with `Cache-Control: private, no-store, max-age=0`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `Access-Control-Expose-Headers` (`RateLimit-Policy` is omitted).',
+              'More than 12 gallery opens per minute from one client (`code: "RATE_LIMIT_EXCEEDED"`). Always returned with `Cache-Control: private, no-store, max-age=0`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 12;w=60`, and `Access-Control-Expose-Headers`.',
               {
                 'Cache-Control': {
                   description:
@@ -1000,13 +1000,18 @@ function buildBaseRateOpenApiSpec(
                     'Seconds until the active rate-limit window resets.',
                   schema: { type: 'integer', example: 60 },
                 },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising quota and fixed window duration in seconds.',
+                  schema: { type: 'string', example: '12;w=60' },
+                },
                 'Access-Control-Expose-Headers': {
                   description:
                     'Exposes rate-limit response headers to browser clients.',
                   schema: {
                     type: 'string',
                     example:
-                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset',
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
                   },
                 },
               }

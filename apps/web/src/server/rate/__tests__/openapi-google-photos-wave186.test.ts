@@ -14,8 +14,8 @@
  *   or ok: false.
  * - Exact 429 ApiError (code: "RATE_LIMIT_EXCEEDED") headers: Cache-Control,
  *   X-Content-Type-Options, Retry-After (60), RateLimit-Limit (12),
- *   RateLimit-Remaining (0), RateLimit-Reset (60), and
- *   Access-Control-Expose-Headers (omitting RateLimit-Policy).
+ *   RateLimit-Remaining (0), RateLimit-Reset (60), RateLimit-Policy (12;w=60),
+ *   and Access-Control-Expose-Headers (including RateLimit-Policy).
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -44,7 +44,7 @@ const PLACE_ID = '11111111-1111-4111-8111-111111111111';
 const BASE_URL = `https://rate.vn/api/v1/rate/places/${PLACE_ID}/google-photos`;
 const EXPECTED_CACHE_CONTROL = 'private, no-store, max-age=0';
 const EXPECTED_EXPOSE_HEADERS =
-  'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset';
+  'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy';
 const EXPECTED_STATUSES = ['200', '400', '404', '429'] as const;
 
 interface OpenApiHeaderDoc {
@@ -127,7 +127,8 @@ function assertCleanCopyStrings(value: unknown, trail: string): void {
 
 function assertNoStoreAndNosniffHeaders(
   headers: Record<string, OpenApiHeaderDoc> | undefined,
-  label: string
+  label: string,
+  omitRateLimitPolicy = true
 ): void {
   assert.ok(headers, `${label}: headers must be defined`);
   assert.equal(
@@ -140,11 +141,13 @@ function assertNoStoreAndNosniffHeaders(
     'nosniff',
     `${label}: X-Content-Type-Options example must be nosniff`
   );
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(headers, 'RateLimit-Policy'),
-    false,
-    `${label}: RateLimit-Policy must be omitted`
-  );
+  if (omitRateLimitPolicy) {
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(headers, 'RateLimit-Policy'),
+      false,
+      `${label}: RateLimit-Policy must be omitted`
+    );
+  }
 }
 
 function assertGooglePhotosOpenApiContract(
@@ -170,7 +173,7 @@ function assertGooglePhotosOpenApiContract(
   assert.equal(skipParam.schema?.default, '0');
 
   // Operation description documents fail-fast bounds, nosniff, private no-store,
-  // 404 body shape, and 429 headers (with RateLimit-Policy omitted).
+  // 404 body shape, and 429 headers (including RateLimit-Policy: 12;w=60).
   const desc = op.description ?? '';
   assert.match(desc, /8,192/, `${sourceLabel}: description mentions 8,192`);
   assert.match(desc, /64/, `${sourceLabel}: description mentions 64 params`);
@@ -251,8 +254,8 @@ function assertGooglePhotosOpenApiContract(
   );
   assert.match(
     desc,
-    /RateLimit-Policy.*omitted|omitted.*RateLimit-Policy/i,
-    `${sourceLabel}: description notes RateLimit-Policy is omitted`
+    /RateLimit-Policy:\s*12;w=60/,
+    `${sourceLabel}: description documents RateLimit-Policy: 12;w=60`
   );
 
   // Exact documented response codes
@@ -352,22 +355,23 @@ function assertGooglePhotosOpenApiContract(
   );
   assert.match(
     resp429.description ?? '',
-    /RateLimit-Policy.*omitted|omitted.*RateLimit-Policy/i,
-    `${sourceLabel} 429: description must note RateLimit-Policy is omitted`
+    /RateLimit-Policy:\s*12;w=60/,
+    `${sourceLabel} 429: description must document RateLimit-Policy: 12;w=60`
   );
-  assertNoStoreAndNosniffHeaders(resp429.headers, `${sourceLabel} 429`);
+  assertNoStoreAndNosniffHeaders(resp429.headers, `${sourceLabel} 429`, false);
   assert.deepEqual(
     Object.keys(resp429.headers ?? {}).sort(),
     [
       'Access-Control-Expose-Headers',
       'Cache-Control',
       'RateLimit-Limit',
+      'RateLimit-Policy',
       'RateLimit-Remaining',
       'RateLimit-Reset',
       'Retry-After',
       'X-Content-Type-Options',
     ],
-    `${sourceLabel} 429: header set must match live route exactly (no RateLimit-Policy)`
+    `${sourceLabel} 429: header set must match live route exactly (including RateLimit-Policy)`
   );
   assert.equal(resp429.headers?.['Retry-After']?.schema?.type, 'integer');
   assert.equal(resp429.headers?.['Retry-After']?.schema?.example, 60);
@@ -380,6 +384,11 @@ function assertGooglePhotosOpenApiContract(
   assert.equal(resp429.headers?.['RateLimit-Remaining']?.schema?.example, 0);
   assert.equal(resp429.headers?.['RateLimit-Reset']?.schema?.type, 'integer');
   assert.equal(resp429.headers?.['RateLimit-Reset']?.schema?.example, 60);
+  assert.equal(resp429.headers?.['RateLimit-Policy']?.schema?.type, 'string');
+  assert.equal(
+    resp429.headers?.['RateLimit-Policy']?.schema?.example,
+    '12;w=60'
+  );
   assert.equal(
     resp429.headers?.['Access-Control-Expose-Headers']?.schema?.type,
     'string'
@@ -840,8 +849,39 @@ describe('Wave 186: OpenAPI parity for GET /api/v1/rate/places/{id}/google-photo
       );
       assert.equal(
         res429.headers.get('ratelimit-policy'),
-        null,
-        '429 must omit RateLimit-Policy'
+        responses['429']?.headers?.['RateLimit-Policy']?.schema?.example,
+        '429 must emit RateLimit-Policy: 12;w=60 matching OpenAPI'
+      );
+      // Mid-window 429 (resetSeconds shrunk to 35) must still emit fixed 12;w=60 policy
+      const midWindow429 = await handleGooglePhotosRequest(
+        new Request(BASE_URL, {
+          headers: { 'x-forwarded-for': '198.51.186.43' },
+        }),
+        PLACE_ID,
+        {
+          allow: () => false,
+          checkRateLimit: () => ({
+            allowed: false,
+            limit: 12,
+            remaining: 0,
+            resetSeconds: 35,
+          }),
+          loadPlace: async () => null,
+          fetchPhotos: async () => null,
+        }
+      );
+      assert.equal(midWindow429.status, 429);
+      assert.equal(midWindow429.headers.get('retry-after'), '35');
+      assert.equal(midWindow429.headers.get('ratelimit-reset'), '35');
+      assert.equal(
+        midWindow429.headers.get('ratelimit-policy'),
+        responses['429']?.headers?.['RateLimit-Policy']?.schema?.example,
+        'mid-window 429 must keep fixed RateLimit-Policy: 12;w=60'
+      );
+      assert.equal(
+        midWindow429.headers.get('access-control-expose-headers'),
+        responses['429']?.headers?.['Access-Control-Expose-Headers']?.schema
+          ?.example
       );
       const body429 = (await res429.json()) as Record<string, unknown>;
       assert.equal(body429.ok, false);

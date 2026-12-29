@@ -171,11 +171,16 @@ function buildGalleryRateLimitResponse(rateLimit?: {
     rlHeaders['RateLimit-Remaining']
   );
   setOwnProperty(headers, 'RateLimit-Reset', rlHeaders['RateLimit-Reset']);
+  setOwnProperty(
+    headers,
+    'RateLimit-Policy',
+    `${safeLimit};w=${GOOGLE_GALLERY_WINDOW_SECONDS}`
+  );
   setOwnProperty(headers, 'Retry-After', String(effectiveResetSeconds));
   setOwnProperty(
     headers,
     'Access-Control-Expose-Headers',
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy'
   );
 
   return NextResponse.json(
