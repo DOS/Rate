@@ -910,3 +910,304 @@ test('MCP guards sanitize lone UTF-16 surrogates, normalize -0, guard NaN/Infini
     CANONICAL_RATE_ORIGIN
   );
 });
+
+test('handleMcpHttpPost emits verified RFC RateLimit-* and RateLimit-Policy headers on 429 without fabricating unknown quotas', async () => {
+  const readers = makeBaseReaders();
+  const expectedExposed = [
+    'Retry-After',
+    'MCP-Protocol-Version',
+    'X-Rate-Data-Freshness',
+    'RateLimit-Limit',
+    'RateLimit-Remaining',
+    'RateLimit-Reset',
+    'RateLimit-Policy',
+  ];
+
+  const assertExposed = (res: Response) => {
+    const expose = res.headers.get('access-control-expose-headers') ?? '';
+    for (const name of expectedExposed) {
+      assert.match(expose, new RegExp(`(?:^|,\\s*)${name}(?:\\s*,|$)`));
+    }
+  };
+
+  // 1. Custom BoundedSlidingWindowRateLimiter with non-60s window emits exact w=120 policy
+  const customWindowLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 120_000,
+    maxRequests: 1,
+  });
+  const ok120 = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      { jsonrpc: '2.0', id: 'rl-ok', method: 'ping' },
+      { 'x-forwarded-for': '203.0.113.10' }
+    ),
+    { readers, rateLimiter: customWindowLimiter }
+  );
+  assert.equal(ok120.status, 200);
+  assertExposed(ok120);
+
+  const denied120 = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      { jsonrpc: '2.0', id: 'rl-120', method: 'ping' },
+      { 'x-forwarded-for': '203.0.113.10' }
+    ),
+    { readers, rateLimiter: customWindowLimiter }
+  );
+  assert.equal(denied120.status, 429);
+  assertExposed(denied120);
+  assert.equal(denied120.headers.get('ratelimit-limit'), '1');
+  assert.equal(denied120.headers.get('ratelimit-remaining'), '0');
+  const reset120 = Number(denied120.headers.get('ratelimit-reset'));
+  assert.ok(Number.isInteger(reset120) && reset120 >= 1 && reset120 <= 120);
+  assert.equal(denied120.headers.get('retry-after'), String(reset120));
+  assert.equal(denied120.headers.get('ratelimit-policy'), '1;w=120');
+
+  // 2. Duck-typed allow()-only limiter never fabricates RateLimit-* or RateLimit-Policy
+  const allowOnlyLimiter = {
+    allow: () => false,
+  } as unknown as BoundedSlidingWindowRateLimiter;
+  const deniedAllowOnly = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      { jsonrpc: '2.0', id: 'rl-allow-only', method: 'ping' },
+      { 'x-forwarded-for': '203.0.113.11' }
+    ),
+    { readers, rateLimiter: allowOnlyLimiter }
+  );
+  assert.equal(deniedAllowOnly.status, 429);
+  assertExposed(deniedAllowOnly);
+  assert.equal(deniedAllowOnly.headers.get('retry-after'), '60');
+  assert.equal(deniedAllowOnly.headers.get('ratelimit-limit'), null);
+  assert.equal(deniedAllowOnly.headers.get('ratelimit-remaining'), null);
+  assert.equal(deniedAllowOnly.headers.get('ratelimit-reset'), null);
+  assert.equal(deniedAllowOnly.headers.get('ratelimit-policy'), null);
+  const allowOnlyJson = (await deniedAllowOnly.json()) as {
+    error?: {
+      code: number;
+      data?: { code?: string; retryAfterSeconds?: number };
+    };
+  };
+  assert.equal(allowOnlyJson.error?.code, -32029);
+  assert.equal(allowOnlyJson.error?.data?.code, 'RATE_LIMIT_EXCEEDED');
+  assert.equal(allowOnlyJson.error?.data?.retryAfterSeconds, 60);
+
+  // 3. Tool-level 429 branches emit accurate RateLimit-* headers
+  const makeDeniedLimiter = (maxRequests: number, windowMs = 60_000) => {
+    const instance = new BoundedSlidingWindowRateLimiter({
+      windowMs,
+      maxRequests,
+    });
+    for (let i = 0; i < maxRequests; i += 1) {
+      instance.check('203.0.113.12');
+    }
+    return instance;
+  };
+
+  const priceHistory429 = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      {
+        jsonrpc: '2.0',
+        id: 'ph-429',
+        method: 'tools/call',
+        params: {
+          name: 'get_price_history_summary',
+          arguments: { slug: 'apple-iphone-16-pro-256gb', days: 30 },
+        },
+      },
+      { 'x-forwarded-for': '203.0.113.12' }
+    ),
+    {
+      readers,
+      rateLimiter: makeFreshLimiter(),
+      priceHistoryRateLimiter: makeDeniedLimiter(2),
+    }
+  );
+  assert.equal(priceHistory429.status, 429);
+  assert.equal(priceHistory429.headers.get('ratelimit-limit'), '2');
+  assert.equal(priceHistory429.headers.get('ratelimit-remaining'), '0');
+  assert.equal(priceHistory429.headers.get('ratelimit-policy'), '2;w=60');
+
+  const reviewHighlights429 = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      {
+        jsonrpc: '2.0',
+        id: 'rh-429',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_review_highlights',
+          arguments: { slug: 'apple-iphone-16-pro-256gb', limit: 3 },
+        },
+      },
+      { 'x-forwarded-for': '203.0.113.12' }
+    ),
+    {
+      readers,
+      rateLimiter: makeFreshLimiter(),
+      reviewHighlightsRateLimiter: makeDeniedLimiter(3),
+    }
+  );
+  assert.equal(reviewHighlights429.status, 429);
+  assert.equal(reviewHighlights429.headers.get('ratelimit-limit'), '3');
+  assert.equal(reviewHighlights429.headers.get('ratelimit-remaining'), '0');
+  assert.equal(reviewHighlights429.headers.get('ratelimit-policy'), '3;w=60');
+
+  const buyOrWait429 = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      {
+        jsonrpc: '2.0',
+        id: 'bow-429',
+        method: 'tools/call',
+        params: {
+          name: 'advise_buy_or_wait',
+          arguments: { slug: 'apple-iphone-16-pro-256gb', locale: 'en' },
+        },
+      },
+      { 'x-forwarded-for': '203.0.113.12' }
+    ),
+    {
+      readers,
+      rateLimiter: makeFreshLimiter(),
+      priceHistoryRateLimiter: makeDeniedLimiter(4),
+    }
+  );
+  assert.equal(buyOrWait429.status, 429);
+  assert.equal(buyOrWait429.headers.get('ratelimit-limit'), '4');
+  assert.equal(buyOrWait429.headers.get('ratelimit-remaining'), '0');
+  assert.equal(buyOrWait429.headers.get('ratelimit-policy'), '4;w=60');
+
+  // 4. match_shopping_intent 429 emits verified limit/reset and only emits RateLimit-Policy when windowSeconds is verified
+  const intentNoWindow429 = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      {
+        jsonrpc: '2.0',
+        id: 'intent-nw-429',
+        method: 'tools/call',
+        params: {
+          name: 'match_shopping_intent',
+          arguments: { query: 'laptop 16GB RAM', locale: 'en' },
+        },
+      },
+      { 'x-forwarded-for': '203.0.113.13' }
+    ),
+    {
+      readers: {
+        ...readers,
+        checkIntentMatchDeploymentQuota: async () => ({
+          allowed: false,
+          limit: 20,
+          remaining: 0,
+          resetSeconds: 37,
+        }),
+      },
+      rateLimiter: makeFreshLimiter(),
+    }
+  );
+  assert.equal(intentNoWindow429.status, 429);
+  assertExposed(intentNoWindow429);
+  assert.equal(intentNoWindow429.headers.get('retry-after'), '37');
+  assert.equal(intentNoWindow429.headers.get('ratelimit-limit'), '20');
+  assert.equal(intentNoWindow429.headers.get('ratelimit-remaining'), '0');
+  assert.equal(intentNoWindow429.headers.get('ratelimit-reset'), '37');
+  assert.equal(intentNoWindow429.headers.get('ratelimit-policy'), null);
+
+  const intentWithWindow429 = await handleMcpHttpPost(
+    makeMcpPostRequest(
+      {
+        jsonrpc: '2.0',
+        id: 'intent-w-429',
+        method: 'tools/call',
+        params: {
+          name: 'match_shopping_intent',
+          arguments: { query: 'laptop 16GB RAM', locale: 'en' },
+        },
+      },
+      { 'x-forwarded-for': '203.0.113.14' }
+    ),
+    {
+      readers: {
+        ...readers,
+        checkIntentMatchDeploymentQuota: async () =>
+          ({
+            allowed: false,
+            limit: 15,
+            remaining: 0,
+            resetSeconds: 22,
+            windowSeconds: 90,
+          }) as unknown as {
+            allowed: boolean;
+            limit: number;
+            remaining: number;
+            resetSeconds: number;
+          },
+      },
+      rateLimiter: makeFreshLimiter(),
+    }
+  );
+  assert.equal(intentWithWindow429.status, 429);
+  assert.equal(intentWithWindow429.headers.get('retry-after'), '22');
+  assert.equal(intentWithWindow429.headers.get('ratelimit-limit'), '15');
+  assert.equal(intentWithWindow429.headers.get('ratelimit-remaining'), '0');
+  assert.equal(intentWithWindow429.headers.get('ratelimit-reset'), '22');
+  assert.equal(intentWithWindow429.headers.get('ratelimit-policy'), '15;w=90');
+
+  // 5. Prototype pollution cannot inject fake limit/reset/windowSeconds into 429 headers
+  await withPollutedObjectPrototype(
+    ['limit', 'resetSeconds', 'windowSeconds'],
+    async () => {
+      const pollutedLimiter = {
+        allow: () => false,
+        check: () => ({ allowed: false }),
+      } as unknown as BoundedSlidingWindowRateLimiter;
+      const pollutedPingRes = await handleMcpHttpPost(
+        makeMcpPostRequest(
+          { jsonrpc: '2.0', id: 'polluted-ping-429', method: 'ping' },
+          { 'x-forwarded-for': '203.0.113.15' }
+        ),
+        { readers, rateLimiter: pollutedLimiter }
+      );
+      assert.equal(pollutedPingRes.status, 429);
+      assert.equal(pollutedPingRes.headers.get('retry-after'), '60');
+      assert.equal(pollutedPingRes.headers.get('ratelimit-limit'), null);
+      assert.equal(pollutedPingRes.headers.get('ratelimit-remaining'), null);
+      assert.equal(pollutedPingRes.headers.get('ratelimit-reset'), null);
+      assert.equal(pollutedPingRes.headers.get('ratelimit-policy'), null);
+    }
+  );
+
+  await withPollutedObjectPrototype(
+    ['resetSeconds', 'windowSeconds'],
+    async () => {
+      const pollutedIntentRes = await handleMcpHttpPost(
+        makeMcpPostRequest(
+          {
+            jsonrpc: '2.0',
+            id: 'polluted-intent-429',
+            method: 'tools/call',
+            params: {
+              name: 'match_shopping_intent',
+              arguments: { query: 'laptop 16GB RAM', locale: 'en' },
+            },
+          },
+          { 'x-forwarded-for': '203.0.113.16' }
+        ),
+        {
+          readers: {
+            ...readers,
+            checkIntentMatchDeploymentQuota: async () =>
+              ({ allowed: false }) as unknown as {
+                allowed: boolean;
+                limit: number;
+                remaining: number;
+                resetSeconds: number;
+              },
+          },
+          rateLimiter: makeFreshLimiter(),
+        }
+      );
+      assert.equal(pollutedIntentRes.status, 429);
+      assert.equal(pollutedIntentRes.headers.get('retry-after'), '60');
+      assert.equal(pollutedIntentRes.headers.get('ratelimit-limit'), null);
+      assert.equal(pollutedIntentRes.headers.get('ratelimit-remaining'), null);
+      assert.equal(pollutedIntentRes.headers.get('ratelimit-reset'), null);
+      assert.equal(pollutedIntentRes.headers.get('ratelimit-policy'), null);
+    }
+  );
+});

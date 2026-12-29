@@ -1549,11 +1549,28 @@ async function runMcpTestSuite() {
     { readers, rateLimiter: strictLimiter, auditUrlRateLimiter: auditLimiter }
   );
   assert.equal(rlRes.status, 429);
-  assert.equal(rlRes.headers.get('retry-after'), '60');
-  assert.match(
-    rlRes.headers.get('access-control-expose-headers') ?? '',
-    /Retry-After/
-  );
+  const rlReset = Number(rlRes.headers.get('ratelimit-reset'));
+  assert.ok(Number.isInteger(rlReset) && rlReset >= 1 && rlReset <= 60);
+  assert.equal(rlRes.headers.get('retry-after'), String(rlReset));
+  assert.equal(rlRes.headers.get('ratelimit-limit'), '2');
+  assert.equal(rlRes.headers.get('ratelimit-remaining'), '0');
+  assert.equal(rlRes.headers.get('ratelimit-policy'), '2;w=60');
+  const exposedHeaders =
+    rlRes.headers.get('access-control-expose-headers') ?? '';
+  for (const headerName of [
+    'Retry-After',
+    'MCP-Protocol-Version',
+    'X-Rate-Data-Freshness',
+    'RateLimit-Limit',
+    'RateLimit-Remaining',
+    'RateLimit-Reset',
+    'RateLimit-Policy',
+  ]) {
+    assert.match(
+      exposedHeaders,
+      new RegExp(`(?:^|,\\s*)${headerName}(?:\\s*,|$)`)
+    );
+  }
   const rlJson = (await rlRes.json()) as {
     error: { code: number; data: { code: string } };
   };
@@ -1600,7 +1617,18 @@ async function runMcpTestSuite() {
     { readers, rateLimiter: limiter, auditUrlRateLimiter: strictAuditLimiter }
   );
   assert.equal(auditRl.status, 429);
-  assert.equal(auditRl.headers.get('retry-after'), '60');
+  const auditReset = Number(auditRl.headers.get('ratelimit-reset'));
+  assert.ok(
+    Number.isInteger(auditReset) && auditReset >= 1 && auditReset <= 60
+  );
+  assert.equal(auditRl.headers.get('retry-after'), String(auditReset));
+  assert.equal(auditRl.headers.get('ratelimit-limit'), '1');
+  assert.equal(auditRl.headers.get('ratelimit-remaining'), '0');
+  assert.equal(auditRl.headers.get('ratelimit-policy'), '1;w=60');
+  assert.match(
+    auditRl.headers.get('access-control-expose-headers') ?? '',
+    /(?:^|,\s*)RateLimit-Policy(?:\s*,|$)/
+  );
 
   // 11. /llms.txt and /.well-known/mcp.json route handlers
   const llmsRes = await getLlmsTxtRoute();
