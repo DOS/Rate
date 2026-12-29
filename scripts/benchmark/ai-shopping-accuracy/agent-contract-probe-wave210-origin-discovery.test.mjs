@@ -3319,8 +3319,6 @@ test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical 
 
   // Bare prose, openapi.json alias notes, and unrelated path suffixes must not trigger false positives.
   const allowedNoteLines = [
-    '- Paginated `GET /api/v1/rate/chains/{slug}/branches`',
-    '- `/api/v1/rate/chains/{slug}/branches`',
     `- Canonical spec (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
     '- Bare prose /api/v1/rate/combo-cart and /api/v1/rate/og',
     `- Unrelated host suffix notrate.vn/api/v1/rate/combo-cart`,
@@ -3466,6 +3464,8 @@ test('issue #6532: guard legacy chains/combo-cart/og URLs and require canonical 
     ['chains-api-port', 'api.rate.vn:8443/api/v1/rate/chains/{slug}/branches', '/api/v1/rate/chains/'],
     ['chains-evil-host', 'https://evil.example/api/v1/rate/chains/highlands-coffee/branches', '/api/v1/rate/chains/'],
     ['chains-query-embedded', `https://evil.example/?next=rate.vn/api/v1/rate/chains/x/branches`, '/api/v1/rate/chains/'],
+    ['chains-bare-get', 'GET /api/v1/rate/chains/{slug}/branches', '/api/v1/rate/chains/'],
+    ['chains-bare-path', '/api/v1/rate/chains/{slug}/branches', '/api/v1/rate/chains/'],
     ['combo-cart-https', `${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart?items=1`, '/api/v1/rate/combo-cart'],
     ['combo-cart-http-port', 'http://rate.vn:8080/api/v1/rate/combo-cart', '/api/v1/rate/combo-cart'],
     ['combo-cart-proto-rel', '//www.rate.vn/api/v1/rate/combo-cart', '/api/v1/rate/combo-cart'],
