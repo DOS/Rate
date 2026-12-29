@@ -922,6 +922,7 @@ async function main() {
           'Allow: /v1/origin-lookup$',
           'Allow: /v1/origin-lookup?',
           'Allow: /v1/origin-evidence/',
+          'Allow: /v1/og?',
           'Allow: /.well-known/mcp.json$',
           'Allow: /.well-known/mcp/server-card.json$',
           'Allow: /.well-known/agent-card.json$',
