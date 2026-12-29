@@ -3820,7 +3820,7 @@ function trimDealRadarDatasetToBudget(
   while (lo <= hi) {
     const mid = Math.floor((lo + hi) / 2);
     const candidate = rebuildTrimmed(mid);
-    if (JSON.stringify(candidate).length <= maxBytes) {
+    if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') <= maxBytes) {
       best = candidate;
       lo = mid + 1;
     } else {
@@ -3829,6 +3829,9 @@ function trimDealRadarDatasetToBudget(
   }
   return best ?? rebuildTrimmed(0);
 }
+
+export const trimDealRadarDatasetToBudgetForTests =
+  trimDealRadarDatasetToBudget;
 
 function finalizeDealRadarCacheEntry(
   cat: CanonicalCategorySlug | 'all',
@@ -3842,13 +3845,16 @@ function finalizeDealRadarCacheEntry(
       itemLinksDegraded: result.itemLinksDegraded,
     });
   }
-  const serializedBytes = JSON.stringify(result.dataset).length;
+  const serializedBytes = Buffer.byteLength(
+    JSON.stringify(result.dataset),
+    'utf8'
+  );
   if (serializedBytes > DEAL_RADAR_CACHE_MAX_BYTES) {
     const trimmed = trimDealRadarDatasetToBudget(
       result.dataset,
       DEAL_RADAR_CACHE_MAX_BYTES
     );
-    const trimmedBytes = JSON.stringify(trimmed).length;
+    const trimmedBytes = Buffer.byteLength(JSON.stringify(trimmed), 'utf8');
     log.warn(
       'deal radar dataset exceeded cache size budget; trimmed trailing clusters to stay cached',
       {
@@ -3866,7 +3872,9 @@ function finalizeDealRadarCacheEntry(
   return result.dataset;
 }
 
-function applyCachedDisplayNames<T extends { productSlug: string; displayNames?: LocalizedDisplayNames }>(
+function applyCachedDisplayNames<
+  T extends { productSlug: string; displayNames?: LocalizedDisplayNames },
+>(
   items: T[],
   displayNamesBySlug: ReadonlyMap<string, LocalizedDisplayNames>
 ): T[] {
