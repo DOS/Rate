@@ -7169,10 +7169,8 @@ const WAVE210_LEGACY_ORIGIN_EVIDENCE_RE = new RegExp(
   `${WAVE210_LEGACY_LEAD_RE}${WAVE210_LEGACY_HOST_RE}?\\/api\\/v1\\/rate\\/origin-evidence${WAVE210_LEGACY_TRAIL_RE}`,
   'i'
 );
-// Require a full host (scheme/protocol-relative or scheme-less *.rate.vn[:port]) so bare prose
-// like `GET /api/v1/rate/chains/{slug}/branches` in mcp.ts is not rejected.
 const WAVE210_LEGACY_CHAINS_RE = new RegExp(
-  `${WAVE210_LEGACY_LEAD_RE}${WAVE210_LEGACY_HOST_RE}\\/api\\/v1\\/rate\\/chains\\/`,
+  `${WAVE210_LEGACY_LEAD_RE}${WAVE210_LEGACY_HOST_RE}?\\/api\\/v1\\/rate\\/chains\\/`,
   'i'
 );
 const WAVE210_LEGACY_COMBO_CART_RE = new RegExp(
