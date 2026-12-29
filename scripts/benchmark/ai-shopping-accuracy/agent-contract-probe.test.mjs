@@ -3366,3 +3366,56 @@ test('issue #6650: track CommonMark 4.6 type-7 HTML blocks', () => {
   ]);
   assert.ok(performance.now() - t0 < 500);
 });
+
+test('issue #6651: terminate GFM table body on list-marker lines', () => {
+  // Bullet list marker after table body terminates the table body.
+  assert.deepEqual(summarizeLineStates('| a | b |\n| - | - |\n- x | y'), [
+    'header(c=true)',
+    'delimiter(c=true)',
+    'none(c=true)',
+  ]);
+  assert.deepEqual(
+    summarizeLineStates('| a | b |\n| - | - |\n| c | d |\n- x | y'),
+    ['header(c=true)', 'delimiter(c=true)', 'body(c=true)', 'none(c=true)']
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('| a | b |\n| - | - |\n- https://rate.vn|y'),
+    false
+  );
+
+  // Ordered list marker after table body terminates the table body.
+  assert.deepEqual(summarizeLineStates('| a | b |\n| - | - |\n1. x | y'), [
+    'header(c=true)',
+    'delimiter(c=true)',
+    'none(c=true)',
+  ]);
+  assert.equal(
+    hasCanonicalRateOriginUrl('| a | b |\n| - | - |\n1. https://rate.vn|y'),
+    false
+  );
+
+  // List marker indent is pushed onto listStack so a 4-space continuation blockquote
+  // under `10. x | y` is recognized as inside the list item rather than indented code.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '| a | b |\n| - | - |\n10. x | y\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'
+    ),
+    true
+  );
+
+  // Valid table inside a list item is preserved.
+  assert.deepEqual(summarizeLineStates('- | a | b |\n  | - | - |'), [
+    'header(c=true)',
+    'delimiter(c=true)',
+  ]);
+  assert.equal(
+    hasCanonicalRateOriginUrl('- | a | b |\n  | - | - |\n  https://rate.vn|Notes'),
+    true
+  );
+
+  // Delimiter row `- | -` remains valid (isTableDelimiter is NOT guarded by !hasPushedList).
+  assert.deepEqual(summarizeLineStates('A | B\n- | -'), [
+    'header(c=true)',
+    'delimiter(c=true)',
+  ]);
+});
