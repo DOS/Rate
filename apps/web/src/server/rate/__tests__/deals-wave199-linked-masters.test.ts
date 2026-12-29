@@ -676,7 +676,7 @@ test('loadCrossPlatformDealRadarDataWithStatus default branch marks degraded=tru
 
   // Expose `.from` for category/direct master/offer lookups, and hide `.from`
   // strictly during the `resolveObjectMethod(defaultClient, 'from')` check
-  // inside `loadCrossPlatformDealRadarDataWithStatus`.
+  // inside `loadCrossPlatformDealRadarRawDataWithStatus`.
   let hidFrom = false;
   const statefulClient: Record<string, unknown> = {
     async rpc(fn: string) {
@@ -693,7 +693,7 @@ test('loadCrossPlatformDealRadarDataWithStatus default branch marks degraded=tru
       const lines = (new Error().stack ?? '').split('\n');
       if (
         lines[2]?.includes('resolveObjectMethod') &&
-        lines[3]?.includes('loadCrossPlatformDealRadarDataWithStatus')
+        lines[3]?.includes('loadCrossPlatformDealRadarRawDataWithStatus')
       ) {
         hidFrom = true;
         return undefined;
