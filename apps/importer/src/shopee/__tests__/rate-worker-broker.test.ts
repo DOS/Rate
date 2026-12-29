@@ -19,6 +19,7 @@ import {
   takeRateWorkerBrokerConfig,
   type RateWorkerBrokerAuthClient,
 } from '../rate-worker-broker.js';
+import type { RateSupabaseClient } from '../types.js';
 
 const BROKER_URL = 'https://broker.example.test/functions/v1/rate-worker-session';
 const SECRET = 'broker-secret-value-that-must-never-leak-1234';
@@ -463,6 +464,35 @@ describe('job clients with a real Supabase client', () => {
     });
   }
 
+  it('resolve-google-place-ids uses the secret key whatever the unused broker settings are', async () => {
+    const secretKey = 'sb_secret_test';
+    const malformed: NodeJS.ProcessEnv[] = [
+      { RATE_WORKER_BROKER_URL: BROKER_URL },
+      { RATE_WORKER_BROKER_SECRET: SECRET },
+      { RATE_WORKER_BROKER_URL: 'http://broker.example.test', RATE_WORKER_BROKER_SECRET: SECRET },
+      { RATE_WORKER_BROKER_URL: BROKER_URL, RATE_WORKER_BROKER_SECRET: 'too-short' },
+    ];
+    const paths = await withStubbedBackend(async () => {
+      for (const broker of malformed) {
+        const secretEnvs: unknown[] = [];
+        const { signOut } = await createResolveClient(
+          { SUPABASE_URL, SUPABASE_SECRET_KEY: secretKey, ...broker },
+          {
+            createSecretClientFn: async env => {
+              secretEnvs.push({ ...env });
+              return createClient(SUPABASE_URL, secretKey, {
+                auth: { persistSession: false },
+              }) as unknown as RateSupabaseClient;
+            },
+          }
+        );
+        await signOut();
+        assert.deepEqual(secretEnvs, [{ SUPABASE_URL, SUPABASE_SECRET_KEY: secretKey }]);
+      }
+    });
+    assert.deepEqual(paths, []);
+  });
+
   it('withRateWorkerSession runs the job after a broker sign-in and signs out', async () => {
     const paths = await withStubbedBackend(async () => {
       const client = createClient(SUPABASE_URL, KEY, { auth: { persistSession: false } });
@@ -500,7 +530,11 @@ interface JobCalls {
   passwordBody: { email?: string; password?: string } | null;
   secretLeft: boolean;
 }
-type JobRun = JobCalls & { output: string };
+type JobRun = JobCalls & {
+  output: string;
+  code: number | null;
+  signal: NodeJS.Signals | null;
+};
 
 function runJob(job: string, env: Record<string, string>): Promise<JobRun> {
   return new Promise((resolve, reject) => {
@@ -532,10 +566,10 @@ function runJob(job: string, env: Record<string, string>): Promise<JobRun> {
     child.stdout.on('data', chunk => (output += String(chunk)));
     child.stderr.on('data', chunk => (output += String(chunk)));
     child.on('error', reject);
-    child.on('close', () => {
+    child.on('close', (code, signal) => {
       const line = /^CALLS (.*)$/m.exec(output);
       if (!line) return reject(new Error(`${job} did not report its calls:\n${output}`));
-      resolve({ output, ...(JSON.parse(line[1]!) as JobCalls) });
+      resolve({ output, code, signal, ...(JSON.parse(line[1]!) as JobCalls) });
     });
   });
 }
@@ -551,6 +585,8 @@ describe('job command lines', () => {
   ]) {
     it(`${job} signs in through the broker, or with the password when it is not set`, async () => {
       const viaBroker = await runJob(job, BROKER_ENV);
+      assert.equal(viaBroker.signal, null, viaBroker.output);
+      assert.equal(viaBroker.code, 0, viaBroker.output);
       assert.deepEqual(viaBroker.paths.slice(0, 2), BROKER_SIGN_IN, viaBroker.output);
       assert.ok(
         viaBroker.paths.some(called => called.startsWith('/rest/v1/')),
@@ -565,6 +601,8 @@ describe('job command lines', () => {
         RATE_WORKER_EMAIL: 'worker@example.test',
         RATE_WORKER_PASSWORD: 'pw',
       });
+      assert.equal(viaPassword.signal, null, viaPassword.output);
+      assert.equal(viaPassword.code, 0, viaPassword.output);
       assert.equal(viaPassword.paths[0], '/auth/v1/token', viaPassword.output);
       assert.ok(!viaPassword.paths.includes(BROKER_SIGN_IN[0]!));
       assert.equal(viaPassword.passwordBody?.email, 'worker@example.test');
@@ -572,6 +610,8 @@ describe('job command lines', () => {
       assert.equal(viaPassword.paths.at(-1), '/auth/v1/logout?scope=global');
 
       const halfSet = await runJob(job, { RATE_WORKER_BROKER_SECRET: SECRET });
+      assert.equal(halfSet.signal, null, halfSet.output);
+      assert.ok(halfSet.code !== null && halfSet.code !== 0, halfSet.output);
       assert.deepEqual(halfSet.paths, []);
       assert.match(halfSet.output, /must be set together/);
       assert.ok(!halfSet.output.includes(SECRET));

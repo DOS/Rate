@@ -2622,7 +2622,6 @@ export async function createResolveClient(
 
   const envSnapshot = snapshotResolveEnv(safeEnv);
   scrubRateWorkerBrokerSecret(env);
-  const broker = resolveRateWorkerBrokerConfig(envSnapshot);
   const secretKey =
     readEnvVarStrict(envSnapshot, 'SUPABASE_SECRET_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
@@ -2654,6 +2653,8 @@ export async function createResolveClient(
     return { client, signOut: async () => undefined };
   }
 
+  // Read only for a rate_worker sign-in: unused broker settings must not stop the secret key.
+  const broker = resolveRateWorkerBrokerConfig(envSnapshot);
   const key =
     readEnvVarStrict(envSnapshot, 'SUPABASE_PUBLISHABLE_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
