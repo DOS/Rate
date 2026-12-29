@@ -187,7 +187,9 @@ function extractMarkdownUrls(md: string): Set<string> {
   return new Set(Array.from(md.matchAll(/https:\/\/[^\s)>`]+/g), (m) => m[0]));
 }
 
-/** The one discovery line every Markdown surface uses for the MCP card (#6572). */
+/** MCP discovery lines shared by the Markdown views (#6572). */
+const MCP_SERVER_LINE =
+  '- Rate MCP Server (Streamable HTTP): https://mcp.rate.vn (alias: https://rate.vn/api/mcp)';
 const MCP_SERVER_CARD_LINE =
   '- MCP Server Card: https://rate.vn/.well-known/mcp/server-card.json (legacy descriptor: https://rate.vn/.well-known/mcp.json)';
 
@@ -1146,6 +1148,8 @@ async function runTests() {
     stats,
   });
   assertCleanMarkdown(homeMd, 'renderHomeMarkdown');
+  assert.ok(homeMd.split('\n').includes(MCP_SERVER_LINE));
+  assert.ok(homeMd.split('\n').includes(MCP_SERVER_CARD_LINE));
 
   const devMd = renderDevelopersMarkdown({
     locale: 'en',
@@ -1163,11 +1167,7 @@ async function runTests() {
   assert.ok(devMd.includes('/privacy-policy'));
   assert.ok(devMd.includes('/contact-us'));
   const devLines = devMd.split('\n');
-  assert.ok(
-    devLines.includes(
-      '- Rate MCP Server (Streamable HTTP): https://mcp.rate.vn (alias: https://rate.vn/api/mcp)'
-    )
-  );
+  assert.ok(devLines.includes(MCP_SERVER_LINE));
   assert.ok(devLines.includes(MCP_SERVER_CARD_LINE));
   const devRoutesLine = devLines.find((line) =>
     line.includes('Negotiable public routes')
@@ -2042,6 +2042,7 @@ async function runTests() {
       )
     );
     assert.ok(negNotFoundUrls.has('https://rate.vn/.well-known/mcp.json'));
+    assert.ok(negNotFoundBody.split('\n').includes(MCP_SERVER_LINE));
     assert.ok(negNotFoundBody.split('\n').includes(MCP_SERVER_CARD_LINE));
 
     // Direct /api/v1/rate/markdown with spoofed '1', wrong-path, or wrong-locale
@@ -2741,6 +2742,7 @@ async function runTests() {
         )
       );
       assert.ok(standalone404Urls.has('https://rate.vn/.well-known/mcp.json'));
+      assert.ok(standalone404Md.split('\n').includes(MCP_SERVER_LINE));
       assert.ok(standalone404Md.split('\n').includes(MCP_SERVER_CARD_LINE));
 
       // Complete filesystem coverage guard: every App Router page under
