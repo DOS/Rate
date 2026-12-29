@@ -2714,3 +2714,73 @@ test('issue #6318: postJsonWithTimeout strips credential fields from HTTP error 
     }
   );
 });
+
+test('issue #6321: redactAndBoundErrorText redacts quoted Auth/Bearer tokens (plain and JSON-escaped)', () => {
+  const cases = [
+    ['Authorization: Bearer "fake-secret"', ['fake-secret'], '[redacted-auth]'],
+    ["Authorization: Bearer 'fake-secret'", ['fake-secret'], '[redacted-auth]'],
+    ['Authorization: Basic "dXNlcjpwYXNz"', ['dXNlcjpwYXNz'], '[redacted-auth]'],
+    ['Proxy-Authorization: Bearer "proxy-secret-val"', ['proxy-secret-val'], '[redacted-auth]'],
+    ['Authorization: Bearer "secret with spaces"', ['secret with spaces', 'with spaces'], '[redacted-auth]'],
+    ['Authorization: Bearer "unterminated-auth-secret', ['unterminated-auth-secret'], '[redacted-auth]'],
+    ['Authorization: Bearer \\"esc-bearer-secret\\"', ['esc-bearer-secret'], '[redacted-auth]'],
+    ['Authorization: Basic \\"ZXNjOnBhc3M=\\"', ['ZXNjOnBhc3M='], '[redacted-auth]'],
+    ['{"Authorization":"Bearer \\"json-nested-secret\\""}', ['json-nested-secret'], '[redacted-auth]'],
+    ['Bearer "standalone-dq-secret"', ['standalone-dq-secret'], 'Bearer [redacted-token]'],
+    ["Bearer 'standalone-sq-secret'", ['standalone-sq-secret'], 'Bearer [redacted-token]'],
+    ['Bearer \\"standalone-esc-secret\\"', ['standalone-esc-secret'], 'Bearer [redacted-token]'],
+    ['Bearer "standalone secret spaces"', ['standalone secret spaces', 'spaces'], 'Bearer [redacted-token]'],
+    ['Bearer "unterminated-standalone-secret', ['unterminated-standalone-secret'], 'Bearer [redacted-token]'],
+  ];
+
+  for (const [input, secrets, expectedToken] of cases) {
+    const out = redactAndBoundErrorText(input, 500);
+    for (const secret of secrets) {
+      assert.equal(out.includes(secret), false, `secret leaked for "${input}": "${out}"`);
+    }
+    assert.ok(out.includes(expectedToken), `expected "${expectedToken}" for "${input}", got "${out}"`);
+  }
+
+  // Preserves already-redacted bearer placeholder.
+  assert.equal(redactAndBoundErrorText('Bearer [redacted-token]'), 'Bearer [redacted-token]');
+});
+
+test('issue #6321: resolveProviderEnv rejects interior whitespace, control chars, and non-ASCII without leaking key value', () => {
+  const badKeys = [
+    ['CR inside key', 'sk-bad\rkey-secret-123'],
+    ['LF inside key', 'sk-bad\nkey-secret-123'],
+    ['space inside key', 'sk-bad key-secret-123'],
+    ['tab inside key', 'sk-bad\tkey-secret-123'],
+    ['NUL control char', 'sk-bad\x00key-secret-123'],
+    ['DEL control char', 'sk-bad\x7fkey-secret-123'],
+    ['non-ASCII letter', 'sk-bad\u00e9key-secret-123'],
+    ['non-ASCII symbol', 'sk-bad\u2014key-secret-123'],
+  ];
+
+  for (const [label, badKey] of badKeys) {
+    assert.throws(
+      () =>
+        resolveProviderEnv({
+          provider: 'openai',
+          env: { OPENAI_API_KEY: badKey },
+        }),
+      (err) => {
+        assert.equal(err instanceof Error, true, label);
+        assert.match(err.message, /Invalid API key format/);
+        assert.equal(err.message.includes(badKey), false, `${label}: full key leaked`);
+        assert.equal(err.message.includes('sk-bad'), false, `${label}: key prefix leaked`);
+        assert.equal(err.message.includes('key-secret-123'), false, `${label}: key suffix leaked`);
+        return true;
+      },
+      `expected rejection for ${label}`
+    );
+  }
+
+  // Leading/trailing whitespace is trimmed and valid printable ASCII passes.
+  const valid = resolveProviderEnv({
+    provider: 'openai',
+    env: { OPENAI_API_KEY: '  sk-valid_key.123+/=  \n' },
+  });
+  assert.equal(valid.apiKey, 'sk-valid_key.123+/=');
+  assert.equal(valid.resolvedEnvName, 'OPENAI_API_KEY');
+});
