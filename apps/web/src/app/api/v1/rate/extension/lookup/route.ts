@@ -720,7 +720,7 @@ export async function GET(request: NextRequest) {
         'Rate limit exceeded. Maximum 60 lookup requests per minute.',
         ERROR_HEADERS,
         60,
-        rateLimitCheck
+        { ...rateLimitCheck, windowSeconds: 60 }
       );
     }
 

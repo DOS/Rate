@@ -530,7 +530,7 @@ function quotaExceededResponse(
         [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
       },
       60,
-      rateLimitCheck
+      { ...rateLimitCheck, windowSeconds: 60 }
     )
   );
 }
@@ -657,7 +657,7 @@ async function handleIntentCheckPost(
             [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
           },
           60,
-          ingressCheck
+          { ...ingressCheck, windowSeconds: 60 }
         )
       );
     }
