@@ -1549,4 +1549,69 @@ describe('GET /api/v1/rate/origin-lookup (DOS/Rate#4334)', () => {
       }
     );
   });
+
+  it('sets and exposes RateLimit-Policy on 429 responses for both ?fresh=1 and inspect limiters (DOS/Rate#6403)', async () => {
+    await withStubbedSupabase(
+      () => jsonResponse(200, []),
+      async () => {
+        const freshIp = '203.0.113.240';
+        let fresh429: Response | null = null;
+        for (let i = 0; i < 11; i += 1) {
+          const res = await route.GET(
+            new NextRequest(
+              'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165&fresh=1',
+              { headers: { 'x-forwarded-for': freshIp } }
+            )
+          );
+          if (res.status === 429) {
+            fresh429 = res;
+            break;
+          }
+        }
+        assert.ok(fresh429, 'expected 429 after 10 ?fresh=1 requests');
+        assert.equal(fresh429.headers.get('ratelimit-limit'), '10');
+        assert.equal(fresh429.headers.get('ratelimit-remaining'), '0');
+        assert.equal(fresh429.headers.get('ratelimit-policy'), '10;w=60');
+        const freshExposed = (
+          fresh429.headers.get('access-control-expose-headers') ?? ''
+        )
+          .split(',')
+          .map((token) => token.trim());
+        assert.ok(
+          freshExposed.includes('RateLimit-Policy'),
+          `expected RateLimit-Policy in Access-Control-Expose-Headers, got: ${freshExposed.join(', ')}`
+        );
+        assert.ok(freshExposed.includes('Retry-After'));
+
+        const inspectIp = '203.0.113.241';
+        let inspect429: Response | null = null;
+        for (let i = 0; i < 31; i += 1) {
+          const res = await route.GET(
+            new NextRequest(
+              'https://rate.vn/api/v1/rate/origin-lookup?code=8934563138165',
+              { headers: { 'x-forwarded-for': inspectIp } }
+            )
+          );
+          if (res.status === 429) {
+            inspect429 = res;
+            break;
+          }
+        }
+        assert.ok(inspect429, 'expected 429 after 30 inspect requests');
+        assert.equal(inspect429.headers.get('ratelimit-limit'), '30');
+        assert.equal(inspect429.headers.get('ratelimit-remaining'), '0');
+        assert.equal(inspect429.headers.get('ratelimit-policy'), '30;w=60');
+        const inspectExposed = (
+          inspect429.headers.get('access-control-expose-headers') ?? ''
+        )
+          .split(',')
+          .map((token) => token.trim());
+        assert.ok(
+          inspectExposed.includes('RateLimit-Policy'),
+          `expected RateLimit-Policy in Access-Control-Expose-Headers, got: ${inspectExposed.join(', ')}`
+        );
+        assert.ok(inspectExposed.includes('Retry-After'));
+      }
+    );
+  });
 });

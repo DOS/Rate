@@ -552,7 +552,7 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
       }
     });
 
-    it('emits unknown on 400, 429 (with CORS expose header and omitted RateLimit-Policy), 500, and 503', async () => {
+    it('emits unknown on 400, 429 (with CORS expose header and RateLimit-Policy), 500, and 503', async () => {
       await withStubbedOriginLookup(
         async () =>
           makeMatchedResult({
@@ -591,10 +591,11 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
             res429Fresh.headers.get(DATA_FRESHNESS_HEADER),
             DATA_FRESHNESS_UNKNOWN
           );
-          assert.equal(res429Fresh.headers.get('ratelimit-policy'), null);
+          assert.equal(res429Fresh.headers.get('ratelimit-policy'), '10;w=60');
           const exposeFresh =
             res429Fresh.headers.get('access-control-expose-headers') ?? '';
           assert.ok(exposeFresh.includes('Retry-After'));
+          assert.ok(exposeFresh.includes('RateLimit-Policy'));
           assert.ok(exposeFresh.includes(DATA_FRESHNESS_HEADER));
           assert.equal(
             captured429.filter(
