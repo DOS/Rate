@@ -2077,7 +2077,29 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
         {
           post?: {
             operationId?: string;
-            responses?: Record<string, unknown>;
+            responses?: Record<
+              string,
+              {
+                description?: string;
+                headers?: Record<
+                  string,
+                  { schema?: { example?: string | number } }
+                >;
+              }
+            >;
+          };
+          delete?: {
+            operationId?: string;
+            responses?: Record<
+              string,
+              {
+                description?: string;
+                headers?: Record<
+                  string,
+                  { schema?: { example?: string | number } }
+                >;
+              }
+            >;
           };
         }
       >;
@@ -2126,6 +2148,83 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
     assert.ok(checkResponses['503']);
     assert.ok(spec.components.schemas.ShoppingIntentCheckItemInput);
     assert.ok(spec.components.schemas.ShoppingIntentCheckResultItem);
+
+    const expected429Parity: Array<{
+      path: string;
+      method: 'post' | 'delete';
+      limit: number;
+      policy: string;
+    }> = [
+      {
+        path: '/api/v1/rate/watchlist/intent-parse',
+        method: 'post',
+        limit: 60,
+        policy: '60;w=60',
+      },
+      {
+        path: '/api/v1/rate/watchlist/intent-match',
+        method: 'post',
+        limit: 20,
+        policy: '20;w=60',
+      },
+      {
+        path: '/api/v1/rate/watchlist/intent-check',
+        method: 'post',
+        limit: 20,
+        policy: '20;w=60',
+      },
+      {
+        path: '/api/v1/rate/extension/observation',
+        method: 'post',
+        limit: 60,
+        policy: '60;w=60',
+      },
+      {
+        path: '/api/v1/rate/extension/submitter',
+        method: 'post',
+        limit: 10,
+        policy: '10;w=60',
+      },
+      {
+        path: '/api/v1/rate/extension/submitter',
+        method: 'delete',
+        limit: 10,
+        policy: '10;w=60',
+      },
+    ];
+
+    for (const entry of expected429Parity) {
+      const resp429 =
+        spec.paths[entry.path]?.[entry.method]?.responses?.['429'];
+      assert.ok(
+        resp429,
+        `OpenAPI 429 response missing for ${entry.method.toUpperCase()} ${entry.path}`
+      );
+      assert.equal(
+        resp429.headers?.['RateLimit-Limit']?.schema?.example,
+        entry.limit,
+        `RateLimit-Limit mismatch for ${entry.method.toUpperCase()} ${entry.path}`
+      );
+      assert.equal(
+        resp429.headers?.['RateLimit-Policy']?.schema?.example,
+        entry.policy,
+        `RateLimit-Policy mismatch for ${entry.method.toUpperCase()} ${entry.path}`
+      );
+      assert.equal(
+        resp429.headers?.['Retry-After']?.schema?.example,
+        60,
+        `Retry-After mismatch for ${entry.method.toUpperCase()} ${entry.path}`
+      );
+      assert.equal(
+        resp429.headers?.['Cache-Control']?.schema?.example,
+        'no-store',
+        `Cache-Control mismatch for ${entry.method.toUpperCase()} ${entry.path}`
+      );
+    }
+
+    const check429Description = checkResponses['429']?.description ?? '';
+    assert.match(check429Description, /20;w=60/);
+    assert.match(check429Description, /60;w=60/);
   });
 });
 
