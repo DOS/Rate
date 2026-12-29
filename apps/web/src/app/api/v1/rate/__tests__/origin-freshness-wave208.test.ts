@@ -767,7 +767,7 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
       );
     });
 
-    it('emits unknown on 400, 404, 429 (with CORS expose header and omitted RateLimit-Policy), 500, and 503', async () => {
+    it('emits unknown on 400, 404, 429 (with CORS expose header and RateLimit-Policy), 500, and 503', async () => {
       setRateClientForTests(makeEvidenceClient(null));
 
       // 400 invalid UID
@@ -817,10 +817,14 @@ describe('Wave 208: X-Rate-Data-Freshness on origin-lookup and origin-evidence (
         res429.headers.get(DATA_FRESHNESS_HEADER),
         DATA_FRESHNESS_UNKNOWN
       );
-      assert.equal(res429.headers.get('ratelimit-policy'), null);
-      const expose429 =
-        res429.headers.get('access-control-expose-headers') ?? '';
+      assert.equal(res429.headers.get('ratelimit-policy'), '30;w=60');
+      const expose429 = (
+        res429.headers.get('access-control-expose-headers') ?? ''
+      )
+        .split(',')
+        .map((token) => token.trim());
       assert.ok(expose429.includes('Retry-After'));
+      assert.ok(expose429.includes('RateLimit-Policy'));
       assert.ok(expose429.includes(DATA_FRESHNESS_HEADER));
       assert.equal(
         captured429.filter(

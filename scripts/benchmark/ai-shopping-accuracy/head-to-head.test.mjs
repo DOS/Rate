@@ -686,7 +686,7 @@ function createDeterministicHeadToHeadFetch({ provider }) {
           id: rpc.id,
           result: {
             protocolVersion: '2025-06-18',
-            serverInfo: { name: 'rate-vn-shopping-mcp', version: '1.1.0' },
+            serverInfo: { name: 'rate-vn-shopping-mcp', version: '1.1.1' },
           },
         });
       }

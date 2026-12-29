@@ -540,9 +540,14 @@ describe('Wave 184 OpenAPI rate/origin-evidence 400, 503, and param bounds parit
       'nosniff'
     );
     assert.equal(
-      resp429.headers?.['RateLimit-Policy'],
-      undefined,
-      '429 must omit RateLimit-Policy to match buildNullProtoRateLimitResponse'
+      resp429.headers?.['RateLimit-Policy']?.schema?.example,
+      '30;w=60',
+      '429 must document RateLimit-Policy: 30;w=60 to match buildNullProtoRateLimitResponse'
+    );
+    assert.match(
+      desc429,
+      /RateLimit-Policy:\s*30;w=60/,
+      '429 description must document RateLimit-Policy: 30;w=60'
     );
 
     const resp500 = assertPublicNoStoreApiError(
@@ -959,7 +964,13 @@ describe('Wave 184 OpenAPI rate/origin-evidence 400, 503, and param bounds parit
     assert.equal(rlRes.status, 429);
     assert.equal(rlRes.headers.get('cache-control'), 'no-store');
     assert.equal(rlRes.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(rlRes.headers.get('ratelimit-policy'), null);
+    assert.equal(rlRes.headers.get('ratelimit-policy'), '30;w=60');
+    const rlExposed = (rlRes.headers.get('access-control-expose-headers') ?? '')
+      .split(',')
+      .map((token) => token.trim());
+    assert.ok(rlExposed.includes('RateLimit-Policy'));
+    assert.ok(rlExposed.includes('Retry-After'));
+    assert.ok(rlExposed.includes('X-Rate-Data-Freshness'));
     assert.equal(rlRes.headers.get('ratelimit-limit'), '30');
     assert.equal(rlRes.headers.get('ratelimit-remaining'), '0');
     assert.ok(Number(rlRes.headers.get('ratelimit-reset')) >= 1);
