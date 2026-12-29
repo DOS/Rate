@@ -469,15 +469,140 @@ function stripTrailingUrlPunctuation(rawUrl) {
   return rawUrl.slice(0, end);
 }
 
-function findSafePipeBoundary(rawUrl) {
+const BLOCKQUOTE_PREFIX_RE = /^(?:[ \t]*>)+[ \t]*/;
+const GFM_TABLE_DELIMITER_RE =
+  /^(?:[ \t]*>)*[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*\r?$/;
+const GFM_NON_TABLE_BLOCK_RE = /^(?:`{3}|~{3}|#{1,6}(?:[ \t]|$))/;
+
+function hasEvenBackslashesBefore(text, index) {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 0;
+}
+
+function getLineBounds(text, pos) {
+  const start = text.lastIndexOf('\n', pos) + 1;
+  const endRaw = text.indexOf('\n', start);
+  return { start, end: endRaw === -1 ? text.length : endRaw };
+}
+
+function parseBlockquotePrefix(text, start, end) {
+  const m = BLOCKQUOTE_PREFIX_RE.exec(text.slice(start, end));
+  if (!m) return { depth: 0, length: 0 };
+  let depth = 0;
+  for (let i = 0; i < m[0].length; i += 1) {
+    if (m[0][i] === '>') depth += 1;
+  }
+  return { depth, length: m[0].length };
+}
+
+function hasUnescapedPipe(text, start, end) {
+  for (let i = start; i < end; i += 1) {
+    if (text[i] === '|' && hasEvenBackslashesBefore(text, i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isGfmTableCandidateLine(text, start, end, bqLen) {
+  const contentStart = start + bqLen;
+  const content = text.slice(contentStart, end).trimStart();
+  if (!content || GFM_NON_TABLE_BLOCK_RE.test(content)) return false;
+  return hasUnescapedPipe(text, contentStart, end);
+}
+
+function getGfmTableLineState(text, lineStart, lineEnd, cache) {
+  if (cache.has(lineStart)) return cache.get(lineStart);
+  const bq = parseBlockquotePrefix(text, lineStart, lineEnd);
+  if (!isGfmTableCandidateLine(text, lineStart, lineEnd, bq.length)) {
+    cache.set(lineStart, 'none');
+    return 'none';
+  }
+  if (GFM_TABLE_DELIMITER_RE.test(text.slice(lineStart, lineEnd))) {
+    cache.set(lineStart, 'delimiter');
+    return 'delimiter';
+  }
+  // Check header row: immediately followed by a delimiter row at the same blockquote depth.
+  if (lineEnd < text.length) {
+    const nextStart = lineEnd + 1;
+    const nextEndRaw = text.indexOf('\n', nextStart);
+    const nextEnd = nextEndRaw === -1 ? text.length : nextEndRaw;
+    const nextBq = parseBlockquotePrefix(text, nextStart, nextEnd);
+    if (
+      nextBq.depth === bq.depth &&
+      GFM_TABLE_DELIMITER_RE.test(text.slice(nextStart, nextEnd))
+    ) {
+      cache.set(lineStart, 'header');
+      return 'header';
+    }
+  }
+  // Walk upward across contiguous table candidates at the same blockquote depth.
+  const visited = [lineStart];
+  let resolved = 'none';
+  let cursorStart = lineStart;
+  while (cursorStart > 0) {
+    const prevEnd = cursorStart - 1;
+    const prevStart = text.lastIndexOf('\n', prevEnd - 1) + 1;
+    const cachedPrev = cache.get(prevStart);
+    if (cachedPrev !== undefined) {
+      if (cachedPrev === 'body') {
+        const prevBq = parseBlockquotePrefix(text, prevStart, prevEnd);
+        if (prevBq.depth === bq.depth) {
+          resolved = 'body';
+          break;
+        }
+      }
+      if (cachedPrev !== 'delimiter') {
+        break;
+      }
+    }
+    const prevBq = parseBlockquotePrefix(text, prevStart, prevEnd);
+    if (prevBq.depth !== bq.depth) break;
+    if (GFM_TABLE_DELIMITER_RE.test(text.slice(prevStart, prevEnd))) {
+      cache.set(prevStart, 'delimiter');
+      if (prevStart > 0) {
+        const headerEnd = prevStart - 1;
+        const headerStart = text.lastIndexOf('\n', headerEnd - 1) + 1;
+        const headerBq = parseBlockquotePrefix(text, headerStart, headerEnd);
+        if (
+          headerBq.depth === bq.depth &&
+          isGfmTableCandidateLine(text, headerStart, headerEnd, headerBq.length) &&
+          !GFM_TABLE_DELIMITER_RE.test(text.slice(headerStart, headerEnd))
+        ) {
+          resolved = 'body';
+        }
+      }
+      break;
+    }
+    if (!isGfmTableCandidateLine(text, prevStart, prevEnd, prevBq.length)) break;
+    visited.push(prevStart);
+    cursorStart = prevStart;
+  }
+  for (const s of visited) {
+    cache.set(s, resolved);
+  }
+  return resolved;
+}
+
+function findSafePipeBoundary(
+  rawUrl,
+  { requireFollowingUrl = false, allowGfmTablePipe = false } = {}
+) {
   const schemeSep = rawUrl.indexOf('://');
   if (schemeSep === -1) return -1;
   const afterScheme = schemeSep + 3;
   let authEnd = rawUrl.length;
+  let queryOrFragStart = rawUrl.length;
   for (let i = afterScheme; i < rawUrl.length; i += 1) {
     const ch = rawUrl[i];
-    if (ch === '/' || ch === '?' || ch === '#') {
+    if (authEnd === rawUrl.length && (ch === '/' || ch === '?' || ch === '#')) {
       authEnd = i;
+    }
+    if (ch === '?' || ch === '#') {
+      queryOrFragStart = i;
       break;
     }
   }
@@ -485,10 +610,26 @@ function findSafePipeBoundary(rawUrl) {
   while (searchFrom < rawUrl.length) {
     const pipeIdx = rawUrl.indexOf('|', searchFrom);
     if (pipeIdx === -1) return -1;
-    if (pipeIdx >= authEnd) return pipeIdx;
-    const atIdx = rawUrl.indexOf('@', pipeIdx + 1);
-    if (atIdx === -1 || atIdx >= authEnd) return pipeIdx;
-    searchFrom = pipeIdx + 1;
+    const inAuthority = pipeIdx < authEnd;
+    if (inAuthority) {
+      const atIdx = rawUrl.indexOf('@', pipeIdx + 1);
+      if (atIdx !== -1 && atIdx < authEnd) {
+        searchFrom = pipeIdx + 1;
+        continue;
+      }
+    }
+    if (requireFollowingUrl) {
+      const isUnescaped = hasEvenBackslashesBefore(rawUrl, pipeIdx);
+      if (isUnescaped) {
+        if (!inAuthority && allowGfmTablePipe) return pipeIdx;
+        if (pipeIdx < queryOrFragStart && /^\|[*`]*https?:\/\//i.test(rawUrl.slice(pipeIdx))) {
+          return pipeIdx;
+        }
+      }
+      searchFrom = pipeIdx + 1;
+      continue;
+    }
+    return pipeIdx;
   }
   return -1;
 }
@@ -497,21 +638,41 @@ function extractBareUrls(text) {
   if (typeof text !== 'string' || text.length === 0) return [];
   const urls = [];
   const re = new RegExp(BARE_URL_RE.source, BARE_URL_RE.flags);
+  const tableLineCache = new Map();
+  let currentLineStart = -1;
+  let lineHasTablePipe = false;
+  let lineIsGfmTable = false;
+  let gapStart = 0;
   let match;
   while ((match = re.exec(text)) !== null) {
     const raw = match[1];
     const prefixLen = match[0].length - raw.length;
+    const rawStart = match.index + prefixLen;
     let candidate = raw;
-    const lineStart = text.lastIndexOf('\n', match.index) + 1;
-    const isTableCell =
-      (prefixLen === 1 && match[0][0] === '|') ||
-      text.slice(lineStart, match.index + prefixLen).trimStart().startsWith('|');
-    if (isTableCell) {
-      const pipeCut = findSafePipeBoundary(raw);
-      if (pipeCut !== -1) {
-        candidate = raw.slice(0, pipeCut);
-        re.lastIndex = match.index + prefixLen + pipeCut;
+    const { start: lineStart, end: lineEnd } = getLineBounds(text, match.index);
+    if (lineStart !== currentLineStart) {
+      currentLineStart = lineStart;
+      lineHasTablePipe = false;
+      const bq = parseBlockquotePrefix(text, lineStart, lineEnd);
+      const tableState = getGfmTableLineState(text, lineStart, lineEnd, tableLineCache);
+      lineIsGfmTable = tableState === 'header' || tableState === 'body';
+      gapStart = lineStart + Math.min(bq.length, rawStart - lineStart);
+    }
+    if (!lineHasTablePipe && gapStart < rawStart) {
+      if (hasUnescapedPipe(text, gapStart, rawStart)) {
+        lineHasTablePipe = true;
       }
+    }
+    const pipeCut = findSafePipeBoundary(raw, {
+      requireFollowingUrl: !lineHasTablePipe,
+      allowGfmTablePipe: lineIsGfmTable,
+    });
+    if (pipeCut !== -1) {
+      candidate = raw.slice(0, pipeCut);
+      re.lastIndex = rawStart + pipeCut;
+      gapStart = rawStart + pipeCut;
+    } else {
+      gapStart = rawStart + raw.length;
     }
     urls.push(stripTrailingUrlPunctuation(candidate));
   }
