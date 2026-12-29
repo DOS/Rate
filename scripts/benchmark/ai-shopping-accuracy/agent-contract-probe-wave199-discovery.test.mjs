@@ -1336,6 +1336,44 @@ test('issue #6401: agent-card enforces verify-product-origin skill and server-ca
   }
 });
 
+test('issue #6446: server-card enforces canonical links.aiPlugin and links.agentCard cross-links', () => {
+  const fixtures = buildDryRunFixtures();
+  const serverHeaders = fixtures.wellKnownMcpServerCard.headers;
+  const baseServer = () => JSON.parse(fixtures.wellKnownMcpServerCard.body);
+
+  const okRes = evaluateWellKnownMcpServerCard(baseServer(), {
+    headers: serverHeaders,
+    latencyMs: 10,
+  });
+  assert.equal(okRes.pass, true);
+  assert.equal(okRes.checks.find((c) => c.id === 'canonical_rate_urls')?.pass, true);
+
+  const secret = 'alice@example.com-secretpass';
+  const badCases = [
+    ['missing-aiPlugin', (c) => delete c.links.aiPlugin, /links\.aiPlugin/],
+    ['missing-agentCard', (c) => delete c.links.agentCard, /links\.agentCard/],
+    ['wrong-path-aiPlugin', (c) => { c.links.aiPlugin = `${CANONICAL_RATE_ORIGIN}/.well-known/other.json?token=${secret}`; }, /links\.aiPlugin/],
+    ['wrong-path-agentCard', (c) => { c.links.agentCard = `${CANONICAL_RATE_ORIGIN}/.well-known/other-card.json?token=${secret}`; }, /links\.agentCard/],
+    ['foreign-host-aiPlugin', (c) => { c.links.aiPlugin = `https://user:${secret}@evil.example/.well-known/ai-plugin.json`; }, null],
+    ['foreign-host-agentCard', (c) => { c.links.agentCard = `https://user:${secret}@evil.example/.well-known/agent-card.json`; }, null],
+  ];
+  for (const [label, mutate, expectedPattern] of badCases) {
+    const mutated = baseServer();
+    mutate(mutated);
+    const res = evaluateWellKnownMcpServerCard(mutated, {
+      headers: serverHeaders,
+      latencyMs: 10,
+    });
+    assert.equal(res.pass, false, `server-card should fail for ${label}`);
+    const urlCheck = res.checks.find((c) => c.id === 'canonical_rate_urls');
+    assert.equal(urlCheck?.pass, false, `canonical_rate_urls should fail for ${label}`);
+    if (expectedPattern) {
+      assert.match(String(urlCheck?.sample ?? ''), expectedPattern, `sample for ${label}`);
+    }
+    assert.equal(JSON.stringify(res).includes(secret), false, `leaked secret for ${label}`);
+  }
+});
+
 test('probe source preserves CodeQL URL substring safety and ASCII hyphen hygiene', () => {
   const source = fs.readFileSync(PROBE_SOURCE_PATH, 'utf8');
   assert.equal(source.includes('.includes(CANONICAL_RATE_ORIGIN)'), false);
