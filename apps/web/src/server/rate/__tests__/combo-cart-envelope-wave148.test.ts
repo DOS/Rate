@@ -191,7 +191,7 @@ function makeOffer(
     price_current: priceCurrent,
     price_original: null,
     availability: 'in_stock',
-    observed_at: '2026-12-26T00:00:00Z',
+    observed_at: new Date(Date.now() - 86_400_000).toISOString(),
     url: `https://${platform}.vn/item/${id}`,
     merchant: merchantId
       ? {
@@ -810,7 +810,7 @@ describe('Wave 148: combo-cart envelope hardening & merchant profile outage trac
                   price_current: 15_000_000,
                   price_original: null,
                   availability: 'in_stock',
-                  observed_at: '2026-12-26T00:00:00Z',
+                  observed_at: new Date(Date.now() - 86_400_000).toISOString(),
                   discount_analysis: null,
                 },
               ],
@@ -870,7 +870,7 @@ describe('Wave 148: combo-cart envelope hardening & merchant profile outage trac
                 price_current: 15_000_000,
                 price_original: null,
                 availability: 'in_stock',
-                observed_at: '2026-12-26T00:00:00Z',
+                observed_at: new Date(Date.now() - 86_400_000).toISOString(),
                 discount_analysis: null,
               },
             ],
@@ -895,6 +895,7 @@ describe('Wave 148: combo-cart envelope hardening & merchant profile outage trac
 
   it('GET /api/v1/rate/combo-cart emits Cache-Control: no-store on 1xx/205/3xx/malformed category envelopes and merchant profile outages', async () => {
     process.env.RATE_ITEM_MODEL = '0';
+    const observedAt = new Date(Date.now() - 86_400_000).toISOString();
 
     const trustOfferRows = [
       {
@@ -912,7 +913,7 @@ describe('Wave 148: combo-cart envelope hardening & merchant profile outage trac
         rating_count: 100,
         url: 'https://shopee.vn/item/w148-a',
         availability: 'in_stock',
-        observed_at: '2026-12-26T00:00:00Z',
+        observed_at: observedAt,
         merchant_name: 'Wave 148 Official Store',
         merchant_is_official: true,
         merchant_location: 'TP.HCM',
@@ -937,7 +938,7 @@ describe('Wave 148: combo-cart envelope hardening & merchant profile outage trac
         rating_count: 100,
         url: 'https://shopee.vn/item/w148-b',
         availability: 'in_stock',
-        observed_at: '2026-12-26T00:00:00Z',
+        observed_at: observedAt,
         merchant_name: 'Wave 148 Official Store',
         merchant_is_official: true,
         merchant_location: 'TP.HCM',
