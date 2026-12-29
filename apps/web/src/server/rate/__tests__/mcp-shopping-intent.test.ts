@@ -19,7 +19,10 @@ import {
   handleMcpHttpPost,
   type McpDataReaders,
 } from '../mcp';
-import { parseShoppingIntent } from '../shopping-intent';
+import {
+  INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+  parseShoppingIntent,
+} from '../shopping-intent';
 import type { MasterProduct, MerchantOffer } from '@/lib/rate-api';
 import * as agentCardRoute from '@/app/.well-known/agent-card.json/route';
 import * as legacyMcpRoute from '@/app/.well-known/mcp.json/route';
@@ -841,9 +844,13 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
     assert.equal(res429.headers.get('RateLimit-Remaining'), '0');
     assert.equal(res429.headers.get('RateLimit-Reset'), '42');
     const json429 = (await res429.json()) as {
-      error?: { code: number; data?: { code?: string } };
+      error?: { code: number; message?: string; data?: { code?: string } };
     };
     assert.equal(json429.error?.code, -32029);
+    assert.equal(
+      json429.error?.message,
+      `Rate limit exceeded. Maximum ${INTENT_MATCH_CLIENT_LIMIT_PER_MIN} shopping intent match requests per minute.`
+    );
     assert.equal(json429.error?.data?.code, 'RATE_LIMIT_EXCEEDED');
     assert.equal(matcherCalls, 0);
 
@@ -880,15 +887,20 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
     const json429Deployment = (await res429Deployment.json()) as {
       error?: {
         code: number;
+        message?: string;
         data?: { code?: string; retryAfterSeconds?: number };
       };
     };
     assert.equal(json429Deployment.error?.code, -32029);
+    assert.equal(
+      json429Deployment.error?.message,
+      'Shopping intent matching is temporarily at deployment capacity. Please retry shortly.'
+    );
     assert.equal(json429Deployment.error?.data?.code, 'RATE_LIMIT_EXCEEDED');
     assert.equal(json429Deployment.error?.data?.retryAfterSeconds, 31);
     assert.equal(matcherCalls, 0);
 
-    // 1c. Inherited Object.prototype.scope cannot suppress client-scope RateLimit-* headers
+    // 1c. Inherited Object.prototype.scope cannot suppress client-scope RateLimit-* headers or rewrite copy
     const proto = Object.prototype as Record<string, unknown>;
     const hadScopeProp = Object.prototype.hasOwnProperty.call(proto, 'scope');
     const prevScopeDesc = Object.getOwnPropertyDescriptor(proto, 'scope');
@@ -917,6 +929,13 @@ describe('DOS/Rate#5952 match_shopping_intent MCP tool & build-shopping-plan pro
       assert.equal(res429Polluted.headers.get('RateLimit-Limit'), '20');
       assert.equal(res429Polluted.headers.get('RateLimit-Remaining'), '0');
       assert.equal(res429Polluted.headers.get('RateLimit-Reset'), '29');
+      const json429Polluted = (await res429Polluted.json()) as {
+        error?: { code: number; message?: string };
+      };
+      assert.equal(
+        json429Polluted.error?.message,
+        `Rate limit exceeded. Maximum ${INTENT_MATCH_CLIENT_LIMIT_PER_MIN} shopping intent match requests per minute.`
+      );
       assert.equal(matcherCalls, 0);
     } finally {
       if (hadScopeProp && prevScopeDesc) {

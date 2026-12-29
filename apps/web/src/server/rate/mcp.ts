@@ -16580,7 +16580,9 @@ export async function handleMcpHttpPost(
                     429,
                     requestId,
                     -32029,
-                    `Rate limit exceeded. Maximum ${INTENT_MATCH_CLIENT_LIMIT_PER_MIN} shopping intent match requests per minute.`,
+                    isDeploymentScope
+                      ? 'Shopping intent matching is temporarily at deployment capacity. Please retry shortly.'
+                      : `Rate limit exceeded. Maximum ${INTENT_MATCH_CLIENT_LIMIT_PER_MIN} shopping intent match requests per minute.`,
                     {
                       code: 'RATE_LIMIT_EXCEEDED',
                       retryAfterSeconds: limitRetry,
