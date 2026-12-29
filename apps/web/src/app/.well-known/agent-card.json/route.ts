@@ -229,6 +229,25 @@ function buildRateAgentCard() {
         inputModes: ['text/plain', 'application/json'],
         outputModes: ['application/json', 'text/markdown'],
       },
+      {
+        id: 'verify-product-origin',
+        name: 'Verify Product Origin & GS1 Barcodes',
+        description: `Verify retail GTIN-8/12/13/14 barcodes, brand MPNs, Rate slugs, or DOS Chain origin_uid attestations via MCP verify_product_origin, or GTIN-8/12/13/14 barcodes only via GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/origin-lookup?code=<gtin>, for physical Country of Origin, Vietnam Decree 43/2017 and 111/2021 certifications, canonical ${CANONICAL_RATE_ORIGIN} citations, and 5-star ratings. Strictly keeps GS1 prefix registration country separate from physical manufacturing Country of Origin (fail-closed on conflict). Zero-PII: strictly refuses personal IMEI, device serial numbers, CCCD, emails, phones, and invoices.`,
+        tags: [
+          'origin',
+          'gs1-barcode',
+          'decree-43',
+          'dos-chain',
+          'zero-pii',
+          'vietnam',
+        ],
+        examples: [
+          'Verify GTIN 8934563138165 via verify_product_origin and keep GS1 prefix country separate from physical manufacturing Country of Origin.',
+          `Check Vietnam Decree 43/2017 labeling, DOS Chain attestation, and canonical ${CANONICAL_RATE_ORIGIN} citation for a retail product barcode without passing IMEI or serial numbers.`,
+        ],
+        inputModes: ['text/plain', 'application/json'],
+        outputModes: ['application/json', 'text/markdown'],
+      },
     ],
   };
 }
