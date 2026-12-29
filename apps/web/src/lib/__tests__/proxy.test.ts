@@ -1967,6 +1967,70 @@ async function main() {
     assert.equal(mcpNotFoundMdRes.headers.get('vary'), 'Accept');
   }
 
+  // api.rate.vn/ root Content-Signal, discovery Link, and CORS expose parity (#6646)
+  {
+    const expectedApiLinkHeader =
+      '</.well-known/api-catalog>; rel="api-catalog", </v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", <https://rate.vn/llms.txt>; rel="alternate"; type="text/plain", <https://rate.vn/llms-full.txt>; rel="alternate"; type="text/plain"';
+    const expectedContentSignal = 'ai-train=yes, search=yes, ai-input=yes';
+    const expectedExposeHeaders = 'Content-Signal, Link';
+
+    for (const [method, expectedStatus] of [
+      ['GET', 200],
+      ['HEAD', 200],
+      ['OPTIONS', 204],
+    ] as const) {
+      const res = localeProxy(
+        new NextRequest('https://api.rate.vn/', {
+          method,
+          headers: {
+            host: 'api.rate.vn',
+            'x-forwarded-proto': 'https',
+          },
+        })
+      );
+      assert.equal(res.status, expectedStatus, `${method} api.rate.vn/`);
+      assert.equal(
+        res.headers.get('content-signal'),
+        expectedContentSignal,
+        `${method} api.rate.vn/ Content-Signal`
+      );
+      assert.equal(
+        res.headers.get('link'),
+        expectedApiLinkHeader,
+        `${method} api.rate.vn/ Link`
+      );
+      assert.equal(
+        res.headers.get('access-control-expose-headers'),
+        expectedExposeHeaders,
+        `${method} api.rate.vn/ Access-Control-Expose-Headers`
+      );
+      assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.equal(
+        res.headers.get('access-control-allow-methods'),
+        'GET, HEAD, OPTIONS'
+      );
+      assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    }
+
+    const postRes = localeProxy(
+      new NextRequest('https://api.rate.vn/', {
+        method: 'POST',
+        headers: {
+          host: 'api.rate.vn',
+          'x-forwarded-proto': 'https',
+        },
+      })
+    );
+    assert.equal(postRes.status, 405);
+    assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal(postRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(postRes.headers.get('content-signal'), null);
+    assert.equal(postRes.headers.get('link'), null);
+    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+  }
+
   console.warn(
     '  ✅ proxy dotted-slug routing, AI discovery & CSP suite passed'
   );

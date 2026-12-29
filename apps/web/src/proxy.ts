@@ -72,6 +72,9 @@ const MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
 ];
 const MCP_SUBDOMAIN_DISCOVERY_LINK_HEADER =
   '</.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
+const API_SUBDOMAIN_DISCOVERY_LINK_HEADER =
+  '</.well-known/api-catalog>; rel="api-catalog", </v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", <https://rate.vn/llms.txt>; rel="alternate"; type="text/plain", <https://rate.vn/llms-full.txt>; rel="alternate"; type="text/plain"';
+const API_SUBDOMAIN_CORS_EXPOSE_HEADERS = 'Content-Signal, Link';
 const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
   '/.well-known/mcp.json',
   '/.well-known/mcp/server-card.json',
@@ -1072,16 +1075,20 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
   }
   if (lowerPath === '/') {
     if (req.method === 'OPTIONS') {
-      return new NextResponse(null, {
+      const response = new NextResponse(null, {
         status: 204,
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
           'Cache-Control': 'public, max-age=300',
+          'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
           'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
           'X-Content-Type-Options': 'nosniff',
         },
       });
+      appendLinkHeader(response, API_SUBDOMAIN_DISCOVERY_LINK_HEADER);
+      return response;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return buildSubdomainJsonResponse(
@@ -1099,16 +1106,20 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
         }
       );
     }
-    return buildSubdomainJsonResponse(
+    const response = buildSubdomainJsonResponse(
       req.method,
       { ...API_INDEX_PAYLOAD },
       200,
       {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
         'Cache-Control': 'public, max-age=300',
+        'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
       }
     );
+    appendLinkHeader(response, API_SUBDOMAIN_DISCOVERY_LINK_HEADER);
+    return response;
   }
 
   if (
