@@ -1176,6 +1176,7 @@ function notFoundResponse(
     'Content-Signal',
     'ai-train=yes, search=yes, ai-input=yes'
   );
+  setHeaderCaseInsensitive(headers, 'Vary', 'Accept, Accept-Language');
   setHeaderCaseInsensitive(headers, 'X-Content-Type-Options', 'nosniff');
   const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
   setHeaderCaseInsensitive(

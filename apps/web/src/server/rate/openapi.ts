@@ -1974,8 +1974,11 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 Vary: {
                   description:
-                    'Indicates content negotiation varies on `Accept`.',
-                  schema: { type: 'string', example: 'Accept' },
+                    'Indicates content negotiation varies on `Accept` and `Accept-Language`.',
+                  schema: {
+                    type: 'string',
+                    example: 'Accept, Accept-Language',
+                  },
                 },
                 'X-Content-Type-Options': {
                   description: 'Prevents MIME sniffing (`nosniff`).',
@@ -7452,6 +7455,14 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
                   schema: { type: 'string', example: '60;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients.',
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                  },
                 },
               },
               content: jsonBody({

@@ -1303,23 +1303,50 @@ async function main() {
     }
   }
 
-  // 8. /api/mcp route handler emits X-Robots-Tag: noindex, nofollow on GET (405), DELETE (405), OPTIONS (204), and POST (200/400)
+  // 8. /api/mcp route handler emits X-Robots-Tag: noindex, nofollow and exposes Content-Signal (plus existing CORS headers) on GET (405), DELETE (405), OPTIONS (204), and POST (200/400)
   {
     const mcpRoute = await import('../api/mcp/route');
+    const expectedMcpExposeHeaders = [
+      'Retry-After',
+      'MCP-Protocol-Version',
+      'X-Rate-Data-Freshness',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'Content-Signal',
+    ];
+    const assertMcpExposeHeaders = (res: Response, label: string) => {
+      const exposeValue =
+        res.headers.get('access-control-expose-headers') ?? '';
+      const tokens = exposeValue
+        .split(',')
+        .map((token) => token.trim())
+        .filter(Boolean);
+      for (const expected of expectedMcpExposeHeaders) {
+        assert.ok(
+          tokens.includes(expected),
+          `${label} must expose ${expected} in Access-Control-Expose-Headers (got "${exposeValue}")`
+        );
+      }
+    };
 
     const getRes = await mcpRoute.GET(makeReq('https://rate.vn/api/mcp'));
     assert.equal(getRes.status, 405);
     assert.equal(getRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assertMcpExposeHeaders(getRes, 'GET /api/mcp');
 
     const deleteRes = await mcpRoute.DELETE(
       makeReq('https://rate.vn/api/mcp', { method: 'DELETE' })
     );
     assert.equal(deleteRes.status, 405);
     assert.equal(deleteRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assertMcpExposeHeaders(deleteRes, 'DELETE /api/mcp');
 
     const optionsRes = await mcpRoute.OPTIONS();
     assert.equal(optionsRes.status, 204);
     assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assertMcpExposeHeaders(optionsRes, 'OPTIONS /api/mcp');
 
     const pingPostRes = await mcpRoute.POST(
       new NextRequest('https://rate.vn/api/mcp', {
@@ -1333,6 +1360,7 @@ async function main() {
     );
     assert.equal(pingPostRes.status, 200);
     assert.equal(pingPostRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assertMcpExposeHeaders(pingPostRes, 'POST /api/mcp (ping)');
 
     const malformedPostRes = await mcpRoute.POST(
       {} as unknown as InstanceType<typeof NextRequest>
@@ -1342,6 +1370,64 @@ async function main() {
       malformedPostRes.headers.get('x-robots-tag'),
       'noindex, nofollow'
     );
+    assertMcpExposeHeaders(malformedPostRes, 'POST /api/mcp (malformed)');
+
+    // mcp.rate.vn via proxy rewrites to /api/mcp with Content-Signal set by proxy
+    // and no conflicting Access-Control-Expose-Headers, so the merged response
+    // both emits and exposes Content-Signal.
+    for (const method of ['POST', 'OPTIONS'] as const) {
+      const proxyRes = localeProxy(
+        makeReq('https://mcp.rate.vn/', {
+          method,
+          headers: {
+            host: 'mcp.rate.vn',
+            accept: 'application/json',
+          },
+        })
+      );
+      assert.equal(proxyRes.status, 200);
+      assert.equal(
+        proxyRes.headers.get('x-middleware-rewrite'),
+        'https://mcp.rate.vn/api/mcp'
+      );
+      assert.equal(
+        proxyRes.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
+      assert.equal(
+        proxyRes.headers.get('access-control-expose-headers'),
+        null,
+        `mcp.rate.vn ${method} proxy rewrite must not override /api/mcp Access-Control-Expose-Headers`
+      );
+      const routeRes =
+        method === 'OPTIONS'
+          ? await mcpRoute.OPTIONS()
+          : await mcpRoute.POST(
+              new NextRequest('https://mcp.rate.vn/api/mcp', {
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  accept: 'application/json',
+                },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }),
+              })
+            );
+      const mergedHeaders = new Headers(routeRes.headers);
+      for (const [k, v] of proxyRes.headers.entries()) {
+        if (!k.startsWith('x-middleware-')) {
+          mergedHeaders.set(k, v);
+        }
+      }
+      const mergedRes = new Response(null, {
+        status: routeRes.status,
+        headers: mergedHeaders,
+      });
+      assert.equal(
+        mergedRes.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
+      assertMcpExposeHeaders(mergedRes, `mcp.rate.vn ${method} (merged)`);
+    }
   }
 
   // 9. /developers page & ApiPlaygroundClient must not render bare 400/405 API anchors (<a href> or <IntentLink href>)

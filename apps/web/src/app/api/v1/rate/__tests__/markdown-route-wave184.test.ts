@@ -504,6 +504,7 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
             res400Path.headers.get('access-control-expose-headers'),
             'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
           );
+          assert.equal(res400Path.headers.get('vary'), 'Accept');
           assert.equal(Object.getPrototypeOf(capturedJsonBodies.at(-1)), null);
           assert.equal(Object.getPrototypeOf(capturedJsonInits.at(-1)), null);
           assert.equal(
@@ -552,6 +553,15 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
           assert.equal(
             res404.headers.get('access-control-expose-headers'),
             'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness, Content-Signal, X-Markdown-Tokens'
+          );
+          assert.equal(res404.headers.get('vary'), 'Accept, Accept-Language');
+          assert.equal(
+            res404.headers.get('content-signal'),
+            'ai-train=yes, search=yes, ai-input=yes'
+          );
+          assert.match(
+            res404.headers.get('x-markdown-tokens') ?? '',
+            /^[1-9]\d*$/
           );
           const init404 = capturedRawInits.at(-1);
           assert.ok(init404);

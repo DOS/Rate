@@ -471,7 +471,10 @@ function assertMarkdownOperationContract(
     resp404?.headers?.['Cache-Control']?.schema?.example,
     'no-store'
   );
-  assert.equal(resp404?.headers?.['Vary']?.schema?.example, 'Accept');
+  assert.equal(
+    resp404?.headers?.['Vary']?.schema?.example,
+    'Accept, Accept-Language'
+  );
 
   // 429
   const resp429 = responses['429'];
@@ -844,7 +847,7 @@ describe('Wave 185 OpenAPI parity for /api/v1/rate/og and /api/v1/rate/markdown 
         'nosniff'
       );
       assert.equal(notFoundRes.headers.get('x-robots-tag'), 'noindex');
-      assert.equal(notFoundRes.headers.get('vary'), 'Accept');
+      assert.equal(notFoundRes.headers.get('vary'), 'Accept, Accept-Language');
 
       // 4. 429 RATE_LIMIT_EXCEEDED on direct 120/min limiter
       const directLimitIp = nextTestIp(187);
