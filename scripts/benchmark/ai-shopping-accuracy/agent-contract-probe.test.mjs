@@ -2896,3 +2896,119 @@ test('issue #6621: reject standalone indented-code pipe lines in isGfmTableCandi
   assert.equal(hasCanonicalRateOriginUrl('>    | https://rate.vn|Notes |'), true);
   assert.equal(hasCanonicalRateOriginUrl(' -    | https://rate.vn|Notes |'), true);
 });
+
+test('issue #6622: exclude HTML block starts (types 1-6) and link ref defs from lazy-continuation restore', () => {
+  const htmlBlockStarts = [
+    '<div>',
+    '<DIV>',
+    '</details>',
+    '<!-- comment -->',
+    '<?xml version="1.0"?>',
+    '<!DOCTYPE html>',
+    '<![CDATA[data]]>',
+    '<script>',
+    '<pre>',
+    '<style>',
+    '<textarea>',
+    '<div class="box">',
+  ];
+  for (const opener of htmlBlockStarts) {
+    // Each CommonMark HTML block start (types 1-6) closes `- item` instead of restoring [2],
+    // so the col-4 fence is indented code and does not swallow the col-2 GFM table.
+    assert.equal(
+      hasCanonicalRateOriginUrl(
+        `- item\n${opener}\n\n    \`\`\`\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    \`\`\``
+      ),
+      true,
+      `Expected HTML block start ${opener} to prevent lazy-continuation restore`
+    );
+  }
+
+  // Negative controls: Type 7 inline HTML and non-HTML text continue the paragraph lazily,
+  // restoring [2] so the col-4 fence opens at listIndent 2 and swallows the col-2 table.
+  for (const lazyLine of ['<span>inline</span>', '<a href="https://example.com">x</a>', '<divfoo>', '<pre/>', '</pre>', '<3 is a heart']) {
+    assert.equal(
+      hasCanonicalRateOriginUrl(
+        `- item\n${lazyLine}\n\n    \`\`\`\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    \`\`\``
+      ),
+      false,
+      `Expected ${lazyLine} to remain a lazy paragraph continuation`
+    );
+  }
+
+  // Link reference definitions stay in an open paragraph in CommonMark 0.31.2 / cmark
+  // (extracted only when the paragraph closes), so lines after a ref def remain paragraph
+  // continuations unless separated by a blank line.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- item\n[ref]: https://example.com\n\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+
+  // Blank line before the ref def closes `- item` and clears prevPara,
+  // so the col-4 fence is indented code and the col-2 table stays visible.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- item\n\n[ref]: https://example.com\n\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    true
+  );
+
+  // After a ref def, lazy continuation keeps the enclosing list item open (cmark behavior).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- [ref]: https://example.com\nlazy text\n\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+
+  // After a ref def, an empty marker cannot interrupt the open paragraph (cmark behavior).
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- item\n\n  [ref]: https://example.com\n  -\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- item\n  [ref]: https://example.com\n  -\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- item\n  - [ref]: https://example.com\n    -\n      ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n      ```'
+    ),
+    false
+  );
+
+  // After a ref def, a 4-space indented line is paragraph continuation, not indented code (cmark).
+  assert.equal(
+    hasCanonicalRateOriginUrl('[ref]: https://example.com\n    | https://rate.vn|Notes |'),
+    true
+  );
+
+  // Bare `[Note]:` and prose `[Note]: this is important` remain open paragraphs.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- [Note]: this is important\nlazy text\n\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- [Note]:\nlazy text\n\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+
+  // HTML block start with 4+ leading spaces is paragraph continuation, not an HTML block,
+  // so prevPara remains open and `-` stays a setext underline rather than opening a list.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      'para\n    <div>\n-\n  ```\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes\n  ```'
+    ),
+    false
+  );
+});
