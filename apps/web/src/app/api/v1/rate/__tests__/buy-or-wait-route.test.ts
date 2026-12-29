@@ -102,7 +102,7 @@ async function withStubbedRoute(
 }
 
 describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', () => {
-  it('answers OPTIONS 204 with CORS and nosniff headers', async () => {
+  it('answers OPTIONS 204 with CORS, nosniff, and RateLimit-Policy headers', async () => {
     await withStubbedRoute(
       async () => MOCK_RESULT,
       async (route) => {
@@ -110,6 +110,10 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
         assert.equal(res.status, 204);
         assert.equal(res.headers.get('access-control-allow-origin'), '*');
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.headers.get('ratelimit-limit'), '60');
+        assert.equal(res.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res.headers.get('ratelimit-reset'), '60');
+        assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
       }
     );
   });

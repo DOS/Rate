@@ -46,6 +46,7 @@ export interface OpenApiParameter {
     default?: string | number | boolean;
     minimum?: number;
     maximum?: number;
+    multipleOf?: number;
     maxLength?: number;
     maxItems?: number;
     items?: {
@@ -488,7 +489,7 @@ const RATING_SCORE_5 = {
   minimum: 0,
   maximum: 5,
   description:
-    'The product rating every Rate page shows: the stored Bayesian `rating_score` (k = 3, prior 4.2, weighted reviews) at one decimal; for a product without one, the weighted user rating, then the marketplace average. `null` when there is none ("Chưa có đánh giá"). `user_score_5` and `combined_score_5` stay for older clients; the combined score only breaks ties between equal ratings.',
+    'The product rating every Rate page shows: the stored Bayesian `rating_score` (k = 3, prior ★ 4.2/5, weighted reviews) at one decimal; for a product without one, the weighted user rating, then the marketplace average. `null` when there is none ("Chưa có đánh giá"). `user_score_5` and `combined_score_5` stay for older clients; the combined score only breaks ties between equal ratings.',
 } as const;
 
 const VERSUS_OVERALL_SCORE_5 = {
@@ -7527,6 +7528,43 @@ function buildBaseRateOpenApiSpec(
                 default: 10,
               },
             },
+            {
+              name: 'officialOnly',
+              in: 'query',
+              required: false,
+              description:
+                'Filter deal and trap entries to Official Mall merchants only (`isOfficialMall === true`; accepts `true` or `false`, defaults to `false`). When `true`, `priceSpreadLeaders` is omitted because spread entries lack per-merchant official status.',
+              schema: {
+                type: 'boolean',
+                default: false,
+              },
+            },
+            {
+              name: 'platform',
+              in: 'query',
+              required: false,
+              description:
+                'Optional allowlisted retailer/marketplace slug (case-insensitive) or `all` (defaults to `all`). Matches `platform` on deal/trap entries and `cheapestPlatform` or `priciestPlatform` on spread entries.',
+              schema: {
+                type: 'string',
+                enum: [...supportedPlatforms, 'all'],
+                default: 'all',
+              },
+            },
+            {
+              name: 'minTrust',
+              in: 'query',
+              required: false,
+              description:
+                'Minimum merchant trust score (`0` to `100` in `0.1` increments, default `0`), mapped to `merchantRiskScore <= 100 - minTrust` (where `merchantRiskScore` is on the 0-100 risk scale, higher = riskier). When `minTrust > 0`, null/unknown `merchantRiskScore` fails closed and `priceSpreadLeaders` is omitted because spread entries lack per-merchant trust metadata.',
+              schema: {
+                type: 'number',
+                minimum: 0,
+                maximum: 100,
+                multipleOf: 0.1,
+                default: 0,
+              },
+            },
           ],
           responses: {
             '200': {
@@ -7547,6 +7585,39 @@ function buildBaseRateOpenApiSpec(
                     type: 'string',
                     example: 'nosniff',
                   },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60s window (static policy value on healthy cacheable 200 responses).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit on healthy cacheable 200 responses (60), or caller remaining requests when degraded (`no-store`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds on healthy cacheable 200 responses (60), or seconds until reset when degraded (`no-store`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+                'Content-Signal': {
+                  description:
+                    'Machine-readable AI content usage signal (emitted on `format=markdown` responses).',
+                  schema: {
+                    type: 'string',
+                    example: 'ai-train=yes, search=yes, ai-input=yes',
+                  },
+                },
+                'X-Markdown-Tokens': {
+                  description:
+                    'Approximate LLM token count estimate for the Markdown response body (emitted on `format=markdown` responses).',
+                  schema: { type: 'integer', example: 420 },
                 },
               },
               content: {
@@ -7570,7 +7641,7 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '400': publicNoStoreErrorResponse(
-              'Invalid or duplicate `format`, `locale`, `category`, or `limit` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, or `INVALID_LIMIT`).'
+              'Invalid or duplicate `format`, `locale`, `category`, `limit`, `officialOnly`, `platform`, or `minTrust` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, `INVALID_LIMIT`, `INVALID_OFFICIAL_ONLY`, `INVALID_PLATFORM`, or `INVALID_MIN_TRUST`).'
             ),
             '429': publicRateLimitedResponse(
               'More than 60 requests per minute from this client IP.',
@@ -12844,6 +12915,9 @@ function buildBaseRateOpenApiSpec(
             'locale',
             'category',
             'limit',
+            'officialOnly',
+            'platform',
+            'minTrust',
             'ratingScale',
             'canonicalUrl',
             'summary',
@@ -12870,6 +12944,19 @@ function buildBaseRateOpenApiSpec(
               enum: [...ALL_CANONICAL_CATEGORY_SLUGS, 'all'],
             },
             limit: { type: 'integer', minimum: 1, maximum: 20 },
+            officialOnly: { type: 'boolean', default: false },
+            platform: {
+              type: 'string',
+              enum: [...supportedPlatforms, 'all'],
+              default: 'all',
+            },
+            minTrust: {
+              type: 'number',
+              minimum: 0,
+              maximum: 100,
+              multipleOf: 0.1,
+              default: 0,
+            },
             ratingScale: { type: 'string', enum: ['5-star'] },
             canonicalUrl: { type: 'string', format: 'uri' },
             summary: {

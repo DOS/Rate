@@ -173,7 +173,7 @@ async function withStubbedRoute(
 }
 
 describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#5967)', () => {
-  it('answers OPTIONS 204 with CORS and nosniff headers', async () => {
+  it('answers OPTIONS 204 with CORS, nosniff, and RateLimit-Policy headers', async () => {
     await withStubbedRoute(
       async () => HEALTHY_RESULT,
       async (route) => {
@@ -181,6 +181,10 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         assert.equal(res.status, 204);
         assert.equal(res.headers.get('access-control-allow-origin'), '*');
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.headers.get('ratelimit-limit'), '60');
+        assert.equal(res.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res.headers.get('ratelimit-reset'), '60');
+        assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
       }
     );
   });
@@ -218,6 +222,8 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           categorySlug: 'smartphones',
           platform: 'all',
           limit: 5,
+          officialOnly: false,
+          minTrust: 0,
         });
 
         const text = await res.text();
@@ -295,9 +301,17 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           'public, s-maxage=300, stale-while-revalidate=600'
         );
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(
+          res.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
+        );
         assert.ok(res.headers.get('x-rate-data-freshness'));
 
         const md = await res.text();
+        assert.equal(
+          res.headers.get('x-markdown-tokens'),
+          String(Math.max(1, Math.ceil(md.length / 4)))
+        );
         assert.match(md, /^# Rate AI Deal Digest/m);
         assert.match(md, /https:\/\/rate\.vn\/smartphones\/iphone-16-256gb/);
         assert.match(md, /★ 4\.2/);
@@ -354,6 +368,106 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
           assert.ok(res.headers.get('x-rate-data-freshness'));
         }
+
+        const filterErrorCases: Array<{ url: string; code: string }> = [
+          { url: `${BASE_URL}?officialOnly=1`, code: 'INVALID_OFFICIAL_ONLY' },
+          {
+            url: `${BASE_URL}?officialOnly=true&officialOnly=false`,
+            code: 'INVALID_OFFICIAL_ONLY',
+          },
+          { url: `${BASE_URL}?platform=unknown`, code: 'INVALID_PLATFORM' },
+          {
+            url: `${BASE_URL}?platform=shopee&platform=tiki`,
+            code: 'INVALID_PLATFORM',
+          },
+          { url: `${BASE_URL}?minTrust=-5`, code: 'INVALID_MIN_TRUST' },
+          { url: `${BASE_URL}?minTrust=101`, code: 'INVALID_MIN_TRUST' },
+          { url: `${BASE_URL}?minTrust=80.01`, code: 'INVALID_MIN_TRUST' },
+          { url: `${BASE_URL}?minTrust=80.000001`, code: 'INVALID_MIN_TRUST' },
+          { url: `${BASE_URL}?minTrust=NaN`, code: 'INVALID_MIN_TRUST' },
+          {
+            url: `${BASE_URL}?minTrust=80&minTrust=90`,
+            code: 'INVALID_MIN_TRUST',
+          },
+        ];
+        for (const tc of filterErrorCases) {
+          const res = await route.GET(
+            new NextRequest(tc.url, {
+              headers: { 'x-forwarded-for': '203.0.113.53' },
+            })
+          );
+          assert.equal(res.status, 400, `Expected 400 for ${tc.url}`);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+          assert.ok(res.headers.get('x-rate-data-freshness'));
+          const body = (await res.json()) as { ok: boolean; code: string };
+          assert.equal(body.ok, false);
+          assert.equal(body.code, tc.code);
+        }
+      }
+    );
+  });
+
+  it('supports optional officialOnly, platform, and minTrust filters across JSON and Markdown (DOS/Rate#6560)', async () => {
+    let seenOpts:
+      { categorySlug?: string; platform?: string; limit?: number } | undefined;
+    await withStubbedRoute(
+      async (opts) => {
+        seenOpts = opts;
+        return HEALTHY_RESULT;
+      },
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(
+            `${BASE_URL}?officialOnly=true&platform=CELLPHONES&minTrust=85&limit=5&locale=en`,
+            { headers: { 'x-forwarded-for': '203.0.113.60' } }
+          )
+        );
+        assert.equal(res.status, 200);
+        assert.deepEqual(seenOpts, {
+          categorySlug: 'all',
+          platform: 'cellphones',
+          limit: 5,
+          officialOnly: true,
+          minTrust: 85,
+        });
+        const json = (await res.json()) as {
+          ok: boolean;
+          data: {
+            officialOnly: boolean;
+            platform: string;
+            minTrust: number;
+            genuineDeals: Array<{ id: string }>;
+            fakeSaleTraps: Array<{ id: string }>;
+            priceSpreadLeaders: Array<{ id: string }>;
+          };
+        };
+        assert.equal(json.ok, true);
+        assert.equal(json.data.officialOnly, true);
+        assert.equal(json.data.platform, 'cellphones');
+        assert.equal(json.data.minTrust, 85);
+        assert.deepEqual(
+          json.data.genuineDeals.map((d) => d.id),
+          ['g-1']
+        );
+        assert.equal(json.data.fakeSaleTraps.length, 0);
+        assert.equal(json.data.priceSpreadLeaders.length, 0);
+
+        const mdRes = await route.GET(
+          new NextRequest(
+            `${BASE_URL}?format=markdown&officialOnly=true&platform=cellphones&minTrust=85&locale=en`,
+            { headers: { 'x-forwarded-for': '203.0.113.61' } }
+          )
+        );
+        assert.equal(mdRes.status, 200);
+        const md = await mdRes.text();
+        assert.match(md, /- Platform: cellphones/);
+        assert.match(md, /- Official Mall only: yes/);
+        assert.match(
+          md,
+          /- Minimum trust: 85\/100 \(merchantRiskScore <= 15\)/
+        );
+        assert.equal(EM_EN_DASH_RE.test(md), false);
       }
     );
   });
@@ -475,6 +589,31 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     assert.ok(op.responses['200']?.content?.['text/markdown']);
     assert.ok(op.responses['200']?.headers?.['X-Rate-Data-Freshness']);
     assert.ok(op.responses['200']?.headers?.['X-Content-Type-Options']);
+    assert.equal(
+      op.responses['200']?.headers?.['RateLimit-Limit']?.schema?.example,
+      60
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['RateLimit-Remaining']?.schema?.example,
+      60
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['RateLimit-Reset']?.schema?.example,
+      60
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['RateLimit-Policy']?.schema?.example,
+      '60;w=60'
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['Content-Signal']?.schema?.example,
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.ok(op.responses['200']?.headers?.['X-Markdown-Tokens']);
+    const paramNames = new Set((op.parameters ?? []).map((p) => p.name));
+    for (const p of ['officialOnly', 'platform', 'minTrust']) {
+      assert.ok(paramNames.has(p), `Missing OpenAPI query param ${p}`);
+    }
 
     const dealSchema = spec.components.schemas.AiDigestDealItem as {
       properties: {

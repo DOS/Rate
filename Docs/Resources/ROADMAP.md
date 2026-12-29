@@ -26,7 +26,7 @@
    - **38 canonical categories (`ALL_CANONICAL_CATEGORY_SLUGS`)** across 4 entity types (`product`, `service`, `place`, `organization`):
      - Core tech (5), TV & home appliances (5), finance & telecom services (2), health/beauty/mother-baby (3), food & hospitality (4), local services & credit cards (5), prosumer hardware & cloud (3), real estate (4), brand chains (1), banking & branches (2), digital infra & telecom providers (2), healthcare & education (2).
    - Immutable per-review **Criteria v7** (electronics, `#2084`) and **Criteria v8** (all non-electronics categories, `#2089`-`#3139`).
-   - `ProductNormalizer`, fail-closed 3-tier `EntityMatcher`, provenance-tracked `AiSpecEnricher`, and 6-axis `AiReviewAnalyzer` (Bayesian shrinkage $k=3, \mu_0=3.80$, 3-shingle copy-paste detection, dual merchant risk separation).
+   - `ProductNormalizer`, fail-closed 3-tier `EntityMatcher`, provenance-tracked `AiSpecEnricher`, and 6-axis `AiReviewAnalyzer` (Bayesian shrinkage $k=3, \mu_0=4.2$, 3-shingle copy-paste detection, dual merchant risk separation).
 3. **Layer 3 - Private Anti-Detect Scraper & Queue Worker (`DOS/Rate-Services`):**
    - **22 Vietnamese marketplaces and retail chains** (`EXTENSION_CAPABILITY_MATRIX`): 10 core platforms (`shopee`, `lazada`, `tiki`, `tiktok`, `cellphones`, `tgdd`, `fptshop`, `hoangha`, `didongviet`, `phongvu`) and 12 retail chains (`dienmayxanh`, `topzone`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`).
    - Runs `MultiPlatformScraper`, `SmartJobSeeder`, `MultiPlatformSearchDiscovery`, `PriceAlertEvaluator`, `PriceAnomalyAuditor`, `MerchantRiskAuditor`, `ReviewBurstAuditor`, and `PriceSpreadAuditor` sharing `@repo/crawlers` via `vendor/rate`.

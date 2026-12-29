@@ -102,7 +102,13 @@ test('deals orchestration survives revoked Proxies and throwing getters', async 
     normalizeDealRadarOptions(
       revokedObj as unknown as Parameters<typeof normalizeDealRadarOptions>[0]
     ),
-    { categoryFilter: 'all', platformFilter: 'all', limit: 12 }
+    {
+      categoryFilter: 'all',
+      platformFilter: 'all',
+      limit: 12,
+      officialOnly: false,
+      minTrust: 0,
+    }
   );
 
   const emptyFromRevoked = computeCrossPlatformDealRadarFromData(
