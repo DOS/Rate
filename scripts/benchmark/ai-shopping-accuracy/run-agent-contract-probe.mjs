@@ -6931,9 +6931,9 @@ const WAVE210_LLMS_TXT_REQUIRED_MARKERS = Object.freeze([
   `${CANONICAL_API_ORIGIN}/v1/origin-evidence/`,
 ]);
 const WAVE210_LEGACY_ORIGIN_LOOKUP_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn)?\/api\/v1\/rate\/origin-lookup(?:[?#/\s>)`"',;.]|$)/i;
+  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn(?::\d+)?)?\/api\/v1\/rate\/origin-lookup(?:[?#/\s>)`"',;.]|$)/i;
 const WAVE210_LEGACY_ORIGIN_EVIDENCE_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn)?\/api\/v1\/rate\/origin-evidence(?:[?#/\s>)`"',;.]|$)/i;
+  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn(?::\d+)?)?\/api\/v1\/rate\/origin-evidence(?:[?#/\s>)`"',;.]|$)/i;
 const WAVE210_LOCALE_PREFIX_RE = /^\/(?:vi|en|cs)(?:\/|$)/i;
 
 function readRawHeaderValue(headersLike, headerName) {
