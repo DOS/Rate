@@ -777,6 +777,15 @@ test('hasCanonicalRateOriginUrl rejects spoofed URLs and enforces canonical orig
   assert.equal(hasCanonicalRateOriginUrl('Spoof https://evil.example/?u=https://rate.vn'), false);
   assert.equal(hasCanonicalRateOriginUrl('Spoof https://rate.vn.evil.example/foo'), false);
   assert.equal(hasCanonicalRateOriginUrl('Spoof https://rate.vn@evil.example/foo'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Spoof https://rate.vn*@evil.example/'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Spoof https://a*b@rate.vn/'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Spoof https://rate.vn|@evil.example/'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Spoof https://a|b@rate.vn/'), false);
+  assert.equal(hasCanonicalRateOriginUrl('Bold **https://rate.vn/deals**'), true);
+  assert.equal(hasCanonicalRateOriginUrl('Table |https://rate.vn/deals|'), true);
+  assert.equal(hasCanonicalRateOriginUrl('|https://rate.vn|Home|'), true);
+  assert.equal(hasCanonicalRateOriginUrl('|https://rate.vn|@evil.example/|next|'), false);
+  assert.equal(hasCanonicalRateOriginUrl('|https://a|b@rate.vn/|next|'), false);
   assert.equal(hasCanonicalRateOriginUrl('Prefixed foohttps://rate.vn'), false);
   assert.equal(hasCanonicalRateOriginUrl('Prefixed evil:https://rate.vn'), false);
   assert.equal(hasCanonicalRateOriginUrl('Insecure http://rate.vn/deals'), false);
