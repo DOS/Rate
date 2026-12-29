@@ -1083,6 +1083,16 @@ async function main() {
     );
   }
   assert.equal(TEN_SCALE_FORBIDDEN_RE.test(llmsText), false);
+  const expectedBayesianPriorFragment = `\`k = ${BAYESIAN_PRIOR_K}\`, prior \`★ ${BAYESIAN_PRIOR_MEAN.toFixed(1)}/5\``;
+  assert.ok(
+    llmsText.includes(expectedBayesianPriorFragment),
+    `/llms.txt must document ${expectedBayesianPriorFragment}`
+  );
+  assert.equal(
+    /prior\s+`?\d+(?:\.\d+)?`?(?!\/5)/.test(llmsText),
+    false,
+    '/llms.txt must not contain bare Bayesian prior numbers'
+  );
 
   const llmsFullRes = await getLlmsFullTxtRoute();
   assert.equal(llmsFullRes.status, 200);
@@ -1125,6 +1135,15 @@ async function main() {
     );
   }
   assert.equal(TEN_SCALE_FORBIDDEN_RE.test(llmsFullText), false);
+  assert.ok(
+    llmsFullText.includes(expectedBayesianPriorFragment),
+    `/llms-full.txt must document ${expectedBayesianPriorFragment}`
+  );
+  assert.equal(
+    /prior\s+`?\d+(?:\.\d+)?`?(?!\/5)/.test(llmsFullText),
+    false,
+    '/llms-full.txt must not contain bare Bayesian prior numbers'
+  );
 
   const wellKnown = buildRateWellKnownMcpDescriptor() as {
     capabilities: {
