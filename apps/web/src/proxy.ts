@@ -83,6 +83,9 @@ const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
 const API_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/v1/openapi.json$',
   '/api/v1/rate/openapi.json$',
+  '/v1/origin-lookup$',
+  '/v1/origin-lookup?',
+  '/v1/origin-evidence/',
   '/.well-known/mcp.json$',
   '/.well-known/mcp/server-card.json$',
   '/.well-known/agent-card.json$',
