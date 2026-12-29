@@ -1073,6 +1073,17 @@ async function main() {
   assert.ok(llmsText.includes('## When to Use Rate'));
   assert.ok(llmsText.includes('resources/list'));
   assert.ok(llmsText.includes('prompts/list'));
+  for (const headerToken of [
+    'Vary: Accept, Accept-Language',
+    'Content-Signal: ai-train=yes, search=yes, ai-input=yes',
+    'X-Markdown-Tokens',
+    'X-Robots-Tag: noindex',
+  ]) {
+    assert.ok(
+      llmsText.includes(headerToken),
+      `/llms.txt must document Markdown header contract token ${headerToken}`
+    );
+  }
   for (const resDef of MCP_RESOURCE_DEFINITIONS) {
     assert.ok(
       llmsText.includes(resDef.uri),
@@ -1228,6 +1239,7 @@ async function main() {
   );
 
   const wellKnown = buildRateWellKnownMcpDescriptor() as {
+    description: string;
     capabilities: {
       tools: { listChanged: boolean };
       resources: { subscribe: boolean; listChanged: boolean };
@@ -1237,6 +1249,16 @@ async function main() {
     resourceTemplates: Array<{ uriTemplate: string }>;
     prompts: Array<{ name: string }>;
   };
+  for (const toolName of [
+    'verify_product_origin',
+    'match_shopping_intent',
+    'advise_buy_or_wait',
+  ]) {
+    assert.ok(
+      wellKnown.description.includes(toolName),
+      `/.well-known/mcp.json description must mention ${toolName}`
+    );
+  }
   assert.deepEqual(wellKnown.capabilities, {
     tools: { listChanged: false },
     resources: { subscribe: false, listChanged: false },
