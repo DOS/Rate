@@ -320,7 +320,14 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
     assert.ok(originSkill, 'agent card must advertise verify-product-origin');
     assert.ok(originSkill.description.includes('verify_product_origin'));
     assert.ok(
-      originSkill.description.includes('/api/v1/rate/origin-lookup?code=<gtin>')
+      originSkill.description.includes(
+        'https://api.rate.vn/v1/origin-lookup?code=<gtin>'
+      )
+    );
+    assert.equal(
+      originSkill.description.includes('/api/v1/rate/origin-lookup'),
+      false,
+      'agent-card.json origin-lookup guidance must use canonical api.rate.vn URL'
     );
     assert.match(originSkill.description, /GTIN-8\/12\/13\/14.*only/i);
     assert.ok(originSkill.description.includes(CANONICAL_RATE_ORIGIN));
@@ -407,8 +414,13 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
     assert.ok(manifest.description_for_model.includes('verify_product_origin'));
     assert.ok(
       manifest.description_for_model.includes(
-        '/api/v1/rate/origin-lookup?code=<gtin>'
+        'https://api.rate.vn/v1/origin-lookup?code=<gtin>'
       )
+    );
+    assert.equal(
+      manifest.description_for_model.includes('/api/v1/rate/origin-lookup'),
+      false,
+      'ai-plugin.json origin-lookup guidance must use canonical api.rate.vn URL'
     );
     assert.match(manifest.description_for_model, /GTIN-8\/12\/13\/14 only/i);
     assert.ok(manifest.description_for_model.includes('Zero-PII'));
