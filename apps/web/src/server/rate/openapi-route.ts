@@ -19,6 +19,7 @@ const log = createLogger('api.openapi');
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 const DEFAULT_ORIGIN = 'https://rate.vn';
@@ -675,7 +676,10 @@ function buildSanitizedOpenApiSpec(origin: string): Record<string, unknown> {
 export async function handleOpenApiOptions(): Promise<NextResponse> {
   return new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: {
+      ...PUBLIC_API_CORS_HEADERS,
+      'X-Content-Type-Options': 'nosniff',
+    },
   });
 }
 
@@ -703,6 +707,7 @@ async function buildOpenApiResponse(
       headers: {
         ...PUBLIC_API_CORS_HEADERS,
         'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400',
+        'X-Content-Type-Options': 'nosniff',
       },
     });
   } catch (err) {

@@ -31,6 +31,7 @@ const LONE_SURROGATE_RE =
 const COMPARED_HEADERS = [
   'content-type',
   'cache-control',
+  'x-content-type-options',
   'access-control-allow-origin',
   'access-control-allow-methods',
   'access-control-allow-headers',
@@ -132,6 +133,8 @@ async function testRouteSpecAndHeaderParity() {
   const opt2 = await openapiJsonRoute.OPTIONS();
   assert.equal(opt1.status, 204);
   assert.equal(opt2.status, 204);
+  assert.equal(opt1.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(opt2.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(snapshotHeaders(opt1), snapshotHeaders(opt2));
 
   // GET 200 deep-equal OpenAPI 3.1 spec + headers across origins and Request/NextRequest
@@ -151,6 +154,7 @@ async function testRouteSpecAndHeaderParity() {
         res.headers.get('cache-control'),
         'public, s-maxage=3600, stale-while-revalidate=86400'
       );
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
     }
 
@@ -377,6 +381,8 @@ async function testErrorFallbackAndPrototypePollutionParity() {
       ]);
       assert.equal(err1.status, 500);
       assert.equal(err2.status, 500);
+      assert.equal(err1.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(err2.headers.get('x-content-type-options'), 'nosniff');
       assert.deepEqual(snapshotHeaders(err1), snapshotHeaders(err2));
       assert.equal(err1.headers.get('cache-control'), 'no-store');
       assert.deepEqual(await err1.json(), await err2.json());
