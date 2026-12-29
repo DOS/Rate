@@ -279,6 +279,72 @@ async function testRouteSpecAndHeaderParity() {
       comboGet.description.includes('/api/v1/rate/markdown?path=/combo-cart')
     );
     assert.equal(TEN_POINT_RE.test(JSON.stringify(comboGet)), false);
+
+    // Verify DOS/Rate#6501 429 header specs match runtime on both /openapi and /openapi.json
+    const unsubscribePost429 = (
+      paths['/api/v1/rate/watchlist/unsubscribe'] as {
+        post?: {
+          responses: Record<
+            string,
+            { headers?: Record<string, { schema?: { example?: unknown } }> }
+          >;
+        };
+      }
+    )?.post?.responses['429'];
+    assert.ok(unsubscribePost429);
+    assert.equal(
+      unsubscribePost429.headers?.['Cache-Control']?.schema?.example,
+      'no-store'
+    );
+    assert.equal(
+      unsubscribePost429.headers?.['RateLimit-Policy']?.schema?.example,
+      '20;w=60'
+    );
+    assert.equal(
+      unsubscribePost429.headers?.['RateLimit-Limit']?.schema?.example,
+      20
+    );
+    assert.equal(
+      unsubscribePost429.headers?.['Retry-After']?.schema?.example,
+      60
+    );
+
+    for (const [assistantPath, method, expectedLimit] of [
+      ['/api/v1/rate/assistant/sessions', 'post', 30],
+      ['/api/v1/rate/assistant/sessions', 'get', 30],
+      ['/api/v1/rate/assistant/messages', 'post', 10],
+      ['/api/v1/rate/assistant/interrupt', 'post', 30],
+    ] as const) {
+      const op429 = (
+        paths[assistantPath] as Record<
+          string,
+          | {
+              responses: Record<
+                string,
+                { headers?: Record<string, { schema?: { example?: unknown } }> }
+              >;
+            }
+          | undefined
+        >
+      )?.[method]?.responses['429'];
+      assert.ok(op429, `${method.toUpperCase()} ${assistantPath} 429 missing`);
+      assert.equal(
+        op429.headers?.['Cache-Control']?.schema?.example,
+        'private, no-store'
+      );
+      assert.equal(
+        op429.headers?.['Vary']?.schema?.example,
+        'Origin, Cookie, Authorization'
+      );
+      assert.equal(op429.headers?.['Retry-After']?.schema?.example, 60);
+      assert.equal(
+        op429.headers?.['RateLimit-Limit']?.schema?.example,
+        expectedLimit
+      );
+      assert.equal(op429.headers?.['RateLimit-Remaining']?.schema?.example, 0);
+      assert.equal(op429.headers?.['RateLimit-Reset']?.schema?.example, 60);
+      assert.equal(op429.headers?.['RateLimit-Policy'], undefined);
+    }
   }
 }
 
