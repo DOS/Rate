@@ -1318,3 +1318,156 @@ describe('Wave 161 checkShoppingIntents result, freshness sanitization, and prot
     assert.equal(quotaCalls, 0, '400 and 413 must consume 0 shared quota');
   });
 });
+
+describe('Wave 227 deployment-scope 429 parity and client RateLimit-Policy headers (DOS/Rate#6528)', () => {
+  it('omits client RateLimit-* headers, preserves stripped Access-Control-Expose-Headers, and returns neutral copy on deployment-scope 429s', async () => {
+    const cases: Array<{ readonly raw: unknown; readonly expected: string }> = [
+      { raw: NaN, expected: '5' },
+      { raw: 0.25, expected: '1' },
+      { raw: 31, expected: '31' },
+      { raw: 42.3, expected: '43' },
+      { raw: 999_999, expected: '3600' },
+    ];
+
+    for (const tc of cases) {
+      activeDeps.checkIntentMatchDeploymentQuota = async () => ({
+        allowed: false,
+        limit: 20,
+        remaining: 0,
+        resetSeconds: tc.raw,
+        scope: 'deployment',
+      });
+      const res = await mockedRoute.POST(makeValidPostRequest());
+      assert.equal(res.status, 429);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('vary'), 'Origin');
+      assert.equal(
+        res.headers.get(DATA_FRESHNESS_HEADER),
+        DATA_FRESHNESS_UNKNOWN
+      );
+      assert.equal(res.headers.get('retry-after'), tc.expected);
+      assert.equal(res.headers.get('ratelimit-limit'), null);
+      assert.equal(res.headers.get('ratelimit-remaining'), null);
+      assert.equal(res.headers.get('ratelimit-reset'), null);
+      assert.equal(res.headers.get('ratelimit-policy'), null);
+      assert.equal(
+        res.headers.get('access-control-expose-headers'),
+        'Retry-After, X-Rate-Data-Freshness'
+      );
+      const body = (await res.json()) as {
+        ok: boolean;
+        error: string;
+        code: string;
+      };
+      assert.equal(body.ok, false);
+      assert.equal(body.code, 'RATE_LIMIT_EXCEEDED');
+      assert.equal(
+        body.error,
+        'Shopping intent checking is temporarily at deployment capacity. Please retry shortly.'
+      );
+    }
+  });
+
+  it('ignores polluted Object.prototype.scope and fails closed with 503 on throwing scope getter', async () => {
+    await withPollutedObjectPrototype(
+      {
+        scope: {
+          value: 'deployment',
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        },
+      },
+      async () => {
+        activeDeps.checkIntentMatchDeploymentQuota = async () => ({
+          allowed: false,
+          limit: 20,
+          remaining: 0,
+          resetSeconds: 29,
+        });
+        const res = await mockedRoute.POST(makeValidPostRequest());
+        assert.equal(res.status, 429);
+        assertStandardHardenedHeaders(res, 'POST 429 scope pollution');
+        assert.equal(res.headers.get('ratelimit-limit'), '20');
+        assert.equal(res.headers.get('ratelimit-remaining'), '0');
+        assert.equal(res.headers.get('ratelimit-reset'), '29');
+        assert.equal(res.headers.get('ratelimit-policy'), '20;w=60');
+        assert.equal(res.headers.get('retry-after'), '29');
+        const body = (await res.json()) as { error: string };
+        assert.match(body.error, /Maximum 20/);
+      }
+    );
+
+    activeDeps.checkIntentMatchDeploymentQuota = async () => ({
+      allowed: false,
+      limit: 20,
+      remaining: 0,
+      resetSeconds: 20,
+      get scope() {
+        throw new Error('scope getter boom');
+      },
+    });
+    const throwingScopeRes = await mockedRoute.POST(makeValidPostRequest());
+    assert.equal(throwingScopeRes.status, 503);
+    assertStandardHardenedHeaders(throwingScopeRes, 'POST 503 throwing scope');
+    assert.equal(throwingScopeRes.headers.get('retry-after'), '5');
+  });
+
+  it('emits RateLimit-Policy: 20;w=60 on client-scoped 200, 400, 413, 500, and 503 responses', async () => {
+    // 200
+    const res200 = await mockedRoute.POST(makeValidPostRequest());
+    assert.equal(res200.status, 200);
+    assertStandardHardenedHeaders(res200, 'POST 200 policy', VALID_FRESHNESS);
+    assert.equal(res200.headers.get('ratelimit-policy'), '20;w=60');
+
+    // 400 invalid JSON
+    const res400 = await mockedRoute.POST(
+      makeValidPostRequest({}, '{invalid-json')
+    );
+    assert.equal(res400.status, 400);
+    assertStandardHardenedHeaders(res400, 'POST 400 policy');
+    assert.equal(res400.headers.get('ratelimit-policy'), '20;w=60');
+
+    // 413 oversized payload
+    const res413 = await mockedRoute.POST(
+      makeValidPostRequest(
+        {},
+        JSON.stringify({ pad: 'a'.repeat(32_768 + 512) })
+      )
+    );
+    assert.equal(res413.status, 413);
+    assertStandardHardenedHeaders(res413, 'POST 413 policy');
+    assert.equal(res413.headers.get('ratelimit-policy'), '20;w=60');
+
+    // 500 handler failure
+    activeDeps.checkShoppingIntents = async () => {
+      throw new Error('boom');
+    };
+    const res500 = await mockedRoute.POST(makeValidPostRequest());
+    assert.equal(res500.status, 500);
+    assertStandardHardenedHeaders(res500, 'POST 500 policy');
+    assert.equal(res500.headers.get('ratelimit-policy'), '20;w=60');
+
+    // 503 data unavailable
+    activeDeps.checkShoppingIntents = async () => {
+      throw new RateDataUnavailableError('catalog', { message: 'timeout' });
+    };
+    const res503Data = await mockedRoute.POST(makeValidPostRequest());
+    assert.equal(res503Data.status, 503);
+    assertStandardHardenedHeaders(res503Data, 'POST 503 data policy');
+    assert.equal(res503Data.headers.get('ratelimit-policy'), '20;w=60');
+
+    // 503 quota store unavailable
+    activeDeps.checkIntentMatchDeploymentQuota = async () => ({
+      allowed: false,
+      quotaStoreUnavailable: true,
+      limit: 20,
+      remaining: 0,
+      resetSeconds: 12,
+    });
+    const res503Quota = await mockedRoute.POST(makeValidPostRequest());
+    assert.equal(res503Quota.status, 503);
+    assertStandardHardenedHeaders(res503Quota, 'POST 503 quota policy');
+    assert.equal(res503Quota.headers.get('ratelimit-policy'), '20;w=60');
+  });
+});
