@@ -17,7 +17,8 @@
  *
  * Credentials: Google's key in GOOGLE_PLACES_SERVER_KEY. The database is reached either with
  * SUPABASE_SECRET_KEY (a local run) or, as in DOS/Rate-Services Actions, with SUPABASE_PUBLISHABLE_KEY plus
- * the rate_worker sign-in (RATE_WORKER_EMAIL and RATE_WORKER_PASSWORD): that role reads the places and the job
+ * the rate_worker sign-in (RATE_WORKER_EMAIL and RATE_WORKER_PASSWORD, or the session broker of
+ * ../rate-worker-broker.ts when RATE_WORKER_BROKER_URL and RATE_WORKER_BROKER_SECRET are set): that role reads the places and the job
  * only ever writes `place_details`, and it refuses to run as any other role.
  *
  * Usage (from apps/importer, with the target database's env and GOOGLE_PLACES_SERVER_KEY loaded):
@@ -37,6 +38,13 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import {
+  BROKER_SIGN_OUT_OPTIONS,
+  resolveRateWorkerBrokerConfig,
+  scrubRateWorkerBrokerSecret,
+  signInWithRateWorkerBroker,
+  type RateWorkerBrokerAuthClient,
+} from '../rate-worker-broker.js';
 import { createImporterLogger } from '../logger.js';
 import {
   isAbortError,
@@ -724,7 +732,7 @@ function redactSecretPatterns(
   );
   replaceRegexWithCutoff(
     state,
-    /(\b(?:x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
+    /(\b(?:x-goog-api-key|google_places_server_key|google_places_api_key|rate_worker_password|rate_worker_broker_secret|x-rate-worker-broker-key|apikey|api_key|x-api-key|next_public_supabase_[a-z_]*key|supabase_[a-z_]*key|password)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}"']+)/gi,
     m => `${m[1]!}[REDACTED]`
   );
   replaceRegexWithCutoff(
@@ -745,6 +753,7 @@ const RESOLVE_ENV_SECRET_KEYS = [
   'SUPABASE_URL',
   'NEXT_PUBLIC_SUPABASE_URL',
   'RATE_WORKER_PASSWORD',
+  'RATE_WORKER_BROKER_SECRET',
   'SUPABASE_SECRET_KEY',
   'SUPABASE_KEY',
   'SUPABASE_SERVICE_ROLE_KEY',
@@ -752,7 +761,11 @@ const RESOLVE_ENV_SECRET_KEYS = [
   'NEXT_PUBLIC_SUPABASE_ANON_KEY',
 ] as const;
 
-const RESOLVE_ENV_SNAPSHOT_KEYS = [...RESOLVE_ENV_SECRET_KEYS, 'RATE_WORKER_EMAIL'] as const;
+const RESOLVE_ENV_SNAPSHOT_KEYS = [
+  ...RESOLVE_ENV_SECRET_KEYS,
+  'RATE_WORKER_EMAIL',
+  'RATE_WORKER_BROKER_URL',
+] as const;
 
 function stripTrailingSlashes(value: string): string {
   let end = value.length;
@@ -2577,7 +2590,7 @@ function readClientAuthObject(rawClient: unknown): object | null {
 
 /**
  * The database client: the secret key when the environment has one, else the rate_worker sign-in of
- * the scheduled workflows (publishable key, worker email and password). `signOut` is a no-op for the
+ * the scheduled workflows (publishable key, and the session broker or the worker email and password). `signOut` is a no-op for the
  * secret key.
  */
 export async function createResolveClient(
@@ -2608,6 +2621,8 @@ export async function createResolveClient(
   }
 
   const envSnapshot = snapshotResolveEnv(safeEnv);
+  scrubRateWorkerBrokerSecret(env);
+  const broker = resolveRateWorkerBrokerConfig(envSnapshot);
   const secretKey =
     readEnvVarStrict(envSnapshot, 'SUPABASE_SECRET_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
@@ -2646,18 +2661,25 @@ export async function createResolveClient(
     readEnvVarStrict(envSnapshot, 'NEXT_PUBLIC_SUPABASE_ANON_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     });
-  const email = readEnvVarStrict(envSnapshot, 'RATE_WORKER_EMAIL', {
-    maxLength: MAX_WORKER_EMAIL_LENGTH,
-  });
-  const password = readEnvVarStrict(envSnapshot, 'RATE_WORKER_PASSWORD', {
-    maxLength: MAX_ENV_CREDENTIAL_LENGTH,
-    allowSpaces: true,
-  });
-  if (!rawUrl || !key || !email || !password) {
-    throw new Error(MISSING_RESOLVE_ENV_ERROR);
+  // Not read for a broker sign-in: a stale password must not stop it.
+  const email = broker
+    ? null
+    : readEnvVarStrict(envSnapshot, 'RATE_WORKER_EMAIL', { maxLength: MAX_WORKER_EMAIL_LENGTH });
+  const password = broker
+    ? null
+    : readEnvVarStrict(envSnapshot, 'RATE_WORKER_PASSWORD', {
+        maxLength: MAX_ENV_CREDENTIAL_LENGTH,
+        allowSpaces: true,
+      });
+  if (!rawUrl || !key || (!broker && (!email || !password))) {
+    throw new Error(
+      broker
+        ? 'Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY in environment.'
+        : MISSING_RESOLVE_ENV_ERROR
+    );
   }
 
-  const secrets: Array<string | undefined> = [rawUrl, key, password];
+  const secrets: Array<string | undefined> = [rawUrl, key, password ?? undefined];
   const getErrorSecrets = () => [...secrets, ...collectEnvSecrets(envSnapshot)];
   const resolveTarget = resolveTargetFn ?? resolveBackfillSupabaseTarget;
   let target: unknown;
@@ -2697,7 +2719,7 @@ export async function createResolveClient(
   const safeSignOut = async (): Promise<void> => {
     if (!signOutFn) return;
     try {
-      await signOutFn();
+      await signOutFn(broker ? BROKER_SIGN_OUT_OPTIONS : undefined);
     } catch {
       // Best-effort sign-out on cleanup.
     }
@@ -2705,7 +2727,9 @@ export async function createResolveClient(
 
   let rawAuthResponse: unknown;
   try {
-    const pending = signInWithPasswordFn({ email, password });
+    const pending = broker
+      ? signInWithRateWorkerBroker(raw as RateWorkerBrokerAuthClient, broker)
+      : signInWithPasswordFn({ email, password });
     rawAuthResponse = (await awaitQueryResult(pending)).raw;
   } catch (err) {
     throw new Error(
@@ -2824,6 +2848,7 @@ export async function resolveGooglePlaceIds(
 
   const safeEnv = validateEnvObject(env);
   const envSnapshot = snapshotResolveEnv(safeEnv);
+  scrubRateWorkerBrokerSecret(env);
   const key = readGooglePlacesApiKey(envSnapshot);
   const runSecrets = collectEnvSecrets(envSnapshot);
   if (!runSecrets.includes(key)) {
