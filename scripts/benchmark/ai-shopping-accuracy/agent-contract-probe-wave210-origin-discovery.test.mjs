@@ -1529,3 +1529,104 @@ test('issue #6318: discovery URL redaction preserves credential boundaries and s
     assert.equal(checkById(res, 'pii_redaction')?.pass, true, `${safeUrl} must pass pii_redaction`);
   }
 });
+
+test('issue #6323: origin lookup and evidence redact expectedGtin and fallback requestPath params', () => {
+  const dry = buildDryRunFixtures();
+  const sampleEmail = 'alice.nguyen@example.com';
+  const samplePhone = '0912345678';
+  const sampleUuid = '12345678-1234-4234-8234-1234567890ab';
+
+  const lookupRes = evaluateOriginLookup(dry.originLookup.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.originLookup.headers,
+    expectedGtin: DEFAULT_ORIGIN_LOOKUP_IMEI,
+  });
+  const decodedLookupPath = decodeURIComponent(lookupRes.path);
+  assert.equal(decodedLookupPath.includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+  assert.equal(decodedLookupPath.includes('[REDACTED:imei_or_serial]'), true);
+  const lookupSerialized = JSON.stringify(lookupRes);
+  assert.equal(lookupSerialized.includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+  const schemaCheck = checkById(lookupRes, 'schema_valid');
+  assert.equal(schemaCheck?.pass, false);
+  assert.equal(String(schemaCheck?.message ?? '').includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+  assert.equal(String(schemaCheck?.message ?? '').includes('[REDACTED:imei_or_serial]'), true);
+
+  const evidenceRes = evaluateOriginEvidence(dry.originEvidence.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.originEvidence.headers,
+    uid: `uid-${sampleEmail}`,
+  });
+  const decodedEvidencePath = decodeURIComponent(evidenceRes.path);
+  assert.equal(decodedEvidencePath.includes(sampleEmail), false);
+  assert.equal(decodedEvidencePath.includes('[REDACTED:email]'), true);
+
+  // Valid 66-char 0x-prefixed SHA-256 UID (including >=9-digit run) must not be corrupted or truncated in fallback requestPath.
+  const digitHeavyUid = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+  for (const validUid of [DEFAULT_ORIGIN_EVIDENCE_UID, digitHeavyUid]) {
+    const validEvidenceRes = evaluateOriginEvidence(dry.originEvidence.body, {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.originEvidence.headers,
+      uid: validUid,
+    });
+    assert.equal(
+      validEvidenceRes.path,
+      `/api/v1/rate/origin-evidence/${validUid}.json`
+    );
+  }
+
+  const badUidRes = evaluateOriginEvidenceBadUidNegative(dry.originEvidenceBadUidNegative.body, {
+    httpStatus: 400,
+    latencyMs: 10,
+    headers: dry.originEvidenceBadUidNegative.headers,
+    badUid: `${samplePhone}-${sampleUuid}`,
+  });
+  const decodedBadUidPath = decodeURIComponent(badUidRes.path);
+  assert.equal(decodedBadUidPath.includes(samplePhone), false);
+  assert.equal(decodedBadUidPath.includes(sampleUuid), false);
+  assert.equal(decodedBadUidPath.includes('[REDACTED:phone]'), true);
+  assert.equal(decodedBadUidPath.includes('[REDACTED:uuid]'), true);
+});
+
+test('issue #6323: live runner redacts originEvidenceBadUid in reportPath while fetching raw path', async () => {
+  const samplePhone = '0912345678';
+  const badUid = `bad-${samplePhone}`;
+  const dry = buildDryRunFixtures();
+  const report = await runAgentContractProbe({
+    dryRun: true,
+    includeWave210OriginDiscoveryProbes: true,
+    originEvidenceBadUid: badUid,
+  });
+  const badUidProbe = report.probes.find((p) => p.id === 'origin_evidence_bad_uid_negative');
+  assert.ok(badUidProbe);
+  assert.equal(decodeURIComponent(badUidProbe.path).includes(samplePhone), false);
+  assert.equal(decodeURIComponent(badUidProbe.path).includes('[REDACTED:phone]'), true);
+  assert.equal(JSON.stringify(badUidProbe).includes(samplePhone), false);
+
+  const fetchedPaths = [];
+  await runAgentContractProbe({
+    dryRun: false,
+    baseUrl: 'http://127.0.0.1:45999',
+    allowLocalhost: true,
+    delayMs: 0,
+    includeWave210OriginDiscoveryProbes: true,
+    originEvidenceBadUid: badUid,
+    fetchImpl: async (url) => {
+      const parsed = new URL(url);
+      fetchedPaths.push(parsed.pathname);
+      if (parsed.pathname === `/api/v1/rate/origin-evidence/${encodeURIComponent(badUid)}`) {
+        return new Response(dry.originEvidenceBadUidNegative.body, {
+          status: dry.originEvidenceBadUidNegative.httpStatus,
+          headers: dry.originEvidenceBadUidNegative.headers,
+        });
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  assert.equal(
+    fetchedPaths.includes(`/api/v1/rate/origin-evidence/${encodeURIComponent(badUid)}`),
+    true
+  );
+});
