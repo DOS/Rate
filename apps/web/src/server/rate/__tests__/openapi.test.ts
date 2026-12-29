@@ -3827,8 +3827,169 @@ async function main() {
     comboCartPolicyHeaders['RateLimit-Policy']
   );
 
+  // DOS/Rate#6623: GET /openapi and /openapi.json 200 document static runtime headers.
+  const { RATE_DATA_FRESHNESS_HEADER_SPEC } = await import('../openapi');
+  const openApiPolicyHeaders = buildPublicPolicyRateLimitHeaders(120, 60);
+  for (const apiPath of [
+    '/api/v1/rate/openapi',
+    '/api/v1/rate/openapi.json',
+  ] as const) {
+    const openApi200Headers =
+      spec.paths[apiPath]?.get?.responses['200']?.headers ?? {};
+    assert.equal(
+      openApi200Headers['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.deepEqual(
+      openApi200Headers['X-Rate-Data-Freshness'],
+      RATE_DATA_FRESHNESS_HEADER_SPEC
+    );
+    assert.equal(
+      String(openApi200Headers['RateLimit-Limit']?.schema?.example),
+      openApiPolicyHeaders['RateLimit-Limit']
+    );
+    assert.equal(
+      String(openApi200Headers['RateLimit-Remaining']?.schema?.example),
+      openApiPolicyHeaders['RateLimit-Remaining']
+    );
+    assert.equal(
+      String(openApi200Headers['RateLimit-Reset']?.schema?.example),
+      openApiPolicyHeaders['RateLimit-Reset']
+    );
+    assert.equal(
+      openApi200Headers['RateLimit-Policy']?.schema?.example,
+      openApiPolicyHeaders['RateLimit-Policy']
+    );
+    assert.equal(
+      openApi200Headers['Access-Control-Expose-Headers']?.schema?.example,
+      PUBLIC_API_BASE_EXPOSE_HEADERS
+    );
+    for (const hName of [
+      'X-Content-Type-Options',
+      'X-Rate-Data-Freshness',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'Access-Control-Expose-Headers',
+    ]) {
+      assert.ok(
+        openApi200Headers[hName],
+        `${apiPath} 200 must document ${hName}`
+      );
+      assert.doesNotMatch(
+        String(openApi200Headers[hName]?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${apiPath} 200 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+  }
+
+  // DOS/Rate#6623: POST intent-parse, intent-match, and intent-check 200 headers.
+  for (const intentSpec of [
+    {
+      apiPath: '/api/v1/rate/watchlist/intent-parse',
+      limit: 60,
+      remaining: 59,
+      policy: '60;w=60',
+      hasFreshness: false,
+      exposeHeaders:
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+    },
+    {
+      apiPath: '/api/v1/rate/watchlist/intent-match',
+      limit: 20,
+      remaining: 19,
+      policy: '20;w=60',
+      hasFreshness: true,
+      exposeHeaders:
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+    },
+    {
+      apiPath: '/api/v1/rate/watchlist/intent-check',
+      limit: 20,
+      remaining: 19,
+      policy: '20;w=60',
+      hasFreshness: true,
+      exposeHeaders:
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+    },
+  ] as const) {
+    const resp200 = spec.paths[intentSpec.apiPath]?.post?.responses['200'];
+    assert.ok(resp200, `POST ${intentSpec.apiPath} 200 must exist`);
+    const headers200 = resp200.headers ?? {};
+    assert.equal(headers200['Cache-Control']?.schema?.example, 'no-store');
+    assert.equal(headers200.Vary?.schema?.example, 'Origin');
+    assert.equal(
+      headers200['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(
+      headers200['RateLimit-Limit']?.schema?.example,
+      intentSpec.limit
+    );
+    assert.equal(
+      headers200['RateLimit-Remaining']?.schema?.example,
+      intentSpec.remaining
+    );
+    assert.equal(headers200['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(
+      headers200['RateLimit-Policy']?.schema?.example,
+      intentSpec.policy
+    );
+    assert.equal(
+      headers200['Access-Control-Expose-Headers']?.schema?.example,
+      intentSpec.exposeHeaders
+    );
+    if (intentSpec.hasFreshness) {
+      assert.ok(
+        headers200['X-Rate-Data-Freshness'],
+        `POST ${intentSpec.apiPath} 200 must document X-Rate-Data-Freshness`
+      );
+    } else {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(
+          headers200,
+          'X-Rate-Data-Freshness'
+        ),
+        false,
+        `POST ${intentSpec.apiPath} 200 must omit X-Rate-Data-Freshness`
+      );
+      assert.match(
+        resp200.description,
+        /omits `X-Rate-Data-Freshness`/i,
+        `POST ${intentSpec.apiPath} 200 description must note omitted X-Rate-Data-Freshness`
+      );
+    }
+    if (intentSpec.apiPath === '/api/v1/rate/watchlist/intent-check') {
+      assert.match(
+        resp200.description,
+        /60\/min.*ingress/i,
+        'POST intent-check 200 description must note 60/min ingress burst quota'
+      );
+      assert.match(
+        resp200.description,
+        /20\/min.*client/i,
+        'POST intent-check 200 description must note 20/min client match-unit quota'
+      );
+      assert.match(
+        String(headers200['RateLimit-Limit']?.description ?? ''),
+        /60\/min.*ingress/i,
+        'POST intent-check 200 RateLimit-Limit must note separate 60/min ingress limit'
+      );
+    }
+    assert.doesNotMatch(resp200.description, /[\u2013\u2014]/);
+    for (const [hName, hSpec] of Object.entries(headers200)) {
+      assert.doesNotMatch(
+        String(hSpec?.description ?? ''),
+        /[\u2013\u2014]/,
+        `POST ${intentSpec.apiPath} 200 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623)`
   );
 }
 
