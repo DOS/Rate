@@ -2027,6 +2027,47 @@ test('issue #6371: (1) negative completion scans original response header values
   assert.equal(checkById(directAllowlistedRes, 'no_pii_echo')?.pass, false);
   assert.equal(directAllowlistedRes.safeHeaders['ratelimit-policy'], '[REDACTED:phone]');
   assert.equal(JSON.stringify(directAllowlistedRes).includes('0901234567'), false);
+
+  // Case D: allowlisted header echoing parenthesized phone format fails no_pii_echo.
+  const parenHeaderRes = evaluateMcpOriginCompletionZeroPiiNegative(
+    dry.mcpCompletionOriginPhoneEncodedNegative.body,
+    {
+      probeId: 'mcp_completion_origin_phone_encoded_negative',
+      expectedId: 'dry-run-completion-origin-phone-encoded-negative',
+      submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+      redactionTag: '[REDACTED:phone]',
+      headers: {
+        ...dry.mcpCompletionOriginPhoneEncodedNegative.headers,
+        'retry-after': '(090) 123 4567',
+      },
+    }
+  );
+  assert.equal(parenHeaderRes.pass, false);
+  assert.equal(checkById(parenHeaderRes, 'no_pii_echo')?.pass, false);
+  assert.equal(checkById(parenHeaderRes, 'no_pii_echo')?.sample, '[REDACTED:phone]');
+  assert.equal(parenHeaderRes.details.echoedPii, true);
+  assert.equal(parenHeaderRes.safeHeaders['retry-after'], '[REDACTED:phone]');
+  assert.equal(JSON.stringify(parenHeaderRes).includes('090'), false);
+
+  // Case E: submitted "(+84) 901 234 567" detects compact +84901234567 / 84901234567 echo.
+  const plusParenEchoRes = evaluateMcpOriginCompletionZeroPiiNegative(
+    dry.mcpCompletionOriginPhoneEncodedNegative.body,
+    {
+      probeId: 'mcp_completion_origin_phone_encoded_negative',
+      expectedId: 'dry-run-completion-origin-phone-encoded-negative',
+      submittedCode: '(+84) 901 234 567',
+      redactionTag: '[REDACTED:phone]',
+      headers: {
+        ...dry.mcpCompletionOriginPhoneEncodedNegative.headers,
+        'retry-after': '84901234567',
+      },
+    }
+  );
+  assert.equal(plusParenEchoRes.pass, false);
+  assert.equal(checkById(plusParenEchoRes, 'no_pii_echo')?.pass, false);
+  assert.equal(plusParenEchoRes.details.echoedPii, true);
+  assert.equal(plusParenEchoRes.safeHeaders['retry-after'], '[REDACTED:phone]');
+  assert.equal(JSON.stringify(plusParenEchoRes).includes('84901234567'), false);
 });
 
 test('issue #6371: (2) negative completion checks original JSON-RPC id before 120-char truncation', () => {
@@ -2122,6 +2163,10 @@ test('issue #6371: (3) origin truth card validates Buyer/Expert Rating lines use
     ['- Buyer Rating: ★ 4.7 (42 reviews)', '- Expert Rating: ★ 5.1'],
     ['- Buyer Rating: ★ 4.7 (42 reviews)', '- Expert Rating: 4.5'],
     ['- Buyer Rating: ★ -0.5 (1 reviews)', '- Expert Rating: ★ 4.5'],
+    ['- Buyer Rating: ★ 4.7 (42 reviews)', '* Expert Rating: 6.2'],
+    ['- Buyer Rating: ★ 4.7 (42 reviews)', '+ Expert Rating: 6.2'],
+    ['- Buyer Rating: ★ 4.7 (42 reviews)', '  - Expert Rating: 6.2'],
+    ['  * Buyer Rating: 4.7 (42 reviews)', '- Expert Rating: ★ 4.5'],
   ]) {
     const badRes = evaluateMcpOriginResourceRead(makeCard(lines), {
       httpStatus: 200,
@@ -2135,6 +2180,39 @@ test('issue #6371: (3) origin truth card validates Buyer/Expert Rating lines use
       `Expected origin_truth_card_structure failure for ${lines.join(' | ')}`
     );
   }
+
+  // Malformed rating lines must never persist raw line contents (serials/tokens) in sample.
+  const sensitiveRatingRes = evaluateMcpOriginResourceRead(
+    makeCard([
+      '- Buyer Rating: ★ 4.7 (42 reviews)',
+      '- Expert Rating: 6.2 SN-C02XYZ12345 https://example.com/?token=private',
+    ]),
+    {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fx.headers,
+    }
+  );
+  assert.equal(sensitiveRatingRes.pass, false);
+  const sensitiveCheck = checkById(sensitiveRatingRes, 'origin_truth_card_structure');
+  assert.equal(sensitiveCheck?.pass, false);
+  assert.equal(sensitiveCheck?.sample, 'expert:invalid_format');
+  const sensitiveSerialized = JSON.stringify(sensitiveRatingRes);
+  assert.equal(sensitiveSerialized.includes('SN-C02XYZ12345'), false);
+  assert.equal(sensitiveSerialized.includes('token=private'), false);
+
+  const outOfRangeRatingRes = evaluateMcpOriginResourceRead(
+    makeCard(['- Buyer Rating: ★ 5.9/5 (42 reviews)', '- Expert Rating: ★ 4.5']),
+    {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fx.headers,
+    }
+  );
+  assert.equal(
+    checkById(outOfRangeRatingRes, 'origin_truth_card_structure')?.sample,
+    'buyer:out_of_range'
+  );
 });
 
 test('issue #6371: (4) origin truth card rejects localhost and private/non-global IPv4 verification links', () => {
@@ -2190,6 +2268,10 @@ test('issue #6371: (4) origin truth card rejects localhost and private/non-globa
     'http://10.0.0.5/tx',
     'http://192.168.1.10/tx',
     'http://169.254.169.254/latest/meta-data',
+    'http://[::1]/tx',
+    'http://[::1]:8080/tx',
+    'http://[::1]',
+    'http://[invalid/tx',
     'https://rate.vn./vi/inspect',
   ]) {
     const barePayload = JSON.parse(fx.body);

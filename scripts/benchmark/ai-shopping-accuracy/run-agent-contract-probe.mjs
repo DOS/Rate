@@ -232,7 +232,8 @@ const DIGEST_SECTION_KEYS = Object.freeze([
   'categoryCounts',
 ]);
 const MARKDOWN_LINK_RE = /\[[^\]]*\]\(([^)\s]+)\)/g;
-const BARE_URL_RE = /(?:^|[\s<>"'(\[`])(https?:\/\/[^\s<>"')\]`]+)/gi;
+const BARE_URL_RE =
+  /(?:^|[\s<>"'(\[`])(https?:\/\/(?:\[[0-9a-fA-F:.%]+\][^\s<>"')\]`]*|[^\s<>"')\]`]+))/gi;
 const LOCALHOST_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 const MAX_SAFE_PATH_LENGTH = 512;
 
@@ -7404,8 +7405,8 @@ function buildOriginPiiEchoVariants(submittedCode) {
   addVariant(decoded);
   // Collapse digit separators (e.g. 0901/234/567 -> 0901234567) for phone/CCCD-like inputs.
   for (const candidate of [submittedCode, decoded]) {
-    if (/^[+\d][\d\s._/-]{5,}$/.test(candidate.trim())) {
-      const compact = candidate.replace(/[\s._/-]/g, '');
+    if (/^[(\s]*\+?\d[\d\s()._/-]{5,}$/.test(candidate.trim())) {
+      const compact = candidate.replace(/[\s()._/-]/g, '');
       addVariant(compact);
       if (compact.startsWith('+')) {
         addVariant(compact.slice(1));
@@ -7431,7 +7432,9 @@ function scanStringForSubmittedVariants(str, variants, decodeDepth = 0) {
     .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
     .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
   const normalizedLower = normalized.toLowerCase();
-  const collapsedDigitSeps = normalized.replace(/(?<=\d)[ ._/-]+(?=\d)/g, '');
+  const collapsedDigitSeps = normalized
+    .replace(/[()]/g, '')
+    .replace(/(?<=\d)[ ._/-]+(?=\d)/g, '');
   const collapsedLower = collapsedDigitSeps.toLowerCase();
 
   let truncated = false;
@@ -7596,7 +7599,8 @@ function formatRedactedJsonRpcIdForSubmittedVariants(id, variants, redactionTag)
   return sanitizeSampleForSubmittedVariants(formatRedactedJsonRpcId(id), variants, redactionTag);
 }
 
-const ORIGIN_TRUTH_CARD_RATING_LINE_RE = /^-\s*(Buyer|Expert)\s+Rating:\s*(.*)$/gim;
+const ORIGIN_TRUTH_CARD_RATING_LINE_RE =
+  /^[ \t]*[-*+]\s*(Buyer|Expert)\s+Rating:\s*(.*)$/gim;
 const ORIGIN_TRUTH_CARD_BUYER_UNAVAILABLE_RE =
   /^Unavailable(?:\s*\(\s*[\d,]+\s+reviews?\s*\))?$/i;
 const ORIGIN_TRUTH_CARD_BUYER_STAR_RE =
@@ -7610,9 +7614,9 @@ function findInvalidOriginTruthCardRatingLines(text) {
   ORIGIN_TRUTH_CARD_RATING_LINE_RE.lastIndex = 0;
   let match;
   while ((match = ORIGIN_TRUTH_CARD_RATING_LINE_RE.exec(text)) !== null) {
-    const kind = match[1];
+    const kind = match[1].toLowerCase();
     const value = String(match[2] ?? '').trim();
-    const isBuyer = kind.toLowerCase() === 'buyer';
+    const isBuyer = kind === 'buyer';
     const unavailableRe = isBuyer
       ? ORIGIN_TRUTH_CARD_BUYER_UNAVAILABLE_RE
       : ORIGIN_TRUTH_CARD_EXPERT_UNAVAILABLE_RE;
@@ -7622,12 +7626,12 @@ function findInvalidOriginTruthCardRatingLines(text) {
     const starRe = isBuyer ? ORIGIN_TRUTH_CARD_BUYER_STAR_RE : ORIGIN_TRUTH_CARD_EXPERT_STAR_RE;
     const starMatch = starRe.exec(value);
     if (!starMatch) {
-      invalid.push({ kind, line: match[0] });
+      invalid.push({ kind, reason: 'invalid_format' });
       continue;
     }
     const score = Number(starMatch[1]);
     if (!Number.isFinite(score) || score < 0 || score > 5) {
-      invalid.push({ kind, line: match[0] });
+      invalid.push({ kind, reason: 'out_of_range' });
     }
   }
   return invalid;
@@ -7948,7 +7952,7 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
               : `Origin truth card does not reference expected code ${safeCode}.`,
       missingSections[0] ??
         (invalidRatingLines[0]
-          ? redactProbeText(invalidRatingLines[0].line, 80)
+          ? `${invalidRatingLines[0].kind}:${invalidRatingLines[0].reason}`
           : includesCode
             ? null
             : safeCode)
@@ -7988,7 +7992,7 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
       }
       return !isPublicOriginVerificationExternalUrl(parsedUrl);
     } catch {
-      return false;
+      return true;
     }
   });
   const firstBadUrl =
