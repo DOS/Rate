@@ -64,6 +64,7 @@ import {
   type CanonicalCategorySlug,
 } from '../product-normalizer.js';
 import {
+  BROKER_SIGN_OUT_OPTIONS,
   signInWithRateWorkerBroker,
   takeRateWorkerBrokerConfig,
   type RateWorkerBrokerAuthClient,
@@ -1511,12 +1512,15 @@ export async function getWorkerRateClient(
   if (!signInFn) {
     throw new Error('Supabase auth.signInWithPassword method is not available.');
   }
-  const signOutFn = resolveObjectMethod<() => unknown>(authClient, 'signOut');
+  const signOutFn = resolveObjectMethod<(options?: { scope: 'local' }) => unknown>(
+    authClient,
+    'signOut'
+  );
 
   const signOut = async (): Promise<void> => {
     if (signOutFn) {
       try {
-        await awaitQueryResult(signOutFn());
+        await awaitQueryResult(signOutFn(broker ? BROKER_SIGN_OUT_OPTIONS : undefined));
       } catch {
         // Ignore best-effort signOut errors so the primary error is never masked.
       }

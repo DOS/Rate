@@ -67,6 +67,7 @@ import {
 } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import {
+  BROKER_SIGN_OUT_OPTIONS,
   signInWithRateWorkerBroker,
   takeRateWorkerBrokerConfig,
   type RateWorkerBrokerAuthClient,
@@ -961,7 +962,7 @@ export interface RateWorkerAuthClient {
     signInWithPassword(credentials: { email: string; password: string }): unknown;
     /** Needed only for a broker sign-in. */
     verifyOtp?(params: { token_hash: string; type: 'magiclink' }): unknown;
-    signOut(): unknown;
+    signOut(options?: { scope: 'local' }): unknown;
   };
 }
 
@@ -1160,7 +1161,10 @@ export async function withRateWorkerSession<T>(
   if (!signInFn) {
     throw new Error('Supabase client method "signInWithPassword" is not available');
   }
-  const signOutFn = resolveObjectMethod<() => unknown>(authClient, 'signOut');
+  const signOutFn = resolveObjectMethod<(options?: { scope: 'local' }) => unknown>(
+    authClient,
+    'signOut'
+  );
   if (!signOutFn) {
     throw new Error('Supabase client method "signOut" is not available');
   }
@@ -1176,7 +1180,7 @@ export async function withRateWorkerSession<T>(
   } finally {
     // One run, one session: do not leave its refresh token behind.
     try {
-      await awaitQueryResult(signOutFn());
+      await awaitQueryResult(signOutFn(broker ? BROKER_SIGN_OUT_OPTIONS : undefined));
     } catch {
       // Ignore signOut cleanup errors so the primary job or validation error is never masked.
     }

@@ -30,6 +30,12 @@ export const OTP_EXPIRED_MAX_ATTEMPTS = 3;
 export const OTP_EXPIRED_MIN_DELAY_MS = 250;
 export const OTP_EXPIRED_MAX_DELAY_MS = 750;
 
+/**
+ * How a broker session is closed. The SDK's default scope is global, which would revoke the sessions of
+ * every other job running as the same user.
+ */
+export const BROKER_SIGN_OUT_OPTIONS = { scope: 'local' } as const;
+
 const RATE_WORKER_ROLE = 'rate_worker';
 const VERIFICATION_TYPE = 'magiclink';
 const MAX_BROKER_URL_LENGTH = 2048;
@@ -66,6 +72,9 @@ const REPORTABLE_AUTH_CODES: ReadonlySet<string> = new Set([
   'request_timeout',
   'unexpected_failure',
   'validation_failed',
+  // Error names, for a failure with no code: a retryable fetch error is a network fault.
+  'AuthRetryableFetchError',
+  'AuthUnknownError',
 ]);
 
 export interface RateWorkerBrokerConfig {
@@ -105,7 +114,8 @@ function validateBrokerUrl(raw: string): string {
     brokerError(
       'RATE_WORKER_BROKER_URL must be an https:// URL without credentials or a fragment.'
     );
-  if (raw.length > MAX_BROKER_URL_LENGTH || /[\s\p{Cc}#]/u.test(raw)) throw invalid();
+  if (typeof raw !== 'string' || raw.length > MAX_BROKER_URL_LENGTH || /[\s\p{Cc}#]/u.test(raw))
+    throw invalid();
   let url: URL;
   try {
     url = new URL(raw);
@@ -118,6 +128,7 @@ function validateBrokerUrl(raw: string): string {
 
 function validateBrokerSecret(raw: string): string {
   if (
+    typeof raw !== 'string' ||
     !PRINTABLE_ASCII_RE.test(raw) ||
     raw.length < MIN_BROKER_SECRET_LENGTH ||
     raw.length > MAX_BROKER_SECRET_LENGTH
@@ -292,6 +303,12 @@ function sessionProblem(authResponse: unknown): string | null {
   if (typeof claims.exp !== 'number' || claims.exp * 1000 <= Date.now()) {
     return 'verifyOtp returned an expired access token.';
   }
+  if (
+    claims.nbf !== undefined &&
+    (typeof claims.nbf !== 'number' || claims.nbf * 1000 > Date.now())
+  ) {
+    return 'verifyOtp returned an access token that is not valid yet.';
+  }
   if (claims.role !== RATE_WORKER_ROLE) {
     return `the access token does not carry the ${RATE_WORKER_ROLE} role; refusing to run.`;
   }
@@ -313,14 +330,20 @@ export async function signInWithRateWorkerBroker(
 ): Promise<unknown> {
   const signOutLocally = async (): Promise<void> => {
     try {
-      await client.auth.signOut({ scope: 'local' });
+      await client.auth.signOut(BROKER_SIGN_OUT_OPTIONS);
     } catch {
       // Best effort: the sign-in error below is the one to report.
     }
   };
 
+  // Again here, for a caller that did not build `config` from the environment.
+  const checkedConfig = {
+    brokerUrl: validateBrokerUrl(config.brokerUrl),
+    brokerSecret: validateBrokerSecret(config.brokerSecret),
+  };
+
   for (let attempt = 1; ; attempt += 1) {
-    const hashedToken = await requestHashedToken(config, deps);
+    const hashedToken = await requestHashedToken(checkedConfig, deps);
     let authResponse: unknown;
     try {
       authResponse = await client.auth.verifyOtp({
@@ -333,7 +356,8 @@ export async function signInWithRateWorkerBroker(
     }
 
     const authError = (
-      authResponse as { error?: { code?: unknown; status?: unknown } | null } | null | undefined
+      authResponse as
+        { error?: { code?: unknown; name?: unknown; status?: unknown } | null } | null | undefined
     )?.error;
     if (!authError) {
       const problem = sessionProblem(authResponse);
@@ -351,9 +375,9 @@ export async function signInWithRateWorkerBroker(
     }
     const status = typeof authError.status === 'number' ? authError.status : 'no status';
     const code =
-      typeof authError.code === 'string' && REPORTABLE_AUTH_CODES.has(authError.code)
-        ? authError.code
-        : 'unknown error';
+      [authError.code, authError.name].find(
+        value => typeof value === 'string' && REPORTABLE_AUTH_CODES.has(value)
+      ) ?? 'unknown error';
     throw brokerError(`verifyOtp failed: ${status} ${code}.`);
   }
 }

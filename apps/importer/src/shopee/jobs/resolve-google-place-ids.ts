@@ -39,6 +39,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import {
+  BROKER_SIGN_OUT_OPTIONS,
   resolveRateWorkerBrokerConfig,
   scrubRateWorkerBrokerSecret,
   signInWithRateWorkerBroker,
@@ -2660,13 +2661,16 @@ export async function createResolveClient(
     readEnvVarStrict(envSnapshot, 'NEXT_PUBLIC_SUPABASE_ANON_KEY', {
       maxLength: MAX_ENV_CREDENTIAL_LENGTH,
     });
-  const email = readEnvVarStrict(envSnapshot, 'RATE_WORKER_EMAIL', {
-    maxLength: MAX_WORKER_EMAIL_LENGTH,
-  });
-  const password = readEnvVarStrict(envSnapshot, 'RATE_WORKER_PASSWORD', {
-    maxLength: MAX_ENV_CREDENTIAL_LENGTH,
-    allowSpaces: true,
-  });
+  // Not read for a broker sign-in: a stale password must not stop it.
+  const email = broker
+    ? null
+    : readEnvVarStrict(envSnapshot, 'RATE_WORKER_EMAIL', { maxLength: MAX_WORKER_EMAIL_LENGTH });
+  const password = broker
+    ? null
+    : readEnvVarStrict(envSnapshot, 'RATE_WORKER_PASSWORD', {
+        maxLength: MAX_ENV_CREDENTIAL_LENGTH,
+        allowSpaces: true,
+      });
   if (!rawUrl || !key || (!broker && (!email || !password))) {
     throw new Error(
       broker
@@ -2675,7 +2679,7 @@ export async function createResolveClient(
     );
   }
 
-  const secrets: Array<string | undefined> = [rawUrl, key, password];
+  const secrets: Array<string | undefined> = [rawUrl, key, password ?? undefined];
   const getErrorSecrets = () => [...secrets, ...collectEnvSecrets(envSnapshot)];
   const resolveTarget = resolveTargetFn ?? resolveBackfillSupabaseTarget;
   let target: unknown;
@@ -2715,7 +2719,7 @@ export async function createResolveClient(
   const safeSignOut = async (): Promise<void> => {
     if (!signOutFn) return;
     try {
-      await signOutFn();
+      await signOutFn(broker ? BROKER_SIGN_OUT_OPTIONS : undefined);
     } catch {
       // Best-effort sign-out on cleanup.
     }

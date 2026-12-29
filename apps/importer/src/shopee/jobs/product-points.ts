@@ -49,7 +49,11 @@ import {
   type KeysetFilter,
 } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
-import { signInWithRateWorkerBroker, takeRateWorkerBrokerConfig } from '../rate-worker-broker.js';
+import {
+  BROKER_SIGN_OUT_OPTIONS,
+  signInWithRateWorkerBroker,
+  takeRateWorkerBrokerConfig,
+} from '../rate-worker-broker.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('ProductPointsJob');
@@ -1430,7 +1434,9 @@ if (isDirectExecution) {
       );
       await runProductPointsJob(supabase, { apply, masterId, hideAiLines });
     } finally {
-      await client.auth.signOut().catch(() => undefined);
+      await client.auth
+        .signOut(broker ? BROKER_SIGN_OUT_OPTIONS : undefined)
+        .catch(() => undefined);
     }
   })().catch((err: unknown) => {
     logger.error(

@@ -23,7 +23,11 @@ import {
   STRICT_UUID_REGEX,
 } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
-import { signInWithRateWorkerBroker, takeRateWorkerBrokerConfig } from '../rate-worker-broker.js';
+import {
+  BROKER_SIGN_OUT_OPTIONS,
+  signInWithRateWorkerBroker,
+  takeRateWorkerBrokerConfig,
+} from '../rate-worker-broker.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import {
   DEFAULT_REVIEW_AI_MODEL,
@@ -1873,7 +1877,9 @@ if (isDirectExecution) {
       const exitCode = productPointsAiExitCode(jobResult);
       if (exitCode !== 0) process.exitCode = exitCode;
     } finally {
-      await client.auth.signOut().catch(() => undefined);
+      await client.auth
+        .signOut(broker ? BROKER_SIGN_OUT_OPTIONS : undefined)
+        .catch(() => undefined);
     }
   })().catch((err: unknown) => {
     logger.error(

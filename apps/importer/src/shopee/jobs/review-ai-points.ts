@@ -65,7 +65,11 @@ import {
   isAbortError,
   readBoundedResponseText,
 } from '../http-bounded-body.js';
-import { signInWithRateWorkerBroker, takeRateWorkerBrokerConfig } from '../rate-worker-broker.js';
+import {
+  BROKER_SIGN_OUT_OPTIONS,
+  signInWithRateWorkerBroker,
+  takeRateWorkerBrokerConfig,
+} from '../rate-worker-broker.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 import { reviewPointWeight, type CategoryRow, type PointMasterRow } from './product-points.js';
 import {
@@ -3877,7 +3881,9 @@ if (isDirectExecution) {
       const exitCode = reviewAiPointsExitCode(result);
       if (exitCode !== 0) process.exitCode = exitCode;
     } finally {
-      await client.auth.signOut().catch(() => undefined);
+      await client.auth
+        .signOut(broker ? BROKER_SIGN_OUT_OPTIONS : undefined)
+        .catch(() => undefined);
     }
   })().catch((err: unknown) => {
     logger.error(
