@@ -16467,12 +16467,26 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
     serverInfo: MCP_SERVER_INFO,
     description: `Stateless read-only Streamable HTTP Model Context Protocol (MCP) server for Rate: verified prices across 22 Vietnamese retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories (tech, appliances, services, retail, places, monitors, cameras, VPS hosting, Real Estate places and organizations, brand chains, bank organizations, bank branch places, hosting/telecom provider organizations, and healthcare/education places), category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, availability + regulatory on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools), historical fake-discount audits, DOSafe scam risk, 6-axis Review Trust Model v2 and 5-star ratings, zero-PII product origin and barcode verification (verify_product_origin, rate://origin/{code}), multi-store combo cart optimization, and VN/A effective price estimation. ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT}`,
     transport: 'streamable-http',
-    url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    url: CANONICAL_MCP_ORIGIN,
     endpoints: {
-      mcp: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+      mcp: CANONICAL_MCP_ORIGIN,
+      aliases: [
+        `${CANONICAL_RATE_ORIGIN}/mcp`,
+        `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+      ],
       transport: 'streamable-http',
     },
     remotes: [
+      {
+        type: 'streamable-http',
+        transport: 'streamable-http',
+        url: CANONICAL_MCP_ORIGIN,
+      },
+      {
+        type: 'streamable-http',
+        transport: 'streamable-http',
+        url: `${CANONICAL_RATE_ORIGIN}/mcp`,
+      },
       {
         type: 'streamable-http',
         transport: 'streamable-http',
@@ -16482,7 +16496,7 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
     documentationUrl: `${CANONICAL_RATE_ORIGIN}/developers#mcp`,
     llmsTxtUrl: `${CANONICAL_RATE_ORIGIN}/llms.txt`,
     llmsFullTxtUrl: `${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
-    openApiUrl: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    openApiUrl: `${CANONICAL_API_ORIGIN}/v1/openapi.json`,
     repositoryUrl: MCP_REPOSITORY_URL,
     authentication: {
       type: 'none',
@@ -16542,6 +16556,8 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
         required: arg.required,
       })),
     })),
+    // Placed after prompts to keep /.well-known/mcp.json serialized output byte-identical.
+    openApiAliases: [`${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`],
   });
 }
 

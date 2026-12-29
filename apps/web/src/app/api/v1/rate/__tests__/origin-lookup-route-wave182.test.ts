@@ -336,8 +336,8 @@ describe('Wave 182: GET /api/v1/rate/origin-lookup 503 outages, URL bounds, nosn
 
           // 429 RATE_LIMIT_EXCEEDED on fresh limiter (10/min)
           const origNow = Date.now;
-          const pinnedNow = origNow();
-          Date.now = () => pinnedNow;
+          let currentNow = origNow();
+          Date.now = () => currentNow;
           try {
             const freshIp = nextIp();
             let res429Fresh: Response | null = null;
@@ -375,6 +375,30 @@ describe('Wave 182: GET /api/v1/rate/origin-lookup 503 outages, URL bounds, nosn
                 'Rate limit exceeded. Maximum 10 live origin lookups per minute.',
             });
 
+            // Mid-window check: Retry-After shrinks (< 60) while RateLimit-Policy stays 10;w=60
+            currentNow += 25_000;
+            const res429FreshMid = await route.GET(
+              new NextRequest(`${BASE_URL}?code=${VALID_GTIN}&fresh=1`, {
+                headers: { 'x-forwarded-for': freshIp },
+              })
+            );
+            assertErrorInvariants(res429FreshMid, 429, '429 fresh mid-window');
+            const freshRetryAfterMid = Number(
+              res429FreshMid.headers.get('retry-after')
+            );
+            assert.ok(
+              freshRetryAfterMid >= 1 && freshRetryAfterMid < 60,
+              `expected mid-window fresh Retry-After in [1, 59], got ${freshRetryAfterMid}`
+            );
+            assert.equal(
+              res429FreshMid.headers.get('ratelimit-policy'),
+              '10;w=60'
+            );
+            assert.equal(
+              res429FreshMid.headers.get('ratelimit-reset'),
+              String(freshRetryAfterMid)
+            );
+
             // 429 RATE_LIMIT_EXCEEDED on inspect limiter (30/min)
             const inspectIp = nextIp();
             let res429Inspect: Response | null = null;
@@ -410,6 +434,34 @@ describe('Wave 182: GET /api/v1/rate/origin-lookup 503 outages, URL bounds, nosn
               code: 'RATE_LIMIT_EXCEEDED',
               error: 'Rate limit exceeded. Maximum 30 inspections per minute.',
             });
+
+            // Mid-window check: Retry-After shrinks (< 60) while RateLimit-Policy stays 30;w=60
+            currentNow += 25_000;
+            const res429InspectMid = await route.GET(
+              new NextRequest(`${BASE_URL}?code=${VALID_GTIN}`, {
+                headers: { 'x-forwarded-for': inspectIp },
+              })
+            );
+            assertErrorInvariants(
+              res429InspectMid,
+              429,
+              '429 inspect mid-window'
+            );
+            const inspectRetryAfterMid = Number(
+              res429InspectMid.headers.get('retry-after')
+            );
+            assert.ok(
+              inspectRetryAfterMid >= 1 && inspectRetryAfterMid < 60,
+              `expected mid-window inspect Retry-After in [1, 59], got ${inspectRetryAfterMid}`
+            );
+            assert.equal(
+              res429InspectMid.headers.get('ratelimit-policy'),
+              '30;w=60'
+            );
+            assert.equal(
+              res429InspectMid.headers.get('ratelimit-reset'),
+              String(inspectRetryAfterMid)
+            );
           } finally {
             Date.now = origNow;
           }

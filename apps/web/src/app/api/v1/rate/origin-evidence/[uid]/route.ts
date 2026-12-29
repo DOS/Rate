@@ -224,7 +224,7 @@ function buildNullProtoRateLimitResponse(
   });
   const rlPolicyHeaders = buildPublicPolicyRateLimitHeaders(
     effectiveLimit,
-    safeRetryAfterSeconds
+    INSPECT_ORIGIN_EVIDENCE_WINDOW_SECONDS
   );
 
   const headers = Object.create(null) as Record<string, string>;

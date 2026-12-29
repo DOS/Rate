@@ -2542,3 +2542,98 @@ test('issue #6424: origin evaluators enforce RateLimit-Policy 30;w=60 without ec
     assert.equal(JSON.stringify(wrongCheck).includes('60;w=60'), false, `${label} wrong quota must not echo observed policy`);
   }
 });
+
+test('issue #6433: llms.txt requires ai-plugin.json and mcp.json / ai-plugin.json require canonical URLs', () => {
+  const dry = buildDryRunFixtures();
+
+  // 1. llms.txt must include /.well-known/ai-plugin.json.
+  const llmsOk = evaluateLlmsTxt(dry.llmsTxt.body, {
+    httpStatus: 200,
+    latencyMs: dry.llmsTxt.latencyMs,
+    headers: dry.llmsTxt.headers,
+  });
+  assert.equal(llmsOk.pass, true);
+  assert.equal(checkById(llmsOk, 'required_sections_present')?.pass, true);
+
+  const llmsMissingAiPlugin = dry.llmsTxt.body.replace(
+    `${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json`,
+    `${CANONICAL_RATE_ORIGIN}/.well-known/other.json`
+  );
+  const llmsMissingRes = evaluateLlmsTxt(llmsMissingAiPlugin, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: dry.llmsTxt.headers,
+  });
+  assert.equal(llmsMissingRes.pass, false);
+  const llmsMissingCheck = checkById(llmsMissingRes, 'required_sections_present');
+  assert.equal(llmsMissingCheck?.pass, false);
+  assert.equal(llmsMissingCheck?.sample, '/.well-known/ai-plugin.json');
+
+  // 2. mcp.json must reject non-canonical url aliases and non-canonical or missing openApiUrl.
+  const mcpOk = evaluateWellKnownMcpJson(dry.wellKnownMcpJson.body, {
+    httpStatus: 200,
+    latencyMs: dry.wellKnownMcpJson.latencyMs,
+    headers: dry.wellKnownMcpJson.headers,
+  });
+  assert.equal(mcpOk.pass, true);
+  assert.equal(checkById(mcpOk, 'schema_valid')?.pass, true);
+
+  const sentinel = 'alice@example.com-0912345678';
+  const mcpBadCases = [
+    ['url-api-mcp-alias', (m) => { m.url = `${CANONICAL_RATE_ORIGIN}/api/mcp`; }],
+    ['url-mcp-alias', (m) => { m.url = `${CANONICAL_RATE_ORIGIN}/mcp`; }],
+    ['url-untrusted', (m) => { m.url = `https://evil.example/${sentinel}`; }],
+    ['openApiUrl-alias', (m) => { m.openApiUrl = `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`; }],
+    ['openApiUrl-missing', (m) => { delete m.openApiUrl; }],
+    ['openApiUrl-untrusted', (m) => { m.openApiUrl = `https://evil.example/${sentinel}`; }],
+  ];
+  for (const [label, mutate] of mcpBadCases) {
+    const mutated = JSON.parse(dry.wellKnownMcpJson.body);
+    mutate(mutated);
+    const res = evaluateWellKnownMcpJson(JSON.stringify(mutated), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownMcpJson.headers,
+    });
+    const schemaCheck = checkById(res, 'schema_valid');
+    assert.equal(res.pass, false, `mcp.json should fail for ${label}`);
+    assert.equal(schemaCheck?.pass, false, `schema_valid should fail for ${label}`);
+    assert.equal(
+      JSON.stringify(schemaCheck).includes(sentinel),
+      false,
+      `mcp.json schema_valid must not echo untrusted value for ${label}`
+    );
+  }
+
+  // 3. ai-plugin.json must require canonical api.url and reject the /api/v1/rate alias.
+  const aiPluginOk = evaluateWellKnownAiPlugin(dry.wellKnownAiPlugin.body, {
+    httpStatus: 200,
+    latencyMs: dry.wellKnownAiPlugin.latencyMs,
+    headers: dry.wellKnownAiPlugin.headers,
+  });
+  assert.equal(aiPluginOk.pass, true);
+  assert.equal(checkById(aiPluginOk, 'schema_valid')?.pass, true);
+
+  const aiPluginBadCases = [
+    ['api-url-alias', (p) => { p.api.url = `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`; }],
+    ['api-url-missing', (p) => { delete p.api.url; }],
+    ['api-url-untrusted', (p) => { p.api.url = `https://evil.example/${sentinel}`; }],
+  ];
+  for (const [label, mutate] of aiPluginBadCases) {
+    const mutated = JSON.parse(dry.wellKnownAiPlugin.body);
+    mutate(mutated);
+    const res = evaluateWellKnownAiPlugin(JSON.stringify(mutated), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: dry.wellKnownAiPlugin.headers,
+    });
+    const schemaCheck = checkById(res, 'schema_valid');
+    assert.equal(res.pass, false, `ai-plugin.json should fail for ${label}`);
+    assert.equal(schemaCheck?.pass, false, `schema_valid should fail for ${label}`);
+    assert.equal(
+      JSON.stringify(schemaCheck).includes(sentinel),
+      false,
+      `ai-plugin.json schema_valid must not echo untrusted value for ${label}`
+    );
+  }
+});

@@ -232,6 +232,8 @@ function buildMcpServerCard(): Record<string, unknown> {
       openApiAlias: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
       legacyMcpJson: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       apiCatalog: `${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+      aiPlugin: `${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json`,
+      agentCard: `${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json`,
       registryManifest: MCP_REGISTRY_MANIFEST_URL,
       repository: MCP_REPOSITORY_URL,
     },
