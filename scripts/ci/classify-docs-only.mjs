@@ -33,6 +33,8 @@ const DASH_OR_ENTITY_RE = /[\u2013\u2014]|&(?:m|n)dash;/i;
 const PUBLIC_ASSET_DIR_RE = /^apps\/[^/]+\/public\//i;
 const DOCS_ALLOWED_EXT_RE =
   /\.(?:md|html|css|svg|json|png|jpe?g|gif|webp|pdf|txt)$/i;
+export const MAX_ROADMAP_BYTES = 60 * 1024;
+export const MAX_ROADMAP_LINE_LENGTH = 2000;
 
 /** Markdown files coupled to build artifacts or manifest tests. */
 const NON_SKIPPABLE_DOCS = new Set([
@@ -286,6 +288,20 @@ export function verifyDocsInvariants(repoRoot = REPO_ROOT) {
     throw new Error(
       'Docs/Resources/ROADMAP.md must contain zero em-dash or en-dash characters'
     );
+  }
+  const roadmapBytes = Buffer.byteLength(roadmapMd, 'utf8');
+  if (roadmapBytes > MAX_ROADMAP_BYTES) {
+    throw new Error(
+      `Docs/Resources/ROADMAP.md must be at most ${MAX_ROADMAP_BYTES} bytes (got ${roadmapBytes})`
+    );
+  }
+  const roadmapLines = roadmapMd.split('\n');
+  for (let i = 0; i < roadmapLines.length; i++) {
+    if (roadmapLines[i].length > MAX_ROADMAP_LINE_LENGTH) {
+      throw new Error(
+        `Docs/Resources/ROADMAP.md line ${i + 1} must be at most ${MAX_ROADMAP_LINE_LENGTH} characters (got ${roadmapLines[i].length})`
+      );
+    }
   }
 
   const waveA1ProposalPath = path.join(
