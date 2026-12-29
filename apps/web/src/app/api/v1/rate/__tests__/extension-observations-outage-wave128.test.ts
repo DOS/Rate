@@ -727,6 +727,15 @@ describe('extension-observations Wave 128 fail-closed & 429 headers (#5110)', ()
         );
         assert.equal(res54000.status, 429);
         assert.equal(res54000.headers.get('retry-after'), '3600');
+        assert.equal(res54000.headers.get('cache-control'), 'no-store');
+        assert.equal(res54000.headers.get('ratelimit-limit'), null);
+        assert.equal(res54000.headers.get('ratelimit-remaining'), null);
+        assert.equal(res54000.headers.get('ratelimit-reset'), null);
+        assert.equal(res54000.headers.get('ratelimit-policy'), null);
+        assert.equal(
+          res54000.headers.get('access-control-expose-headers'),
+          'Retry-After'
+        );
       });
 
       // Valid plain record data still returns 200.
@@ -976,6 +985,52 @@ describe('extension-observations Wave 128 fail-closed & 429 headers (#5110)', ()
       } finally {
         Date.now = origDateNow;
       }
+    });
+
+    it('POST /extension/submitter omits RateLimit-* on SQLSTATE 54000 for submitter and network limits', async () => {
+      const submitterRoute = await import('../extension/submitter/route');
+      const cases = [
+        { details: 'submitter', retryAfter: '60' },
+        { details: 'network', retryAfter: '3600' },
+      ];
+      await withQuietConsole(async () => {
+        for (const c of cases) {
+          rpcFetchResponder = () => ({
+            kind: 'response',
+            status: 500,
+            body: JSON.stringify({ code: '54000', details: c.details }),
+          });
+          const res = await submitterRoute.POST(
+            new Request('https://rate.vn/api/v1/rate/extension/submitter', {
+              method: 'POST',
+              headers: {
+                origin: EXT_ORIGIN,
+                'x-forwarded-for': uniqueIp(),
+              },
+            })
+          );
+          assert.equal(res.status, 429);
+          assert.equal(res.headers.get('retry-after'), c.retryAfter);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.equal(res.headers.get('ratelimit-limit'), null);
+          assert.equal(res.headers.get('ratelimit-remaining'), null);
+          assert.equal(res.headers.get('ratelimit-reset'), null);
+          assert.equal(res.headers.get('ratelimit-policy'), null);
+          assert.equal(
+            res.headers.get('access-control-expose-headers'),
+            'Retry-After'
+          );
+          assert.equal(
+            res.headers.get('access-control-allow-origin'),
+            EXT_ORIGIN
+          );
+          assert.deepEqual(await res.json(), {
+            ok: false,
+            error: 'Too many requests; try again later.',
+            code: 'RATE_LIMIT_EXCEEDED',
+          });
+        }
+      });
     });
   });
 });

@@ -833,6 +833,17 @@ async function testRpcFailureResponse(): Promise<void> {
     if (c.retryAfter !== undefined) {
       assert.equal(plainRes.headers.get('retry-after'), c.retryAfter);
       assert.equal(nullProtoRes.headers.get('retry-after'), c.retryAfter);
+      for (const res of [plainRes, nullProtoRes]) {
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('ratelimit-limit'), null);
+        assert.equal(res.headers.get('ratelimit-remaining'), null);
+        assert.equal(res.headers.get('ratelimit-reset'), null);
+        assert.equal(res.headers.get('ratelimit-policy'), null);
+        assert.equal(
+          res.headers.get('access-control-expose-headers'),
+          'Retry-After'
+        );
+      }
     }
     assert.equal(
       plainRes.headers.get('access-control-allow-origin'),

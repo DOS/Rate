@@ -1059,6 +1059,15 @@ describe('extension-observations Wave 153 envelope & outage hardening (#5438)', 
         const outer500Http = rpcFailureResponse(EXT_REQ, outer500Res.error);
         assert.equal(outer500Http.status, 429);
         assert.equal(outer500Http.headers.get('retry-after'), '3600');
+        assert.equal(outer500Http.headers.get('cache-control'), 'no-store');
+        assert.equal(outer500Http.headers.get('ratelimit-limit'), null);
+        assert.equal(outer500Http.headers.get('ratelimit-remaining'), null);
+        assert.equal(outer500Http.headers.get('ratelimit-reset'), null);
+        assert.equal(outer500Http.headers.get('ratelimit-policy'), null);
+        assert.equal(
+          outer500Http.headers.get('access-control-expose-headers'),
+          'Retry-After'
+        );
 
         // PostgREST maps P0002 -> HTTP 500: outer 500 + P0002 (details='submitter_id') -> 404 UNKNOWN_SUBMITTER
         const outer500P0002 = await callObservationRpc(
