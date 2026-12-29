@@ -852,8 +852,6 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
         'https://api.rate.vn/v1/openapi.json',
         'https://rate.vn/.well-known/mcp/server-card.json',
         'https://rate.vn/.well-known/mcp.json',
-        '/api/v1/rate/origin-lookup',
-        '/api/v1/rate/origin-evidence/{uid}',
         'verify_product_origin',
         '★ X.X/5',
       ]) {
@@ -867,6 +865,21 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
         );
       }
     }
+
+    assert.ok(
+      llmsTxt.includes('https://api.rate.vn/v1/origin-lookup?code=<gtin>')
+    );
+    assert.ok(
+      llmsTxt.includes('https://api.rate.vn/v1/origin-evidence/<uid>.json')
+    );
+    assert.ok(llmsTxt.includes('https://api.rate.vn/v1/origin-lookup'));
+    assert.ok(
+      llmsTxt.includes('https://api.rate.vn/v1/origin-evidence/{uid}.json')
+    );
+    assert.equal(llmsTxt.includes('/api/v1/rate/origin-lookup'), false);
+    assert.equal(llmsTxt.includes('/api/v1/rate/origin-evidence'), false);
+    assert.ok(llmsFullTxt.includes('/api/v1/rate/origin-lookup'));
+    assert.ok(llmsFullTxt.includes('/api/v1/rate/origin-evidence/{uid}'));
 
     assert.ok(llmsTxt.includes('## When to Use Rate'));
     assert.ok(llmsTxt.includes('https://rate.vn/<category>/<slug>'));
@@ -1023,10 +1036,13 @@ describe('DOS/Rate#4503: verify_product_origin MCP tool, canonical llms.txt & Ma
     assert.equal(DASH_FORBIDDEN_RE.test(inspectMd), false);
     assert.equal(TEN_SCALE_FORBIDDEN_RE.test(inspectMd), false);
     assert.ok(
-      inspectMd.includes(
-        'https://rate.vn/api/v1/rate/origin-lookup?code=<gtin>'
-      )
+      inspectMd.includes('https://api.rate.vn/v1/origin-lookup?code=<gtin>')
     );
+    assert.ok(
+      inspectMd.includes('https://api.rate.vn/v1/origin-evidence/<uid>.json')
+    );
+    assert.equal(inspectMd.includes('/api/v1/rate/origin-lookup'), false);
+    assert.equal(inspectMd.includes('/api/v1/rate/origin-evidence'), false);
     assert.ok(inspectMd.includes('verify_product_origin'));
     assert.ok(inspectMd.includes('https://mcp.rate.vn'));
     assert.ok(inspectMd.includes('https://api.rate.vn/v1/openapi.json'));
