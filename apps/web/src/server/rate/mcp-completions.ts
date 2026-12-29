@@ -141,8 +141,10 @@ export const ORIGIN_SERIAL_LABEL_RE =
 export const ORIGIN_PII_LABEL_RE =
   /^(?:(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[:#=]\s*|EMAIL(?:\s*[:#=._/-]\s*|\s+)|(?:TEL|PHONE|MOBILE)(?:(?:\s*[._/-]\s*|\s+)(?:[A-Za-z]{1,6}[\s._/-]?)?)?\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:\s*[._/-]\s*(?=.*\d)[A-Za-z0-9\s._/-]+|\s+(?=.*\d)[A-Za-z0-9\s._/-]+|\d{5,}[A-Za-z0-9._/-]*)$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s+|\d))/i;
 
-const UNPREFIXED_VN_MOBILE_DIGITS_RE = /^(?:0|84)[35789]\d{8}$/;
-const ORIGIN_UNPREFIXED_PHONE_CHARS_RE = /^[0-9(][0-9\s()-]*$/;
+const UNPREFIXED_VN_MOBILE_DIGITS_RE = /^\+?(?:0|84)[35789]\d{8}$/;
+const VN_MOBILE_TRUNK_ZERO_DIGITS_RE = /^\+?840[35789]\d{8}$/;
+const VN_MOBILE_TRUNK_ZERO_MARKER_RE = /[+()]/;
+const ORIGIN_UNPREFIXED_PHONE_CHARS_RE = /^[+0-9(][0-9\s()+._/-]*$/;
 
 export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
   if (!/[._/]/.test(rawCode)) return false;
@@ -153,8 +155,14 @@ export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
 export function isUnprefixedVnMobilePhonePii(rawCode: string): boolean {
   const trimmed = rawCode.trim();
   if (!ORIGIN_UNPREFIXED_PHONE_CHARS_RE.test(trimmed)) return false;
-  const compact = trimmed.replace(/[\s()-]/g, '');
-  return UNPREFIXED_VN_MOBILE_DIGITS_RE.test(compact);
+  // Keep '+' unstripped so it is only allowed at the leading prefix position.
+  const compact = trimmed.replace(/[\s()._/-]/g, '');
+  if (UNPREFIXED_VN_MOBILE_DIGITS_RE.test(compact)) return true;
+  // Require explicit '+' or parenthesized '(0)' so bare 12-digit UPC-A codes starting with 840 stay valid.
+  return (
+    VN_MOBILE_TRUNK_ZERO_MARKER_RE.test(trimmed) &&
+    VN_MOBILE_TRUNK_ZERO_DIGITS_RE.test(compact)
+  );
 }
 const ORIGIN_GTIN_COMPLETE_LENGTHS = new Set([8, 12, 13, 14]);
 
