@@ -1295,4 +1295,240 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     }
     assertHygiene(e2eMd, 'e2e origin safe links markdown');
   });
+
+  it('preserves valid 501-1000 char certification URLs while keeping 500-char default (DOS/Rate#6369)', async () => {
+    const buildPaddedUrl = (
+      prefix: string,
+      totalLength: number,
+      fill = 'a'
+    ): string => {
+      assert.ok(totalLength > prefix.length);
+      return prefix + fill.repeat(totalLength - prefix.length);
+    };
+
+    const url500 = buildPaddedUrl('https://vnta.gov.vn/lookup/', 500, 'a');
+    const url501 = buildPaddedUrl('https://vnta.gov.vn/lookup/', 501, 'b');
+    const url750 = buildPaddedUrl('https://vnta.gov.vn/lookup/', 750, 'c');
+    const url1000 = buildPaddedUrl('https://vnta.gov.vn/lookup/', 1000, 'd');
+    const url1001 = buildPaddedUrl('https://vnta.gov.vn/lookup/', 1001, 'e');
+    const expandingUrl1000 = `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 999, 'f')}é`;
+    assert.equal(expandingUrl1000.length, 1000);
+    assert.ok(new URL(expandingUrl1000).toString().length > 1000);
+
+    // Default 500-char limit remains unchanged for non-origin callers
+    assert.equal(safeMarkdownExternalUrl(url500), url500);
+    assert.equal(safeMarkdownExternalUrl(url501), null);
+    assert.equal(safeMarkdownExternalUrl(url750), null);
+    assert.equal(safeMarkdownExternalUrl(url1000), null);
+    assert.equal(safeMarkdownExternalUrl(url1001), null);
+
+    // Explicit maxLen: 1000 accepts 501-1000 char URLs intact without truncation
+    assert.equal(safeMarkdownExternalUrl(url500, { maxLen: 1000 }), url500);
+    assert.equal(safeMarkdownExternalUrl(url501, { maxLen: 1000 }), url501);
+    assert.equal(safeMarkdownExternalUrl(url750, { maxLen: 1000 }), url750);
+    assert.equal(safeMarkdownExternalUrl(url1000, { maxLen: 1000 }), url1000);
+    assert.equal(safeMarkdownExternalUrl(url1001, { maxLen: 1000 }), null);
+    assert.equal(
+      safeMarkdownExternalUrl(expandingUrl1000, { maxLen: 1000 }),
+      null
+    );
+
+    // Invalid maxLen falls back safely to the 500-char default
+    assert.equal(safeMarkdownExternalUrl(url501, { maxLen: 0 }), null);
+    assert.equal(safeMarkdownExternalUrl(url501, { maxLen: -10 }), null);
+    assert.equal(safeMarkdownExternalUrl(url501, { maxLen: NaN }), null);
+    assert.equal(safeMarkdownExternalUrl(url501, { maxLen: 1000.5 }), null);
+
+    const maliciousLongUrls = [
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')})injected`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}|injected`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}\ninjected`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}\r\n- Evil: 1`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}~~strike~~`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}<script>`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}[b]`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}\`code\``,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}*em*`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}\\b`,
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 590, 'x')}\u200Bb`,
+      buildPaddedUrl('https://127.0.0.1/lookup/', 600, 'x'),
+      buildPaddedUrl('https://10.0.0.1/lookup/', 600, 'x'),
+      buildPaddedUrl('https://172.16.0.1/lookup/', 600, 'x'),
+      buildPaddedUrl('https://192.168.1.1/lookup/', 600, 'x'),
+      buildPaddedUrl('https://169.254.169.254/lookup/', 600, 'x'),
+      buildPaddedUrl('https://100.64.0.1/lookup/', 600, 'x'),
+      buildPaddedUrl('https://0.0.0.0/lookup/', 600, 'x'),
+      buildPaddedUrl('https://localhost/lookup/', 600, 'x'),
+      buildPaddedUrl('https://internalhost/lookup/', 600, 'x'),
+      buildPaddedUrl('https://user:pass@vnta.gov.vn/lookup/', 600, 'x'),
+      buildPaddedUrl('ftp://vnta.gov.vn/lookup/', 600, 'x'),
+      `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 599, 'x')}\ud800`,
+    ];
+
+    for (const badUrl of maliciousLongUrls) {
+      assert.equal(
+        safeMarkdownExternalUrl(badUrl, { maxLen: 1000 }),
+        null,
+        `expected maxLen:1000 check to reject ${JSON.stringify(badUrl.slice(0, 60))}...`
+      );
+    }
+
+    const allCardCerts = [
+      {
+        cert_type: 'cr_qcvn',
+        cert_number: 'CR-LONG-501',
+        issuing_authority: 'VNTA MIC',
+        vietnamese_sub_label_required: true,
+        verification_status: 'verified',
+        official_lookup_url: url501,
+      },
+      {
+        cert_type: 'cr_qcvn',
+        cert_number: 'CR-LONG-750',
+        issuing_authority: 'VNTA MIC',
+        vietnamese_sub_label_required: true,
+        verification_status: 'verified',
+        official_lookup_url: url750,
+      },
+      {
+        cert_type: 'cr_qcvn',
+        cert_number: 'CR-LONG-1000',
+        issuing_authority: 'VNTA MIC',
+        vietnamese_sub_label_required: true,
+        verification_status: 'verified',
+        official_lookup_url: url1000,
+      },
+      {
+        cert_type: 'cr_qcvn',
+        cert_number: 'CR-BAD-1001',
+        issuing_authority: 'VNTA MIC',
+        vietnamese_sub_label_required: true,
+        verification_status: 'verified',
+        official_lookup_url: url1001,
+      },
+      {
+        cert_type: 'cr_qcvn',
+        cert_number: 'CR-BAD-EXPANDING',
+        issuing_authority: 'VNTA MIC',
+        vietnamese_sub_label_required: true,
+        verification_status: 'verified',
+        official_lookup_url: expandingUrl1000,
+      },
+      ...maliciousLongUrls.map((url, idx) => ({
+        cert_type: 'cr_qcvn',
+        cert_number: `CR-BAD-LONG-${idx}`,
+        issuing_authority: 'VNTA MIC',
+        vietnamese_sub_label_required: true,
+        verification_status: 'verified',
+        official_lookup_url: url,
+      })),
+    ];
+
+    // formatOriginTruthCardMarkdown renders at most 20 certifications per card;
+    // verify all cases across chunks so none are silently skipped.
+    const verifiedValidCerts = new Set<string>();
+    const verifiedBadCerts = new Set<string>();
+    for (let offset = 0; offset < allCardCerts.length; offset += 20) {
+      const batch = allCardCerts.slice(offset, offset + 20);
+      const md = formatOriginTruthCardMarkdown({
+        found: true,
+        canonical_citation_url: 'https://rate.vn/smartphones/sample',
+        observed_at: '2026-12-29T00:00:00.000Z',
+        lookup_kind: 'gtin',
+        schema_ready: true,
+        regulatory_certifications: batch,
+      });
+
+      assert.equal(md.includes(url1001), false);
+      assert.equal(md.includes('injected'), false);
+      assert.equal(md.includes('Evil: 1'), false);
+      assert.equal(md.includes('~~'), false);
+      assert.equal(md.includes('127.0.0.1'), false);
+      assert.equal(md.includes('10.0.0.1'), false);
+      assert.equal(md.includes('192.168.1.1'), false);
+      assert.equal(md.includes('169.254.169.254'), false);
+      assert.equal(md.includes('100.64.0.1'), false);
+      assert.equal(md.includes('user:pass@'), false);
+
+      for (const cert of batch) {
+        const row = md
+          .split('\n')
+          .find((line) => line.includes(`| ${cert.cert_number} |`));
+        assert.ok(row, `missing row for ${cert.cert_number}`);
+        const cols = row.split('|').map((c) => c.trim());
+        assert.equal(cols.length, 8, `unexpected table column count: ${row}`);
+        if (cert.cert_number.startsWith('CR-LONG-')) {
+          assert.equal(cols[6], `[Verify](${cert.official_lookup_url})`);
+          verifiedValidCerts.add(cert.cert_number);
+        } else {
+          assert.equal(cols[6], '-', `expected '-' cell for ${row}`);
+          verifiedBadCerts.add(cert.cert_number);
+        }
+      }
+      assertHygiene(md, `long cert URL origin truth card batch ${offset}`);
+    }
+    assert.equal(verifiedValidCerts.size, 3);
+    assert.equal(verifiedBadCerts.size, maliciousLongUrls.length + 2);
+
+    // End-to-end resources/read preserves valid 750/1000 char URLs and rejects 1001/malicious URLs
+    const baseProfile = makeSampleOriginProfile();
+    const readers: Partial<McpDataReaders> = {
+      getCachedMasterProductBySlug: async () => makeSampleProduct(),
+      getCachedMasterProductOffers: async () => [],
+      getProductOriginProfile: async () => ({
+        ...baseProfile,
+        certifications: [
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-750',
+            officialLookupUrl: url750,
+          },
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-1000',
+            officialLookupUrl: url1000,
+          },
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-BAD-1001',
+            officialLookupUrl: url1001,
+          },
+          {
+            ...baseProfile.certifications[0]!,
+            certNumber: 'CR-E2E-BAD-PAREN',
+            officialLookupUrl: `${buildPaddedUrl('https://vnta.gov.vn/lookup/', 595, 'z')})evil`,
+          },
+        ],
+      }),
+    };
+
+    const e2eRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'origin-long-cert-urls-e2e',
+        method: 'resources/read',
+        params: { uri: 'rate://origin/apple-iphone-16-pro-max-256gb' },
+      }),
+      {
+        readers,
+        rateLimiter: makeLimiter(),
+        auditUrlRateLimiter: makeLimiter(),
+      }
+    );
+    const e2eMd = (
+      (await e2eRes.json()) as {
+        result: { contents: Array<{ text: string }> };
+      }
+    ).result.contents[0]!.text;
+    assert.ok(e2eMd.includes(`| [Verify](${url750}) |`));
+    assert.ok(e2eMd.includes(`| [Verify](${url1000}) |`));
+    const e2eBadRows = e2eMd
+      .split('\n')
+      .filter((line) => line.includes('CR-E2E-BAD-'));
+    assert.equal(e2eBadRows.length, 2);
+    for (const row of e2eBadRows) {
+      assert.ok(row.endsWith('| - |'), `expected '-' cell for ${row}`);
+    }
+    assertHygiene(e2eMd, 'e2e long cert URL origin markdown');
+  });
 });
