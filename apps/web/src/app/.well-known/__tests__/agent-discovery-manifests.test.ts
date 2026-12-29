@@ -54,6 +54,16 @@ function assertDiscoveryHeaders(
     'nosniff',
     `${routeLabel} must set X-Content-Type-Options: nosniff`
   );
+  assert.equal(
+    headers.get('content-signal'),
+    'ai-train=yes, search=yes, ai-input=yes',
+    `${routeLabel} must set Content-Signal`
+  );
+  assert.equal(
+    headers.get('access-control-expose-headers'),
+    'Content-Signal',
+    `${routeLabel} must expose Content-Signal via Access-Control-Expose-Headers`
+  );
   for (const [key, expectedValue] of Object.entries(
     MCP_DISCOVERY_CORS_HEADERS
   )) {

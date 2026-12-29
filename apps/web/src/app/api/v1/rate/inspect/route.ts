@@ -354,7 +354,13 @@ function withActiveRateLimitHeaders(
 export async function OPTIONS() {
   const response = new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: {
+      ...PUBLIC_API_CORS_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        DEFAULT_INSPECT_RATE_LIMIT,
+        DEFAULT_INSPECT_WINDOW_SECONDS
+      ),
+    },
   });
   try {
     response.headers.set('X-Content-Type-Options', 'nosniff');
@@ -367,7 +373,7 @@ export async function OPTIONS() {
 /**
  * GET /api/v1/rate/inspect?q=<url_or_keyword>
  * Deep URL & Fake Discount Audit API v1 endpoint.
- * Combines getCachedInspectProductOrShopUrl with 5-level evidence-based price verdict
+ * Combines getCachedInspectProductOrShopUrl with 6-level evidence-based price verdict
  * and accessory gatekeeper check.
  */
 async function handleInspectGet(

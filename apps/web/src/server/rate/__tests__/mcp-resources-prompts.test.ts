@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { NextRequest } from 'next/server';
 import {
   EntityTypeSchema,
@@ -1251,6 +1254,98 @@ async function main() {
   assert.deepEqual(
     wellKnown.prompts.map((p) => p.name),
     MCP_PROMPT_DEFINITIONS.map((p) => p.name)
+  );
+
+  // 10. Price-verdict copy parity across README.md and locale catalogs (#6607)
+  const repoRoot = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../../../..'
+  );
+  const verdictCount = EXTENSION_PRICE_VERDICTS.length;
+  const readmeText = readFileSync(resolve(repoRoot, 'README.md'), 'utf8');
+  assert.equal(
+    /\b5[- ]level\b/i.test(readmeText),
+    false,
+    `README.md must not say 5-level (EXTENSION_PRICE_VERDICTS has ${verdictCount} values)`
+  );
+  const readmeAuditLine = readmeText
+    .split('\n')
+    .find((line) => line.includes('`audit_listing_url`'));
+  assert.ok(readmeAuditLine, 'README.md must document audit_listing_url');
+  assert.ok(
+    readmeAuditLine.includes(`${verdictCount}-level`),
+    `README.md audit_listing_url row must describe ${verdictCount}-level verdict`
+  );
+
+  const enLocaleRaw = readFileSync(
+    resolve(repoRoot, 'apps/web/locales/en.json'),
+    'utf8'
+  );
+  assert.equal(
+    /\b5[- ]level\b/i.test(enLocaleRaw),
+    false,
+    `apps/web/locales/en.json must not say 5-level (EXTENSION_PRICE_VERDICTS has ${verdictCount} values)`
+  );
+  const enLocale = JSON.parse(enLocaleRaw) as {
+    developers: {
+      ep6Summary: string;
+      pgPreset6Desc: string;
+      pgPreset7Desc: string;
+      mcpTools: { audit_listing_url: string };
+    };
+  };
+  for (const [key, value] of [
+    ['developers.ep6Summary', enLocale.developers.ep6Summary],
+    ['developers.pgPreset6Desc', enLocale.developers.pgPreset6Desc],
+    ['developers.pgPreset7Desc', enLocale.developers.pgPreset7Desc],
+    [
+      'developers.mcpTools.audit_listing_url',
+      enLocale.developers.mcpTools.audit_listing_url,
+    ],
+  ] as const) {
+    assert.ok(
+      value.includes(`${verdictCount}-level`),
+      `en.json ${key} must describe ${verdictCount}-level price verdict`
+    );
+  }
+
+  const viLocaleRaw = readFileSync(
+    resolve(repoRoot, 'apps/web/locales/vi.json'),
+    'utf8'
+  );
+  assert.equal(
+    /(?<!đánh\s)(?:kết luận(?:\s+giá)?|giá)\s+5\s*mức|5\s*mức\s+(?:giá|kết luận)/i.test(
+      viLocaleRaw
+    ),
+    false,
+    `apps/web/locales/vi.json must not describe price verdicts as 5 muc (EXTENSION_PRICE_VERDICTS has ${verdictCount} values)`
+  );
+  const viLocale = JSON.parse(viLocaleRaw) as {
+    developers: {
+      ep6Summary: string;
+      pgPreset6Desc: string;
+      pgPreset7Desc: string;
+      pgPreset18Desc: string;
+      mcpTools: { audit_listing_url: string };
+    };
+  };
+  for (const [key, value] of [
+    ['developers.ep6Summary', viLocale.developers.ep6Summary],
+    ['developers.pgPreset6Desc', viLocale.developers.pgPreset6Desc],
+    ['developers.pgPreset7Desc', viLocale.developers.pgPreset7Desc],
+    [
+      'developers.mcpTools.audit_listing_url',
+      viLocale.developers.mcpTools.audit_listing_url,
+    ],
+  ] as const) {
+    assert.ok(
+      value.includes(`${verdictCount} mức`),
+      `vi.json ${key} must describe ${verdictCount} muc price verdict`
+    );
+  }
+  assert.ok(
+    viLocale.developers.pgPreset18Desc.includes('sao 5 mức'),
+    'vi.json developers.pgPreset18Desc must keep 5-star rating copy (sao 5 mức)'
   );
 
   console.warn('✅ mcp-resources-prompts suite passed (#3749)');

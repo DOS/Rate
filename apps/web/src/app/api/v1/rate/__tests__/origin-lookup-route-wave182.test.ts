@@ -206,7 +206,7 @@ describe('Wave 182: GET /api/v1/rate/origin-lookup 503 outages, URL bounds, nosn
   });
 
   describe('1. OPTIONS immutable-headers-safe nosniff and null-prototype envelopes across 200, 400, 429, 500, 503', () => {
-    it('emits nosniff on OPTIONS 204 without Cache-Control and handles immutable headers', async () => {
+    it('emits nosniff and RateLimit-Policy: 30;w=60 on OPTIONS 204 without Cache-Control and handles immutable headers', async () => {
       const res = await originLookupRoute.OPTIONS();
       assert.equal(res.status, 204);
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
@@ -214,6 +214,10 @@ describe('Wave 182: GET /api/v1/rate/origin-lookup 503 outages, URL bounds, nosn
         res.headers.get('access-control-allow-methods'),
         'GET, OPTIONS'
       );
+      assert.equal(res.headers.get('ratelimit-limit'), '30');
+      assert.equal(res.headers.get('ratelimit-remaining'), '30');
+      assert.equal(res.headers.get('ratelimit-reset'), '60');
+      assert.equal(res.headers.get('ratelimit-policy'), '30;w=60');
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(res.headers.get('cache-control'), null);
 
@@ -239,6 +243,13 @@ describe('Wave 182: GET /api/v1/rate/origin-lookup 503 outages, URL bounds, nosn
         async (route) => {
           const immutableRes = await route.OPTIONS();
           assert.equal(immutableRes.status, 204);
+          assert.equal(immutableRes.headers.get('ratelimit-limit'), '30');
+          assert.equal(immutableRes.headers.get('ratelimit-remaining'), '30');
+          assert.equal(immutableRes.headers.get('ratelimit-reset'), '60');
+          assert.equal(
+            immutableRes.headers.get('ratelimit-policy'),
+            '30;w=60'
+          );
           assert.equal(
             immutableRes.headers.get('x-content-type-options'),
             'nosniff'
