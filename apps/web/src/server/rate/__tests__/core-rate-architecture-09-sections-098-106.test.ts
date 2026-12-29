@@ -99,6 +99,8 @@ async function runPart09() {
         categoryFilter: 'smartphones',
         platformFilter: 'shopee',
         limit: 50,
+        officialOnly: false,
+        minTrust: 0,
       }
     );
     assert.deepEqual(
@@ -111,6 +113,8 @@ async function runPart09() {
         categoryFilter: 'all',
         platformFilter: 'all',
         limit: 12,
+        officialOnly: false,
+        minTrust: 0,
       }
     );
     assert.equal(MAX_DEAL_RADAR_CLUSTERS, 500);
