@@ -129,7 +129,7 @@ const BIDI_OR_FORMAT_RE = /[\p{Cf}\uFEFF]/u;
 const EM_EN_DASH_RE = /[\u2013\u2014]/;
 const ARG_NAME_RE = /^[a-zA-Z0-9_-]+$/;
 const SAFE_CATALOG_SLUG_RE = /^[a-z0-9._-]+$/;
-const UUID_RE =
+export const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const IMEI_OR_SERIAL_DIGITS_RE = /^\d{14,17}$/;
 const PHONE_LIKE_DIGITS_RE = /^(?:\+?84|0)\d{8,10}$/;
