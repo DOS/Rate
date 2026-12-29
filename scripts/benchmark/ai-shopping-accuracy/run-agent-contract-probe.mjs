@@ -3879,6 +3879,8 @@ export function evaluateMcpResourceRead(rawResult, options = {}) {
   };
 }
 
+const RAW_TEMPLATE_URIS_BY_DETAILS = new WeakMap();
+
 /**
  * Evaluates MCP `resources/templates/list` asserting `>= 7` templates and
  * presence of all 7 baseline URI templates (merge-order independent with #6041).
@@ -3961,6 +3963,10 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     duplicateTemplateUris.length === 0 &&
     templateUris.length === templates.length;
 
+  const sanitizeTemplateUri = (uri) => sanitizeDiscoveryUrl(uri, 200) ?? '[REDACTED]';
+  const safeTemplateUris = templateUris.map(sanitizeTemplateUri);
+  const safeDuplicateTemplateUris = duplicateTemplateUris.map(sanitizeTemplateUri);
+
   checks.push(
     makeCheck(
       'templates_valid_and_unique',
@@ -3969,14 +3975,14 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
         ? 'Invalid JSON-RPC 2.0 resources/templates/list envelope.'
         : malformedTemplateIndexes.length > 0
           ? `Found ${malformedTemplateIndexes.length} malformed resource template entr(y/ies) without a valid uriTemplate.`
-          : duplicateTemplateUris.length > 0
-            ? `Found duplicate uriTemplate entr(y/ies): ${duplicateTemplateUris.join(', ')}.`
+          : safeDuplicateTemplateUris.length > 0
+            ? `Found duplicate uriTemplate entr(y/ies): ${safeDuplicateTemplateUris.join(', ')}.`
             : `All ${templateUris.length} resource templates have valid unique uriTemplate strings.`,
       !isJsonRpcOk
         ? 'invalid_envelope'
         : malformedTemplateIndexes.length > 0
           ? `malformed_index:${malformedTemplateIndexes[0]}`
-          : duplicateTemplateUris[0] ?? `${templateUris.length}`
+          : safeDuplicateTemplateUris[0] ?? `${templateUris.length}`
     )
   );
 
@@ -4037,6 +4043,20 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     )
   );
 
+  const details = {
+    templateCount: templates.length,
+    validTemplateCount: templateUris.length,
+    uniqueTemplateCount: templateSet.size,
+    malformedTemplateCount: malformedTemplateIndexes.length,
+    malformedTemplateIndexes,
+    duplicateTemplateUris: safeDuplicateTemplateUris,
+    templatesWellFormed,
+    minTemplateCount,
+    templateUris: safeTemplateUris,
+    missingTemplates,
+  };
+  RAW_TEMPLATE_URIS_BY_DETAILS.set(details, templateUris);
+
   return {
     id: 'mcp_resource_templates_list',
     label: 'MCP resources/templates/list',
@@ -4046,18 +4066,7 @@ export function evaluateMcpResourceTemplatesList(rawResult, options = {}) {
     latencyMs: roundMs(latencyMs),
     safeHeaders: extractSafeHeaders(headers),
     checks,
-    details: {
-      templateCount: templates.length,
-      validTemplateCount: templateUris.length,
-      uniqueTemplateCount: templateSet.size,
-      malformedTemplateCount: malformedTemplateIndexes.length,
-      malformedTemplateIndexes,
-      duplicateTemplateUris,
-      templatesWellFormed,
-      minTemplateCount,
-      templateUris,
-      missingTemplates,
-    },
+    details,
     pass: checks.every((c) => c.pass),
     error: null,
   };
@@ -6499,7 +6508,10 @@ export function evaluateWellKnownMcpServerCard(rawBody, options = {}) {
     .filter((t) => isPlainObject(t) && isValidTemplateUri(t.uriTemplate))
     .map((t) => t.uriTemplate);
   const templateParityEvaluated = Array.isArray(mcpResourceTemplatesDetails?.templateUris);
-  const liveTemplateUris = templateParityEvaluated ? mcpResourceTemplatesDetails.templateUris : [];
+  const liveTemplateUris = templateParityEvaluated
+    ? RAW_TEMPLATE_URIS_BY_DETAILS.get(mcpResourceTemplatesDetails) ??
+      mcpResourceTemplatesDetails.templateUris
+    : [];
   const liveTemplateCount = templateParityEvaluated
     ? typeof mcpResourceTemplatesDetails.templateCount === 'number' &&
       Number.isInteger(mcpResourceTemplatesDetails.templateCount) &&
@@ -7870,7 +7882,7 @@ export function evaluateOriginEvidenceBadUidNegative(rawBody, options = {}) {
     headers = {},
     badUid = DEFAULT_ORIGIN_EVIDENCE_BAD_UID,
     maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
-    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(redactProbeText(String(badUid), 64))}`,
+    requestPath = `/api/v1/rate/origin-evidence/${encodeURIComponent(sanitizeDiscoveryUrl(String(badUid), 64) ?? '[REDACTED]')}`,
   } = options;
 
   const safeHeaders = extractSafeHeaders(headers);
@@ -10316,7 +10328,8 @@ function buildErrorProbeRecord({
   latencyMs = null,
   attemptLatencyMs = null,
 }) {
-  const message = error instanceof Error ? error.message : safeFormatValue(error);
+  const rawMessage = error instanceof Error ? error.message : safeFormatValue(error);
+  const message = redactProbeText(rawMessage, 200);
   const recordedLatency =
     error && typeof error === 'object' ? ATTEMPT_LATENCY_BY_ERROR.get(error) : undefined;
   const effectiveLatency =
@@ -10435,7 +10448,9 @@ async function performPacedFetch(
         if (res.body) {
           await res.body.cancel().catch(() => {});
         }
-        throw new Error(`Disallowed HTTP redirect (${res.status}) from ${url}.`);
+        throw new Error(
+          `Disallowed HTTP redirect (${res.status}) from ${sanitizeDiscoveryUrl(url, 200) ?? '[REDACTED]'}.`
+        );
       }
 
       if (res.status === 429 && attempt < maxRetries) {
@@ -10469,7 +10484,9 @@ async function performPacedFetch(
     }
   }
 
-  const exhaustedError = new Error(`Exhausted retries for ${method} ${url}`);
+  const exhaustedError = new Error(
+    `Exhausted retries for ${method} ${sanitizeDiscoveryUrl(url, 200) ?? '[REDACTED]'}`
+  );
   state.lastAttemptLatencyMs = lastAttemptLatencyMs;
   recordAttemptLatency(exhaustedError, lastAttemptLatencyMs);
   throw exhaustedError;
@@ -11923,7 +11940,7 @@ export async function runAgentContractProbe(options = {}) {
         id: 'origin_evidence_bad_uid_negative',
         label: 'REST origin-evidence (malformed UID 400 negative)',
         requestPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(safeOriginEvidenceBadUid)}`,
-        reportPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(redactProbeText(safeOriginEvidenceBadUid, 64))}`,
+        reportPath: `/api/v1/rate/origin-evidence/${encodeURIComponent(sanitizeDiscoveryUrl(safeOriginEvidenceBadUid, 64) ?? '[REDACTED]')}`,
         accept: 'application/json',
         fixtureKey: 'originEvidenceBadUidNegative',
         evaluate: (res, reportPath) =>
