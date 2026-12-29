@@ -597,6 +597,8 @@ export function isMcpProtocolRequest(
 }
 
 const PUBLIC_CONTENT_SIGNAL_HEADER = 'ai-train=yes, search=yes, ai-input=yes';
+const PUBLIC_MARKDOWN_CORS_EXPOSE_HEADERS =
+  'Content-Signal, X-Markdown-Tokens, Link';
 
 const NON_PUBLIC_HTML_PREFIXES: readonly string[] = [
   '/admin',
@@ -916,7 +918,9 @@ function buildMcpSubdomainMarkdownResponse(
     status,
     headers: {
       'Access-Control-Allow-Origin': '*',
+      'Access-Control-Expose-Headers': PUBLIC_MARKDOWN_CORS_EXPOSE_HEADERS,
       'Content-Type': 'text/markdown; charset=utf-8',
+      'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
       'X-Markdown-Tokens': String(tokenEstimate),
       'Cache-Control': cacheControl,
       'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
@@ -1000,7 +1004,6 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
       200,
       'public, s-maxage=3600, stale-while-revalidate=86400'
     );
-    response.headers.set('Content-Signal', PUBLIC_CONTENT_SIGNAL_HEADER);
     appendLinkHeader(response, MCP_SUBDOMAIN_DISCOVERY_LINK_HEADER);
     return response;
   }
@@ -1620,11 +1623,14 @@ export function localeProxy(req: NextRequest): NextResponse {
       {
         status: 200,
         headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': PUBLIC_MARKDOWN_CORS_EXPOSE_HEADERS,
           'Content-Type': 'text/markdown; charset=utf-8',
           'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
           'X-Markdown-Tokens': String(tokenEstimate),
           'Cache-Control':
             'public, s-maxage=3600, stale-while-revalidate=86400',
+          'X-Content-Type-Options': 'nosniff',
         },
       }
     );
@@ -1658,11 +1664,14 @@ export function localeProxy(req: NextRequest): NextResponse {
       {
         status: 404,
         headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': PUBLIC_MARKDOWN_CORS_EXPOSE_HEADERS,
           'Content-Type': 'text/markdown; charset=utf-8',
           'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
           'X-Markdown-Tokens': String(tokenEstimate),
           'Cache-Control': 'no-store',
           'X-Robots-Tag': 'noindex',
+          'X-Content-Type-Options': 'nosniff',
         },
       }
     );

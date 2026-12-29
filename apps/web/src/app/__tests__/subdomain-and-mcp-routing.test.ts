@@ -521,6 +521,8 @@ async function main() {
 
   // 5b. mcp.rate.vn Markdown discovery, Vary: Accept, /llms.txt, /llms-full.txt, Link/Content-Signal, and Markdown 404s (#4589, #4623)
   {
+    const expectedExposeHeaders = 'Content-Signal, X-Markdown-Tokens, Link';
+    const expectedContentSignal = 'ai-train=yes, search=yes, ai-input=yes';
     const expectedMcpDiscoveryLink =
       '</.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
 
@@ -543,10 +545,13 @@ async function main() {
       assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
       assert.equal(
-        res.headers.get('content-signal'),
-        'ai-train=yes, search=yes, ai-input=yes'
+        res.headers.get('access-control-expose-headers'),
+        expectedExposeHeaders
       );
+      assert.equal(res.headers.get('content-signal'), expectedContentSignal);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(res.headers.get('link'), expectedMcpDiscoveryLink);
+      assert.ok(Number(res.headers.get('x-markdown-tokens')) > 0);
       const body = await res.text();
       assert.ok(body.includes('https://rate.vn/mcp'));
       assert.ok(body.includes('https://rate.vn/llms.txt'));
@@ -572,11 +577,18 @@ async function main() {
       'text/markdown; charset=utf-8'
     );
     assert.equal(headMdRes.headers.get('vary'), 'Accept');
+    assert.equal(headMdRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      headMdRes.headers.get('access-control-expose-headers'),
+      expectedExposeHeaders
+    );
     assert.equal(
       headMdRes.headers.get('content-signal'),
-      'ai-train=yes, search=yes, ai-input=yes'
+      expectedContentSignal
     );
+    assert.equal(headMdRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(headMdRes.headers.get('link'), expectedMcpDiscoveryLink);
+    assert.ok(Number(headMdRes.headers.get('x-markdown-tokens')) > 0);
     assert.equal(await headMdRes.text(), '');
 
     // Backward compatibility: POST, SSE, JSON, equal-q JSON/SSE, and */* still rewrite to /api/mcp with Vary: Accept, Link, and Content-Signal
@@ -660,6 +672,20 @@ async function main() {
       'text/markdown; charset=utf-8'
     );
     assert.equal(notFoundMdRes.headers.get('vary'), 'Accept');
+    assert.equal(notFoundMdRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      notFoundMdRes.headers.get('access-control-expose-headers'),
+      expectedExposeHeaders
+    );
+    assert.equal(
+      notFoundMdRes.headers.get('content-signal'),
+      expectedContentSignal
+    );
+    assert.equal(
+      notFoundMdRes.headers.get('x-content-type-options'),
+      'nosniff'
+    );
+    assert.ok(Number(notFoundMdRes.headers.get('x-markdown-tokens')) > 0);
     assert.equal(notFoundMdRes.headers.get('cache-control'), 'no-store');
     assert.equal(
       notFoundMdRes.headers.get('x-robots-tag'),
@@ -686,7 +712,136 @@ async function main() {
       'text/markdown; charset=utf-8'
     );
     assert.equal(headNotFoundMdRes.headers.get('vary'), 'Accept');
+    assert.equal(
+      headNotFoundMdRes.headers.get('access-control-allow-origin'),
+      '*'
+    );
+    assert.equal(
+      headNotFoundMdRes.headers.get('access-control-expose-headers'),
+      expectedExposeHeaders
+    );
+    assert.equal(
+      headNotFoundMdRes.headers.get('content-signal'),
+      expectedContentSignal
+    );
+    assert.equal(
+      headNotFoundMdRes.headers.get('x-content-type-options'),
+      'nosniff'
+    );
+    assert.ok(Number(headNotFoundMdRes.headers.get('x-markdown-tokens')) > 0);
     assert.equal(await headNotFoundMdRes.text(), '');
+  }
+
+  // 5c. Main-domain /mcp Markdown and 404 Markdown fallback expose CORS, Content-Signal, and nosniff headers (#6580)
+  {
+    const expectedExposeHeaders = 'Content-Signal, X-Markdown-Tokens, Link';
+    const expectedContentSignal = 'ai-train=yes, search=yes, ai-input=yes';
+    const expectedApiDiscoveryLink =
+      '</.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
+    const expectedMcpLink = `${expectedApiDiscoveryLink}, <https://rate.vn/mcp>; rel="canonical"`;
+
+    for (const mcpPath of ['/mcp', '/mcp/']) {
+      for (const method of ['GET', 'HEAD'] as const) {
+        const res = localeProxy(
+          makeReq(`https://rate.vn${mcpPath}`, {
+            method,
+            headers: {
+              host: 'rate.vn',
+              accept: 'text/markdown',
+            },
+          })
+        );
+        assert.equal(
+          res.status,
+          200,
+          `${method} rate.vn${mcpPath} markdown must return 200`
+        );
+        assert.equal(
+          res.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+        assert.equal(res.headers.get('access-control-allow-origin'), '*');
+        assert.equal(
+          res.headers.get('access-control-expose-headers'),
+          expectedExposeHeaders
+        );
+        assert.equal(res.headers.get('content-signal'), expectedContentSignal);
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.headers.get('vary'), 'Accept');
+        assert.equal(res.headers.get('link'), expectedMcpLink);
+        assert.ok(Number(res.headers.get('x-markdown-tokens')) > 0);
+        const body = await res.text();
+        if (method === 'HEAD') {
+          assert.equal(body, '');
+        } else {
+          assert.ok(body.includes('https://rate.vn/mcp'));
+        }
+      }
+    }
+
+    for (const method of ['GET', 'HEAD'] as const) {
+      const res = localeProxy(
+        makeReq('https://rate.vn/nonexistent-markdown-page', {
+          method,
+          headers: {
+            host: 'rate.vn',
+            accept: 'text/markdown',
+            'accept-language': 'en-US,en;q=0.9',
+          },
+        })
+      );
+      assert.equal(
+        res.status,
+        404,
+        `${method} rate.vn/nonexistent-markdown-page must return 404`
+      );
+      assert.equal(
+        res.headers.get('content-type'),
+        'text/markdown; charset=utf-8'
+      );
+      assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.equal(
+        res.headers.get('access-control-expose-headers'),
+        expectedExposeHeaders
+      );
+      assert.equal(res.headers.get('content-signal'), expectedContentSignal);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex');
+      assert.equal(res.headers.get('vary'), 'Accept, Accept-Language');
+      assert.equal(res.headers.get('link'), expectedApiDiscoveryLink);
+      assert.ok(Number(res.headers.get('x-markdown-tokens')) > 0);
+      const body = await res.text();
+      if (method === 'HEAD') {
+        assert.equal(body, '');
+      } else {
+        assert.ok(body.length >= 20);
+      }
+    }
+
+    const cookie404Res = localeProxy(
+      makeReq('https://rate.vn/nonexistent-markdown-page', {
+        method: 'GET',
+        headers: {
+          host: 'rate.vn',
+          accept: 'text/markdown',
+          cookie: 'NEXT_LOCALE=vi',
+        },
+      })
+    );
+    assert.equal(cookie404Res.status, 404);
+    assert.equal(cookie404Res.headers.get('vary'), 'Accept');
+    assert.equal(cookie404Res.headers.get('link'), expectedApiDiscoveryLink);
+    assert.equal(cookie404Res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      cookie404Res.headers.get('access-control-expose-headers'),
+      expectedExposeHeaders
+    );
+    assert.equal(
+      cookie404Res.headers.get('content-signal'),
+      expectedContentSignal
+    );
+    assert.equal(cookie404Res.headers.get('x-content-type-options'), 'nosniff');
   }
 
   // 6. api.rate.vn dedicated subdomain routing
