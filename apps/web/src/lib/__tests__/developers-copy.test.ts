@@ -1691,6 +1691,49 @@ async function runAsyncPlaygroundTests() {
     'vi.developers.ep18Summary must be localized'
   );
 
+  // DOS/Rate#6423: Plain-text /developers UI keys must not contain literal markdown backticks.
+  const plainTextUiKeys = ['endpointsSubtitle', 'pgRequestBodyLabel'] as const;
+  for (const locale of ['vi', 'en'] as const) {
+    const dev = messages[locale]!;
+    for (const key of plainTextUiKeys) {
+      const value = String(dev[key] ?? '');
+      assert.ok(
+        value.trim().length > 0,
+        `${locale}.developers.${key} must be non-empty`
+      );
+      assert.equal(
+        value.includes('`'),
+        false,
+        `${locale}.developers.${key} must not contain literal markdown backticks: ${value}`
+      );
+      assert.equal(
+        /[\u2013\u2014]/.test(value),
+        false,
+        `${locale}.developers.${key} must contain zero em/en-dashes`
+      );
+    }
+    assert.ok(
+      String(dev.endpointsSubtitle).includes(
+        'Access-Control-Allow-Origin: *'
+      ) && String(dev.endpointsSubtitle).includes('Stale-While-Revalidate'),
+      `${locale}.developers.endpointsSubtitle must preserve header and directive names`
+    );
+    assert.ok(
+      String(dev.pgRequestBodyLabel).includes('application/json'),
+      `${locale}.developers.pgRequestBodyLabel must preserve application/json`
+    );
+  }
+  assert.notEqual(
+    messages.vi!.endpointsSubtitle,
+    messages.en!.endpointsSubtitle,
+    'vi.developers.endpointsSubtitle must be localized'
+  );
+  assert.notEqual(
+    messages.vi!.pgRequestBodyLabel,
+    messages.en!.pgRequestBodyLabel,
+    'vi.developers.pgRequestBodyLabel must be localized'
+  );
+
   // DOS/Rate#3729: Brand & agentic search accuracy on /developers
   assert.ok(
     page.includes('Rate API') && page.includes('Rate MCP Server'),
