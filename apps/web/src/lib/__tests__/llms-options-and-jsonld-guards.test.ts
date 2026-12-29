@@ -9,6 +9,7 @@ import {
   OPTIONS as optionsLlmsTxt,
   dynamic as llmsDynamic,
 } from '../../app/llms.txt/route';
+import { GET as getOpenSearchXml } from '../../app/opensearch.xml/route';
 import JsonLd, { serializeJsonLd } from '../../components/seo/JsonLd';
 import {
   MCP_DISCOVERY_CORS_HEADERS,
@@ -51,6 +52,14 @@ async function testLlmsRoutes() {
     'public, s-maxage=3600, stale-while-revalidate=86400'
   );
   assert.equal(llmsGetRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(
+    llmsGetRes.headers.get('content-signal'),
+    'ai-train=yes, search=yes, ai-input=yes'
+  );
+  assert.equal(
+    llmsGetRes.headers.get('access-control-expose-headers'),
+    'Content-Signal'
+  );
   for (const [key, value] of expectedCorsEntries) {
     assert.equal(
       llmsGetRes.headers.get(key.toLowerCase()),
@@ -85,6 +94,14 @@ async function testLlmsRoutes() {
     'public, s-maxage=3600, stale-while-revalidate=86400'
   );
   assert.equal(llmsFullGetRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(
+    llmsFullGetRes.headers.get('content-signal'),
+    'ai-train=yes, search=yes, ai-input=yes'
+  );
+  assert.equal(
+    llmsFullGetRes.headers.get('access-control-expose-headers'),
+    'Content-Signal'
+  );
   for (const [key, value] of expectedCorsEntries) {
     assert.equal(
       llmsFullGetRes.headers.get(key.toLowerCase()),
@@ -93,6 +110,23 @@ async function testLlmsRoutes() {
     );
   }
   assert.equal(await llmsFullGetRes.text(), buildRateLlmsFullTxt());
+
+  // 5. MCP_DISCOVERY_CORS_HEADERS and GET /opensearch.xml remain unchanged
+  const corsHeaderKeysLower = Object.keys(MCP_DISCOVERY_CORS_HEADERS).map((k) =>
+    k.toLowerCase()
+  );
+  assert.equal(corsHeaderKeysLower.includes('content-signal'), false);
+  assert.equal(
+    corsHeaderKeysLower.includes('access-control-expose-headers'),
+    false
+  );
+  const openSearchRes = await getOpenSearchXml();
+  assert.equal(openSearchRes.status, 200);
+  assert.equal(openSearchRes.headers.get('content-signal'), null);
+  assert.equal(
+    openSearchRes.headers.get('access-control-expose-headers'),
+    null
+  );
 }
 
 function hasLoneSurrogate(value: string): boolean {
