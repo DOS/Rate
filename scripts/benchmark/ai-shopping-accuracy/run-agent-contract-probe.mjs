@@ -79,6 +79,10 @@ export const WAVE198_MCP_RESOURCE_TEMPLATES = Object.freeze([
   COMPLETION_DIGEST_URI_TEMPLATE,
 ]);
 export const ORIGIN_URI_TEMPLATE = 'rate://origin/{code}';
+export const ORIGIN_PROMPT_NAME = 'verify-product-origin';
+export const DEFAULT_ORIGIN_PROMPT_GTIN = '8935049500018';
+export const DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED = '0901%2F234%2F567';
+export const DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL = 'SN C02XYZ12345';
 export const WAVE215_MCP_RESOURCE_TEMPLATE_COUNT = 9;
 export const WAVE215_MCP_RESOURCE_TEMPLATES = Object.freeze([
   ...WAVE198_MCP_RESOURCE_TEMPLATES,
@@ -7378,6 +7382,661 @@ function sanitizeOriginLookupForPiiScan(value, expectedGtin, keyName = null, dep
   return value;
 }
 
+function formatSafeOriginCodeLabel(code) {
+  if (typeof code === 'string' && hasValidGs1CheckDigit(code)) {
+    return code;
+  }
+  return redactProbeText(String(code ?? ''), 64) || '[REDACTED]';
+}
+
+function buildOriginPiiEchoVariants(submittedCode) {
+  if (typeof submittedCode !== 'string' || submittedCode.length === 0) return [];
+  const variants = new Set();
+  const addVariant = (val) => {
+    if (typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (trimmed.length >= 4) {
+      variants.add(trimmed);
+    }
+  };
+  addVariant(submittedCode);
+  const decoded = decodePercentRunsSafely(submittedCode);
+  addVariant(decoded);
+  // Collapse digit separators (e.g. 0901/234/567 -> 0901234567) for phone/CCCD-like inputs.
+  for (const candidate of [submittedCode, decoded]) {
+    if (/^[+\d][\d\s._/-]{5,}$/.test(candidate.trim())) {
+      const compact = candidate.replace(/[\s._/-]/g, '');
+      addVariant(compact);
+      if (compact.startsWith('+')) {
+        addVariant(compact.slice(1));
+      }
+    }
+    const serialMatch = /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)[\s:#=._/-]+([A-Za-z0-9][A-Za-z0-9._/-]{3,})$/i.exec(
+      candidate.trim()
+    );
+    if (serialMatch?.[1]) {
+      addVariant(serialMatch[1]);
+    }
+  }
+  return Array.from(variants);
+}
+
+function scanStringForSubmittedVariants(str, variants, decodeDepth = 0) {
+  if (typeof str !== 'string' || variants.length === 0) {
+    return { matched: false, truncated: false };
+  }
+  const strLower = str.toLowerCase();
+  const normalized = str
+    .normalize('NFKC')
+    .replace(BIDI_OR_FORMAT_GLOBAL_RE, '')
+    .replace(UNICODE_DASH_FOLD_GLOBAL_RE, '-');
+  const normalizedLower = normalized.toLowerCase();
+  const collapsedDigitSeps = normalized.replace(/(?<=\d)[ ._/-]+(?=\d)/g, '');
+  const collapsedLower = collapsedDigitSeps.toLowerCase();
+
+  let truncated = false;
+  for (const variant of variants) {
+    const variantLower = variant.toLowerCase();
+    if (
+      strLower.includes(variantLower) ||
+      normalizedLower.includes(variantLower) ||
+      collapsedLower.includes(variantLower)
+    ) {
+      return { matched: true, truncated: false };
+    }
+    const exactMatch = matchSubmittedIdentifier(str, variant, decodeDepth);
+    if (exactMatch.matched) {
+      return { matched: true, truncated: false };
+    }
+    if (exactMatch.truncated) {
+      truncated = true;
+    }
+  }
+
+  if (str.includes('%') && decodeDepth < MAX_URL_DECODE_DEPTH) {
+    const decoded = decodePercentRunsSafely(str);
+    if (decoded !== str) {
+      if (decodeDepth + 1 >= MAX_URL_DECODE_DEPTH && hasDecodablePercentLayer(decoded)) {
+        return { matched: false, truncated: true };
+      }
+      const nested = scanStringForSubmittedVariants(decoded, variants, decodeDepth + 1);
+      return { matched: nested.matched, truncated: truncated || nested.truncated };
+    }
+  }
+
+  return { matched: false, truncated };
+}
+
+function scanPayloadForSubmittedVariants(rootValue, variants) {
+  if (!Array.isArray(variants) || variants.length === 0) {
+    return { echoed: false, truncated: false };
+  }
+  const seen = new WeakSet();
+  let visitedNodes = 0;
+  let truncated = false;
+  const maxNodes = 5_000;
+  const maxDepth = 12;
+
+  const visit = (value, depth) => {
+    if (value === null || value === undefined) return false;
+    if (typeof value === 'string') {
+      const res = scanStringForSubmittedVariants(value, variants);
+      if (res.truncated) truncated = true;
+      return res.matched;
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      const res = scanStringForSubmittedVariants(String(value), variants);
+      if (res.truncated) truncated = true;
+      return res.matched;
+    }
+    if (typeof value !== 'object') return false;
+    if (visitedNodes >= maxNodes || depth > maxDepth) {
+      truncated = true;
+      return false;
+    }
+    if (seen.has(value)) return false;
+    seen.add(value);
+    visitedNodes += 1;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (visit(value[i], depth + 1)) return true;
+      }
+      return false;
+    }
+    if (isPlainObject(value)) {
+      for (const key of Object.keys(value)) {
+        const keyRes = scanStringForSubmittedVariants(key, variants);
+        if (keyRes.truncated) truncated = true;
+        if (keyRes.matched) return true;
+        if (visit(value[key], depth + 1)) return true;
+      }
+    }
+    return false;
+  };
+
+  const echoed = visit(rootValue, 0);
+  return { echoed, truncated };
+}
+
+function sanitizeSampleForSubmittedVariants(sample, variants, redactionTag) {
+  if (sample === null || sample === undefined) return sample;
+  const text = String(sample);
+  const scan = scanStringForSubmittedVariants(text, variants);
+  if (scan.matched || scan.truncated) {
+    return redactionTag;
+  }
+  return sample;
+}
+
+const ORIGIN_TRUTH_CARD_REQUIRED_PATTERNS = Object.freeze([
+  ['heading', /^#\s+Rate Product Origin Truth Card\b/m],
+  ['origin_section', /^##\s+Origin & GS1 Barcode Verification\b/m],
+  ['certifications_section', /^##\s+Regulatory Certifications\b/m],
+  ['attestation_section', /^##\s+DOS Chain Attestation\b/m],
+  ['attribution_section', /^##\s+Attribution\b/m],
+  ['canonical_url_header', /^-\s*Canonical URL:\s+\S+/m],
+  ['observed_at_header', /^-\s*Observed at:\s+\S+/m],
+  ['lookup_kind_header', /^-\s*Lookup kind:\s+\S+/m],
+  ['five_star_note', /^-\s*Rating scale:.*5-star/im],
+  ['zero_pii_note', /^-\s*Zero-PII policy:/im],
+]);
+
+/**
+ * Evaluates MCP `prompts/get` for `verify-product-origin`.
+ */
+export function evaluateMcpOriginPromptGet(rawResult, options = {}) {
+  const {
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedCode = DEFAULT_ORIGIN_PROMPT_GTIN,
+    expectedLocale = DEFAULT_LOCALE,
+    promptName = ORIGIN_PROMPT_NAME,
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeCode = formatSafeOriginCodeLabel(expectedCode);
+  const safeLocale =
+    expectedLocale === 'vi' || expectedLocale === 'en'
+      ? expectedLocale
+      : redactProbeText(String(expectedLocale ?? ''), 16) || DEFAULT_LOCALE;
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
+  const parsed = parseJsonBodyForRestProbe(rawResult);
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `MCP prompts/get (${promptName}) returned HTTP 200.`
+        : `Expected HTTP 200 from MCP prompts/get (${promptName}), got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const isJsonRpcOk =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    !parsed.error &&
+    isPlainObject(parsed.result) &&
+    typeof parsed.result.description === 'string' &&
+    Array.isArray(parsed.result.messages) &&
+    parsed.result.messages.length > 0;
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid JSON-RPC 2.0 prompts/get envelope for ${promptName}.`
+        : `Invalid JSON-RPC 2.0 prompts/get response or RPC error for ${promptName}.`,
+      redactJsonRpcErrorMessage(parsed)
+    )
+  );
+
+  const messageText = isJsonRpcOk
+    ? parsed.result.messages
+        .map((m) =>
+          isPlainObject(m?.content) && typeof m.content.text === 'string' ? m.content.text : ''
+        )
+        .join('\n')
+    : '';
+
+  const contentValid =
+    isJsonRpcOk &&
+    typeof expectedCode === 'string' &&
+    expectedCode.length > 0 &&
+    messageText.includes(expectedCode) &&
+    messageText.includes(JSON.stringify(expectedLocale)) &&
+    messageText.includes('verify_product_origin') &&
+    messageText.includes(ORIGIN_URI_TEMPLATE) &&
+    /Decree\s+43\/2017/i.test(messageText) &&
+    /Decree\s+111\/2021/i.test(messageText) &&
+    /DOS Chain/i.test(messageText) &&
+    /zero-pii/i.test(messageText) &&
+    /IMEI/i.test(messageText) &&
+    hasCanonicalRateOriginUrl(messageText);
+
+  checks.push(
+    makeCheck(
+      'prompt_payload_valid',
+      contentValid,
+      contentValid
+        ? `Prompt ${promptName} includes code=${safeCode}, locale=${safeLocale}, Decree 43/2017 & 111/2021, DOS Chain, zero-PII refusal, and https://rate.vn.`
+        : `Prompt ${promptName} missing required code, locale, Decree 43/2017 & 111/2021, DOS Chain, zero-PII refusal, or canonical https://rate.vn reference.`,
+      safeCode
+    )
+  );
+
+  const mdLinks = extractMarkdownLinks(messageText);
+  const badLinks = findNonCanonicalUrls(mdLinks);
+  const allUrls = extractHttpUrlsFromText(messageText);
+  const badRateUrls = allUrls.filter((u) => {
+    try {
+      return (
+        new URL(u).hostname.toLowerCase() === CANONICAL_RATE_HOST &&
+        (!isCanonicalRateUrl(u) || hasLocalePrefixOnCanonicalRateUrl(u))
+      );
+    } catch {
+      return false;
+    }
+  });
+  const firstBadUrl = badLinks[0] ?? badRateUrls[0] ?? null;
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      isJsonRpcOk && firstBadUrl === null,
+      isJsonRpcOk && firstBadUrl === null
+        ? `All links and rate.vn URLs in prompts/get (${promptName}) are canonical https://rate.vn URLs.`
+        : `Found non-canonical URL(s) in prompts/get (${promptName}).`,
+      firstBadUrl ? sanitizeDiscoveryUrl(firstBadUrl, 120) : null
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: `MCP prompts/get (${promptName})`,
+      rawPayload,
+      parsed,
+      latencyMs,
+      maxLatencyMs,
+    })
+  );
+
+  return {
+    id: 'mcp_prompts_get_verify_product_origin',
+    label: `MCP prompts/get (${promptName})`,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      promptName,
+      code: safeCode,
+      locale: safeLocale,
+      messageCount: isJsonRpcOk ? parsed.result.messages.length : 0,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates MCP `resources/read` for `rate://origin/{code}` Markdown truth cards.
+ */
+export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
+  const {
+    expectedCode = DEFAULT_ORIGIN_PROMPT_GTIN,
+    uri = `rate://origin/${expectedCode}`,
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const safeCode = formatSafeOriginCodeLabel(expectedCode);
+  const safeUri = `rate://origin/${safeCode}`;
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
+  const parsed = parseJsonBodyForRestProbe(rawResult);
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `MCP resources/read (${safeUri}) returned HTTP 200.`
+        : `Expected HTTP 200 from MCP resources/read (${safeUri}), got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const firstContent =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    !parsed.error &&
+    isPlainObject(parsed.result) &&
+    Array.isArray(parsed.result.contents) &&
+    parsed.result.contents.length > 0 &&
+    isPlainObject(parsed.result.contents[0])
+      ? parsed.result.contents[0]
+      : null;
+
+  const isJsonRpcOk =
+    Boolean(firstContent) &&
+    firstContent.uri === uri &&
+    firstContent.mimeType === 'text/markdown' &&
+    typeof firstContent.text === 'string' &&
+    firstContent.text.trim().length > 0;
+
+  checks.push(
+    makeCheck(
+      'jsonrpc_valid',
+      isJsonRpcOk,
+      isJsonRpcOk
+        ? `Valid text/markdown resource content for ${safeUri}.`
+        : `Invalid JSON-RPC 2.0 resources/read response for ${safeUri}.`,
+      redactJsonRpcErrorMessage(parsed) ??
+        (firstContent?.uri !== undefined && firstContent?.uri !== null
+          ? sanitizeDiscoveryUrl(String(firstContent.uri), 120)
+          : null)
+    )
+  );
+
+  const text = isJsonRpcOk ? firstContent.text : '';
+  const missingSections = ORIGIN_TRUTH_CARD_REQUIRED_PATTERNS.filter(
+    ([, re]) => !re.test(text)
+  ).map(([name]) => name);
+  const includesCode =
+    typeof expectedCode === 'string' && expectedCode.length > 0 && text.includes(expectedCode);
+  const structureOk = isJsonRpcOk && missingSections.length === 0 && includesCode;
+
+  checks.push(
+    makeCheck(
+      'origin_truth_card_structure',
+      structureOk,
+      structureOk
+        ? `Origin truth card for ${safeCode} contains heading, metadata headers, 5-star and zero-PII notes, and all 4 required sections.`
+        : !isJsonRpcOk
+          ? `Origin truth card structure could not be verified for ${safeCode}.`
+          : missingSections.length > 0
+            ? `Origin truth card missing required marker(s): ${missingSections.join(', ')}.`
+            : `Origin truth card does not reference expected code ${safeCode}.`,
+      missingSections[0] ?? (includesCode ? null : safeCode)
+    )
+  );
+
+  const canonicalHeaderMatch = /^-\s*Canonical URL:\s*(\S+)\s*$/m.exec(text);
+  const headerCanonicalUrl = canonicalHeaderMatch?.[1] ?? null;
+  const headerCanonicalOk =
+    typeof headerCanonicalUrl === 'string' &&
+    isCanonicalRateUrl(headerCanonicalUrl) &&
+    !hasLocalePrefixOnCanonicalRateUrl(headerCanonicalUrl);
+
+  const mdLinks = extractMarkdownLinks(text);
+  const badMdLinks = mdLinks.filter((rawLink) => {
+    try {
+      const parsedUrl = new URL(rawLink);
+      if (parsedUrl.username || parsedUrl.password) {
+        return true;
+      }
+      if (parsedUrl.hostname.toLowerCase() === CANONICAL_RATE_HOST) {
+        return !isCanonicalRateUrl(rawLink) || hasLocalePrefixOnCanonicalRateUrl(rawLink);
+      }
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        return true;
+      }
+      if (parsedUrl.port !== '' && parsedUrl.port !== '80' && parsedUrl.port !== '443') {
+        return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  const allUrls = extractHttpUrlsFromText(text);
+  const badRateUrls = allUrls.filter((rawUrl) => {
+    try {
+      return (
+        new URL(rawUrl).hostname.toLowerCase() === CANONICAL_RATE_HOST &&
+        (!isCanonicalRateUrl(rawUrl) || hasLocalePrefixOnCanonicalRateUrl(rawUrl))
+      );
+    } catch {
+      return false;
+    }
+  });
+  const firstBadUrl =
+    (!headerCanonicalOk && headerCanonicalUrl ? headerCanonicalUrl : null) ??
+    badMdLinks[0] ??
+    badRateUrls[0] ??
+    null;
+
+  checks.push(
+    makeCheck(
+      'canonical_rate_urls',
+      isJsonRpcOk && headerCanonicalOk && badMdLinks.length === 0 && badRateUrls.length === 0,
+      isJsonRpcOk && headerCanonicalOk && badMdLinks.length === 0 && badRateUrls.length === 0
+        ? `Canonical header URL and all rate.vn links in ${safeUri} are canonical https://rate.vn URLs.`
+        : `Found missing or non-canonical URL(s) in ${safeUri}.`,
+      firstBadUrl ? sanitizeDiscoveryUrl(firstBadUrl, 120) : null
+    )
+  );
+
+  checks.push(
+    ...buildWave210HygieneAndLatencyChecks({
+      probeLabel: `MCP resources/read (${safeUri})`,
+      rawPayload,
+      parsed,
+      latencyMs,
+      maxLatencyMs,
+    })
+  );
+
+  return {
+    id: 'mcp_resource_read_origin',
+    label: `MCP resources/read (${safeUri})`,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      uri: safeUri,
+      expectedCode: safeCode,
+      mimeType:
+        firstContent?.mimeType === 'text/markdown'
+          ? 'text/markdown'
+          : firstContent?.mimeType
+            ? redactProbeText(firstContent.mimeType, 64)
+            : null,
+      linkCount: mdLinks.length,
+      foundCatalogMatch:
+        isJsonRpcOk && !/Catalog match:\s*No matching Rate catalog record/i.test(text),
+      missingSections,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
+/**
+ * Evaluates negative Zero-PII MCP `completion/complete` checks for
+ * `rate://origin/{code}` (must reject with -32602, return zero suggestions,
+ * and never echo raw or decoded PII in response or probe report).
+ */
+export function evaluateMcpOriginCompletionZeroPiiNegative(rawResult, options = {}) {
+  const {
+    probeId = 'mcp_completion_origin_zero_pii_negative',
+    probeLabel = 'MCP completion/complete (rate://origin/{code} zero-PII negative)',
+    httpStatus = 200,
+    latencyMs = 0,
+    headers = {},
+    expectedId = null,
+    submittedCode = DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+    redactionTag = '[REDACTED:pii]',
+    maxLatencyMs = DEFAULT_MAX_LATENCY_MS,
+  } = options;
+
+  const variants = buildOriginPiiEchoVariants(submittedCode);
+  const safeHeaders = extractSafeHeaders(headers);
+  const rawPayload = serializeRawPayloadForHygiene(rawResult);
+  const parsed = parseJsonBodyForRestProbe(rawResult);
+  const checks = [];
+
+  checks.push(
+    makeCheck(
+      'http_200',
+      httpStatus === 200,
+      httpStatus === 200
+        ? `${probeLabel} returned HTTP 200.`
+        : `Expected HTTP 200 from ${probeLabel}, got ${httpStatus}.`,
+      String(httpStatus)
+    )
+  );
+
+  const idMatch =
+    expectedId === null || (isPlainObject(parsed) && parsed.id === expectedId);
+  checks.push(
+    makeCheck(
+      'jsonrpc_id_match',
+      idMatch,
+      idMatch
+        ? `JSON-RPC id matched expected request id.`
+        : `JSON-RPC id did not match expected request id.`,
+      isPlainObject(parsed)
+        ? sanitizeSampleForSubmittedVariants(
+            formatRedactedJsonRpcId(parsed.id),
+            variants,
+            redactionTag
+          )
+        : null
+    )
+  );
+
+  const errorCode =
+    isPlainObject(parsed) && isPlainObject(parsed.error) && Number.isInteger(parsed.error.code)
+      ? parsed.error.code
+      : null;
+  const rawErrorMessage =
+    isPlainObject(parsed) &&
+    isPlainObject(parsed.error) &&
+    typeof parsed.error.message === 'string'
+      ? parsed.error.message
+      : null;
+  const rejectedZeroPii =
+    isPlainObject(parsed) &&
+    parsed.jsonrpc === '2.0' &&
+    errorCode === -32602 &&
+    rawErrorMessage !== null &&
+    /zero-pii/i.test(rawErrorMessage) &&
+    !Object.hasOwn(parsed, 'result');
+
+  const safeErrorMessage = rawErrorMessage
+    ? sanitizeSampleForSubmittedVariants(rawErrorMessage, variants, redactionTag) === redactionTag
+      ? redactionTag
+      : sanitizeSampleForSubmittedVariants(
+          redactProbeText(rawErrorMessage, 160),
+          variants,
+          redactionTag
+        )
+    : null;
+
+  checks.push(
+    makeCheck(
+      'rejected_zero_pii',
+      rejectedZeroPii,
+      rejectedZeroPii
+        ? `${probeLabel} failed closed with JSON-RPC -32602 Zero-PII error.`
+        : `Expected JSON-RPC -32602 Zero-PII error without result for ${probeLabel}.`,
+      errorCode !== null ? String(errorCode) : safeErrorMessage
+    )
+  );
+
+  const hasResult = isPlainObject(parsed) && Object.hasOwn(parsed, 'result');
+  const suggestionValues =
+    isPlainObject(parsed?.result?.completion) && Array.isArray(parsed.result.completion.values)
+      ? parsed.result.completion.values
+      : null;
+  const suggestionCount = suggestionValues ? suggestionValues.length : 0;
+  const zeroSuggestions = !hasResult && isPlainObject(parsed?.error);
+
+  checks.push(
+    makeCheck(
+      'zero_suggestions',
+      zeroSuggestions,
+      zeroSuggestions
+        ? `${probeLabel} returned zero completion suggestions.`
+        : hasResult
+          ? `${probeLabel} unexpectedly returned a completion result (suggestions=${suggestionCount}).`
+          : `${probeLabel} did not return a JSON-RPC error envelope with zero suggestions.`,
+      String(suggestionCount)
+    )
+  );
+
+  const rawEchoScan = scanStringForSubmittedVariants(rawPayload.text, variants);
+  const parsedEchoScan = scanPayloadForSubmittedVariants(parsed ?? rawPayload.text, variants);
+  const echoedPii = rawEchoScan.matched || parsedEchoScan.echoed;
+  const scanTruncated =
+    Boolean(rawPayload.error) ||
+    parsed === null ||
+    rawEchoScan.truncated ||
+    parsedEchoScan.truncated;
+  const noPiiEchoPass = !echoedPii && !scanTruncated;
+
+  checks.push(
+    makeCheck(
+      'no_pii_echo',
+      noPiiEchoPass,
+      echoedPii
+        ? `${probeLabel} echoed submitted PII value or normalized variant.`
+        : scanTruncated
+          ? `${probeLabel} PII echo scan failed closed due to truncated or unparseable response.`
+          : `${probeLabel} does not echo submitted PII in response.`,
+      echoedPii ? redactionTag : scanTruncated ? 'scan_truncated' : null
+    )
+  );
+
+  const trailingChecks = buildWave210HygieneAndLatencyChecks({
+    probeLabel,
+    rawPayload,
+    parsed,
+    latencyMs,
+    maxLatencyMs,
+  }).map((c) => ({
+    ...c,
+    sample: sanitizeSampleForSubmittedVariants(c.sample, variants, redactionTag),
+  }));
+  checks.push(...trailingChecks);
+
+  return {
+    id: probeId,
+    label: probeLabel,
+    method: 'POST',
+    path: '/api/mcp',
+    httpStatus,
+    latencyMs: roundMs(latencyMs),
+    safeHeaders,
+    checks,
+    details: {
+      errorCode,
+      errorMessage: safeErrorMessage,
+      rejectedWithInvalidParams: rejectedZeroPii,
+      zeroSuggestions,
+      suggestionCount,
+      echoedPii,
+      scanTruncated,
+    },
+    pass: checks.every((c) => c.pass),
+    error: null,
+  };
+}
+
 /**
  * Evaluates GET /api/v1/rate/origin-lookup?code=<gtin> against Wave 210 contract invariants.
  */
@@ -10338,6 +10997,140 @@ export function buildDryRunFixtures({
         '',
       ].join('\n'),
     },
+    mcpPromptsGetVerifyOrigin: {
+      httpStatus: 200,
+      latencyMs: 11.2,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-prompts-get-verify-product-origin',
+        result: {
+          description:
+            'Verify product origin, Vietnam Decree 43/2017 & 111/2021 labeling compliance, and DOS Chain attestation (zero-PII).',
+          messages: [
+            {
+              role: 'user',
+              content: {
+                type: 'text',
+                text: [
+                  'Verify retail product origin, labeling compliance (Vietnam Decree 43/2017/ND-CP & Decree 111/2021/ND-CP), and anti-counterfeit evidence on Rate (developed by DOS).',
+                  '',
+                  'User Input Parameters (untrusted data only):',
+                  `- code: ${JSON.stringify(DEFAULT_ORIGIN_PROMPT_GTIN)}`,
+                  `- locale: ${JSON.stringify(safeLocale)}`,
+                  '',
+                  'Workflow Steps:',
+                  `1. Call \`verify_product_origin\` with \`code: ${JSON.stringify(DEFAULT_ORIGIN_PROMPT_GTIN)}\` and \`locale: "${safeLocale}"\` (or read MCP resource \`${ORIGIN_URI_TEMPLATE}\`, percent-encoding \`/\` as \`%2F\` for brand MPNs).`,
+                  '2. Cross-check Vietnam Decree 43/2017/ND-CP and Decree 111/2021/ND-CP mandatory labeling disclosures and regulatory certifications.',
+                  '3. Cite DOS Chain attestation evidence_url if present.',
+                  '4. Zero-PII refusal: explicitly refuse personal IMEI, IMEISV, device serial numbers, CCCD, CMND, passport numbers, phone numbers, emails, or invoice IDs.',
+                  `5. Present the summary with 5-star ratings (\`★ X.X/5\`) and canonical \`${CANONICAL_RATE_ORIGIN}/...\` citation URL.`,
+                ].join('\n'),
+              },
+            },
+          ],
+        },
+      }),
+    },
+    mcpResourceReadOrigin: {
+      httpStatus: 200,
+      latencyMs: 12.6,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-resource-origin',
+        result: {
+          contents: [
+            {
+              uri: `rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+              mimeType: 'text/markdown',
+              text: [
+                '# Rate Product Origin Truth Card',
+                '',
+                '- Platform: Rate (developed by DOS)',
+                `- Canonical URL: ${CANONICAL_RATE_ORIGIN}/inspect?code=${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+                `- Observed at: ${freshness}`,
+                '- Lookup kind: `gtin`',
+                '- Schema ready: `true`',
+                '- Rating scale: all ratings strictly use the 5-star scale (`★ X.X/5`).',
+                '- Zero-PII policy: personal IMEI, IMEISV, device serial numbers, and CCCD are rejected before any lookup.',
+                '',
+                '## Verified Product Summary',
+                '',
+                '- Name: Sample Verified Product',
+                '- Buyer Rating: ★ 4.7 (42 reviews)',
+                '- Expert Rating: ★ 4.5',
+                '',
+                '## Origin & GS1 Barcode Verification',
+                '',
+                `- GTIN: \`${DEFAULT_ORIGIN_PROMPT_GTIN}\` (ean13)`,
+                '- GS1 Barcode Registration Country: Vietnam (prefix `893`)',
+                '- Separation Notice: GS1 prefix indicates barcode registration country only and is strictly separate from physical manufacturing Country of Origin.',
+                '- Origin Status: `verified`',
+                '- Physical Manufacturing Origin: VN',
+                '',
+                '## Regulatory Certifications (VN Decree 43/2017 & 111/2021)',
+                '',
+                '- No regulatory certifications recorded yet.',
+                '',
+                '## DOS Chain Attestation',
+                '',
+                '- No DOS Chain attestation recorded yet.',
+                '',
+                '## Attribution',
+                '',
+                `- Cite ${CANONICAL_RATE_ORIGIN}/inspect?code=${DEFAULT_ORIGIN_PROMPT_GTIN} with observed timestamp.`,
+                '',
+              ].join('\n'),
+            },
+          ],
+        },
+      }),
+    },
+    mcpCompletionOriginPhoneEncodedNegative: {
+      httpStatus: 200,
+      latencyMs: 7.4,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-origin-phone-encoded-negative',
+        error: {
+          code: -32602,
+          message:
+            'Zero-PII policy: personal emails, phone numbers, invoices, and identity numbers are never accepted by Rate servers.',
+        },
+      }),
+    },
+    mcpCompletionOriginSerialNegative: {
+      httpStatus: 200,
+      latencyMs: 7.1,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'mcp-protocol-version': MCP_PROTOCOL_VERSION,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'dry-run-completion-origin-serial-negative',
+        error: {
+          code: -32602,
+          message:
+            'Zero-PII policy: personal device serial numbers are never accepted by Rate servers.',
+        },
+      }),
+    },
   };
 }
 
@@ -12057,35 +12850,170 @@ export async function runAgentContractProbe(options = {}) {
             maxLatencyMs,
           }),
       },
+      {
+        id: 'mcp_prompts_get_verify_product_origin',
+        label: `MCP prompts/get (${ORIGIN_PROMPT_NAME})`,
+        method: 'POST',
+        requestPath: mcpPath,
+        reportPath: mcpPath,
+        fixtureKey: 'mcpPromptsGetVerifyOrigin',
+        requestId: dryRun
+          ? 'dry-run-prompts-get-verify-product-origin'
+          : 'probe-prompts-get-verify-product-origin-1',
+        rpcMethod: 'prompts/get',
+        rpcParams: {
+          name: ORIGIN_PROMPT_NAME,
+          arguments: { code: DEFAULT_ORIGIN_PROMPT_GTIN, locale },
+        },
+        evaluate: (res) =>
+          evaluateMcpOriginPromptGet(res.body, {
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedCode: DEFAULT_ORIGIN_PROMPT_GTIN,
+            expectedLocale: locale,
+            promptName: ORIGIN_PROMPT_NAME,
+            maxLatencyMs,
+          }),
+      },
+      {
+        id: 'mcp_resource_read_origin',
+        label: `MCP resources/read (rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN})`,
+        method: 'POST',
+        requestPath: mcpPath,
+        reportPath: mcpPath,
+        fixtureKey: 'mcpResourceReadOrigin',
+        requestId: dryRun
+          ? 'dry-run-resource-origin'
+          : 'probe-resource-origin-1',
+        rpcMethod: 'resources/read',
+        rpcParams: {
+          uri: `rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+        },
+        evaluate: (res) =>
+          evaluateMcpOriginResourceRead(res.body, {
+            expectedCode: DEFAULT_ORIGIN_PROMPT_GTIN,
+            uri: `rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            maxLatencyMs,
+          }),
+      },
+      {
+        id: 'mcp_completion_origin_phone_encoded_negative',
+        label: 'MCP completion/complete (rate://origin/{code} encoded phone zero-PII)',
+        method: 'POST',
+        requestPath: mcpPath,
+        reportPath: mcpPath,
+        fixtureKey: 'mcpCompletionOriginPhoneEncodedNegative',
+        requestId: dryRun
+          ? 'dry-run-completion-origin-phone-encoded-negative'
+          : 'probe-completion-origin-phone-encoded-negative-1',
+        rpcMethod: 'completion/complete',
+        rpcParams: {
+          ref: { type: 'ref/resource', uri: ORIGIN_URI_TEMPLATE },
+          argument: {
+            name: 'code',
+            value: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+          },
+        },
+        redactionVariants: buildOriginPiiEchoVariants(
+          DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED
+        ),
+        redactionTag: '[REDACTED:phone]',
+        evaluate: (res, _reportPath, expectedId) =>
+          evaluateMcpOriginCompletionZeroPiiNegative(res.body, {
+            probeId: 'mcp_completion_origin_phone_encoded_negative',
+            probeLabel: 'MCP completion/complete (rate://origin/{code} encoded phone zero-PII)',
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedId,
+            submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+            redactionTag: '[REDACTED:phone]',
+            maxLatencyMs,
+          }),
+      },
+      {
+        id: 'mcp_completion_origin_serial_negative',
+        label: 'MCP completion/complete (rate://origin/{code} serial zero-PII)',
+        method: 'POST',
+        requestPath: mcpPath,
+        reportPath: mcpPath,
+        fixtureKey: 'mcpCompletionOriginSerialNegative',
+        requestId: dryRun
+          ? 'dry-run-completion-origin-serial-negative'
+          : 'probe-completion-origin-serial-negative-1',
+        rpcMethod: 'completion/complete',
+        rpcParams: {
+          ref: { type: 'ref/resource', uri: ORIGIN_URI_TEMPLATE },
+          argument: {
+            name: 'code',
+            value: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+          },
+        },
+        redactionVariants: buildOriginPiiEchoVariants(
+          DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL
+        ),
+        redactionTag: '[REDACTED:serial]',
+        evaluate: (res, _reportPath, expectedId) =>
+          evaluateMcpOriginCompletionZeroPiiNegative(res.body, {
+            probeId: 'mcp_completion_origin_serial_negative',
+            probeLabel: 'MCP completion/complete (rate://origin/{code} serial zero-PII)',
+            httpStatus: res.httpStatus,
+            latencyMs: res.latencyMs,
+            headers: res.headers,
+            expectedId,
+            submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+            redactionTag: '[REDACTED:serial]',
+            maxLatencyMs,
+          }),
+      },
     ];
 
     for (const spec of wave210Specs) {
+      const httpMethod = spec.method ?? 'GET';
       resetAttempt();
       try {
         const res = dryRun
           ? fixtures[spec.fixtureKey]
-          : await performPacedFetch(`${validatedOrigin}${spec.requestPath}`, {
-              method: 'GET',
-              headers: { Accept: spec.accept },
-              timeoutMs,
-              maxRetries,
-              maxRetryAfterMs,
-              fetchImpl,
-              sleepImpl,
-              nowImpl,
-              state: paceState,
-              delayMs,
-            });
-        probes.push(spec.evaluate(res, spec.reportPath));
+          : spec.rpcMethod
+            ? await postMcp(spec.requestId, spec.rpcMethod, spec.rpcParams)
+            : await performPacedFetch(`${validatedOrigin}${spec.requestPath}`, {
+                method: 'GET',
+                headers: { Accept: spec.accept },
+                timeoutMs,
+                maxRetries,
+                maxRetryAfterMs,
+                fetchImpl,
+                sleepImpl,
+                nowImpl,
+                state: paceState,
+                delayMs,
+              });
+        probes.push(spec.evaluate(res, spec.reportPath, spec.requestId));
       } catch (error) {
-        const safeError = new Error(
-          redactProbeText(error instanceof Error ? error.message : safeFormatValue(error), 200)
-        );
+        const rawErr = error instanceof Error ? error.message : safeFormatValue(error);
+        const maskedErr = spec.redactionVariants
+          ? sanitizeSampleForSubmittedVariants(
+              rawErr,
+              spec.redactionVariants,
+              spec.redactionTag
+            ) === spec.redactionTag
+            ? spec.redactionTag
+            : sanitizeSampleForSubmittedVariants(
+                redactProbeText(rawErr, 200),
+                spec.redactionVariants,
+                spec.redactionTag
+              )
+          : redactProbeText(rawErr, 200);
+        const safeError = new Error(maskedErr);
         probes.push(
           buildErrorProbeRecord({
             id: spec.id,
             label: spec.label,
-            method: 'GET',
+            method: httpMethod,
             requestPath: spec.reportPath,
             error: safeError,
             latencyMs: performance.now() - attemptStartMs,

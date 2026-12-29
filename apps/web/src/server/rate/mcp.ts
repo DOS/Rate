@@ -179,6 +179,7 @@ import {
   renderProductMarkdown,
   renderReviewerProfileMarkdown,
   renderVersusMarkdown,
+  safeMarkdownExternalUrl,
   sanitizeMarkdownCell,
 } from '@/lib/markdown-view';
 import {
@@ -5352,7 +5353,9 @@ function formatOriginMdCode(raw: unknown, maxLen = 120): string {
   return escapeMarkdownText(raw, maxLen);
 }
 
-function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
+export function formatOriginTruthCardMarkdown(
+  data: Record<string, unknown>
+): string {
   const canonicalCitationUrl =
     typeof data.canonical_citation_url === 'string' &&
     data.canonical_citation_url.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
@@ -5518,7 +5521,7 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
       const status =
         sanitizeMarkdownCell(cert.verification_status ?? 'unknown', 32) ||
         'unknown';
-      const lookupUrl = sanitizeExternalOfferUrl(cert.official_lookup_url);
+      const lookupUrl = safeMarkdownExternalUrl(cert.official_lookup_url);
       const lookupCell = lookupUrl ? `[Verify](${lookupUrl})` : '-';
       lines.push(
         `| ${certType} | ${certNumber} | ${authority} | ${vnSubLabel} | ${status} | ${lookupCell} |`
@@ -5548,12 +5551,15 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
       0
     );
     const status = formatOriginMdCode(attestation.status ?? 'active', 32);
+    const safeEvidenceCandidate = safeMarkdownExternalUrl(
+      attestation.evidence_url
+    );
     const evidenceUrl =
-      typeof attestation.evidence_url === 'string' &&
-      attestation.evidence_url.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
-        ? attestation.evidence_url
+      safeEvidenceCandidate &&
+      safeEvidenceCandidate.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
+        ? safeEvidenceCandidate
         : null;
-    const explorerUrl = sanitizeExternalOfferUrl(attestation.explorer_url);
+    const explorerUrl = safeMarkdownExternalUrl(attestation.explorer_url);
 
     lines.push(
       `- Attestation UID: ${uid}`,

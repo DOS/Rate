@@ -1557,6 +1557,23 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     ['CMND 271234567 Đồng Nai'.normalize('NFD'), `[redacted-id] ${'Đồng Nai'.normalize('NFD')}`],
     ['CMND 271234000 Đồng Nai'.normalize('NFD'), `[redacted-id] ${'Đồng Nai'.normalize('NFD')}`],
     ['CMND 341.234.000 Đồng Tháp'.normalize('NFD'), `[redacted-id] ${'Đồng Tháp'.normalize('NFD')}`],
+    ['CMND 271234000 Đồng Văn', '[redacted-id] Đồng Văn'],
+    ['CMND 271234000 Đồng Đăng', '[redacted-id] Đồng Đăng'],
+    ['CMND 271234000 đồng đăng tin', '[redacted-id] đồng đăng tin'],
+    ['CMND 271234000 đồng văn phòng phẩm', '[redacted-id] đồng văn phòng phẩm'],
+    ['CMND 271234000 đồng đăng tin'.normalize('NFD'), `[redacted-id] ${'đồng đăng tin'.normalize('NFD')}`],
+    ['CMND 271234000 đồng văn phòng phẩm'.normalize('NFD'), `[redacted-id] ${'đồng văn phòng phẩm'.normalize('NFD')}`],
+    ['CMND 271.234.000 Đồng Đăng tin', '[redacted-id] Đồng Đăng tin'],
+    ['CMND 271.234.000 Đồng Văn phòng phẩm', '[redacted-id] Đồng Văn phòng phẩm'],
+    ['CMND 271.234.000 đồng Đăng tin', '[redacted-id] đồng Đăng tin'],
+    ['CMND 271.234.000 đồng Văn phòng phẩm', '[redacted-id] đồng Văn phòng phẩm'],
+    ['CMND 271.234.000 Đồng Đăng', '[redacted-id] Đồng Đăng'],
+    ['CMND 271.234.000 Đồng Văn', '[redacted-id] Đồng Văn'],
+    ['CMND 271.234.000 đồng đăng', '[redacted-id] đồng đăng'],
+    ['CMND 271.234.000 đồng văn', '[redacted-id] đồng văn'],
+    ['CMND 271234.000 đồng đăng tin', '[redacted-id] đồng đăng tin'],
+    ['CMND 271.234 000 đồng văn phòng phẩm', '[redacted-id] đồng văn phòng phẩm'],
+    ['CMND 271.234.000 đồng đăng tinx', '[redacted-id] đồng đăng tinx'],
     ['CMND 123456000 Đ Lê Lợi', '[redacted-id] Đ Lê Lợi'],
   ];
   for (const [val, expectedRedacted] of positives) {
@@ -1603,6 +1620,14 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     'Cần CCCD. 100.000.000 đồng Việt Nam',
     'Cần CCCD. 100.000.000 đồng đăng ký',
     'Cần CCCD. 100.000.000 đồng đăng ký'.normalize('NFD'),
+    'Cần CCCD. 100.000.000 đồng đăng tin',
+    'Cần CCCD. 100.000.000 đồng đăng tin'.normalize('NFD'),
+    'Cần CCCD. 100 000 000 đồng đăng tin',
+    'Cần CCCD. 100.000.000 đồng đăng tin.',
+    'Cần CCCD. 100.000.000 đồng văn phòng phẩm',
+    'Cần CCCD. 100.000.000 đồng văn phòng phẩm'.normalize('NFD'),
+    'Cần CCCD. 100 000 000 đồng văn phòng phẩm',
+    'Cần CCCD. 100.000.000 đồng văn phòng phẩm.',
     'Cần CCCD. 100.000.000đ. Miễn phí hồ sơ',
     'CCCD (100.000.000đ/chiếc)',
   ];
@@ -1619,5 +1644,8 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
   assert.equal(CCCD_PII_RE.test(`CCCD${'.('.repeat(20000)}`), false);
   assert.equal(CCCD_PII_RE.test(`CCCD ${'0-'.repeat(20000)}`), false);
   assert.equal(CCCD_PII_RE.test(`CCCD ${'1'.repeat(20000)}X`), false);
+  assert.equal(CCCD_PII_RE.test(`CCCD 100${'.000'.repeat(5000)}X`), false);
+  assert.equal(CCCD_PII_RE.test(`CCCD 100${'.000'.repeat(5000)} đồng đăng`), false);
+  assert.equal(CCCD_PII_RE.test(`CCCD 100${' 000'.repeat(5000)} đồng văn phòng phẩm`), false);
   assert.ok(Date.now() - start < 250, `CCCD_PII_RE took too long: ${Date.now() - start}ms`);
 });

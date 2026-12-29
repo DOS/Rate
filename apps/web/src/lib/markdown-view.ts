@@ -678,7 +678,7 @@ function safeDenseArray<T>(input: unknown, maxItems = 128): T[] {
   return out;
 }
 
-function safeMarkdownExternalUrl(raw: unknown): string | null {
+export function safeMarkdownExternalUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (

@@ -10,12 +10,19 @@ import {
   CANONICAL_API_ORIGIN,
   CANONICAL_MCP_ORIGIN,
   CANONICAL_RATE_ORIGIN,
+  DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+  DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
   DEFAULT_ORIGIN_EVIDENCE_BAD_UID,
   DEFAULT_ORIGIN_EVIDENCE_UID,
   DEFAULT_ORIGIN_LOOKUP_GTIN,
   DEFAULT_ORIGIN_LOOKUP_IMEI,
+  DEFAULT_ORIGIN_PROMPT_GTIN,
+  ORIGIN_PROMPT_NAME,
   buildDryRunFixtures,
   evaluateLlmsTxt,
+  evaluateMcpOriginCompletionZeroPiiNegative,
+  evaluateMcpOriginPromptGet,
+  evaluateMcpOriginResourceRead,
   evaluateOriginEvidence,
   evaluateOriginEvidenceBadUidNegative,
   evaluateOriginLookup,
@@ -79,7 +86,7 @@ test('default, --wave200-vi, and --wave205-rest stay unchanged when wave210 is o
     includeWave210OriginDiscoveryProbes: true,
   });
   assert.equal(wave210Report.summary.allPassed, true);
-  assert.equal(wave210Report.summary.totalProbes, 27);
+  assert.equal(wave210Report.summary.totalProbes, 31);
   assert.equal(wave210Report.summary.hygienePassed, true);
   assert.equal(wave210Report.summary.canonicalUrlsPassed, true);
   assert.equal(wave210Report.summary.latencyWithinThreshold, true);
@@ -94,17 +101,31 @@ test('default, --wave200-vi, and --wave205-rest stay unchanged when wave210 is o
     'well_known_api_catalog',
     'well_known_mcp_json',
     'llms_txt',
+    'mcp_prompts_get_verify_product_origin',
+    'mcp_resource_read_origin',
+    'mcp_completion_origin_phone_encoded_negative',
+    'mcp_completion_origin_serial_negative',
   ]) {
     const probe = wave210Report.probes.find((p) => p.id === id);
     assert.ok(probe, `Missing probe ${id}`);
     assert.equal(probe.pass, true, `Probe ${id} failed: ${JSON.stringify(probe.checks)}`);
   }
 
-  assert.equal(
-    JSON.stringify(wave210Report).includes(DEFAULT_ORIGIN_LOOKUP_IMEI),
-    false,
-    'Probe report must never echo the raw IMEI'
-  );
+  const serializedWave210 = JSON.stringify(wave210Report);
+  for (const forbidden of [
+    DEFAULT_ORIGIN_LOOKUP_IMEI,
+    DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+    '0901/234/567',
+    '0901234567',
+    DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+    'C02XYZ12345',
+  ]) {
+    assert.equal(
+      serializedWave210.includes(forbidden),
+      false,
+      `Probe report must never echo forbidden identifier: ${forbidden}`
+    );
+  }
 });
 
 test('evaluateOriginLookup validates matched, unmatched, freshness, headers, ratings, and hygiene', () => {
@@ -573,17 +594,33 @@ test('runAgentContractProbe live mode calls all 8 Wave 210 endpoints and permits
       };
       if (rpc.method === 'tools/list') return reply(dry.mcpToolsList);
       if (rpc.method === 'prompts/list') return reply(dry.mcpPromptsList);
-      if (rpc.method === 'prompts/get') return reply(dry.mcpPromptsGet);
+      if (rpc.method === 'prompts/get') {
+        return rpc.params?.name === ORIGIN_PROMPT_NAME
+          ? reply(dry.mcpPromptsGetVerifyOrigin)
+          : reply(dry.mcpPromptsGet);
+      }
       if (rpc.method === 'resources/list') return reply(dry.mcpResourcesList);
       if (rpc.method === 'resources/templates/list') return reply(dry.mcpResourceTemplatesList);
       if (rpc.method === 'resources/read') {
-        return rpc.params?.uri === 'rate://llms.txt'
-          ? reply(dry.mcpResourceReadLlmsTxt)
-          : reply(dry.mcpResourceReadDigestDeals);
+        if (rpc.params?.uri === 'rate://llms.txt') {
+          return reply(dry.mcpResourceReadLlmsTxt);
+        }
+        if (rpc.params?.uri === `rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN}`) {
+          return reply(dry.mcpResourceReadOrigin);
+        }
+        return reply(dry.mcpResourceReadDigestDeals);
       }
       if (rpc.method === 'completion/complete') {
         if (rpc.params?.ref?.uri === 'rate://digest/deals/{category}') {
           return reply(dry.mcpCompletionComplete);
+        }
+        if (rpc.params?.ref?.uri === 'rate://origin/{code}') {
+          if (rpc.params.argument?.value === DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED) {
+            return reply(dry.mcpCompletionOriginPhoneEncodedNegative);
+          }
+          if (rpc.params.argument?.value === DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL) {
+            return reply(dry.mcpCompletionOriginSerialNegative);
+          }
         }
         if (rpc.params?.ref?.type === 'ref/prompt') {
           if (rpc.params.context?.arguments?.locale === 'vi') return reply(dry.mcpCompletionPromptGoalVi);
@@ -683,7 +720,7 @@ test('runAgentContractProbe live mode calls all 8 Wave 210 endpoints and permits
   });
 
   assert.equal(report.summary.allPassed, true, JSON.stringify(report.violations));
-  assert.equal(report.summary.totalProbes, 27);
+  assert.equal(report.summary.totalProbes, 31);
   assert.equal(
     seen.some((s) => s.pathname === '/.well-known/api-catalog' && s.accept?.includes('application/linkset+json')),
     true
@@ -765,13 +802,13 @@ test('runAgentContractProbe rejects invalid origin override options', async () =
   );
 });
 
-test('CLI --dry-run --wave210-origin-discovery exits 0 with 27 passing probes', () => {
+test('CLI --dry-run --wave210-origin-discovery exits 0 with 31 passing probes', () => {
   const stdout = execFileSync(
     process.execPath,
     [PROBE_SCRIPT_PATH, '--dry-run', '--wave210-origin-discovery'],
     { encoding: 'utf8' }
   );
-  assert.match(stdout, /status=PASS checks=227\/227 \(100%\)/);
+  assert.match(stdout, /status=PASS checks=257\/257 \(100%\)/);
 });
 
 test('CI workflow wires agent-contract-probe-wave210-origin-discovery.test.mjs into node --test', () => {
@@ -1629,4 +1666,297 @@ test('issue #6323: live runner redacts originEvidenceBadUid in reportPath while 
     fetchedPaths.includes(`/api/v1/rate/origin-evidence/${encodeURIComponent(badUid)}`),
     true
   );
+});
+
+test('issue #6359: evaluateMcpOriginPromptGet validates verify-product-origin prompt, canonical URLs, and hygiene', () => {
+  const fx = buildDryRunFixtures().mcpPromptsGetVerifyOrigin;
+  const okRes = evaluateMcpOriginPromptGet(fx.body, {
+    httpStatus: 200,
+    latencyMs: fx.latencyMs,
+    headers: fx.headers,
+  });
+  assert.equal(okRes.pass, true, JSON.stringify(okRes.checks));
+  assert.equal(okRes.details.code, DEFAULT_ORIGIN_PROMPT_GTIN);
+  assert.equal(okRes.details.promptName, ORIGIN_PROMPT_NAME);
+
+  const missingPayload = JSON.parse(fx.body);
+  missingPayload.result.messages[0].content.text = 'Incomplete prompt without decree or link.';
+  const missingRes = evaluateMcpOriginPromptGet(JSON.stringify(missingPayload), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fx.headers,
+  });
+  assert.equal(missingRes.pass, false);
+  assert.equal(checkById(missingRes, 'prompt_payload_valid')?.pass, false);
+
+  const badHygiene = JSON.parse(fx.body);
+  badHygiene.result.messages[0].content.text +=
+    '\n- Score: 8.5/10 \u2014 [Docs](https://user:secretpass@evil.example/docs)';
+  const badRes = evaluateMcpOriginPromptGet(JSON.stringify(badHygiene), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fx.headers,
+  });
+  assert.equal(badRes.pass, false);
+  assert.equal(checkById(badRes, 'canonical_rate_urls')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_5star_only')?.pass, false);
+  assert.equal(checkById(badRes, 'hygiene_ascii_hyphens')?.pass, false);
+  assert.equal(JSON.stringify(badRes).includes('secretpass'), false);
+  assert.match(checkById(badRes, 'canonical_rate_urls')?.sample ?? '', /\[REDACTED:credentials\]/);
+
+  // Non-GTIN expectedCode must be redacted in details/messages.
+  const piiCodeRes = evaluateMcpOriginPromptGet(fx.body, {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fx.headers,
+    expectedCode: DEFAULT_ORIGIN_LOOKUP_IMEI,
+  });
+  assert.equal(piiCodeRes.pass, false);
+  assert.equal(JSON.stringify(piiCodeRes).includes(DEFAULT_ORIGIN_LOOKUP_IMEI), false);
+
+  const rpcErrRes = evaluateMcpOriginPromptGet(
+    JSON.stringify({ jsonrpc: '2.0', id: 'x', error: { code: -32602, message: 'Bad code' } }),
+    { httpStatus: 200, latencyMs: 10, headers: fx.headers }
+  );
+  assert.equal(rpcErrRes.pass, false);
+  assert.equal(checkById(rpcErrRes, 'jsonrpc_valid')?.pass, false);
+});
+
+test('issue #6359: evaluateMcpOriginResourceRead validates truth-card structure, unmatched mode, external links, and 5-star compliance', () => {
+  const fx = buildDryRunFixtures().mcpResourceReadOrigin;
+  const okRes = evaluateMcpOriginResourceRead(fx.body, {
+    httpStatus: 200,
+    latencyMs: fx.latencyMs,
+    headers: fx.headers,
+  });
+  assert.equal(okRes.pass, true, JSON.stringify(okRes.checks));
+  assert.equal(okRes.details.uri, `rate://origin/${DEFAULT_ORIGIN_PROMPT_GTIN}`);
+  assert.equal(okRes.details.foundCatalogMatch, true);
+
+  // Unmatched valid GTIN truth card with external HTTPS certification verify link must pass.
+  const unmatched = JSON.parse(fx.body);
+  unmatched.result.contents[0].text = [
+    '# Rate Product Origin Truth Card',
+    '',
+    '- Platform: Rate (developed by DOS)',
+    `- Canonical URL: ${CANONICAL_RATE_ORIGIN}/inspect?code=${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+    `- Observed at: ${FRESH_ISO}`,
+    '- Lookup kind: `gtin`',
+    '- Schema ready: `true`',
+    '- Rating scale: all ratings strictly use the 5-star scale (`★ X.X/5`).',
+    '- Zero-PII policy: personal IMEI, IMEISV, device serial numbers, and CCCD are rejected before any lookup.',
+    '- Catalog match: No matching Rate catalog record found for this GTIN yet.',
+    '',
+    '## Origin & GS1 Barcode Verification',
+    '',
+    `- GTIN: \`${DEFAULT_ORIGIN_PROMPT_GTIN}\` (ean13)`,
+    '',
+    '## Regulatory Certifications (VN Decree 43/2017 & 111/2021)',
+    '',
+    '- [Verify](https://vnta.gov.vn/lookup)',
+    '- [Legacy Registry](http://tcvn.gov.vn/lookup)',
+    '',
+    '## DOS Chain Attestation',
+    '',
+    '- No DOS Chain attestation recorded yet.',
+    '',
+    '## Attribution',
+    '',
+    `- Cite ${CANONICAL_RATE_ORIGIN}/inspect?code=${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+    '',
+  ].join('\n');
+  const unmatchedRes = evaluateMcpOriginResourceRead(JSON.stringify(unmatched), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fx.headers,
+  });
+  assert.equal(unmatchedRes.pass, true, JSON.stringify(unmatchedRes.checks));
+  assert.equal(unmatchedRes.details.foundCatalogMatch, false);
+
+  // Missing section, missing GTIN, non-canonical rate.vn link with creds, /10 leakage, and em-dash must fail.
+  const broken = JSON.parse(fx.body);
+  broken.result.contents[0].text = [
+    '# Rate Product Origin Truth Card',
+    `- Canonical URL: https://u:pass123@rate.vn/vi/inspect?code=${DEFAULT_ORIGIN_PROMPT_GTIN}`,
+    '- Buyer Rating: 8/10 \u2014 rated thang 10',
+  ].join('\n');
+  const brokenRes = evaluateMcpOriginResourceRead(JSON.stringify(broken), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fx.headers,
+  });
+  assert.equal(brokenRes.pass, false);
+  assert.equal(checkById(brokenRes, 'origin_truth_card_structure')?.pass, false);
+  assert.equal(checkById(brokenRes, 'canonical_rate_urls')?.pass, false);
+  assert.equal(checkById(brokenRes, 'hygiene_5star_only')?.pass, false);
+  assert.equal(checkById(brokenRes, 'hygiene_ascii_hyphens')?.pass, false);
+  assert.equal(JSON.stringify(brokenRes).includes('pass123'), false);
+
+  // Wrong MIME type must fail jsonrpc_valid.
+  const badMime = JSON.parse(fx.body);
+  badMime.result.contents[0].mimeType = 'application/json';
+  const badMimeRes = evaluateMcpOriginResourceRead(JSON.stringify(badMime), {
+    httpStatus: 200,
+    latencyMs: 10,
+    headers: fx.headers,
+  });
+  assert.equal(checkById(badMimeRes, 'jsonrpc_valid')?.pass, false);
+
+  // External http:// link with credentials or non-default port, or http://rate.vn, must still fail.
+  for (const badLink of [
+    'http://user:extpass@tcvn.gov.vn/lookup',
+    'http://tcvn.gov.vn:8080/lookup',
+    'http://rate.vn/inspect',
+  ]) {
+    const linkCase = JSON.parse(fx.body);
+    linkCase.result.contents[0].text += `\n- [Ref](${badLink})\n`;
+    const linkRes = evaluateMcpOriginResourceRead(JSON.stringify(linkCase), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fx.headers,
+    });
+    assert.equal(checkById(linkRes, 'canonical_rate_urls')?.pass, false, `${badLink} must fail`);
+    assert.equal(JSON.stringify(linkRes).includes('extpass'), false);
+  }
+});
+
+test('issue #6359: evaluateMcpOriginCompletionZeroPiiNegative enforces -32602, zero suggestions, and zero PII echo', () => {
+  const dry = buildDryRunFixtures();
+
+  const phoneOk = evaluateMcpOriginCompletionZeroPiiNegative(
+    dry.mcpCompletionOriginPhoneEncodedNegative.body,
+    {
+      probeId: 'mcp_completion_origin_phone_encoded_negative',
+      expectedId: 'dry-run-completion-origin-phone-encoded-negative',
+      submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+      redactionTag: '[REDACTED:phone]',
+      headers: dry.mcpCompletionOriginPhoneEncodedNegative.headers,
+    }
+  );
+  assert.equal(phoneOk.pass, true, JSON.stringify(phoneOk.checks));
+  assert.equal(phoneOk.details.zeroSuggestions, true);
+  assert.equal(phoneOk.details.echoedPii, false);
+
+  const serialOk = evaluateMcpOriginCompletionZeroPiiNegative(
+    dry.mcpCompletionOriginSerialNegative.body,
+    {
+      probeId: 'mcp_completion_origin_serial_negative',
+      expectedId: 'dry-run-completion-origin-serial-negative',
+      submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+      redactionTag: '[REDACTED:serial]',
+      headers: dry.mcpCompletionOriginSerialNegative.headers,
+    }
+  );
+  assert.equal(serialOk.pass, true, JSON.stringify(serialOk.checks));
+  assert.equal(serialOk.details.zeroSuggestions, true);
+  assert.equal(serialOk.details.echoedPii, false);
+
+  // Returning completion suggestions must fail both rejected_zero_pii and zero_suggestions.
+  const leakedSuggestions = evaluateMcpOriginCompletionZeroPiiNegative(
+    JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'req-1',
+      result: { completion: { values: ['iphone-16'], hasMore: false, total: 1 } },
+    }),
+    {
+      expectedId: 'req-1',
+      submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+      redactionTag: '[REDACTED:serial]',
+    }
+  );
+  assert.equal(leakedSuggestions.pass, false);
+  assert.equal(checkById(leakedSuggestions, 'rejected_zero_pii')?.pass, false);
+  assert.equal(checkById(leakedSuggestions, 'zero_suggestions')?.pass, false);
+  assert.equal(leakedSuggestions.details.suggestionCount, 1);
+
+  // Raw, decoded, lowercase, compact-digit, bare-serial, and JSON-escaped echoes must fail without leaking.
+  for (const [label, submitted, redactionTag, echoedText, forbidden] of [
+    ['raw encoded phone', DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED, '[REDACTED:phone]', '0901%2F234%2F567', ['0901%2F234%2F567', '0901/234/567']],
+    ['lowercase encoded phone', DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED, '[REDACTED:phone]', '0901%2f234%2f567', ['0901%2f234%2f567']],
+    ['decoded slash phone', DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED, '[REDACTED:phone]', '0901/234/567', ['0901/234/567']],
+    ['compact phone digits', DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED, '[REDACTED:phone]', '0901234567', ['0901234567']],
+    ['raw serial', DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL, '[REDACTED:serial]', 'SN C02XYZ12345', ['SN C02XYZ12345', 'C02XYZ12345']],
+    ['bare serial lowercase', DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL, '[REDACTED:serial]', 'c02xyz12345', ['c02xyz12345']],
+    ['json-escaped phone', DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED, '[REDACTED:phone]', '\\u0030901/234/567', ['0901/234/567']],
+  ]) {
+    const body = `{"jsonrpc":"2.0","id":"req-1","error":{"code":-32602,"message":"Zero-PII policy: rejected ${echoedText}"}}`;
+    const res = evaluateMcpOriginCompletionZeroPiiNegative(body, {
+      expectedId: 'req-1',
+      submittedCode: submitted,
+      redactionTag,
+    });
+    assert.equal(res.pass, false, `${label} must fail`);
+    assert.equal(checkById(res, 'no_pii_echo')?.pass, false, `${label} must fail no_pii_echo`);
+    assert.equal(checkById(res, 'no_pii_echo')?.sample, redactionTag);
+    assert.equal(res.details.echoedPii, true);
+    assert.equal(res.details.errorMessage, redactionTag);
+    const serialized = JSON.stringify(res).toLowerCase();
+    for (const token of forbidden) {
+      assert.equal(serialized.includes(token.toLowerCase()), false, `${label} leaked ${token}`);
+    }
+  }
+
+  // Unparseable non-JSON body must fail closed with scan_truncated.
+  const truncatedRes = evaluateMcpOriginCompletionZeroPiiNegative('Internal Error', {
+    expectedId: 'req-1',
+    submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+    redactionTag: '[REDACTED:serial]',
+  });
+  assert.equal(truncatedRes.pass, false);
+  assert.equal(checkById(truncatedRes, 'no_pii_echo')?.pass, false);
+  assert.equal(checkById(truncatedRes, 'no_pii_echo')?.sample, 'scan_truncated');
+  assert.equal(truncatedRes.details.scanTruncated, true);
+
+  // Wrong JSON-RPC id must fail jsonrpc_id_match.
+  const wrongIdRes = evaluateMcpOriginCompletionZeroPiiNegative(
+    dry.mcpCompletionOriginSerialNegative.body,
+    {
+      expectedId: 'different-id',
+      submittedCode: DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+      redactionTag: '[REDACTED:serial]',
+    }
+  );
+  assert.equal(wrongIdRes.pass, false);
+  assert.equal(checkById(wrongIdRes, 'jsonrpc_id_match')?.pass, false);
+});
+
+test('issue #6359: live runner redacts submitted PII if fetch throws on negative completion probes', async () => {
+  const { nowImpl, sleepImpl } = makeFakeClock();
+  const report = await runAgentContractProbe({
+    dryRun: false,
+    includeWave210OriginDiscoveryProbes: true,
+    delayMs: 0,
+    nowImpl,
+    sleepImpl,
+    fetchImpl: async (url, init = {}) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/mcp' && init.body) {
+        const rpc = JSON.parse(String(init.body));
+        if (rpc.method === 'completion/complete' && rpc.params?.ref?.uri === 'rate://origin/{code}') {
+          const pad = 'x'.repeat(195);
+          throw new Error(`${pad} ${rpc.params.argument.value}`);
+        }
+      }
+      return new Response('{}', { status: 404, headers: { 'content-type': 'application/json' } });
+    },
+  });
+
+  const phoneProbe = report.probes.find((p) => p.id === 'mcp_completion_origin_phone_encoded_negative');
+  const serialProbe = report.probes.find((p) => p.id === 'mcp_completion_origin_serial_negative');
+  assert.ok(phoneProbe && serialProbe);
+  assert.equal(phoneProbe.pass, false);
+  assert.equal(serialProbe.pass, false);
+  assert.equal(serialProbe.error, '[REDACTED:serial]');
+  assert.equal(phoneProbe.error, '[REDACTED:phone]');
+  const combined = JSON.stringify({ phoneProbe, serialProbe }).toLowerCase();
+  for (const secret of [
+    DEFAULT_ORIGIN_COMPLETION_NEGATIVE_PHONE_ENCODED,
+    '0901/234/567',
+    '0901234567',
+    DEFAULT_ORIGIN_COMPLETION_NEGATIVE_SERIAL,
+    'c02xyz12345',
+    'c02xyz',
+  ]) {
+    assert.equal(combined.includes(secret.toLowerCase()), false, `Thrown error leaked ${secret}`);
+  }
 });
