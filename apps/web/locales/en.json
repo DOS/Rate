@@ -2897,6 +2897,8 @@
     "pgPreset28Desc": "Query paginated, filterable merchant trust profiles (q, platform, official, risk, seeding, sort, offset, limit) with review-risk breakdowns and zero slug dependencies.",
     "pgPreset29Title": "MCP origin truth card (POST /api/mcp)",
     "pgPreset29Desc": "Read the zero-PII rate://origin/{code} MCP resource as a Markdown truth card via JSON-RPC 2.0 (resources/read). Accepts valid GS1 GTIN/EAN/UPC barcodes, product slugs or DOS Chain UIDs; rejects IMEI, serial numbers, phone numbers and invoices. Returns 5-star ratings only.",
+    "pgPreset30Title": "MCP verify product origin (POST /api/mcp)",
+    "pgPreset30Desc": "Call the zero-PII verify_product_origin MCP tool via JSON-RPC 2.0 (tools/call). Verifies GS1 barcode prefixes, physical country of origin, Vietnam Decree 43/111 permits, and DOS Chain attestations for GTIN, public MPN, slug, or origin_uid; rejects IMEI, serial numbers, phone numbers, and invoices. Returns 5-star ratings only.",
     "authPublic": "Public (CORS)",
     "authOptIn": "Opt-in consent required",
     "authBearer": "Bearer token (Supabase Auth)",

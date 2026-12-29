@@ -323,7 +323,7 @@ describe('ApiPlaygroundClient Wave 204 merchants-directory preset (#6185)', () =
 
       const groupInner = getPresetGroupHtml(html);
       const presetButtons = [...groupInner.matchAll(/<button\b[^>]*>/g)];
-      assert.equal(presetButtons.length, 29, `${locale}: renders 29 presets`);
+      assert.equal(presetButtons.length, 30, `${locale}: renders 30 presets`);
 
       const expectedLabel = `GET ${dev.pgPreset28Title}`
         .replace(/\s+/g, ' ')

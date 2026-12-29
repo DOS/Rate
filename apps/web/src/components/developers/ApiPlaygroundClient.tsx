@@ -2988,6 +2988,29 @@ export default function ApiPlaygroundClient({
           ),
         },
         {
+          id: 'mcp-origin-verify',
+          method: 'POST',
+          title: t('pgPreset30Title'),
+          path: '/api/mcp',
+          description: t('pgPreset30Desc'),
+          defaultBody: JSON.stringify(
+            {
+              jsonrpc: '2.0',
+              id: 5,
+              method: 'tools/call',
+              params: {
+                name: 'verify_product_origin',
+                arguments: {
+                  code: '8934563138165',
+                  locale: 'vi',
+                },
+              },
+            },
+            null,
+            2
+          ),
+        },
+        {
           id: 'mcp-resources-read',
           method: 'POST',
           title: t('pgPreset24Title'),

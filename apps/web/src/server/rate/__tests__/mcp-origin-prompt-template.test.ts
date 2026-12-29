@@ -240,6 +240,41 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     const llmsFullTxt = buildRateLlmsFullTxt();
     assert.ok(llmsFullTxt.includes('rate://origin/{code}'));
     assert.ok(llmsFullTxt.includes('verify-product-origin'));
+    const originCompletionExample =
+      '{"jsonrpc":"2.0","id":4,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"rate://origin/{code}"},"argument":{"name":"code","value":"apple-iphone"}}}';
+    const originMpnReadExample =
+      '{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"rate://origin/MYX33VN%2FA"}}';
+    assert.ok(
+      llmsFullTxt.includes(originCompletionExample),
+      'llms-full.txt must include rate://origin/{code} completion/complete JSON-RPC example with a valid slug prefix'
+    );
+    assert.ok(
+      llmsFullTxt.includes(originMpnReadExample),
+      'llms-full.txt must include rate://origin/MYX33VN%2FA resources/read JSON-RPC example showing %2F MPN encoding'
+    );
+    assert.match(
+      llmsFullTxt,
+      /rate:\/\/origin\/\{code\}`.*Zero-PII.*MYX33VN%2FA/s,
+      'llms-full.txt origin examples must note Zero-PII and %2F encoding'
+    );
+    const parsedOriginCompletion = JSON.parse(originCompletionExample) as {
+      method: string;
+      params: {
+        ref: { type: string; uri: string };
+        argument: { name: string; value: string };
+      };
+    };
+    assert.equal(parsedOriginCompletion.method, 'completion/complete');
+    assert.equal(parsedOriginCompletion.params.ref.type, 'ref/resource');
+    assert.equal(parsedOriginCompletion.params.ref.uri, 'rate://origin/{code}');
+    assert.equal(parsedOriginCompletion.params.argument.name, 'code');
+    assert.equal(parsedOriginCompletion.params.argument.value, 'apple-iphone');
+    const parsedOriginMpnRead = JSON.parse(originMpnReadExample) as {
+      method: string;
+      params: { uri: string };
+    };
+    assert.equal(parsedOriginMpnRead.method, 'resources/read');
+    assert.equal(parsedOriginMpnRead.params.uri, 'rate://origin/MYX33VN%2FA');
     assert.ok(Buffer.byteLength(llmsFullTxt, 'utf8') <= 30 * 1024);
     assertHygiene(llmsFullTxt, 'llms-full.txt');
 

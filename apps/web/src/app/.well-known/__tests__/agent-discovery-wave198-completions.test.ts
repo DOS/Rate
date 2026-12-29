@@ -8,6 +8,7 @@ import {
   CANONICAL_RATE_ORIGIN,
   MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY,
+  MCP_RESOURCE_TEMPLATE_URI_ORIGIN,
   buildRateLlmsFullTxt,
   buildRateLlmsTxt,
   buildRateWellKnownMcpDescriptor,
@@ -90,8 +91,8 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resou
 
     assert.equal(
       exampleLines.length,
-      3,
-      'llms-full.txt must include 3 concise completion/complete JSON-RPC 2.0 examples'
+      5,
+      'llms-full.txt must include 5 concise JSON-RPC 2.0 examples (4 completion/complete + 1 resources/read)'
     );
 
     const parsedPayloads = exampleLines.map(
@@ -100,18 +101,38 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resou
           jsonrpc: string;
           id: number;
           method: string;
-          params: {
-            ref: { type: string; uri?: string; name?: string };
-            argument: { name: string; value: string };
+          params: Record<string, unknown> & {
+            ref?: { type: string; uri?: string; name?: string };
+            argument?: { name: string; value: string };
             context?: { arguments?: Record<string, string> };
+            uri?: string;
           };
         }
     );
 
-    const resourceExample = parsedPayloads.find(
+    const completionPayloads = parsedPayloads.filter(
+      (p) => p.method === 'completion/complete'
+    );
+    assert.equal(
+      completionPayloads.length,
+      4,
+      'llms-full.txt must include 4 concise completion/complete JSON-RPC 2.0 examples'
+    );
+
+    const readPayloads = parsedPayloads.filter(
+      (p) => p.method === 'resources/read'
+    );
+    assert.equal(
+      readPayloads.length,
+      1,
+      'llms-full.txt must include 1 resources/read JSON-RPC 2.0 example for %2F-encoded MPN'
+    );
+    assert.equal(readPayloads[0]!.jsonrpc, '2.0');
+    assert.equal(readPayloads[0]!.params.uri, 'rate://origin/MYX33VN%2FA');
+
+    const resourceExample = completionPayloads.find(
       (p) =>
-        p.method === 'completion/complete' &&
-        p.params.ref.type === 'ref/resource' &&
+        p.params.ref?.type === 'ref/resource' &&
         p.params.ref.uri === MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY
     );
     assert.ok(
@@ -119,10 +140,19 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resou
       'llms-full.txt must include a ref/resource example for rate://digest/deals/{category}'
     );
 
-    const localePromptExample = parsedPayloads.find(
+    const originCompletionExample = completionPayloads.find(
       (p) =>
-        p.method === 'completion/complete' &&
-        p.params.ref.type === 'ref/prompt' &&
+        p.params.ref?.type === 'ref/resource' &&
+        p.params.ref.uri === MCP_RESOURCE_TEMPLATE_URI_ORIGIN
+    );
+    assert.ok(
+      originCompletionExample,
+      'llms-full.txt must include a ref/resource example for rate://origin/{code}'
+    );
+
+    const localePromptExample = completionPayloads.find(
+      (p) =>
+        p.params.ref?.type === 'ref/prompt' &&
         typeof p.params.context?.arguments?.locale === 'string'
     );
     assert.ok(
@@ -130,10 +160,9 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resou
       'llms-full.txt must include a ref/prompt example with context.arguments.locale'
     );
 
-    const categoryPromptExample = parsedPayloads.find(
+    const categoryPromptExample = completionPayloads.find(
       (p) =>
-        p.method === 'completion/complete' &&
-        p.params.ref.type === 'ref/prompt' &&
+        p.params.ref?.type === 'ref/prompt' &&
         typeof p.params.context?.arguments?.category === 'string'
     );
     assert.ok(
@@ -152,7 +181,7 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resou
       status: 'published',
     } as unknown as MasterProduct;
 
-    for (const payload of parsedPayloads) {
+    for (const payload of completionPayloads) {
       assert.equal(payload.jsonrpc, '2.0');
       assert.equal(payload.method, 'completion/complete');
       const outcome = await resolveMcpCompletion(payload.params, {
