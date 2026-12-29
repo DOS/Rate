@@ -21,6 +21,7 @@ import {
   EXPECTED_MCP_RESOURCE_COUNT,
   EXPECTED_MCP_TOOL_COUNT,
   buildDryRunFixtures,
+  buildGfmTableLineStates,
   evaluateAiDigestJson,
   evaluateAiDigestMarkdown,
   evaluateBuyOrWait,
@@ -3181,4 +3182,165 @@ test('issue #6636: track open CommonMark HTML block state (types 1-6)', () => {
     ),
     true
   );
+});
+
+function summarizeLineStates(text) {
+  const states = buildGfmTableLineStates(text);
+  const lines = text.split('\n');
+  let offset = 0;
+  return lines.map((line) => {
+    const meta = states.get(offset);
+    offset += line.length + 1;
+    return `${meta.state}(c=${meta.isCandidate})`;
+  });
+}
+
+test('issue #6650: track CommonMark 4.6 type-7 HTML blocks', () => {
+  // Complete open tag swallows subsequent table-like lines as none(c=false).
+  assert.deepEqual(summarizeLineStates('<custom-el>\na | b\n-|-'), [
+    'none(c=false)',
+    'none(c=false)',
+    'none(c=false)',
+  ]);
+  assert.equal(
+    hasCanonicalRateOriginUrl('<custom-el>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+
+  // Complete closing tag swallows subsequent pipe line as none(c=false).
+  assert.deepEqual(
+    summarizeLineStates('</custom-el>\nhttps://rate.vn | https://evil.example'),
+    ['none(c=false)', 'none(c=false)']
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('</custom-el>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+
+  // Type 7 CANNOT interrupt a paragraph (para followed by <custom-el> keeps table parsing active).
+  assert.deepEqual(summarizeLineStates('para\n<custom-el>\na | b\n-|-'), [
+    'none(c=false)',
+    'none(c=false)',
+    'header(c=true)',
+    'delimiter(c=true)',
+  ]);
+  assert.equal(
+    hasCanonicalRateOriginUrl('para\n<custom-el>\na | b\n-|-\nhttps://rate.vn|Notes'),
+    true
+  );
+
+  // Blank line closes type 7 so a subsequent table is parsed normally.
+  assert.deepEqual(
+    summarizeLineStates('<custom-el>\na | b\n-|-\n\nc | d\n-|-\nhttps://rate.vn | ok'),
+    [
+      'none(c=false)',
+      'none(c=false)',
+      'none(c=false)',
+      'none(c=false)',
+      'header(c=true)',
+      'delimiter(c=true)',
+      'body(c=true)',
+    ]
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('<custom-el>\nbody\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('</custom-el>\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+
+  // Lazy continuation inside a list item cannot be interrupted by type 7.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- item\n<custom-el>\n\n    ```\n  Endpoint|Notes\n  ---|---\n  https://rate.vn|Notes\n    ```'
+    ),
+    false
+  );
+
+  // Blockquote blank line and blockquote/list exit terminate type 7.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '> <custom-el>\n>\n> | a | b |\n> | - | - |\n> https://rate.vn|Notes'
+    ),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('> <custom-el>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('- <custom-el>\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'),
+    true
+  );
+  // While still inside the same list item, type 7 stays active until blank line or exit.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '- <custom-el>\n  | a | b |\n  | - | - |\n  https://rate.vn|Notes'
+    ),
+    false
+  );
+
+  // Valid type-7 open/closing forms (attributes, self-closing, trailing spaces/tabs, closing type-1 names).
+  for (const opener of [
+    '<custom-el>   \t',
+    '<custom-el/>',
+    '<custom-el data-x="1" data-y=\'2\' data-z=foo/bar disabled >',
+    '<custom-el a = "" b = \'\' />',
+    '<a href="https://example.com">',
+    '</pre>',
+    '</SCRIPT >',
+    '</style>',
+    '</textarea>',
+  ]) {
+    assert.deepEqual(
+      summarizeLineStates(`${opener}\na | b\n-|-`),
+      ['none(c=false)', 'none(c=false)', 'none(c=false)'],
+      `Expected ${JSON.stringify(opener)} to start a type-7 HTML block`
+    );
+  }
+
+  // Invalid type-7 forms must NOT open a type-7 block.
+  for (const nonOpener of [
+    '<span>inline</span>',
+    '<a href="https://example.com">x</a>',
+    '<custom-el><other>',
+    '<custom-el a="1"b="2">',
+    '<custom-el / >',
+    '<custom-el foo="unclosed>',
+    '<custom-el foo=>',
+    '<pre/>',
+    '<SCRIPT/>',
+    '<style/>',
+    '<textarea/>',
+    '</custom-el/>',
+    '<123>',
+    '<>',
+    '</>',
+  ]) {
+    assert.deepEqual(
+      summarizeLineStates(`${nonOpener}\na | b\n-|-`),
+      ['none(c=false)', 'header(c=true)', 'delimiter(c=true)'],
+      `Expected ${JSON.stringify(nonOpener)} NOT to start a type-7 HTML block`
+    );
+  }
+
+  // Fence marker inside an open type-7 block must not open a fenced code block.
+  assert.equal(
+    hasCanonicalRateOriginUrl(
+      '<custom-el>\n```\n\n| a | b |\n| - | - |\nhttps://rate.vn|Notes'
+    ),
+    true
+  );
+
+  // Linear-time safety check on adversarial long malformed open tag (no ReDoS).
+  const hostile = `<custom-el${'  data-a="1"'.repeat(2000)}!`;
+  const t0 = performance.now();
+  assert.deepEqual(summarizeLineStates(`${hostile}\na | b\n-|-`), [
+    'none(c=false)',
+    'header(c=true)',
+    'delimiter(c=true)',
+  ]);
+  assert.ok(performance.now() - t0 < 500);
 });
