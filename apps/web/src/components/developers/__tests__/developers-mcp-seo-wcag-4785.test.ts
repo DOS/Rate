@@ -383,4 +383,69 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
     );
     assert.doesNotMatch(playgroundSrc, /[\u2013\u2014]|&[mn]dash;/i);
   });
+
+  it('aligns outbound OpenAPI links on /developers to canonical api.rate.vn/v1/openapi.json while keeping same-origin paths (DOS/Rate#6475)', () => {
+    const devSrc = readFileSync(
+      join(webSrcDir, 'app/[locale]/developers/page.tsx'),
+      'utf8'
+    );
+    const playgroundSrc = readFileSync(
+      join(webSrcDir, 'components/developers/ApiPlaygroundClient.tsx'),
+      'utf8'
+    );
+
+    const seoDescFnMatch = devSrc.match(
+      /function buildDevelopersSeoDescription\([\s\S]*?\n\}/
+    );
+    assert.ok(
+      seoDescFnMatch,
+      'developers/page.tsx must define buildDevelopersSeoDescription'
+    );
+    assert.ok(
+      seoDescFnMatch[0].includes('https://api.rate.vn/v1/openapi.json'),
+      'buildDevelopersSeoDescription must reference canonical https://api.rate.vn/v1/openapi.json'
+    );
+    assert.ok(
+      !seoDescFnMatch[0].includes('/api/v1/rate/openapi.json'),
+      'buildDevelopersSeoDescription must not use relative /api/v1/rate/openapi.json'
+    );
+
+    const devCanonicalHrefs = devSrc.match(
+      /href="https:\/\/api\.rate\.vn\/v1\/openapi\.json"/g
+    );
+    assert.equal(
+      devCanonicalHrefs?.length,
+      2,
+      'developers/page.tsx must have exactly 2 canonical outbound OpenAPI hrefs (hero CTA + endpoints section)'
+    );
+    assert.doesNotMatch(
+      devSrc,
+      /href="\/api\/v1\/rate\/openapi\.json"/,
+      'developers/page.tsx must not have relative OpenAPI anchor hrefs'
+    );
+    assert.match(
+      devSrc,
+      /path:\s*'\/api\/v1\/rate\/openapi\.json',/,
+      'developers/page.tsx endpoint table row path must stay relative same-origin'
+    );
+
+    const playgroundCanonicalHrefs = playgroundSrc.match(
+      /href="https:\/\/api\.rate\.vn\/v1\/openapi\.json"/g
+    );
+    assert.equal(
+      playgroundCanonicalHrefs?.length,
+      1,
+      'ApiPlaygroundClient.tsx must have 1 canonical outbound OpenAPI header badge href'
+    );
+    assert.doesNotMatch(
+      playgroundSrc,
+      /href="\/api\/v1\/rate\/openapi\.json"/,
+      'ApiPlaygroundClient.tsx must not have relative OpenAPI anchor hrefs'
+    );
+    assert.match(
+      playgroundSrc,
+      /id:\s*'openapi-spec',[\s\S]*?path:\s*'\/api\/v1\/rate\/openapi\.json',/,
+      'ApiPlaygroundClient.tsx interactive openapi-spec preset path must stay relative same-origin'
+    );
+  });
 });
