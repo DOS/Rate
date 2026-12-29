@@ -12880,6 +12880,9 @@ function buildBaseRateOpenApiSpec(
             'locale',
             'category',
             'limit',
+            'officialOnly',
+            'platform',
+            'minTrust',
             'ratingScale',
             'canonicalUrl',
             'summary',
@@ -12906,6 +12909,18 @@ function buildBaseRateOpenApiSpec(
               enum: [...ALL_CANONICAL_CATEGORY_SLUGS, 'all'],
             },
             limit: { type: 'integer', minimum: 1, maximum: 20 },
+            officialOnly: { type: 'boolean', default: false },
+            platform: {
+              type: 'string',
+              enum: [...supportedPlatforms, 'all'],
+              default: 'all',
+            },
+            minTrust: {
+              type: 'number',
+              minimum: 0,
+              maximum: 100,
+              default: 0,
+            },
             ratingScale: { type: 'string', enum: ['5-star'] },
             canonicalUrl: { type: 'string', format: 'uri' },
             summary: {

@@ -3585,6 +3585,29 @@ async function main() {
       `ai-digest 400 description must mention ${code}`
     );
   }
+  const aiDigestPayloadSchema = spec.components.schemas.AiDigestPayload as {
+    required?: string[];
+    properties?: Record<string, OpenApiPropertyDoc>;
+  };
+  for (const field of ['officialOnly', 'platform', 'minTrust'] as const) {
+    assert.ok(
+      aiDigestPayloadSchema.required?.includes(field),
+      `AiDigestPayload required must include ${field}`
+    );
+    assert.ok(
+      aiDigestPayloadSchema.properties?.[field],
+      `AiDigestPayload properties must include ${field}`
+    );
+  }
+  assert.equal(aiDigestPayloadSchema.properties?.officialOnly?.type, 'boolean');
+  assert.equal(aiDigestPayloadSchema.properties?.platform?.type, 'string');
+  assert.deepEqual(aiDigestPayloadSchema.properties?.platform?.enum, [
+    ...EXTENSION_MARKETPLACES,
+    'all',
+  ]);
+  assert.equal(aiDigestPayloadSchema.properties?.minTrust?.type, 'number');
+  assert.equal(aiDigestPayloadSchema.properties?.minTrust?.minimum, 0);
+  assert.equal(aiDigestPayloadSchema.properties?.minTrust?.maximum, 100);
 
   console.warn(
     `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6560)`

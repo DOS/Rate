@@ -46,7 +46,6 @@ const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
 const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
 const MAX_HEADER_VALUE_LENGTH = 256;
-const RADAR_FILTER_SCAN_LIMIT = 50;
 const RATE_LIMIT_WINDOW_SECONDS = 60;
 const RATE_LIMIT_MAX_REQUESTS = 60;
 const HEALTHY_CACHE_CONTROL =
@@ -518,13 +517,12 @@ async function handleAiDigestGet(
       );
     }
 
-    const radarLimit =
-      officialOnly || minTrust > 0 ? RADAR_FILTER_SCAN_LIMIT : limit;
-
     const radarResult = await getCrossPlatformDealRadarWithStatus({
       categorySlug: categoryResult.value,
       platform,
-      limit: radarLimit,
+      limit,
+      officialOnly,
+      minTrust,
     });
 
     if (!isPlainRecord(radarResult) || !isPlainRecord(radarResult.radar)) {

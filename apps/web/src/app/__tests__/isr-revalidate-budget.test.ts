@@ -133,7 +133,7 @@ const DATA_CACHE_MIN_TTLS: ReadonlyArray<{
   },
   {
     file: 'server/rate/deals.ts',
-    anchor: "'rate-cross-platform-deal-radar-v10'",
+    anchor: "'rate-cross-platform-deal-radar-v11'",
     minTtl: 1800,
   },
   {

@@ -236,6 +236,8 @@ test('normalizeDealRadarOptions enforces plain-record, prototype-key, and Object
     categoryFilter: 'all',
     platformFilter: 'all',
     limit: 12,
+    officialOnly: false,
+    minTrust: 0,
   });
 
   const plainOpts = {
@@ -248,6 +250,8 @@ test('normalizeDealRadarOptions enforces plain-record, prototype-key, and Object
     categoryFilter: 'smartphones',
     platformFilter: 'lazada',
     limit: 25,
+    officialOnly: false,
+    minTrust: 0,
   });
   assert.deepEqual(
     normalizeDealRadarOptions(nullProtoOpts),
@@ -272,6 +276,8 @@ test('normalizeDealRadarOptions enforces plain-record, prototype-key, and Object
       categoryFilter: 'all',
       platformFilter: 'all',
       limit: 12,
+      officialOnly: false,
+      minTrust: 0,
     });
   }
 
@@ -287,6 +293,8 @@ test('normalizeDealRadarOptions enforces plain-record, prototype-key, and Object
         categoryFilter: 'all',
         platformFilter: 'all',
         limit: 10,
+        officialOnly: false,
+        minTrust: 0,
       }
     );
   }
@@ -297,12 +305,24 @@ test('normalizeDealRadarOptions enforces plain-record, prototype-key, and Object
   assert.equal(normalizeDealRadarOptions({ limit: Number.NaN }).limit, 12);
   assert.equal(normalizeDealRadarOptions({ limit: 999 }).limit, 50);
 
+  // officialOnly and minTrust normalization and clamping (DOS/Rate#6560)
+  assert.equal(
+    normalizeDealRadarOptions({ officialOnly: true }).officialOnly,
+    true
+  );
+  assert.equal(normalizeDealRadarOptions({ minTrust: 85 }).minTrust, 85);
+  assert.equal(normalizeDealRadarOptions({ minTrust: -10 }).minTrust, 0);
+  assert.equal(normalizeDealRadarOptions({ minTrust: 150 }).minTrust, 100);
+  assert.equal(normalizeDealRadarOptions({ minTrust: Number.NaN }).minTrust, 0);
+
   // Object.prototype pollution does not leak into empty or omitted options
   await withPollutedPrototypes(
     {
       categorySlug: 'laptops',
       platform: 'tiki',
       limit: 42,
+      officialOnly: true,
+      minTrust: 95,
     },
     {},
     () => {
@@ -310,16 +330,22 @@ test('normalizeDealRadarOptions enforces plain-record, prototype-key, and Object
         categoryFilter: 'all',
         platformFilter: 'all',
         limit: 12,
+        officialOnly: false,
+        minTrust: 0,
       });
       assert.deepEqual(normalizeDealRadarOptions(Object.create(null)), {
         categoryFilter: 'all',
         platformFilter: 'all',
         limit: 12,
+        officialOnly: false,
+        minTrust: 0,
       });
       assert.deepEqual(normalizeDealRadarOptions(undefined), {
         categoryFilter: 'all',
         platformFilter: 'all',
         limit: 12,
+        officialOnly: false,
+        minTrust: 0,
       });
     }
   );

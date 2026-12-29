@@ -218,6 +218,8 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           categorySlug: 'smartphones',
           platform: 'all',
           limit: 5,
+          officialOnly: false,
+          minTrust: 0,
         });
 
         const text = await res.text();
@@ -411,7 +413,9 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         assert.deepEqual(seenOpts, {
           categorySlug: 'all',
           platform: 'cellphones',
-          limit: 50,
+          limit: 5,
+          officialOnly: true,
+          minTrust: 85,
         });
         const json = (await res.json()) as {
           ok: boolean;

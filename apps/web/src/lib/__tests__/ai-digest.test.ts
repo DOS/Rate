@@ -733,4 +733,171 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
     assert.equal(payload.limit, 10);
     assert.equal(payload.genuineDeals.length, 2);
   });
+
+  it('selects qualifying official/high-trust offers per cluster inside computeCrossPlatformDealRadarFromData while keeping full-cluster median (DOS/Rate#6560)', () => {
+    const cluster = {
+      master: {
+        id: 'mp-dual',
+        slug: 'galaxy-s25-256gb',
+        name: 'Galaxy S25 256GB',
+        brand: 'Samsung',
+        model: 's25',
+        model_key: 's25',
+        category_id: 'cat-1',
+        category_slug: 'smartphones',
+        entity_type: 'product',
+        status: 'published',
+        min_price: 19_000_000,
+        max_price: 25_000_000,
+        merchant_count: 5,
+        rating_score: 4.5,
+        user_rating_weighted: null,
+        average_rating: null,
+        total_reviews: 20,
+        authentic_review_count: 20,
+        expert_rating: 8.6,
+      },
+      offers: [
+        // Cheapest offer: non-official, risk 25 (qualifies unfiltered, MUST NOT hide official low-risk offer)
+        {
+          id: 'o-cheapest-nonofficial',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-unofficial',
+          platform: 'shopee',
+          url: 'https://shopee.vn/s25-unofficial',
+          price_current: 19_000_000,
+          price_original: 21_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-unofficial',
+            platform: 'shopee',
+            name: 'Unofficial Shop',
+            is_official: false,
+            risk_score: 25,
+          },
+        },
+        // Second cheapest: Official Mall, risk 5 (qualifies for officialOnly=true & minTrust=90)
+        {
+          id: 'o-official-lowrisk',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-official',
+          platform: 'cellphones',
+          url: 'https://cellphones.com.vn/s25',
+          price_current: 20_000_000,
+          price_original: 22_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-official',
+            platform: 'cellphones',
+            name: 'CellphoneS Official',
+            is_official: true,
+            risk_score: 5,
+          },
+        },
+        // Median anchor offer
+        {
+          id: 'o-median',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-tiki',
+          platform: 'tiki',
+          url: 'https://tiki.vn/s25',
+          price_current: 22_000_000,
+          price_original: 22_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-tiki',
+            platform: 'tiki',
+            name: 'Tiki Trading',
+            is_official: true,
+            risk_score: 10,
+          },
+        },
+        // Higher fake-sale trap: non-official, risk 60, +50% markup
+        {
+          id: 'o-trap-nonofficial',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-trap-bad',
+          platform: 'lazada',
+          url: 'https://lazada.vn/s25-trap',
+          price_current: 24_000_000,
+          price_original: 33_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-trap-bad',
+            platform: 'lazada',
+            name: 'Shady Trap',
+            is_official: false,
+            risk_score: 60,
+          },
+        },
+        // Smaller fake-sale trap: official, risk 8, +22.7% markup (must surface when officialOnly/minTrust=90)
+        {
+          id: 'o-trap-official',
+          master_product_id: 'mp-dual',
+          merchant_id: 'm-trap-off',
+          platform: 'fptshop',
+          url: 'https://fptshop.com.vn/s25-trap',
+          price_current: 23_000_000,
+          price_original: 27_000_000,
+          currency: 'VND' as const,
+          in_stock: true,
+          merchant: {
+            id: 'm-trap-off',
+            platform: 'fptshop',
+            name: 'FPT Official',
+            is_official: true,
+            risk_score: 8,
+          },
+        },
+      ],
+    };
+
+    const unfiltered = computeCrossPlatformDealRadarFromData(
+      [cluster] as unknown as Parameters<
+        typeof computeCrossPlatformDealRadarFromData
+      >[0],
+      { limit: 10 }
+    );
+    assert.equal(unfiltered.genuineDeals[0]?.platform, 'shopee');
+    assert.equal(unfiltered.genuineDeals[0]?.marketMedianPrice, 22_000_000);
+    assert.equal(unfiltered.fakeSaleTraps[0]?.platform, 'lazada');
+    assert.equal(unfiltered.priceSpreadLeaders.length, 1);
+
+    const officialAndTrust = computeCrossPlatformDealRadarFromData(
+      [cluster] as unknown as Parameters<
+        typeof computeCrossPlatformDealRadarFromData
+      >[0],
+      { limit: 10, officialOnly: true, minTrust: 90 }
+    );
+    assert.equal(officialAndTrust.genuineDeals.length, 1);
+    assert.equal(officialAndTrust.genuineDeals[0]?.platform, 'cellphones');
+    assert.equal(officialAndTrust.genuineDeals[0]?.priceCurrent, 20_000_000);
+    assert.equal(officialAndTrust.genuineDeals[0]?.isOfficialMall, true);
+    assert.equal(officialAndTrust.genuineDeals[0]?.merchantRiskScore, 5);
+    assert.equal(
+      officialAndTrust.genuineDeals[0]?.marketMedianPrice,
+      22_000_000
+    );
+    assert.equal(officialAndTrust.genuineDeals[0]?.marketOfferCount, 5);
+    assert.equal(officialAndTrust.fakeSaleTraps.length, 1);
+    assert.equal(officialAndTrust.fakeSaleTraps[0]?.platform, 'fptshop');
+    assert.equal(officialAndTrust.fakeSaleTraps[0]?.isOfficialMall, true);
+    assert.equal(officialAndTrust.fakeSaleTraps[0]?.merchantRiskScore, 8);
+    assert.equal(officialAndTrust.priceSpreadLeaders.length, 0);
+
+    const digest = buildAiDigestPayload(officialAndTrust, {
+      locale: 'en',
+      officialOnly: true,
+      minTrust: 90,
+    });
+    assert.equal(digest.genuineDeals.length, 1);
+    assert.equal(digest.genuineDeals[0]?.platform, 'cellphones');
+    assert.equal(digest.fakeSaleTraps.length, 1);
+    assert.equal(digest.fakeSaleTraps[0]?.platform, 'fptshop');
+    assert.equal(digest.priceSpreadLeaders.length, 0);
+  });
 });
