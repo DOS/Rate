@@ -14,6 +14,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  MAX_ROADMAP_BYTES,
+  MAX_ROADMAP_LINE_LENGTH,
   classifyChangedPaths,
   isDocsOnlyPath,
   parseRawGitDiff,
@@ -440,6 +442,40 @@ test('verifyDocsInvariants passes on repository root and catches broken CLAUDE.m
       'See AGENTS.md and PVTSSF_lADOA388Vc4Bm5MlzhlgSt8\n'
     );
     assert.throws(() => verifyDocsInvariants(badRoot), /Project #9/);
+
+    // Prepare minimal valid CLAUDE.md, DESIGN.md, and CHANGELOG.md to test ROADMAP size/line caps.
+    writeFileSync(path.join(badRoot, 'CLAUDE.md'), 'See AGENTS.md\n');
+    writeFileSync(
+      path.join(badRoot, 'DESIGN.md'),
+      '# Rate.vn Design System\n## 10-Group Specification Matrix\n'
+    );
+    mkdirSync(path.join(badRoot, 'Docs/Resources'), { recursive: true });
+    writeFileSync(
+      path.join(badRoot, 'Docs/Resources/CHANGELOG.md'),
+      '# Changelog\n'
+    );
+
+    const oversizedLine = `See CHANGELOG.md ${'a'.repeat(MAX_ROADMAP_LINE_LENGTH)}`;
+    writeFileSync(
+      path.join(badRoot, 'Docs/Resources/ROADMAP.md'),
+      `${oversizedLine}\n`
+    );
+    assert.throws(
+      () => verifyDocsInvariants(badRoot),
+      /at most 2000 characters/
+    );
+
+    const lineBody = 'a'.repeat(100);
+    const lineCount = Math.ceil((MAX_ROADMAP_BYTES + 100) / (lineBody.length + 1));
+    const oversizedDoc = [
+      'See CHANGELOG.md',
+      ...Array.from({ length: lineCount }, () => lineBody),
+    ].join('\n');
+    writeFileSync(
+      path.join(badRoot, 'Docs/Resources/ROADMAP.md'),
+      oversizedDoc
+    );
+    assert.throws(() => verifyDocsInvariants(badRoot), /at most 61440 bytes/);
   } finally {
     rmSync(badRoot, { recursive: true, force: true });
   }
