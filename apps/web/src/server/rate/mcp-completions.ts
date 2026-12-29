@@ -137,9 +137,9 @@ const LONG_NUMERIC_ID_RE = /^\d{9,}$/;
 const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
 const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
 export const ORIGIN_SERIAL_LABEL_RE =
-  /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=._/-]\s*/i;
+  /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)(?:\s*[:#=._/-]\s*|\s+)/i;
 export const ORIGIN_PII_LABEL_RE =
-  /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE)(?:\s*[._/-]\s*|\s+)?\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:\s*[._/-]\s*|\s+)(?=[^\s]*\d)[A-Za-z0-9._/-]+$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s*\d))/i;
+  /^(?:(?:TEL|PHONE|MOBILE|INVOICE|INV|ORDER)\s*[:#=]\s*|EMAIL(?:\s*[:#=._/-]\s*|\s+)|(?:TEL|PHONE|MOBILE)(?:(?:\s*[._/-]\s*|\s+)(?:[A-Za-z]{1,6}[\s._/-]?)?)?\+?\d[\d\s._/-]{4,}$|(?:INVOICE|INV|ORDER)(?:(?:\s*[._/-]\s*|\s+)(?=[^\s]*\d)[A-Za-z0-9._/-]+|\d[A-Za-z0-9._/-]*)$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=._/-]\s*|\s+|\d))/i;
 
 export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
   if (!/[._/]/.test(rawCode)) return false;
@@ -588,6 +588,55 @@ function classifyOriginCompletionCode(
     };
   }
   return { kind: 'ok' };
+}
+
+async function resolveOriginCompletion(
+  rawValue: string,
+  contextArgs: Readonly<Record<string, string>> | undefined,
+  readers: McpCompletionReaders | undefined,
+  invalidCodeMessage: string
+): Promise<McpCompletionOutcome> {
+  // Decode %2F once for brand MPNs containing "/" (e.g. MYX33VN%2FA -> MYX33VN/A)
+  // before PII checks and catalog reads so 0901%2F234%2F567 and SN%2FC02XYZ12345
+  // never reach search.
+  const decodedCode = rawValue.replace(/%2f/gi, '/');
+  const trimmedCode = decodedCode.trim();
+  if (
+    decodedCode.includes('..') ||
+    trimmedCode.startsWith('/') ||
+    trimmedCode.endsWith('/') ||
+    decodedCode.includes('%') ||
+    isUnsafeCompletionKey(trimmedCode)
+  ) {
+    return {
+      kind: 'invalid_params',
+      message: invalidCodeMessage,
+    };
+  }
+  const codeCheck = classifyOriginCompletionCode(decodedCode);
+  if (codeCheck.kind === 'invalid_params') {
+    return codeCheck;
+  }
+  if (codeCheck.kind === 'digits_only') {
+    return {
+      kind: 'ok',
+      result: emptyCompletionPayload(),
+    };
+  }
+  const read = await readLiveProductSlugs(readers, {
+    prefix: decodedCode,
+    categorySlug: resolveContextCategory(contextArgs),
+  });
+  return {
+    kind: 'ok',
+    result: buildCompletionPayload(
+      read.slugs,
+      decodedCode,
+      'prefix',
+      undefined,
+      read.truncated
+    ),
+  };
 }
 
 function emptyCompletionPayload(): McpCompletionPayload {
@@ -1486,30 +1535,12 @@ export async function resolveMcpCompletion(
     }
 
     if (ref.name === 'verify-product-origin') {
-      const codeCheck = classifyOriginCompletionCode(argument.value);
-      if (codeCheck.kind === 'invalid_params') {
-        return codeCheck;
-      }
-      if (codeCheck.kind === 'digits_only') {
-        return {
-          kind: 'ok',
-          result: emptyCompletionPayload(),
-        };
-      }
-      const read = await readLiveProductSlugs(readers, {
-        prefix: argument.value,
-        categorySlug: resolveContextCategory(contextArgs),
-      });
-      return {
-        kind: 'ok',
-        result: buildCompletionPayload(
-          read.slugs,
-          argument.value,
-          'prefix',
-          undefined,
-          read.truncated
-        ),
-      };
+      return resolveOriginCompletion(
+        argument.value,
+        contextArgs,
+        readers,
+        'Invalid params: invalid code for verify-product-origin prompt'
+      );
     }
 
     // advise-buy-or-wait -> slug
@@ -1645,45 +1676,12 @@ export async function resolveMcpCompletion(
   }
 
   if (ref.uri === 'rate://origin/{code}') {
-    // Decode %2F once for brand MPNs containing "/" (e.g. MYX33VN%2FA -> MYX33VN/A)
-    // before PII checks and catalog reads so 0901%2F234%2F567 never reaches search.
-    const decodedCode = argument.value.replace(/%2f/gi, '/');
-    if (
-      decodedCode.includes('..') ||
-      decodedCode.startsWith('/') ||
-      decodedCode.endsWith('/') ||
-      decodedCode.includes('%') ||
-      isUnsafeCompletionKey(decodedCode)
-    ) {
-      return {
-        kind: 'invalid_params',
-        message: 'Invalid params: invalid code in rate://origin/{code} URI',
-      };
-    }
-    const codeCheck = classifyOriginCompletionCode(decodedCode);
-    if (codeCheck.kind === 'invalid_params') {
-      return codeCheck;
-    }
-    if (codeCheck.kind === 'digits_only') {
-      return {
-        kind: 'ok',
-        result: emptyCompletionPayload(),
-      };
-    }
-    const read = await readLiveProductSlugs(readers, {
-      prefix: decodedCode,
-      categorySlug: resolveContextCategory(contextArgs),
-    });
-    return {
-      kind: 'ok',
-      result: buildCompletionPayload(
-        read.slugs,
-        decodedCode,
-        'prefix',
-        undefined,
-        read.truncated
-      ),
-    };
+    return resolveOriginCompletion(
+      argument.value,
+      contextArgs,
+      readers,
+      'Invalid params: invalid code in rate://origin/{code} URI'
+    );
   }
 
   // rate://digest/deals/{category} -> strictly 19 retail/service Deal Radar categories
