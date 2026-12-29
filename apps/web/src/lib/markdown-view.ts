@@ -1735,7 +1735,7 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
     '## Shopping Agent APIs',
     '',
     `- Deals Radar JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/deals`,
-    `- Multi-Platform Combo Cart JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
+    `- Multi-Platform Combo Cart JSON API: ${CANONICAL_API_ORIGIN}/v1/combo-cart`,
     `- Multi-Platform Combo Cart Markdown View: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/combo-cart`,
     `- OpenAPI 3.1 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`
   );
@@ -1982,7 +1982,7 @@ export function renderComboCartMarkdown(
       '# Rate - Multi-Platform Combo Cart Optimizer',
       '',
       `Canonical URL: ${CANONICAL_RATE_ORIGIN}/watchlist`,
-      `JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
+      `JSON API: ${CANONICAL_API_ORIGIN}/v1/combo-cart`,
       `Locale: ${locale}`,
       `Observed At: ${observedAt}`,
       '',
@@ -2002,7 +2002,7 @@ export function renderComboCartMarkdown(
       '## Example Requests',
       '',
       `- Markdown Plan: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/combo-cart&items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&locale=en`,
-      `- JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart?items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&locale=en`,
+      `- JSON API: ${CANONICAL_API_ORIGIN}/v1/combo-cart?items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&locale=en`,
       `- Deals Radar Markdown: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/deals&locale=en`,
       `- OpenAPI 3.1 Specification: https://api.rate.vn/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
     ]);
@@ -2063,7 +2063,7 @@ export function renderComboCartMarkdown(
     '# Rate - Multi-Platform Combo Cart Plan',
     '',
     `Canonical URL: ${CANONICAL_RATE_ORIGIN}/watchlist`,
-    `JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
+    `JSON API: ${CANONICAL_API_ORIGIN}/v1/combo-cart`,
     `Locale: ${locale}`,
     `Observed At: ${observedAt}`,
     '',

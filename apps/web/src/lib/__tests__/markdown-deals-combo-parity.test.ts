@@ -262,7 +262,8 @@ function testRenderDealsMarkdownFullParity(): void {
       md.includes('19%')
   );
   assert.ok(
-    md.includes('/api/v1/rate/combo-cart') &&
+    md.includes('https://api.rate.vn/v1/combo-cart') &&
+      !md.includes('https://rate.vn/api/v1/rate/combo-cart') &&
       md.includes('/api/v1/rate/markdown?path=/combo-cart')
   );
 }
@@ -316,6 +317,11 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
   assertCleanMarkdown(guideMd, 'renderComboCartMarkdown guide');
   assert.ok(guideMd.includes('# Rate - Multi-Platform Combo Cart Optimizer'));
   assert.ok(guideMd.includes('`items`'));
+  assert.ok(
+    guideMd.includes('JSON API: https://api.rate.vn/v1/combo-cart') &&
+      guideMd.includes('https://api.rate.vn/v1/combo-cart?items=') &&
+      !guideMd.includes('https://rate.vn/api/v1/rate/combo-cart')
+  );
   assert.ok(guideMd.includes('/api/v1/rate/markdown?path=/combo-cart&items='));
 
   const result: Extract<ComboCartOrchestrationResult, { ok: true }> = {
@@ -622,6 +628,10 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
   });
   assertCleanMarkdown(md, 'renderComboCartMarkdown result');
   assert.ok(md.includes('# Rate - Multi-Platform Combo Cart Plan'));
+  assert.ok(
+    md.includes('JSON API: https://api.rate.vn/v1/combo-cart') &&
+      !md.includes('https://rate.vn/api/v1/rate/combo-cart')
+  );
   assert.ok(md.includes('## Plan A - Single-Store Best'));
   assert.ok(md.includes('## Plan B - Multi-Store Optimal'));
   assert.ok(md.includes('## Merchant Trust Audits'));

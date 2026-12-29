@@ -1072,11 +1072,13 @@ export function rpcFailureResponse(
   if (isMissingRpcError(safeError)) return unavailableResponse(request);
   if (code === '54000') {
     // The per-submitter and per-network limits are hourly; the global
-    // register brake (DETAIL "submitter") is per minute.
+    // register brake (DETAIL "submitter") is per minute. The exact DB cap
+    // lives in Postgres/DOS-Me, so omit RateLimit-* instead of fabricating 60.
     return rateLimitExceededResponse(
       'Too many requests; try again later.',
       observationHeaders(request),
-      details === 'submitter' ? 60 : 3600
+      details === 'submitter' ? 60 : 3600,
+      { omitRateLimitHeaders: true }
     );
   }
   if (code === 'P0002') {

@@ -155,6 +155,17 @@ const NO_STORE_CACHE_CONTROL_HEADER = {
   schema: { type: 'string', example: 'no-store' },
 } as const;
 
+const PRIVATE_NO_STORE_CACHE_CONTROL_HEADER = {
+  description:
+    'Disables browser and shared CDN caching (`private, no-store`) for caller-scoped responses.',
+  schema: { type: 'string', example: 'private, no-store' },
+} as const;
+
+const ASSISTANT_VARY_HEADER = {
+  description: 'Varies by request origin, cookies, and authorization.',
+  schema: { type: 'string', example: 'Origin, Cookie, Authorization' },
+} as const;
+
 function publicCacheControlHeader(
   healthyValue: string,
   options?: {
@@ -318,6 +329,50 @@ function publicRateLimitedResponse(
 ): OpenApiResponse {
   return rateLimitedResponse(description, retryAfterSeconds, maxRequests, {
     'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+  });
+}
+
+/**
+ * 429 response for DOS Claw assistant endpoints: emits `Cache-Control: private, no-store`,
+ * `Vary`, `Retry-After`, and `RateLimit-Limit`/`Remaining`/`Reset` on local quota denials
+ * via `buildRateLimitHeaders` (no `RateLimit-Policy` header is emitted). Upstream 429s
+ * (`UPSTREAM_RATE_LIMITED`) emit `Cache-Control`, `Vary`, and `Retry-After` only.
+ */
+function assistantRateLimitedResponse(
+  description: string,
+  limitExample: number,
+  options?: {
+    retryAfterExample?: number;
+    rateLimitLimitDescription?: string;
+    rateLimitResetDescription?: string;
+  }
+): OpenApiResponse {
+  const retryAfterExample = options?.retryAfterExample ?? 60;
+  return errorResponse(description, {
+    'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+    Vary: ASSISTANT_VARY_HEADER,
+    'Retry-After': {
+      description:
+        'Seconds to wait before retrying. On upstream `UPSTREAM_RATE_LIMITED` 429s, parsed from upstream `Retry-After` (capped at 120s, defaulting to 15s).',
+      schema: { type: 'integer', example: retryAfterExample },
+    },
+    'RateLimit-Limit': {
+      description:
+        options?.rateLimitLimitDescription ??
+        'Maximum requests permitted in the active per-instance rate-limit window (omitted on upstream `UPSTREAM_RATE_LIMITED` 429s; `RateLimit-Policy` is not emitted).',
+      schema: { type: 'integer', example: limitExample },
+    },
+    'RateLimit-Remaining': {
+      description:
+        'Remaining requests in the active rate-limit window (0 on local 429s; omitted on upstream `UPSTREAM_RATE_LIMITED` 429s).',
+      schema: { type: 'integer', example: 0 },
+    },
+    'RateLimit-Reset': {
+      description:
+        options?.rateLimitResetDescription ??
+        'Seconds until the active rate-limit window resets (omitted on upstream `UPSTREAM_RATE_LIMITED` 429s).',
+      schema: { type: 'integer', example: retryAfterExample },
+    },
   });
 }
 
@@ -2698,8 +2753,10 @@ function buildBaseRateOpenApiSpec(
             '413': errorResponse(
               'Request body exceeds 4,096 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
-            '429': rateLimitedResponse(
-              'More than 20 unsubscribe requests per minute from this client IP.'
+            '429': publicRateLimitedResponse(
+              'More than 20 unsubscribe requests per minute from this client IP.',
+              60,
+              20
             ),
             '502': errorResponse(
               'Configured Resend Audience or webhook persistence failed (`code: "PERSIST_FAILED"`).'
@@ -5111,7 +5168,7 @@ function buildBaseRateOpenApiSpec(
               'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
             '429': publicRateLimitedResponse(
-              'Per-IP (60/min, `RateLimit-Policy: 60;w=60`) or DB per-submitter/per-network hourly observation limit exceeded (hourly DB-limit 429s return `Retry-After: 3600`, default `RateLimit-Limit: 60`, and omit `RateLimit-Policy`).',
+              'Per-IP (60/min, `RateLimit-Policy: 60;w=60`) or DB per-submitter/per-network hourly observation limit exceeded (hourly DB-limit 429s return `Retry-After: 3600` with `Cache-Control: no-store`, omit `RateLimit-*` headers, and expose `Retry-After` in `Access-Control-Expose-Headers`).',
               60,
               60
             ),
@@ -5152,7 +5209,7 @@ function buildBaseRateOpenApiSpec(
               'Extension observations are not enabled (`code: "NOT_ENABLED"`).'
             ),
             '429': publicRateLimitedResponse(
-              'Too many submitter registrations (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB limit exceeded; DB-limit 429s return `Retry-After: 3600` for hourly limits or `60` for the per-minute global register brake, default `RateLimit-Limit: 60`, and omit `RateLimit-Policy`).',
+              'Too many submitter registrations (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB limit exceeded; DB-limit 429s return `Retry-After: 3600` for hourly limits or `60` for the per-minute global register brake with `Cache-Control: no-store`, omit `RateLimit-*` headers, and expose `Retry-After` in `Access-Control-Expose-Headers`).',
               60,
               10
             ),
@@ -9796,8 +9853,13 @@ function buildBaseRateOpenApiSpec(
             '400': errorResponse('Malformed JSON or invalid session options.'),
             '403': errorResponse('Cross-origin request rejected.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
-            '429': errorResponse(
-              'Best-effort per-instance session creation burst rate limit exceeded.'
+            '429': assistantRateLimitedResponse(
+              'Best-effort per-instance session creation burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP, 60/min per guest IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store` and `Vary: Origin, Cookie, Authorization`. Does not emit `RateLimit-Policy`.',
+              30,
+              {
+                rateLimitLimitDescription:
+                  'Maximum session creation requests permitted in the active 60s window (30 per caller+IP, or 60 per guest IP; omitted on `UPSTREAM_RATE_LIMITED`).',
+              }
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse('DOS Claw assistant is unavailable.'),
@@ -9873,8 +9935,13 @@ function buildBaseRateOpenApiSpec(
               'Cross-origin request or session ownership mismatch.'
             ),
             '404': errorResponse('Assistant session not found.'),
-            '429': errorResponse(
-              'Best-effort per-instance session event burst rate limit exceeded.'
+            '429': assistantRateLimitedResponse(
+              'Best-effort per-instance session event burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store` and `Vary: Origin, Cookie, Authorization`. Does not emit `RateLimit-Policy`.',
+              30,
+              {
+                rateLimitLimitDescription:
+                  'Maximum session event requests permitted in the active 60s window (30 per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
+              }
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse('DOS Claw assistant is unavailable.'),
@@ -9974,8 +10041,15 @@ function buildBaseRateOpenApiSpec(
             ),
             '404': errorResponse('Assistant session not found.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
-            '429': errorResponse(
-              'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), shared guest daily sub-cap reached while member capacity remains (`GUEST_GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier: "guest", quotaScope: "guest_global_daily", limitPerDay, loginUnlocksDailyLimit: 50, retryAfterSeconds } }`), or site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`).'
+            '429': assistantRateLimitedResponse(
+              'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), shared guest daily sub-cap reached while member capacity remains (`GUEST_GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier: "guest", quotaScope: "guest_global_daily", limitPerDay, loginUnlocksDailyLimit: 50, retryAfterSeconds } }`), site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`), or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store` and `Vary: Origin, Cookie, Authorization`. Does not emit `RateLimit-Policy`.',
+              10,
+              {
+                rateLimitLimitDescription:
+                  'Active quota limit: 5/min guest burst, 15/min signed-in burst, 10/day guest session, 50/day guest network or signed-in daily, or caller `limitPerDay` on `GUEST_GLOBAL_QUOTA_EXCEEDED` / `GLOBAL_QUOTA_EXCEEDED` (omitted on `UPSTREAM_RATE_LIMITED`).',
+                rateLimitResetDescription:
+                  'Seconds until the triggered burst or daily quota window resets (1-60s for burst limits, up to 86400s for daily limits; omitted on `UPSTREAM_RATE_LIMITED`).',
+              }
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse(
@@ -10059,8 +10133,13 @@ function buildBaseRateOpenApiSpec(
             ),
             '404': errorResponse('Assistant session not found.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
-            '429': errorResponse(
-              'Best-effort per-instance interrupt burst rate limit exceeded.'
+            '429': assistantRateLimitedResponse(
+              'Best-effort per-instance interrupt burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store` and `Vary: Origin, Cookie, Authorization`. Does not emit `RateLimit-Policy`.',
+              30,
+              {
+                rateLimitLimitDescription:
+                  'Maximum interrupt requests permitted in the active 60s window (30 per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
+              }
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse('DOS Claw assistant is unavailable.'),

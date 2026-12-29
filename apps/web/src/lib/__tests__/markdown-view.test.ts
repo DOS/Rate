@@ -749,6 +749,14 @@ async function runTests() {
     )
   );
   const dealsUrls = extractMarkdownUrls(dealsMd);
+  assert.ok(dealsUrls.has('https://api.rate.vn/v1/combo-cart'));
+  assert.equal(
+    dealsMd.includes('https://rate.vn/api/v1/rate/combo-cart'),
+    false
+  );
+  assert.ok(
+    dealsUrls.has('https://rate.vn/api/v1/rate/markdown?path=/combo-cart')
+  );
   assert.ok(dealsUrls.has('https://api.rate.vn/v1/openapi.json'));
   assert.ok(dealsUrls.has('https://rate.vn/api/v1/rate/openapi.json'));
 
@@ -763,6 +771,11 @@ async function runTests() {
     )
   );
   const comboGuideUrls = extractMarkdownUrls(comboGuideMd);
+  assert.ok(comboGuideUrls.has('https://api.rate.vn/v1/combo-cart'));
+  assert.equal(
+    comboGuideMd.includes('https://rate.vn/api/v1/rate/combo-cart'),
+    false
+  );
   assert.ok(comboGuideUrls.has('https://api.rate.vn/v1/openapi.json'));
   assert.ok(comboGuideUrls.has('https://rate.vn/api/v1/rate/openapi.json'));
 

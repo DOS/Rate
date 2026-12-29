@@ -940,13 +940,18 @@ async function main() {
       'https://rate.vn/.well-known/mcp/server-card.json',
       'https://rate.vn/api/v1/rate/openapi.json',
       'https://rate.vn/.well-known/mcp.json',
-      'https://rate.vn/api/v1/rate/lookup?q=',
+      'https://api.rate.vn/v1/lookup?q=<product-or-brand>',
     ]) {
       assert.ok(
         md404Body.includes(discoveryLink),
         `Markdown 404 body must link ${discoveryLink}`
       );
     }
+    assert.equal(
+      md404Body.includes('https://rate.vn/api/v1/rate/lookup?q='),
+      false,
+      'Markdown 404 body must not advertise legacy /api/v1/rate/lookup hint'
+    );
 
     const headMd404Res = localeProxy(
       new NextRequest(`https://rate.vn${nonexistentPath}`, {

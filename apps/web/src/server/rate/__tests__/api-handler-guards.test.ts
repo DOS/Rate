@@ -375,6 +375,79 @@ test('jsonApiError, payloadTooLargeResponse, and rateLimitExceededResponse sanit
         );
       });
 
+      // Opt-in omitRateLimitHeaders omits RateLimit-* and exposes only emitted headers
+      const omittedNoFreshness = rateLimitExceededResponse(
+        'Too many requests; try again later.',
+        {
+          'Cache-Control': 'no-store',
+          'RateLimit-Limit': '999',
+          'RateLimit-Remaining': '5',
+          'RateLimit-Reset': '12',
+          'RateLimit-Policy': '999;w=60',
+          'Access-Control-Expose-Headers': 'RateLimit-Limit',
+        },
+        3600,
+        { omitRateLimitHeaders: true }
+      );
+      assert.equal(omittedNoFreshness.status, 429);
+      assert.equal(omittedNoFreshness.headers.get('retry-after'), '3600');
+      assert.equal(omittedNoFreshness.headers.get('cache-control'), 'no-store');
+      assert.equal(omittedNoFreshness.headers.get('ratelimit-limit'), null);
+      assert.equal(omittedNoFreshness.headers.get('ratelimit-remaining'), null);
+      assert.equal(omittedNoFreshness.headers.get('ratelimit-reset'), null);
+      assert.equal(omittedNoFreshness.headers.get('ratelimit-policy'), null);
+      assert.equal(
+        omittedNoFreshness.headers.get('access-control-expose-headers'),
+        'Retry-After'
+      );
+
+      const omittedWithFreshness = rateLimitExceededResponse(
+        'Too many requests; try again later.',
+        {
+          'X-Rate-Data-Freshness': 'fresh',
+        },
+        60,
+        { omitRateLimitHeaders: true, limit: 123 }
+      );
+      assert.equal(omittedWithFreshness.status, 429);
+      assert.equal(omittedWithFreshness.headers.get('retry-after'), '60');
+      assert.equal(
+        omittedWithFreshness.headers.get('cache-control'),
+        'no-store'
+      );
+      assert.equal(omittedWithFreshness.headers.get('ratelimit-limit'), null);
+      assert.equal(
+        omittedWithFreshness.headers.get('ratelimit-remaining'),
+        null
+      );
+      assert.equal(omittedWithFreshness.headers.get('ratelimit-reset'), null);
+      assert.equal(omittedWithFreshness.headers.get('ratelimit-policy'), null);
+      assert.equal(
+        omittedWithFreshness.headers.get('access-control-expose-headers'),
+        'Retry-After, X-Rate-Data-Freshness'
+      );
+
+      // Inherited Object.prototype.omitRateLimitHeaders must not strip RateLimit-*
+      await withPollutedObjectPrototype(
+        { omitRateLimitHeaders: true, resetSeconds: 77 },
+        () => {
+          const res429 = rateLimitExceededResponse(
+            'Rate limited',
+            PUBLIC_API_CORS_HEADERS,
+            60,
+            { limit: 25 }
+          );
+          assert.equal(res429.headers.get('ratelimit-limit'), '25');
+          assert.equal(res429.headers.get('ratelimit-remaining'), '0');
+          assert.equal(res429.headers.get('ratelimit-reset'), '60');
+          assert.equal(res429.headers.get('retry-after'), '60');
+          assert.equal(
+            res429.headers.get('access-control-expose-headers'),
+            'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
+          );
+        }
+      );
+
       // inspectRateLimitResponse always emits and CORS-exposes RateLimit-Policy with w=60
       const defaultInspect429 = inspectRateLimitResponse(
         PUBLIC_API_CORS_HEADERS

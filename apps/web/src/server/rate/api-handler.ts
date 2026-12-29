@@ -1947,6 +1947,11 @@ export function rateLimitExceededResponse(
     readonly resetSeconds?: number;
     /** Opt-in policy window in seconds; when valid, emits `RateLimit-Policy`. */
     readonly windowSeconds?: number;
+    /**
+     * Opt-in mode for upstream/DB-refused 429s where the enforced quota is
+     * unknown: omits `RateLimit-*` headers and exposes only emitted headers.
+     */
+    readonly omitRateLimitHeaders?: boolean;
   }
 ): NextResponse {
   const cleanedMessage =
@@ -1973,12 +1978,43 @@ export function rateLimitExceededResponse(
       delete mergedHeaders[key];
     }
   }
+  const rawResetSeconds =
+    rateLimit != null &&
+    typeof rateLimit === 'object' &&
+    Object.prototype.hasOwnProperty.call(rateLimit, 'resetSeconds')
+      ? rateLimit.resetSeconds
+      : undefined;
   const effectiveResetSeconds =
-    typeof rateLimit?.resetSeconds === 'number' &&
-    Number.isFinite(rateLimit.resetSeconds) &&
-    rateLimit.resetSeconds >= 1
-      ? Math.min(86_400, Math.trunc(rateLimit.resetSeconds))
+    typeof rawResetSeconds === 'number' &&
+    Number.isFinite(rawResetSeconds) &&
+    rawResetSeconds >= 1
+      ? Math.min(86_400, Math.trunc(rawResetSeconds))
       : safeRetryAfterSeconds;
+  const shouldOmitRateLimitHeaders =
+    rateLimit != null &&
+    typeof rateLimit === 'object' &&
+    Object.prototype.hasOwnProperty.call(rateLimit, 'omitRateLimitHeaders') &&
+    rateLimit.omitRateLimitHeaders === true;
+  if (shouldOmitRateLimitHeaders) {
+    setOwnProperty(mergedHeaders, 'Retry-After', String(effectiveResetSeconds));
+    const hasFreshnessHeader = Object.keys(mergedHeaders).some(
+      (key) =>
+        key.toLowerCase() === 'x-rate-data-freshness' &&
+        typeof ownProp(mergedHeaders, key) === 'string'
+    );
+    setOwnProperty(
+      mergedHeaders,
+      'Access-Control-Expose-Headers',
+      hasFreshnessHeader ? 'Retry-After, X-Rate-Data-Freshness' : 'Retry-After'
+    );
+    return NextResponse.json(
+      { ok: false, error: safeMessage, code: 'RATE_LIMIT_EXCEEDED' },
+      {
+        status: 429,
+        headers: toSafeHeaderTuples(mergedHeaders),
+      }
+    );
+  }
   const rlHeaders = buildRateLimitHeaders({
     limit:
       typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
