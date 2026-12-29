@@ -248,6 +248,39 @@ test('MCP protocol, tools, and discovery builders remain immune to Object.protot
 
       const descriptor = buildRateWellKnownMcpDescriptor();
       assert.equal(descriptor.mcpVersion, MCP_LATEST_PROTOCOL_VERSION);
+      assert.equal(descriptor.url, 'https://mcp.rate.vn');
+      assert.deepEqual(descriptor.endpoints, {
+        mcp: 'https://mcp.rate.vn',
+        aliases: [
+          `${CANONICAL_RATE_ORIGIN}/mcp`,
+          `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+        ],
+        transport: 'streamable-http',
+      });
+      assert.deepEqual(descriptor.remotes, [
+        {
+          type: 'streamable-http',
+          transport: 'streamable-http',
+          url: 'https://mcp.rate.vn',
+        },
+        {
+          type: 'streamable-http',
+          transport: 'streamable-http',
+          url: `${CANONICAL_RATE_ORIGIN}/mcp`,
+        },
+        {
+          type: 'streamable-http',
+          transport: 'streamable-http',
+          url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+        },
+      ]);
+      assert.equal(
+        descriptor.openApiUrl,
+        'https://api.rate.vn/v1/openapi.json'
+      );
+      assert.deepEqual(descriptor.openApiAliases, [
+        `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+      ]);
       assert.equal(Object.hasOwn(descriptor, 'pollutedField'), false);
 
       const catalog = buildRateApiCatalogLinkset();
