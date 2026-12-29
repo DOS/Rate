@@ -1684,7 +1684,7 @@ async function runMcpTestSuite() {
     '38 Canonical Categories',
     'Wave E6',
     'https://api.rate.vn/v1/chains/highlands-coffee/branches',
-    '/api/v1/rate/chains/{slug}/branches',
+    'https://api.rate.vn/v1/chains/{slug}/branches',
     '6-axis Review Trust Model v2',
     'anphatpc',
     'availability',
@@ -1772,9 +1772,9 @@ async function runMcpTestSuite() {
   assert.match(chainBranchesLine, /`chain` and `data\.branches\[\]`/);
   assert.doesNotMatch(chainBranchesLine, /[\u2013\u2014]/);
   assert.equal(
-    llmsBody.includes('https://rate.vn/api/v1/rate/chains/'),
+    llmsBody.includes('/api/v1/rate/chains/'),
     false,
-    '/llms.txt must not advertise legacy rate.vn/api/v1/rate/chains/ links'
+    '/llms.txt must not advertise legacy /api/v1/rate/chains/ links or prose paths'
   );
   const llmsTxtDirect = buildRateLlmsTxt();
   assert.equal(llmsTxtDirect, llmsBody);
@@ -1838,6 +1838,7 @@ async function runMcpTestSuite() {
     'canonical_citation_url',
     'observed_at',
     '★ X.X/5',
+    'https://api.rate.vn/v1/chains/{slug}/branches',
     'https://api.rate.vn/v1/combo-cart',
     'https://api.rate.vn/v1/og',
   ]) {
@@ -1846,6 +1847,11 @@ async function runMcpTestSuite() {
       `/llms-full.txt must mention ${expectedFullFragment}`
     );
   }
+  assert.equal(
+    llmsFullBody.includes('/api/v1/rate/chains/'),
+    false,
+    '/llms-full.txt must not advertise legacy /api/v1/rate/chains/ links or prose paths'
+  );
 
   const apiCatalogRes = await getApiCatalogRoute();
   assert.equal(apiCatalogRes.status, 200);

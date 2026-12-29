@@ -6995,7 +6995,7 @@ const WAVE210_LLMS_TXT_REQUIRED_MARKERS = Object.freeze([
   `${CANONICAL_API_ORIGIN}/v1/combo-cart`,
   `${CANONICAL_API_ORIGIN}/v1/og`,
 ]);
-const WAVE210_CANONICAL_CHAINS_BRANCHES_PATH_RE = /^\/v1\/chains\/[^/]+\/branches$/;
+const WAVE210_CANONICAL_CHAINS_BRANCHES_PATH_RE = /^\/v1\/chains\/(?:(?!%7[BbDd])[^/])+\/branches$/;
 const WAVE210_LEGACY_DELIM_CHARS = String.raw`?#/\s<>)\`"';,\]*|`;
 const WAVE210_LEGACY_LEAD_RE = String.raw`(?:^|[\s(<=:\`"'[*|])`;
 const WAVE210_LEGACY_TRAIL_RE = String.raw`(?:[${WAVE210_LEGACY_DELIM_CHARS}]|[.:!]+(?=[${WAVE210_LEGACY_DELIM_CHARS}]|$)|$)`;
@@ -11871,7 +11871,7 @@ export function buildDryRunFixtures({
         '',
         `- OpenAPI spec: ${CANONICAL_API_ORIGIN}/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
         `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
-        `- [Chain Branches API](${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches): Paginated \`GET /api/v1/rate/chains/{slug}/branches\``,
+        `- [Chain Branches API](${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches): Paginated \`GET ${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\``,
         `- **Combo Cart Optimizer API** (\`GET ${CANONICAL_API_ORIGIN}/v1/combo-cart\`) | [Truth Card OG Image API](${CANONICAL_API_ORIGIN}/v1/og?type=deals)`,
         '',
         '## AI Discovery',
@@ -11912,7 +11912,7 @@ export function buildDryRunFixtures({
         '',
         `- Canonical OpenAPI 3.1.0 Spec: ${CANONICAL_API_ORIGIN}/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
         `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
-        '- `/api/v1/rate/chains/{slug}/branches`',
+        `- \`${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\``,
         `- \`${CANONICAL_API_ORIGIN}/v1/combo-cart\``,
         `- \`/api/v1/rate/inspect\`, \`${CANONICAL_API_ORIGIN}/v1/origin-lookup\`, \`${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json\`, and \`/api/v1/rate/lookup\``,
         `- \`${CANONICAL_API_ORIGIN}/v1/og\` (\`type=product|versus|deals|combo\`)`,
