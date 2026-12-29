@@ -137,11 +137,15 @@ type UpdatedReviewEnvelopeResult =
     };
 
 function isUnsafeKey(key: string): boolean {
-  return UNSAFE_KEYS.has(key.toLowerCase());
+  if (UNSAFE_KEYS.has(key.toLowerCase())) {
+    return true;
+  }
+  const cleaned = sanitizeLoneSurrogates(key);
+  return cleaned !== key && UNSAFE_KEYS.has(cleaned.toLowerCase());
 }
 
 function readOwnPropStrict(obj: object, key: string): StrictOwnPropRead {
-  if (isUnsafeKey(key) || isUnsafeKey(sanitizeLoneSurrogates(key))) {
+  if (isUnsafeKey(key)) {
     return { ok: false };
   }
   try {
@@ -858,7 +862,7 @@ async function revalidateCommittedVoteTags(
 }
 
 function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
-  if (isUnsafeKey(key) || isUnsafeKey(sanitizeLoneSurrogates(key))) {
+  if (isUnsafeKey(key)) {
     return undefined;
   }
   try {
@@ -869,12 +873,7 @@ function safeGetOwn(obj: Record<string, unknown>, key: string): unknown {
 }
 
 function safeReadOwnField(obj: unknown, key: string): unknown {
-  if (
-    obj === null ||
-    typeof obj !== 'object' ||
-    isUnsafeKey(key) ||
-    isUnsafeKey(sanitizeLoneSurrogates(key))
-  ) {
+  if (obj === null || typeof obj !== 'object' || isUnsafeKey(key)) {
     return undefined;
   }
   try {
@@ -895,11 +894,7 @@ function safeOwnRecordKeys(obj: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (let i = 0; i < rawKeys.length; i += 1) {
     const key = rawKeys[i];
-    if (
-      typeof key === 'string' &&
-      !isUnsafeKey(key) &&
-      !isUnsafeKey(sanitizeLoneSurrogates(key))
-    ) {
+    if (typeof key === 'string' && !isUnsafeKey(key)) {
       appendItem(out, key);
     }
   }

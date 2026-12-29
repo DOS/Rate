@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import Module from 'node:module';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import vm from 'node:vm';
 import { NextRequest } from 'next/server';
 import { fileURLToPath } from 'node:url';
+import { sanitizeLoneSurrogates } from '@/lib/client-guards';
 import type * as CspReportRouteModule from '../csp-report/route';
 import type * as LeaderboardRowsRouteModule from '../leaderboard-rows/route';
 import type * as ReviewVoteRouteModule from '../reviews/[id]/vote/route';
@@ -26,6 +28,12 @@ const LONE_SURROGATE_UNSAFE_KEYS = [
   'Proto\uDFFFtype',
   '__pro\uDC00to__',
   'cOn\uDBFFStRuCtOr',
+] as const;
+
+const EXTRA_LONE_SURROGATE_UNSAFE_KEYS = [
+  '__\uD800pro\uDC00to__\uDFFF',
+  '__proto__\uD800',
+  '\uDC00prototype',
 ] as const;
 
 const ALL_UNSAFE_VARIANTS = [
@@ -152,21 +160,73 @@ function buildJsonObjectWithRawUnsafeKeys(
 }
 
 describe('Case-insensitive isUnsafeKey guards on 3 skipped web routes (DOS/Rate#6288)', () => {
-  it('leaves zero direct UNSAFE_KEYS.has(...) calls outside canonical isUnsafeKey across all 3 routes', () => {
+  it('leaves zero direct UNSAFE_KEYS.has(...) calls outside canonical surrogate-folding isUnsafeKey across all 3 routes', () => {
     for (const relPath of TARGET_FILES) {
       const absPath = path.join(webRoot, relPath);
       const source = fs.readFileSync(absPath, 'utf8');
       const matches = [...source.matchAll(/UNSAFE_KEYS\.has\(/g)];
       assert.equal(
         matches.length,
-        1,
-        `${relPath}: expected exactly 1 UNSAFE_KEYS.has(...) inside isUnsafeKey, found ${matches.length}`
+        2,
+        `${relPath}: expected exactly 2 UNSAFE_KEYS.has(...) inside isUnsafeKey, found ${matches.length}`
       );
       assert.match(
         source,
-        /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{\s*return\s+UNSAFE_KEYS\.has\(key\.toLowerCase\(\)\);\s*\}/,
-        `${relPath}: missing canonical case-insensitive isUnsafeKey helper`
+        /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{\s*if\s*\(\s*UNSAFE_KEYS\.has\(key\.toLowerCase\(\)\)\s*\)\s*\{\s*return\s+true;\s*\}\s*const\s+cleaned\s*=\s*sanitizeLoneSurrogates\(key\);\s*return\s+cleaned\s*!==\s*key\s*&&\s*UNSAFE_KEYS\.has\(cleaned\.toLowerCase\(\)\);\s*\}/,
+        `${relPath}: missing canonical case-insensitive + surrogate-folding isUnsafeKey helper`
       );
+      assert.doesNotMatch(
+        source,
+        /isUnsafeKey\(\s*sanitizeLoneSurrogates\(/,
+        `${relPath}: redundant outer isUnsafeKey(sanitizeLoneSurrogates(...)) call site should rely on folded isUnsafeKey`
+      );
+    }
+  });
+
+  it('folds sanitizeLoneSurrogates inside isUnsafeKey directly on all 3 routes', () => {
+    const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype']);
+    const safeVariants = [
+      'voteType',
+      'csp-report',
+      'safe\uD800key',
+      '\uD800',
+      '',
+    ] as const;
+    const allUnsafe = [
+      ...ALL_UNSAFE_VARIANTS,
+      ...EXTRA_LONE_SURROGATE_UNSAFE_KEYS,
+    ] as const;
+
+    for (const relPath of TARGET_FILES) {
+      const absPath = path.join(webRoot, relPath);
+      const source = fs.readFileSync(absPath, 'utf8');
+      const fnMatch = source.match(
+        /function\s+isUnsafeKey\s*\(\s*key\s*:\s*string\s*\)\s*:\s*boolean\s*\{[\s\S]*?\n\}/
+      );
+      assert.ok(fnMatch, `${relPath}: could not locate isUnsafeKey body`);
+      const jsBody = fnMatch[0].replace(
+        'function isUnsafeKey(key: string): boolean',
+        'function isUnsafeKey(key)'
+      );
+      const isUnsafeKey = vm.runInNewContext(`${jsBody}; isUnsafeKey;`, {
+        UNSAFE_KEYS: unsafeKeys,
+        sanitizeLoneSurrogates,
+      }) as (key: string) => boolean;
+
+      for (const variant of allUnsafe) {
+        assert.equal(
+          isUnsafeKey(variant),
+          true,
+          `${relPath}: expected isUnsafeKey(${JSON.stringify(variant)}) to be true`
+        );
+      }
+      for (const variant of safeVariants) {
+        assert.equal(
+          isUnsafeKey(variant),
+          false,
+          `${relPath}: expected isUnsafeKey(${JSON.stringify(variant)}) to be false`
+        );
+      }
     }
   });
 
