@@ -16781,7 +16781,7 @@ export function buildRateLlmsFullTxt(): string {
   const categoryLinks = MCP_SUPPORTED_CATEGORY_GROUPS.map(
     (group) =>
       `- **${group.label} (${group.slugs.length})**: ${group.slugs
-        .map((slug) => `[\`${slug}\`](${CANONICAL_RATE_ORIGIN}/${slug})`)
+        .map((slug) => `${CANONICAL_RATE_ORIGIN}/${slug}`)
         .join(', ')}`
   );
 
@@ -16794,31 +16794,31 @@ export function buildRateLlmsFullTxt(): string {
     [
       '# Rate - Complete AI Knowledge Digest (llms-full.txt)',
       '',
-      `> Canonical Origin: ${CANONICAL_RATE_ORIGIN} | MCP: ${CANONICAL_MCP_ORIGIN} | API: ${CANONICAL_API_ORIGIN}/v1 | Repository: https://github.com/DOS/Rate | MCP Server: ${MCP_SERVER_INFO.name} v${MCP_SERVER_INFO.version}`,
+      `> Canonical: ${CANONICAL_RATE_ORIGIN} | MCP: ${CANONICAL_MCP_ORIGIN} | API: ${CANONICAL_API_ORIGIN}/v1 | Repo: https://github.com/DOS/Rate | Server: ${MCP_SERVER_INFO.name} v${MCP_SERVER_INFO.version}`,
       '',
       '## 1. Platform Overview',
       '',
-      `Rate is an open-core \`vi\`/\`en\` consumer intelligence, price comparison, origin verification, and anti-fake-discount platform (zero sponsored rankings) across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories.`,
+      `Open-core \`vi\`/\`en\` consumer intelligence, price comparison, origin verification, and anti-fake-discount platform (zero sponsored rankings) across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} canonical categories.`,
       '',
       '## 2. Strict 5-Star Rating Scale Policy',
       '',
-      '- Every Rate user-facing, Markdown, OG, and AI-cited score uses the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
-      '- Independent expert and lab scores are normalized to 5 stars (`★ 4.6/5`), labeled Expert Rating alongside Buyer Rating.',
+      '- Every Rate user-facing, Markdown, OG, and AI-cited score uses 5 stars: `★ X.X/5` (e.g. `★ 4.8/5`).',
+      '- Expert/lab scores normalize to 5 stars (`★ 4.6/5`), labeled Expert Rating alongside Buyer Rating.',
       `- First-party telemetry (\`source_kind = 'public_telemetry'\`) is labeled Automated benchmark score (\`Điểm benchmark tự động\` / \`Automated benchmark score\` / \`Automatické benchmarkové skóre\`), links to ${AUTOMATED_BENCHMARK_METHODOLOGY_URL}, and is excluded from Search Review Snippet JSON-LD.`,
-      '- Never invent or display unscaled bare numbers for user-facing ratings.',
+      '- Never invent or display bare unscaled numbers for user-facing ratings.',
       '',
       '## 3. 6-Axis Review Trust Model v2 & Bayesian Rating',
       '',
-      '- Six trust axes: `authenticity` (seeding/bombing), `independence` (organic vs paid), `depth` (concrete aspects), `reviewer` (history/verified purchase), `context` (variant/routing/bursts), `community` (votes/reports).',
+      '- Axes: `authenticity` (seeding/bombing), `independence` (organic vs paid), `depth` (aspects), `reviewer` (history/verified purchase), `context` (variant/routing/bursts), `community` (votes/reports).',
       '- Noise (`weight = 0`): spam/seeding/sabotage excluded and counted in `filtered_noise_review_count`.',
       '- Bayesian smoothing: `k = 3`, prior `4.2` (`rating_score`), rounded once (`displayedScore5`).',
-      '- Risk scores: separate `dosafe_risk_score`, `pricing_risk_score` / `pricing_risk`, and `review_risk_score`; unanalyzed stores return `null`, never `0`.',
+      '- Risk scores: separate `dosafe_risk_score`, `pricing_risk_score`/`pricing_risk`, `review_risk_score`; unanalyzed stores return `null`, never `0`.',
       '',
       '## 4. Price Truth & Fake-Discount Engine',
       '',
-      '- Live prices are audited against EU Omnibus-aligned 30-day rolling baselines, `historical_median_price`, and `lowestEverPrice` across 22 Vietnamese platforms; strikethrough "original" prices are never trusted.',
-      '- Sold-out and accessory bait listings are excluded from market floor calculations.',
-      '- Deal Radar classifies live offers into `genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap` across 19 retail/service categories.',
+      '- Live prices audit against EU Omnibus-aligned 30-day rolling baselines, `historical_median_price`, and `lowestEverPrice` across 22 Vietnamese platforms; strikethrough prices are never trusted.',
+      '- Sold-out and accessory-bait listings are excluded from market floor calculations.',
+      '- Deal Radar classifies offers: `genuine_all_time_low`, `genuine_deal`, `best_market_deal`, `fair_market_price`, `fake_discount_trap` (19 categories).',
       '',
       `## 5. Model Context Protocol (MCP) Server - All ${MCP_TOOL_DEFINITIONS.length} Tools`,
       '',
@@ -16911,9 +16911,9 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 10. Discovery Index & Citation Rules',
       '',
-      `- Discovery: [Categories](${CANONICAL_RATE_ORIGIN}/categories) | [Chains](${CANONICAL_RATE_ORIGIN}/chains) | [Sitemap](${CANONICAL_RATE_ORIGIN}/sitemap.xml) | [API Catalog](${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog) | [Agent Card](${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json) | [AI Plugin](${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json) | [Server Card](${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json) | [mcp.json](${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json) | [MCP Hub](${CANONICAL_RATE_ORIGIN}/mcp) | [llms.txt](${CANONICAL_RATE_ORIGIN}/llms.txt) | [llms-full.txt](${CANONICAL_RATE_ORIGIN}/llms-full.txt) | [security.txt](${CANONICAL_RATE_ORIGIN}/.well-known/security.txt) | [Manifest](${CANONICAL_RATE_ORIGIN}/manifest.webmanifest)`,
+      `- Discovery: ${CANONICAL_RATE_ORIGIN}/categories, ${CANONICAL_RATE_ORIGIN}/chains, ${CANONICAL_RATE_ORIGIN}/sitemap.xml, ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog, ${CANONICAL_RATE_ORIGIN}/.well-known/agent-card.json, ${CANONICAL_RATE_ORIGIN}/.well-known/ai-plugin.json, ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json, ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json, ${CANONICAL_RATE_ORIGIN}/mcp, ${CANONICAL_RATE_ORIGIN}/llms.txt, ${CANONICAL_RATE_ORIGIN}/llms-full.txt, ${CANONICAL_RATE_ORIGIN}/.well-known/security.txt, ${CANONICAL_RATE_ORIGIN}/manifest.webmanifest`,
       `- OpenSearch 1.1: \`${CANONICAL_RATE_ORIGIN}/opensearch.xml\` (search \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`, suggestions \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`).`,
-      '- Citation rules: link `canonical_citation_url` (`https://rate.vn/...`), include freshness timestamps (`observed_at` / `price_observed_at`), format prices in VND (`%/yr` for `bank-savings`), format ratings as `★ X.X/5`, and mark `calculate_effective_price` as `is_reference_estimate: true`.',
+      '- Citation: link `canonical_citation_url` (`https://rate.vn/...`), include `observed_at`/`price_observed_at`, format VND (`%/yr` for `bank-savings`) and `★ X.X/5`, mark `calculate_effective_price` `is_reference_estimate: true`.',
       '',
     ].join('\n')
   );
