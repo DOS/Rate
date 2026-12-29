@@ -493,6 +493,30 @@ describe('job clients with a real Supabase client', () => {
     assert.deepEqual(paths, []);
   });
 
+  it('resolve-google-place-ids removes the broker secret from process.env with a secret key too', async () => {
+    const vars: Record<string, string> = {
+      SUPABASE_URL,
+      SUPABASE_SECRET_KEY: 'sb_secret_test',
+      RATE_WORKER_BROKER_SECRET: SECRET,
+    };
+    const saved = Object.keys(vars).map(name => [name, process.env[name]] as const);
+    Object.assign(process.env, vars);
+    try {
+      await createResolveClient(process.env, {
+        createSecretClientFn: async () =>
+          createClient(SUPABASE_URL, 'sb_secret_test', {
+            auth: { persistSession: false },
+          }) as unknown as RateSupabaseClient,
+      });
+      assert.equal('RATE_WORKER_BROKER_SECRET' in process.env, false);
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it('withRateWorkerSession runs the job after a broker sign-in and signs out', async () => {
     const paths = await withStubbedBackend(async () => {
       const client = createClient(SUPABASE_URL, KEY, { auth: { persistSession: false } });
