@@ -320,6 +320,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'IMEI: 356938035643809',
       'IMEI-356938035643809',
       'SN: C02XYZ12345',
+      'SN C02XYZ12345',
+      'SERIAL C02XYZ12345',
+      'S/N C02XYZ12345',
       'SN_ABC12345',
       'SN.ABC12345',
       'SERIAL-ABC12345',
@@ -329,9 +332,11 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'CCCD001234567890',
       'CCCD-001234567890',
       'CCCD.001234567890',
+      'CCCD ABC123456',
       'CMND-123456789',
       'CMND.123456789',
       'PASSPORT.B1234567',
+      'PASSPORT B1234567',
       'SSN.123-45-6789',
       'PHONE0901234567',
       'TEL0901234567',
@@ -339,16 +344,22 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'PHONE-0901234567',
       'PHONE-0901/234/567',
       'PHONE.0901.234.567',
+      'PHONE ABC0901234567',
       'TEL-0901234567',
       'TEL-0901/234/567',
+      'INV123456',
+      'INV 2026 001',
       'INV-2026-001',
       'INV_2026_001',
       'INV.2026.001',
       'INVOICE-HD00123',
+      'ORDER123456',
+      'ORDER HD 00123',
       'ORDER-AB12345',
       'ORDER/AB12345',
       'INV-2026-A001',
       'ORDER_12345',
+      'EMAIL user.name',
       'buyer@example.com',
       '+84901234567',
       '0901.234.567',
@@ -688,14 +699,19 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         'IMEI-356938035643809',
         'SN_ABC12345',
         'SN.ABC12345',
+        'SN C02XYZ12345',
+        'SERIAL C02XYZ12345',
+        'S/N C02XYZ12345',
         'SERIAL-ABC12345',
         'SERIAL.ABC12345',
         'SERIAL/ABC12345',
         'CCCD001234567890',
         'CCCD-001234567890',
         'CCCD.001234567890',
+        'CCCD ABC123456',
         'CMND.123456789',
         'PASSPORT.B1234567',
+        'PASSPORT B1234567',
         'SSN.123-45-6789',
         'PHONE0901234567',
         'TEL0901234567',
@@ -703,15 +719,23 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         'PHONE-0901234567',
         'PHONE-0901/234/567',
         'PHONE.0901.234.567',
+        'PHONE ABC0901234567',
+        'PHONE VN+84901234567',
         'TEL-0901234567',
         'TEL-0901/234/567',
+        'INV123456',
+        'INV 2026 001',
+        'INVOICE123456',
         'INV-2026-001',
         'INV_2026_001',
         'INV.2026.001',
         'INVOICE-HD00123',
+        'ORDER123456',
+        'ORDER HD 00123',
         'ORDER-AB12345',
         'ORDER/AB12345',
         'INV-2026-A001',
+        'EMAIL user.name',
         'buyer@example.com',
         '+84901234567',
         '0901.234.567',
@@ -757,39 +781,74 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'blocked or digits-only completions must not touch DB'
     );
 
-    // Percent-encoded slashes (%2F) in rate://origin/{code} completions must be
+    // Percent-encoded slashes (%2F) and unsafe tokens in both
+    // verify-product-origin and rate://origin/{code} completions must be
     // single-pass decoded and checked BEFORE readLiveProductSlugs is called.
-    for (const badEncoded of [
-      '0901%2F234%2F567',
-      'PHONE-0901%2F234%2F567',
-      'CCCD%2F001234567890',
-      '0901%252F234%252F567',
-      'MYX33VN%2F',
-      'MYX33VN%20A',
-    ]) {
-      const outcome = await resolveMcpCompletion(
-        {
-          ref: { type: 'ref/resource', uri: 'rate://origin/{code}' },
-          argument: { name: 'code', value: badEncoded },
-        },
-        guardReaders
-      );
-      assert.equal(
-        outcome.kind,
-        'invalid_params',
-        `expected invalid_params for "${badEncoded}" on rate://origin/{code}`
-      );
-      assert.equal(
-        outcome.message.includes(badEncoded),
-        false,
-        `must not echo "${badEncoded}"`
-      );
+    for (const ref of refs) {
+      for (const badEncoded of [
+        '0901%2F234%2F567',
+        'SN%2FC02XYZ12345',
+        'S%2FN C02XYZ12345',
+        'PHONE-0901%2F234%2F567',
+        'CCCD%2F001234567890',
+        'CCCD%2FABC123456',
+        '0901%252F234%252F567',
+        'MYX33VN%2F',
+        '%2FMYX33VN',
+        ' %2FMYX33VN',
+        'MYX33VN%2F ',
+        '..%2Fsecret',
+        'MYX33VN%20A',
+        '__proto__',
+        ' __proto__ ',
+      ]) {
+        const outcome = await resolveMcpCompletion(
+          {
+            ref,
+            argument: { name: 'code', value: badEncoded },
+          },
+          guardReaders
+        );
+        assert.equal(
+          outcome.kind,
+          'invalid_params',
+          `expected invalid_params for "${badEncoded}" on ${ref.type}`
+        );
+        assert.equal(
+          outcome.message.includes(badEncoded),
+          false,
+          `must not echo "${badEncoded}"`
+        );
+      }
     }
     assert.equal(
       readerCalls,
       0,
       'percent-encoded PII/invalid origin completions must never touch DB'
     );
+
+    // Valid MPNs (plain and %2F-encoded) remain accepted on both refs.
+    for (const ref of refs) {
+      for (const validMpn of [
+        'MYX33VN/A',
+        'MYX33VN%2FA',
+        'SN550',
+        'INV2000W',
+      ]) {
+        const mpnOutcome = await resolveMcpCompletion(
+          {
+            ref,
+            argument: { name: 'code', value: validMpn },
+          },
+          { getCachedMasterProducts: async () => [] }
+        );
+        assert.equal(
+          mpnOutcome.kind,
+          'ok',
+          `valid MPN "${validMpn}" must remain accepted on ${ref.type}`
+        );
+      }
+    }
 
     // Legitimate slug prefix completes live products
     const slugOutcome = await resolveMcpCompletion(
@@ -804,8 +863,14 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'apple-iphone-16-pro-max-256gb',
     ]);
 
-    // Words like mobile-phone or order-status are NOT falsely rejected as PII
-    for (const safeWord of ['mobile-phone', 'order-status']) {
+    // Words like mobile-phone, order-status, phone-case-iphone-16, or
+    // inverter-2000w are NOT falsely rejected as PII.
+    for (const safeWord of [
+      'mobile-phone',
+      'order-status',
+      'phone-case-iphone-16',
+      'inverter-2000w',
+    ]) {
       const okWord = await resolveMcpCompletion(
         {
           ref: { type: 'ref/resource', uri: 'rate://origin/{code}' },
