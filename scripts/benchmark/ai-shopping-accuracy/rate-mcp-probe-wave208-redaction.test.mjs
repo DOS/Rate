@@ -2335,6 +2335,18 @@ test('issue #6333: redactAndBoundErrorText and raw JSON checks handle CMND+phone
     '[redacted-id]-1990'
   );
   assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-12-2020'),
+    '[redacted-id]-12-2020'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-123-4567'),
+    '[redacted-id]-123-4567'
+  );
+  assert.equal(
+    redactAndBoundErrorText('CMND: 123456789-2nd request'),
+    '[redacted-id]-2nd request'
+  );
+  assert.equal(
     redactAndBoundErrorText('CMND 123456789.1500 requests'),
     '[redacted-id].1500 requests'
   );
