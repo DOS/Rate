@@ -3747,6 +3747,7 @@ const DEFAULT_PROMPT_ARG_EXAMPLES: Readonly<Record<string, string>> = {
   budget_vnd: '20000000',
   merchant_query: 'cellphones-official',
   slug: 'apple-iphone-16-pro-max-256gb',
+  code: 'apple-iphone-16-pro-max-256gb',
 };
 
 export function buildDefaultPromptArgs(

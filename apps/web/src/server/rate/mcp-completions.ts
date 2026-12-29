@@ -140,6 +140,12 @@ const ORIGIN_SERIAL_LABEL_RE =
   /^(?:S\/N|SN|SERIAL(?:\s*(?:NO|NUM|NUMBER))?)\s*[:#=_-]\s*/i;
 export const ORIGIN_PII_LABEL_RE =
   /^(?:(?:TEL|PHONE|MOBILE|EMAIL|INVOICE|INV|ORDER)\s*[:#=]\s*|(?:TEL|PHONE|MOBILE)\s*[_-]\s*\+?\d[\d\s._-]{4,}$|(?:INVOICE|INV|ORDER)\s*[_-]\s*(?=[^\s]*\d)[A-Za-z0-9._/-]+$|(?:CCCD|CMND|PASSPORT|SSN)(?:\s*[:#=_-]\s*|\d))/i;
+
+export function isSeparatedPhoneOrCccdPii(rawCode: string): boolean {
+  if (!/[._/]/.test(rawCode)) return false;
+  const compact = rawCode.replace(/[\s._/-]/g, '');
+  return /^\+?(?:(?:84|0)\d{8,10}|0\d{11})$/.test(compact);
+}
 const ORIGIN_GTIN_COMPLETE_LENGTHS = new Set([8, 12, 13, 14]);
 
 const PROMPT_ALLOWED_ARGUMENTS: Readonly<Record<string, ReadonlySet<string>>> =
@@ -538,6 +544,7 @@ function classifyOriginCompletionCode(
   }
   if (
     ORIGIN_PII_LABEL_RE.test(trimmed) ||
+    isSeparatedPhoneOrCccdPii(trimmed) ||
     trimmed.includes('@') ||
     UUID_RE.test(trimmed)
   ) {

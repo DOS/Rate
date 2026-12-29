@@ -689,6 +689,11 @@ describe('MCP Playground Wave 196 Completions (DOS/Rate#6058)', () => {
       /7 (?:dynamic Markdown|resource templates)/i.test(readme),
       false
     );
+    assert.equal(
+      /8 (?:dynamic Markdown|resource templates)/i.test(readme),
+      false
+    );
+    assert.equal(/5 (?:workflow )?prompts/i.test(readme), false);
     assert.ok(readme.includes('MCP-21_Tools'));
     assert.ok(readme.includes('21 read-only tools'));
     assert.ok(readme.includes('9 dynamic Markdown resource templates'));

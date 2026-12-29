@@ -283,7 +283,7 @@ curl -s "https://api.rate.vn/v1/deals?category=smartphones&limit=5"
 | :------------------------------ | :--------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------- |
 | **Web Application**             | [`https://rate.vn`](https://rate.vn)                                                                       | Public catalog, truth cards, Shopping Intent Watch, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`)         |
 | **REST API v1**                 | [`https://api.rate.vn`](https://api.rate.vn)                                                               | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json)                 |
-| **MCP Server**                  | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                               | Streamable HTTP `v1.1.0`, 21 read-only tools + 8 resource templates + 5 prompts (alias: `https://rate.vn/api/mcp`) |
+| **MCP Server**                  | [`https://mcp.rate.vn`](https://mcp.rate.vn)                                                               | Streamable HTTP `v1.1.0`, 21 read-only tools + 9 resource templates + 6 prompts (alias: `https://rate.vn/api/mcp`) |
 | **MCP Setup Hub**               | [`https://rate.vn/mcp`](https://rate.vn/mcp)                                                               | Human guide, client snippets, and live read-only tool catalog (`Accept: text/markdown` supported)                  |
 | **MCP Server Card**             | [`https://rate.vn/.well-known/mcp/server-card.json`](https://rate.vn/.well-known/mcp/server-card.json)     | SEP-1649 Server Card with all 21 tool annotations, `inputSchema` / `outputSchema` definitions, and registry parity |
 | **MCP Registry Manifest**       | [`server.json`](./server.json)                                                                             | Official MCP Registry manifest (`io.github.DOS/Rate`, schema `2025-12-11`)                                         |
@@ -411,7 +411,7 @@ flowchart TB
 | **Internationalization**  | `next-intl` `4.14`                           | Full `vi`, `en`, and `cs` localized UI and formatted metrics (`localePrefix: 'never'`)                             |
 | **Monorepo & Tooling**    | `pnpm 10.34.5` + Turborepo `2.11`            | Workspace orchestration, task caching, ESLint 9 (`--max-warnings 0`), and Prettier 3                               |
 | **Database & Auth**       | Supabase Cloud PostgreSQL 17 (`rate` schema) | Item/variant/listing catalog, `pg_trgm` fuzzy search, RLS, durable quotas, DOS.Me Auth                             |
-| **AI & Agent Protocols**  | Streamable HTTP MCP `v1.1.0` + OpenAPI 3.1   | 21 live MCP tools, 8 resource templates, 5 prompts, `server.json`, `.well-known` & `/llms.txt`, DOS Claw (`Cmd+J`) |
+| **AI & Agent Protocols**  | Streamable HTTP MCP `v1.1.0` + OpenAPI 3.1   | 21 live MCP tools, 9 resource templates, 6 prompts, `server.json`, `.well-known` & `/llms.txt`, DOS Claw (`Cmd+J`) |
 | **Testing & CI**          | Playwright `1.65` + Node Test Runner         | 3-shard hermetic E2E, Production perf budgets, CSP/a11y/5-star guards, GitHub Actions CI                           |
 
 ---

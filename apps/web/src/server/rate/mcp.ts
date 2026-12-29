@@ -359,6 +359,7 @@ import {
 import {
   MCP_COMPLETION_PERSONAS,
   ORIGIN_PII_LABEL_RE,
+  isSeparatedPhoneOrCccdPii,
   resolveMcpCompletion,
 } from './mcp-completions';
 import {
@@ -5548,7 +5549,7 @@ function formatOriginTruthCardMarkdown(data: Record<string, unknown>): string {
   lines.push(
     '## Attribution',
     '',
-    `- ${cleanOriginMdValue(data.attribution_hint ?? buildOriginAttributionHint(true, canonicalCitationUrl), 280)}`,
+    `- ${cleanOriginMdValue(data.attribution_hint ?? buildOriginAttributionHint(true, canonicalCitationUrl), 480)}`,
     ''
   );
 
@@ -13206,6 +13207,7 @@ function detectOriginPiiRejection(rawCode: string): {
   }
   if (
     ORIGIN_PII_LABEL_RE.test(rawCode) ||
+    isSeparatedPhoneOrCccdPii(rawCode) ||
     ORIGIN_EMAIL_RE.test(rawCode) ||
     ORIGIN_INTL_PHONE_RE.test(rawCode)
   ) {

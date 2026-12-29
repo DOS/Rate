@@ -25,6 +25,7 @@ import {
 } from '../mcp';
 import { resolveMcpCompletion } from '../mcp-completions';
 import {
+  buildDefaultPromptArgs,
   buildMcpResourceReadRequest,
   validateMcpResourceUriInput,
 } from '@/components/mcp/mcp-playground-config';
@@ -326,6 +327,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'ORDER_12345',
       'buyer@example.com',
       '+84901234567',
+      '0901.234.567',
+      '0901_234_567',
+      '001.234.567.890',
       INVALID_VN_EAN13,
       '12345',
     ]) {
@@ -509,6 +513,23 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
     if (pgValid.ok) assert.equal(pgValid.uri, mpnUri);
     const pgReq = buildMcpResourceReadRequest(mpnUri, 7);
     assert.equal((pgReq.params as { uri?: string }).uri, mpnUri);
+
+    // Playground prefills a non-empty default `code` for verify-product-origin
+    const defaultArgs = buildDefaultPromptArgs(
+      {
+        name: 'verify-product-origin',
+        title: 'Verify Product Origin',
+        description: 'Verify origin.',
+        arguments: [
+          { name: 'code', description: 'Code', required: true },
+          { name: 'locale', description: 'Locale', required: false },
+        ],
+      },
+      'en'
+    );
+    assert.ok(
+      typeof defaultArgs.code === 'string' && defaultArgs.code.length > 0
+    );
   });
 
   it('rejects PII and invalid GTIN checksums on rate://origin/{code} BEFORE any DB/network query', async () => {
@@ -560,6 +581,10 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       'rate://origin/INVOICE-HD00123',
       'rate://origin/ORDER-AB12345',
       'rate://origin/INV-2026-A001',
+      'rate://origin/0901.234.567',
+      'rate://origin/0901_234_567',
+      'rate://origin/001.234.567.890',
+      'rate://origin/0901%2F234%2F567',
       'rate://origin/MYX33VN%2F',
       'rate://origin/MYX33VN%252FA',
       'rate://origin/MYX33VN%20A',
@@ -634,6 +659,9 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         'INV-2026-A001',
         'buyer@example.com',
         '+84901234567',
+        '0901.234.567',
+        '0901_234_567',
+        '001.234.567.890',
         '550e8400-e29b-41d4-a716-446655440000',
         INVALID_VN_EAN13,
       ]) {
