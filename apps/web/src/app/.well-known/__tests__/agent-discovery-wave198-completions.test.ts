@@ -73,6 +73,12 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resou
       false,
       'llms.txt must not retain vague "for any canonical category" wording on digest deals template'
     );
+    assert.ok(
+      llmsTxt.includes(
+        '[AI Plugin](https://rate.vn/.well-known/ai-plugin.json)'
+      ),
+      'llms.txt must list https://rate.vn/.well-known/ai-plugin.json in its Discovery Index'
+    );
   });
 
   it('documents valid executable completion/complete JSON-RPC 2.0 examples in llms-full.txt', async () => {
@@ -81,6 +87,12 @@ describe('DOS/Rate#6096 Wave 198 agent discovery completion/complete and 9 resou
     assert.ok(
       Buffer.byteLength(llmsFullTxt, 'utf8') <= 30 * 1024,
       `llms-full.txt exceeded 30 KB: ${Buffer.byteLength(llmsFullTxt, 'utf8')} bytes`
+    );
+    assert.ok(
+      llmsFullTxt.includes(
+        '[AI Plugin](https://rate.vn/.well-known/ai-plugin.json)'
+      ),
+      'llms-full.txt must list https://rate.vn/.well-known/ai-plugin.json in its Discovery Index'
     );
 
     const exampleLines = llmsFullTxt
