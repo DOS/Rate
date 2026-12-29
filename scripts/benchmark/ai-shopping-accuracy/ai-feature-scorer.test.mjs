@@ -1548,6 +1548,11 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
     ['CMND 123456789 Đ. 3/2, Q.10', '[redacted-id] Đ. 3/2, Q.10'],
     ['CMND 234.567.890 Đ. 30/4', '[redacted-id] Đ. 30/4'],
     ['CMND 123456789 Đ 3/2', '[redacted-id] Đ 3/2'],
+    ['CMND 271234567 Đồng Nai', '[redacted-id] Đồng Nai'],
+    ['CMND 341.234.567 Đồng Tháp', '[redacted-id] Đồng Tháp'],
+    ['CMND 123456789 Đ Lê Lợi', '[redacted-id] Đ Lê Lợi'],
+    ['CMND 271234567 Đồng Nai'.normalize('NFD'), `[redacted-id] ${'Đồng Nai'.normalize('NFD')}`],
+    ['CMND 123456000 Đ Lê Lợi', '[redacted-id] Đ Lê Lợi'],
   ];
   for (const [val, expectedRedacted] of positives) {
     const res = checkStructuredHygiene({ note: val });
