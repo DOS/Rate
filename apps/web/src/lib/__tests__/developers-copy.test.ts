@@ -213,6 +213,8 @@ const mcpFlatKeys = [
   'pgPreset27Desc',
   'pgPreset28Title',
   'pgPreset28Desc',
+  'pgPreset29Title',
+  'pgPreset29Desc',
   'pgCopyMarkdownBtn',
   'pgCopyMarkdownDone',
   'pgDownloadMarkdownBtn',
@@ -394,6 +396,8 @@ for (const locale of ['vi'] as const) {
     'pgPreset27Desc',
     'pgPreset28Title',
     'pgPreset28Desc',
+    'pgPreset29Title',
+    'pgPreset29Desc',
     'pgCopyMarkdownBtn',
     'pgCopyMarkdownDone',
     'pgDownloadMarkdownBtn',
@@ -433,6 +437,47 @@ for (const locale of ['vi', 'en'] as const) {
     `${locale}.developers.pgPreset28Desc must use canonical official instead of officialOnly alias`
   );
 }
+
+// DOS/Rate#6391: pgPreset29 documents zero-PII rate://origin/{code} MCP resource read with 5-star ratings.
+for (const locale of ['vi', 'en'] as const) {
+  const title = String(messages[locale]!.pgPreset29Title);
+  const desc = String(messages[locale]!.pgPreset29Desc);
+  assert.ok(
+    desc.includes('rate://origin/{code}'),
+    `${locale}.developers.pgPreset29Desc must reference rate://origin/{code}`
+  );
+  assert.ok(
+    desc.includes('resources/read'),
+    `${locale}.developers.pgPreset29Desc must reference resources/read`
+  );
+  assert.match(
+    desc,
+    /zero-pii/i,
+    `${locale}.developers.pgPreset29Desc must include zero-PII disclaimer`
+  );
+  assert.match(
+    desc,
+    /5-star|5 sao/i,
+    `${locale}.developers.pgPreset29Desc must note 5-star ratings`
+  );
+  assert.equal(
+    /\/10\b|thang 10|10 scale/i.test(`${title} ${desc}`),
+    false,
+    `${locale}.developers.pgPreset29 must not reference 10-point scores`
+  );
+  assert.equal(
+    /[\u2013\u2014]/.test(`${title} ${desc}`),
+    false,
+    `${locale}.developers.pgPreset29 must contain zero em/en-dashes`
+  );
+}
+assert.ok(
+  playgroundSrc.includes("id: 'mcp-origin-read'") &&
+    playgroundSrc.includes("uri: 'rate://origin/8934563138165'") &&
+    playgroundSrc.includes("title: t('pgPreset29Title')") &&
+    playgroundSrc.includes("description: t('pgPreset29Desc')"),
+  'ApiPlaygroundClient.tsx must declare runnable mcp-origin-read preset for rate://origin/{code}'
+);
 
 // DOS/Rate#2080: developers.ep22Summary and MCP tool copy stay category-agnostic.
 const staleDevelopersCopyRe =

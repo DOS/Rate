@@ -124,7 +124,7 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
       const presetButtons = [
         ...presetGroupMatch[2]!.matchAll(/<button\b[^>]*>/g),
       ].map((m) => m[0]);
-      assert.equal(presetButtons.length, 28, `${locale}: renders 28 presets`);
+      assert.equal(presetButtons.length, 29, `${locale}: renders 29 presets`);
       for (const btn of presetButtons) {
         assert.match(
           btn,
