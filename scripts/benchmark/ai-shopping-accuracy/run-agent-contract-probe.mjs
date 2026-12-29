@@ -714,8 +714,16 @@ function isGfmTableDelimiterContent(trimmedContent) {
   return true;
 }
 
-function isGfmTableCandidateContent(text, contentStart, lineTextEnd, trimmedContent) {
-  if (!trimmedContent || GFM_NON_TABLE_BLOCK_RE.test(trimmedContent)) return false;
+function isGfmTableCandidateContent(
+  text,
+  contentStart,
+  lineTextEnd,
+  trimmedContent,
+  isIndentedCode = false
+) {
+  if (isIndentedCode || !trimmedContent || GFM_NON_TABLE_BLOCK_RE.test(trimmedContent)) {
+    return false;
+  }
   return hasUnescapedPipe(text, contentStart, lineTextEnd);
 }
 
@@ -949,7 +957,17 @@ function buildGfmTableLineStates(text) {
       continue;
     }
 
-    const isCandidate = isGfmTableCandidateContent(text, contentStart, lineTextEnd, trimmedContent);
+    const hasPushedList = pushedListIndents.length > 0;
+    const isIndentedCode = hasPushedList
+      ? lastListExtraSpaces > 3
+      : relIndent >= 4 && !sameBqAsPrevPara;
+    const isCandidate = isGfmTableCandidateContent(
+      text,
+      contentStart,
+      lineTextEnd,
+      trimmedContent,
+      isIndentedCode
+    );
     const isDelimiter = isCandidate && isGfmTableDelimiterContent(trimmedContent);
     const isTableBody = tableState === 'body' && bq.depth === tableBqDepth && isCandidate;
     const isTableDelimiter =
@@ -1007,14 +1025,10 @@ function buildGfmTableLineStates(text) {
       pendingHeaderStart = -1;
     }
 
-    const hasPushedList = pushedListIndents.length > 0;
     const paraText = hasPushedList ? trimAsciiWs(lastListRest) : trimmedContent;
     const isSetextUnderline =
       sameContainerAsPrevPara && /^(?:=+|-+)$/.test(trimmedContent);
     const isEmptyListMarker = hasPushedList && lastListRestEmpty;
-    const isIndentedCode = hasPushedList
-      ? lastListExtraSpaces > 3
-      : relIndent >= 4 && !sameBqAsPrevPara;
     const isNonParaBlock =
       trimmedContent.length === 0 ||
       isTableBody ||

@@ -2007,9 +2007,13 @@ test('issue #6582: blockquote list fences, tab-stop alignment, and 4+-column lis
     hasCanonicalRateOriginUrl('   -\t```\n\t\tEndpoint|Notes\n\t\t---|---\n\t\thttps://rate.vn|Notes\n\t\t```'),
     false
   );
+  // Verify col 4 exits `   -\t` (listIndent 8, not 4): after closing the fence at col 4,
+  // a col-7 blockquote is indented code (`false`) rather than inside a stale col-4 list (`true`).
   assert.equal(
-    hasCanonicalRateOriginUrl('   -\t```\n\t\tcode\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes'),
-    true
+    hasCanonicalRateOriginUrl(
+      '   -\t```\n\t\tcode\n    ```\n       > | a | b |\n       > | - | - |\n       > https://rate.vn|Notes'
+    ),
+    false
   );
   // Ordered markers with tab: `1.\t` (col 2->4 -> listIndent 4) and `10.\t` (col 3->4 -> listIndent 4).
   assert.equal(
@@ -2069,19 +2073,19 @@ test('issue #6582: blockquote list fences, tab-stop alignment, and 4+-column lis
     ),
     true
   );
-  // A paragraph at col 0 ends `10. item`, so a later 4-space fence is indented code, not a fence.
+  // A paragraph at col 0 ends `10. item`, so a later 4-space blockquote is indented code, not inside a list.
   assert.equal(
     hasCanonicalRateOriginUrl(
-      '10. item\n\nOutside paragraph.\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+      '10. item\n\nOutside paragraph.\n\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'
     ),
-    true
+    false
   );
-  // A blockquote at col 0 ends `10. item` at depth 0, so a later 4-space fence is not a continuation fence.
+  // A blockquote at col 0 ends `10. item` at depth 0, so a later 4-space blockquote is indented code, not inside a list.
   assert.equal(
     hasCanonicalRateOriginUrl(
-      '10. item\n> quote\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+      '10. item\n> quote\n\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'
     ),
-    true
+    false
   );
   // A nested blockquote inside an outer list item does not pop the outer list item's continuation indent.
   assert.equal(
@@ -2118,17 +2122,17 @@ test('issue #6582: blockquote list fences, tab-stop alignment, and 4+-column lis
     hasCanonicalRateOriginUrl('> - outer\n>   - inner\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'),
     false
   );
-  // Exiting a blockquote clears inner list stacks so a later col-0 4-space block is not treated as a list continuation.
+  // Exiting a blockquote clears inner list stacks so a later col-0 4-space blockquote is indented code.
   assert.equal(
     hasCanonicalRateOriginUrl(
-      '> 10. inner\n>     inside\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+      '> 10. inner\n>     inside\n\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'
     ),
-    true
+    false
   );
   // Table delimiter row `- | -` must not push a bogus list marker onto the list stack.
   assert.equal(
-    hasCanonicalRateOriginUrl('A | B\n- | -\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
-    true
+    hasCanonicalRateOriginUrl('A | B\n- | -\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'),
+    false
   );
   // Code lines starting with `>` inside list continuation fences (and blockquote list fences) must not close the fence early.
   assert.equal(
@@ -2163,12 +2167,12 @@ test('issue #6582: blockquote list fences, tab-stop alignment, and 4+-column lis
   );
   // Spaced thematic breaks (`- - -`, `* * *`) must not push bogus list markers onto the list stack.
   assert.equal(
-    hasCanonicalRateOriginUrl('- - -\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
-    true
+    hasCanonicalRateOriginUrl('- - -\n\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'),
+    false
   );
   assert.equal(
-    hasCanonicalRateOriginUrl('* * *\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
-    true
+    hasCanonicalRateOriginUrl('* * *\n\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'),
+    false
   );
 
   // Verify end-to-end llms.txt required_sections_present rejects fenced pseudo-table pipes in all 3 shapes.
@@ -2211,33 +2215,33 @@ test('issue #6582: blockquote list fences, tab-stop alignment, and 4+-column lis
 
 test('issue #6594: depth>=1 blockquote list pop, same-line nested markers, and bare EOL list markers', () => {
   // (1) Per-depth blockquote indents pop listStacks.get(d) when bq.indents[d] < top,
-  // while keeping nested `>   >` inside an active list intact.
+  // so a subsequent col-4 `>` is indented code (`false`) rather than inside `10. item` (`true`).
   assert.equal(
     hasCanonicalRateOriginUrl(
-      '> 10. item\n> > quote\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+      '> 10. item\n> > quote\n>     > | a | b |\n>     > | - | - |\n>     > https://rate.vn|Notes'
     ),
-    true
+    false
   );
   // Empty nested blockquote line `> >` also exits `10. item`.
   assert.equal(
     hasCanonicalRateOriginUrl(
-      '> 10. item\n> >\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+      '> 10. item\n> >\n>     > | a | b |\n>     > | - | - |\n>     > https://rate.vn|Notes'
     ),
-    true
+    false
   );
   // Depth-0 blockquote after an indented blockquote inside `10. item` pops depth-0 list stack.
   assert.equal(
     hasCanonicalRateOriginUrl(
-      '10. item\n    > inner quote\n> outer quote\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'
+      '10. item\n    > inner quote\n> outer quote\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'
     ),
-    true
+    false
   );
   // Reducing depth from 3 to 2 while also dedenting depth 1 pops depth 1 list stack.
   assert.equal(
     hasCanonicalRateOriginUrl(
-      '> 10. item\n>     > 10. inner\n>     > > deep\n> > mid\n>     ```\n>     Endpoint|Notes\n>     ---|---\n>     https://rate.vn|Notes\n>     ```'
+      '> 10. item\n>     > 10. inner\n>     > > deep\n> > mid\n>     > | a | b |\n>     > | - | - |\n>     > https://rate.vn|Notes'
     ),
-    true
+    false
   );
   // Nested `>   >` inside `- outer` stays intact (indents[1] === 2 >= 2).
   assert.equal(
@@ -2370,24 +2374,24 @@ test('issue #6594: depth>=1 blockquote list pop, same-line nested markers, and b
     hasCanonicalRateOriginUrl('- -\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
     false
   );
-  // Bare marker with baseIndent > 3 is indented code, not a list item.
+  // Bare marker with baseIndent > 3 is indented code, not a list item (so col-8 `>` is indented code).
   assert.equal(
-    hasCanonicalRateOriginUrl('    10.\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
-    true
+    hasCanonicalRateOriginUrl('    10.\n        > | a | b |\n        > | - | - |\n        > https://rate.vn|Notes'),
+    false
   );
   // Thematic breaks are still rejected.
   assert.equal(
-    hasCanonicalRateOriginUrl('---\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
-    true
+    hasCanonicalRateOriginUrl('---\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'),
+    false
   );
   assert.equal(
-    hasCanonicalRateOriginUrl('***\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
-    true
+    hasCanonicalRateOriginUrl('***\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'),
+    false
   );
   // 10-digit bare marker is rejected by CommonMark 9-digit limit.
   assert.equal(
-    hasCanonicalRateOriginUrl('1234567890.\n            ```\n            Endpoint|Notes\n            ---|---\n            https://rate.vn|Notes\n            ```'),
-    true
+    hasCanonicalRateOriginUrl('1234567890.\n            > | a | b |\n            > | - | - |\n            > https://rate.vn|Notes'),
+    false
   );
   // Bare markers right after paragraph text cannot interrupt a paragraph (and `Heading\n-` is setext H2).
   assert.equal(
@@ -2445,8 +2449,8 @@ test('issue #6594: depth>=1 blockquote list pop, same-line nested markers, and b
     false
   );
   assert.equal(
-    hasCanonicalRateOriginUrl('10.\n\n    ```\n    Endpoint|Notes\n    ---|---\n    https://rate.vn|Notes\n    ```'),
-    true
+    hasCanonicalRateOriginUrl('10.\n\n    > | a | b |\n    > | - | - |\n    > https://rate.vn|Notes'),
+    false
   );
   // Same-line nested `- -` followed by a blank line pops only the inner item, keeping outer col 2.
   assert.equal(
@@ -2857,4 +2861,38 @@ test('issue #6609: track list depth and restore lists on lazy paragraph continua
     ),
     true
   );
+});
+
+test('issue #6621: reject standalone indented-code pipe lines in isGfmTableCandidateContent', () => {
+  // Top-level indented code pipe line (4 leading spaces) must not become a GFM table candidate.
+  assert.equal(hasCanonicalRateOriginUrl('    | https://rate.vn|Notes |'), false);
+  // Blockquote indented code pipe line (4 spaces after `> `) must not become a GFM table candidate.
+  assert.equal(hasCanonicalRateOriginUrl('>     | https://rate.vn|Notes |'), false);
+  // List-item indented code pipe line (5 spaces after `-`, extraSpaces === 4) must not become a GFM table candidate.
+  assert.equal(hasCanonicalRateOriginUrl(' -     | https://rate.vn|Notes |'), false);
+
+  // Full indented-code tables must not match as header/delimiter/body.
+  assert.equal(
+    hasCanonicalRateOriginUrl('    | a | b |\n    | - | - |\n    | https://rate.vn|Notes |'),
+    false
+  );
+  assert.equal(
+    hasCanonicalRateOriginUrl('>     | a | b |\n>     | - | - |\n>     | https://rate.vn|Notes |'),
+    false
+  );
+  // A list-item indented-code delimiter must not promote a preceding pending header into a table body.
+  assert.equal(
+    hasCanonicalRateOriginUrl('| a | b |\n -     | - | - |\nhttps://rate.vn|Notes'),
+    false
+  );
+  // An indented-code pipe line after a confirmed table body must terminate the table.
+  assert.equal(
+    hasCanonicalRateOriginUrl('| a | b |\n| - | - |\n    | https://rate.vn|Notes |'),
+    false
+  );
+
+  // Controls at the exact 3-space / 4-ws boundary remain valid GFM table candidates.
+  assert.equal(hasCanonicalRateOriginUrl('   | https://rate.vn|Notes |'), true);
+  assert.equal(hasCanonicalRateOriginUrl('>    | https://rate.vn|Notes |'), true);
+  assert.equal(hasCanonicalRateOriginUrl(' -    | https://rate.vn|Notes |'), true);
 });
