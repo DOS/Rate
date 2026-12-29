@@ -950,6 +950,11 @@ describe('GET / OPTIONS /api/v1/rate/inspect hardening (DOS/Rate#5648)', () => {
       assert.equal(limited.headers.get('cache-control'), 'no-store');
       assert.equal(limited.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(limited.headers.get('retry-after'), '60');
+      assert.equal(limited.headers.get('ratelimit-policy'), '30;w=60');
+      assert.equal(
+        limited.headers.get('access-control-expose-headers'),
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+      );
     } finally {
       Date.now = originalNow;
     }

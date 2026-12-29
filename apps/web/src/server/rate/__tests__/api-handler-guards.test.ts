@@ -12,6 +12,7 @@ import {
   PublicApiError,
   countPlausibleInStockOffers,
   extractClientRateLimitKey,
+  inspectRateLimitResponse,
   isSafeCrowdIngestHttpUrl,
   jsonApiError,
   parseBoundedIntParam,
@@ -373,6 +374,43 @@ test('jsonApiError, payloadTooLargeResponse, and rateLimitExceededResponse sanit
           'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, X-Rate-Data-Freshness'
         );
       });
+
+      // inspectRateLimitResponse always emits and CORS-exposes RateLimit-Policy with w=60
+      const defaultInspect429 = inspectRateLimitResponse(
+        PUBLIC_API_CORS_HEADERS
+      );
+      assert.equal(defaultInspect429.status, 429);
+      assert.equal(defaultInspect429.headers.get('cache-control'), 'no-store');
+      assert.equal(defaultInspect429.headers.get('ratelimit-limit'), '30');
+      assert.equal(defaultInspect429.headers.get('ratelimit-remaining'), '0');
+      assert.equal(defaultInspect429.headers.get('ratelimit-reset'), '60');
+      assert.equal(defaultInspect429.headers.get('retry-after'), '60');
+      assert.equal(
+        defaultInspect429.headers.get('ratelimit-policy'),
+        '30;w=60'
+      );
+      assert.equal(
+        defaultInspect429.headers.get('access-control-expose-headers'),
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+      );
+
+      const midWindowInspect429 = inspectRateLimitResponse(
+        PUBLIC_API_CORS_HEADERS,
+        { limit: 30, resetSeconds: 17 }
+      );
+      assert.equal(midWindowInspect429.status, 429);
+      assert.equal(midWindowInspect429.headers.get('ratelimit-limit'), '30');
+      assert.equal(midWindowInspect429.headers.get('ratelimit-remaining'), '0');
+      assert.equal(midWindowInspect429.headers.get('ratelimit-reset'), '17');
+      assert.equal(midWindowInspect429.headers.get('retry-after'), '17');
+      assert.equal(
+        midWindowInspect429.headers.get('ratelimit-policy'),
+        '30;w=60'
+      );
+      assert.equal(
+        midWindowInspect429.headers.get('access-control-expose-headers'),
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+      );
     }
   );
 });

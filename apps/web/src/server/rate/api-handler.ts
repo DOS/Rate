@@ -2053,6 +2053,7 @@ export function inspectRateLimitResponse(
     {
       limit: rateLimit?.limit ?? 30,
       resetSeconds: rateLimit?.resetSeconds ?? 60,
+      windowSeconds: 60,
     }
   );
 }
