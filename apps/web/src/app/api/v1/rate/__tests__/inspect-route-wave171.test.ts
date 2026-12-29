@@ -3,6 +3,7 @@ import Module from 'node:module';
 import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
+import { RateDataUnavailableError } from '@/lib/rate-api';
 import { DATA_FRESHNESS_HEADER } from '@/server/rate/agent-telemetry';
 import * as inspectRoute from '../inspect/route';
 
@@ -786,6 +787,75 @@ describe('GET /api/v1/rate/inspect full-offers verdict and radar before 250-item
         );
         assert.equal(res.status, 200);
         assert.equal(res.headers.get(DATA_FRESHNESS_HEADER), newestOfferIso);
+      }
+    );
+  });
+
+  it('emits RateLimit-Policy: 30;w=60 matching RateLimit-Limit on post-limiter 400/500/503 errors (DOS/Rate#6510)', async () => {
+    const res400 = await inspectRoute.GET(
+      new NextRequest(BASE_URL, {
+        headers: { 'x-forwarded-for': nextTestIp() },
+      })
+    );
+    assert.equal(res400.status, 400);
+    assert.equal(res400.headers.get('ratelimit-limit'), '30');
+    assert.equal(res400.headers.get('ratelimit-policy'), '30;w=60');
+
+    await withStubbedRouteDeps(
+      {
+        rate: {
+          getCachedInspectProductOrShopUrl: async () => null,
+        },
+      },
+      async (route) => {
+        const res500Invalid = await route.GET(
+          new NextRequest(`${BASE_URL}?q=non-record`, {
+            headers: { 'x-forwarded-for': nextTestIp() },
+          })
+        );
+        assert.equal(res500Invalid.status, 500);
+        assert.equal(res500Invalid.headers.get('ratelimit-limit'), '30');
+        assert.equal(res500Invalid.headers.get('ratelimit-policy'), '30;w=60');
+      }
+    );
+
+    await withStubbedRouteDeps(
+      {
+        rate: {
+          getCachedInspectProductOrShopUrl: async () => {
+            throw new RateDataUnavailableError('db outage', null);
+          },
+        },
+      },
+      async (route) => {
+        const res503 = await route.GET(
+          new NextRequest(`${BASE_URL}?q=outage`, {
+            headers: { 'x-forwarded-for': nextTestIp() },
+          })
+        );
+        assert.equal(res503.status, 503);
+        assert.equal(res503.headers.get('ratelimit-limit'), '30');
+        assert.equal(res503.headers.get('ratelimit-policy'), '30;w=60');
+      }
+    );
+
+    await withStubbedRouteDeps(
+      {
+        rate: {
+          getCachedInspectProductOrShopUrl: async () => {
+            throw new Error('boom');
+          },
+        },
+      },
+      async (route) => {
+        const res500Catch = await route.GET(
+          new NextRequest(`${BASE_URL}?q=boom`, {
+            headers: { 'x-forwarded-for': nextTestIp() },
+          })
+        );
+        assert.equal(res500Catch.status, 500);
+        assert.equal(res500Catch.headers.get('ratelimit-limit'), '30');
+        assert.equal(res500Catch.headers.get('ratelimit-policy'), '30;w=60');
       }
     );
   });

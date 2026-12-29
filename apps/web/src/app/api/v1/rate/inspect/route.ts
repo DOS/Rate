@@ -325,12 +325,31 @@ function safeExtractRecordsFreshness(candidates: unknown[]): string {
   }
 }
 
+const DEFAULT_INSPECT_RATE_LIMIT = 30;
+const DEFAULT_INSPECT_WINDOW_SECONDS = 60;
+
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
   [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
+
+function withActiveRateLimitHeaders(
+  rateLimitCheck: RateLimitCheckResult | null
+): Record<string, string> {
+  if (rateLimitCheck) {
+    const rateLimitHeaders = buildRateLimitHeaders(rateLimitCheck);
+    return {
+      ...rateLimitHeaders,
+      'RateLimit-Policy': `${rateLimitHeaders['RateLimit-Limit']};w=${DEFAULT_INSPECT_WINDOW_SECONDS}`,
+    };
+  }
+  return buildPublicPolicyRateLimitHeaders(
+    DEFAULT_INSPECT_RATE_LIMIT,
+    DEFAULT_INSPECT_WINDOW_SECONDS
+  );
+}
 
 export async function OPTIONS() {
   const response = new NextResponse(null, {
@@ -376,7 +395,7 @@ async function handleInspectGet(
         undefined,
         {
           ...PUBLIC_API_ERROR_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
+          ...withActiveRateLimitHeaders(rateLimitCheck),
         }
       );
     }
@@ -385,7 +404,7 @@ async function handleInspectGet(
     if (!isPlainRecord(inspection)) {
       return jsonApiError(500, 'Failed to inspect URL or query', undefined, {
         ...PUBLIC_API_ERROR_HEADERS,
-        ...buildRateLimitHeaders(rateLimitCheck),
+        ...withActiveRateLimitHeaders(rateLimitCheck),
       });
     }
 
@@ -605,11 +624,12 @@ async function handleInspectGet(
     }
     let rateLimitHeaders: Record<string, string>;
     try {
-      rateLimitHeaders = rateLimitCheck
-        ? buildRateLimitHeaders(rateLimitCheck)
-        : buildPublicPolicyRateLimitHeaders(30, 60);
+      rateLimitHeaders = withActiveRateLimitHeaders(rateLimitCheck);
     } catch {
-      rateLimitHeaders = buildPublicPolicyRateLimitHeaders(30, 60);
+      rateLimitHeaders = buildPublicPolicyRateLimitHeaders(
+        DEFAULT_INSPECT_RATE_LIMIT,
+        DEFAULT_INSPECT_WINDOW_SECONDS
+      );
     }
     if (isUnavailable) {
       return jsonApiError(

@@ -47,13 +47,30 @@ const MAX_QUERY_PARAMS = 64;
 const MAX_SANITIZE_DEPTH = 10;
 const MAX_SANITIZE_ARRAY_ITEMS = 500;
 
+const RATE_LIMIT_MAX_REQUESTS = 60;
 const RATE_LIMIT_WINDOW_SECONDS = 60;
 
 const comboCartRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: RATE_LIMIT_WINDOW_SECONDS * 1_000,
-  maxRequests: 60,
+  maxRequests: RATE_LIMIT_MAX_REQUESTS,
   maxBuckets: 5_000,
 });
+
+function withActiveRateLimitHeaders(
+  rateLimitCheck: RateLimitCheckResult | null
+): Record<string, string> {
+  if (rateLimitCheck) {
+    const rateLimitHeaders = buildRateLimitHeaders(rateLimitCheck);
+    return {
+      ...rateLimitHeaders,
+      'RateLimit-Policy': `${rateLimitHeaders['RateLimit-Limit']};w=${RATE_LIMIT_WINDOW_SECONDS}`,
+    };
+  }
+  return buildPublicPolicyRateLimitHeaders(
+    RATE_LIMIT_MAX_REQUESTS,
+    RATE_LIMIT_WINDOW_SECONDS
+  );
+}
 
 const PUBLIC_API_NOSNIFF_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
@@ -625,7 +642,7 @@ async function handleComboCartGet(request: NextRequest) {
         status: 400,
         headers: {
           ...NO_STORE_CORS_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
+          ...withActiveRateLimitHeaders(rateLimitCheck),
         },
       });
     }
@@ -649,7 +666,7 @@ async function handleComboCartGet(request: NextRequest) {
         status: 400,
         headers: {
           ...NO_STORE_CORS_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
+          ...withActiveRateLimitHeaders(rateLimitCheck),
         },
       });
     }
@@ -685,7 +702,7 @@ async function handleComboCartGet(request: NextRequest) {
         status: 400,
         headers: {
           ...NO_STORE_CORS_HEADERS,
-          ...buildRateLimitHeaders(rateLimitCheck),
+          ...withActiveRateLimitHeaders(rateLimitCheck),
         },
       });
     }
@@ -713,9 +730,7 @@ async function handleComboCartGet(request: NextRequest) {
   } catch (error) {
     const errorHeaders: Record<string, string> = {
       ...NO_STORE_CORS_HEADERS,
-      ...(rateLimitCheck
-        ? buildRateLimitHeaders(rateLimitCheck)
-        : buildPublicPolicyRateLimitHeaders(60, 60)),
+      ...withActiveRateLimitHeaders(rateLimitCheck),
     };
     if (safeIsRateDataUnavailableError(error)) {
       const outageBody = Object.create(null) as Record<string, unknown>;
