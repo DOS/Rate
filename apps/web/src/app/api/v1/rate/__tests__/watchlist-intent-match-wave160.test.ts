@@ -643,6 +643,13 @@ describe('Wave 160 rateLimitCheck envelope validation and Retry-After clamping (
       const res429 = await mockedRoute.POST(makeValidPostRequest());
       assert.equal(res429.status, 429);
       assertStandardHardenedHeaders(res429, `POST 429 Retry-After ${tc.raw}`);
+      assert.equal(res429.headers.get('ratelimit-policy'), '20;w=60');
+      assert.ok(
+        (res429.headers.get('access-control-expose-headers') ?? '')
+          .split(',')
+          .map((h) => h.trim())
+          .includes('RateLimit-Policy')
+      );
       assert.equal(
         res429.headers.get('retry-after'),
         tc.expected,
@@ -674,6 +681,13 @@ describe('Wave 160 rateLimitCheck envelope validation and Retry-After clamping (
         assertStandardHardenedHeaders(
           res,
           'POST 429 under quotaStoreUnavailable pollution'
+        );
+        assert.equal(res.headers.get('ratelimit-policy'), '20;w=60');
+        assert.ok(
+          (res.headers.get('access-control-expose-headers') ?? '')
+            .split(',')
+            .map((h) => h.trim())
+            .includes('RateLimit-Policy')
         );
         assert.equal(res.headers.get('retry-after'), '30');
       }
@@ -871,6 +885,13 @@ describe('Wave 160 quota-before-body-validation order invariant (DOS/Rate#5532)'
     assert.equal(deniedBadJsonRes.status, 429);
     assert.equal(quotaCalls, 3);
     assertStandardHardenedHeaders(deniedBadJsonRes, 'POST 429 before body');
+    assert.equal(deniedBadJsonRes.headers.get('ratelimit-policy'), '20;w=60');
+    assert.ok(
+      (deniedBadJsonRes.headers.get('access-control-expose-headers') ?? '')
+        .split(',')
+        .map((h) => h.trim())
+        .includes('RateLimit-Policy')
+    );
     assert.equal(deniedBadJsonRes.headers.get('retry-after'), '45');
   });
 });

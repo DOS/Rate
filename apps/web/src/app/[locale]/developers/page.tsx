@@ -45,7 +45,7 @@ function buildDevelopersSeoTitle(baseTitle: string): string {
 function buildDevelopersSeoDescription(baseDesc: string): string {
   return baseDesc.includes('Rate API') && baseDesc.includes('Rate MCP Server')
     ? baseDesc
-    : `${baseDesc} Rate API & Rate MCP Server (/api/mcp, /.well-known/mcp.json, /api/v1/rate/openapi.json).`;
+    : `${baseDesc} Rate API & Rate MCP Server (/api/mcp, /.well-known/mcp.json, https://api.rate.vn/v1/openapi.json).`;
 }
 
 export async function generateMetadata({
@@ -619,7 +619,7 @@ export default async function DevelopersPage({
                     asChild
                   >
                     <a
-                      href="/api/v1/rate/openapi.json"
+                      href="https://api.rate.vn/v1/openapi.json"
                       target="_blank"
                       rel="noopener noreferrer"
                     >
@@ -1055,7 +1055,7 @@ export default async function DevelopersPage({
               <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
                 <a
                   data-slot="link"
-                  href="/api/v1/rate/openapi.json"
+                  href="https://api.rate.vn/v1/openapi.json"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-ink-primary underline hover:text-brand-hover"

@@ -614,6 +614,13 @@ describe('Wave 161 ingressCheck envelope validation and Retry-After clamping (DO
       const res = await mockedRoute.POST(makeValidPostRequest());
       assert.equal(res.status, 429);
       assertStandardHardenedHeaders(res, `POST ingress 429 ${String(tc.raw)}`);
+      assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
+      assert.ok(
+        (res.headers.get('access-control-expose-headers') ?? '')
+          .split(',')
+          .map((h) => h.trim())
+          .includes('RateLimit-Policy')
+      );
       assert.equal(res.headers.get('retry-after'), tc.expected);
       assert.equal(res.headers.get('x-injected'), null);
     }
@@ -993,6 +1000,13 @@ describe('Wave 161 rateLimitCheck envelope validation and Retry-After clamping (
         res429,
         `POST 429 Retry-After ${String(tc.raw)}`
       );
+      assert.equal(res429.headers.get('ratelimit-policy'), '20;w=60');
+      assert.ok(
+        (res429.headers.get('access-control-expose-headers') ?? '')
+          .split(',')
+          .map((h) => h.trim())
+          .includes('RateLimit-Policy')
+      );
       assert.equal(res429.headers.get('retry-after'), tc.expected);
       assert.equal(res429.headers.get('x-injected'), null);
     }
@@ -1020,6 +1034,13 @@ describe('Wave 161 rateLimitCheck envelope validation and Retry-After clamping (
         assertStandardHardenedHeaders(
           res,
           'POST 429 under quotaStoreUnavailable pollution'
+        );
+        assert.equal(res.headers.get('ratelimit-policy'), '20;w=60');
+        assert.ok(
+          (res.headers.get('access-control-expose-headers') ?? '')
+            .split(',')
+            .map((h) => h.trim())
+            .includes('RateLimit-Policy')
         );
         assert.equal(res.headers.get('retry-after'), '30');
       }

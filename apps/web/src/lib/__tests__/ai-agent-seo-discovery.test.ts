@@ -32,6 +32,38 @@ function extractCanonicalUrls(markdown: string, expectedOrigin: string): URL[] {
   return parsedUrls;
 }
 
+const BARE_QUERY_REQUIRED_API_PATHS = new Set([
+  '/v1/og',
+  '/v1/combo-cart',
+  '/api/v1/rate/og',
+  '/api/v1/rate/combo-cart',
+]);
+
+function assertValidDiscoveryMarkdownLinks(
+  markdown: string,
+  label: string
+): void {
+  for (const match of markdown.matchAll(
+    /\[[^\]]+\]\((https:\/\/(?:api\.)?rate\.vn[^)\s]+)\)/gi
+  )) {
+    const linkedUrl = new URL(match[1]!);
+    const normalizedPath = linkedUrl.pathname.replace(/\/+$/, '');
+    const isBareQueryRequired =
+      BARE_QUERY_REQUIRED_API_PATHS.has(normalizedPath) &&
+      linkedUrl.search === '';
+    assert.equal(
+      isBareQueryRequired,
+      false,
+      `${label} Markdown links must not point to bare 400 ${linkedUrl.origin}${normalizedPath}`
+    );
+    assert.notEqual(
+      normalizedPath,
+      '/api/mcp',
+      `${label} clickable Markdown links must not point to POST-only /api/mcp`
+    );
+  }
+}
+
 async function main() {
   // 1. /llms-full.txt route response, headers, and content guarantees
   const llmsFullRes = await getLlmsFullTxt();
@@ -112,24 +144,32 @@ async function main() {
     llmsBody.includes('/llms-full.txt'),
     '/llms.txt must link to /llms-full.txt'
   );
-  for (const match of llmsBody.matchAll(
-    /\[[^\]]+\]\((https:\/\/rate\.vn[^)\s]+)\)/g
-  )) {
-    const linkedUrl = new URL(match[1]!);
-    assert.notEqual(
-      `${linkedUrl.pathname}${linkedUrl.search}`,
-      '/api/v1/rate/og',
-      '/llms.txt Markdown links must not point to bare 400 /api/v1/rate/og'
+  assertValidDiscoveryMarkdownLinks(llmsBody, '/llms.txt');
+  for (const disallowedMarkdown of [
+    '[OG](https://api.rate.vn/v1/og)',
+    '[OG](https://api.rate.vn/v1/og/)',
+    '[OG](https://api.rate.vn/v1/og?)',
+    '[OG](https://api.rate.vn/v1/og#preview)',
+    '[Combo](https://api.rate.vn/v1/combo-cart)',
+    '[OG](https://rate.vn/api/v1/rate/og)',
+    '[Combo](https://rate.vn/api/v1/rate/combo-cart)',
+    '[MCP](https://rate.vn/api/mcp)',
+    '[MCP](https://rate.vn/api/mcp/)',
+  ]) {
+    assert.throws(
+      () => assertValidDiscoveryMarkdownLinks(disallowedMarkdown, 'synthetic'),
+      `expected guard to reject ${disallowedMarkdown}`
     );
-    assert.notEqual(
-      `${linkedUrl.pathname}${linkedUrl.search}`,
-      '/api/v1/rate/combo-cart',
-      '/llms.txt Markdown links must not point to bare 400 /api/v1/rate/combo-cart'
-    );
-    assert.notEqual(
-      linkedUrl.pathname,
-      '/api/mcp',
-      '/llms.txt clickable Markdown links must not point to POST-only /api/mcp'
+  }
+  for (const allowedMarkdown of [
+    '[OG](https://api.rate.vn/v1/og?type=deals)',
+    '[Combo](https://api.rate.vn/v1/combo-cart?items=1)',
+    '[OG](https://rate.vn/api/v1/rate/og?type=deals)',
+    '[Combo](https://rate.vn/api/v1/rate/combo-cart?items=1)',
+  ]) {
+    assert.doesNotThrow(
+      () => assertValidDiscoveryMarkdownLinks(allowedMarkdown, 'synthetic'),
+      `expected guard to allow ${allowedMarkdown}`
     );
   }
 

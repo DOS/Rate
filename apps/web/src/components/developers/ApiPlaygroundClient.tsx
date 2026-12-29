@@ -3586,7 +3586,7 @@ export default function ApiPlaygroundClient({
           <Badge variant="success">{t('pgHeaderBadge')}</Badge>
           <Badge variant="info" asChild>
             <a
-              href="/api/v1/rate/openapi.json"
+              href="https://api.rate.vn/v1/openapi.json"
               target="_blank"
               rel="noopener noreferrer"
               className="transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"

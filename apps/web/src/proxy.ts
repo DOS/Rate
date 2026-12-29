@@ -86,6 +86,7 @@ const API_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/v1/origin-lookup$',
   '/v1/origin-lookup?',
   '/v1/origin-evidence/',
+  '/v1/og?',
   '/.well-known/mcp.json$',
   '/.well-known/mcp/server-card.json$',
   '/.well-known/agent-card.json$',

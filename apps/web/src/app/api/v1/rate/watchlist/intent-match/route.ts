@@ -451,7 +451,7 @@ async function handleIntentMatchPost(
             [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
           },
           60,
-          rateLimitCheck
+          { ...rateLimitCheck, windowSeconds: 60 }
         )
       );
     }

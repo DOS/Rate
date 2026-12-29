@@ -6931,9 +6931,9 @@ const WAVE210_LLMS_TXT_REQUIRED_MARKERS = Object.freeze([
   `${CANONICAL_API_ORIGIN}/v1/origin-evidence/`,
 ]);
 const WAVE210_LEGACY_ORIGIN_LOOKUP_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:www\.)?rate\.vn)?\/api\/v1\/rate\/origin-lookup(?:[?#/\s>)`"',;.]|$)/i;
+  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn)?\/api\/v1\/rate\/origin-lookup(?:[?#/\s>)`"',;.]|$)/i;
 const WAVE210_LEGACY_ORIGIN_EVIDENCE_RE =
-  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:www\.)?rate\.vn)?\/api\/v1\/rate\/origin-evidence(?:[?#/\s>)`"',;.]|$)/i;
+  /(?:^|[\s(<=:`"'[])(?:(?:https?:)?\/\/[^\s/]+|(?:[a-z0-9-]+\.)*rate\.vn)?\/api\/v1\/rate\/origin-evidence(?:[?#/\s>)`"',;.]|$)/i;
 const WAVE210_LOCALE_PREFIX_RE = /^\/(?:vi|en|cs)(?:\/|$)/i;
 
 function readRawHeaderValue(headersLike, headerName) {
@@ -9870,24 +9870,28 @@ export function evaluateLlmsTxt(rawBody, options = {}) {
     )
   );
 
-  const missingMarkers = WAVE210_LLMS_TXT_REQUIRED_MARKERS.filter((m) => !text.includes(m));
-  checks.push(
-    makeCheck(
-      'required_sections_present',
-      missingMarkers.length === 0,
-      missingMarkers.length === 0
-        ? 'llms.txt includes all required AI, MCP, REST, and origin discovery sections.'
-        : `llms.txt missing required marker(s): ${missingMarkers.join(', ')}.`,
-      missingMarkers[0] ?? null
-    )
-  );
-
   const allUrls = extractHttpUrlsFromText(text);
+  let hasCanonicalOriginLookup = false;
+  let hasCanonicalOriginEvidence = false;
   let hasLegacyOriginLookup = WAVE210_LEGACY_ORIGIN_LOOKUP_RE.test(text);
   let hasLegacyOriginEvidence = WAVE210_LEGACY_ORIGIN_EVIDENCE_RE.test(text);
   for (const rawUrl of allUrls) {
     try {
-      const pathname = new URL(rawUrl).pathname.toLowerCase().replace(/\/+$/, '');
+      const parsedUrl = new URL(rawUrl);
+      const isHttps443 =
+        parsedUrl.protocol === 'https:' &&
+        (parsedUrl.port === '' || parsedUrl.port === '443');
+      const hasNoCreds = !parsedUrl.username && !parsedUrl.password;
+      const host = parsedUrl.hostname.toLowerCase();
+      if (isHttps443 && hasNoCreds && host === 'api.rate.vn') {
+        if (parsedUrl.pathname === '/v1/origin-lookup') {
+          hasCanonicalOriginLookup = true;
+        }
+        if (parsedUrl.pathname.startsWith('/v1/origin-evidence/')) {
+          hasCanonicalOriginEvidence = true;
+        }
+      }
+      const pathname = parsedUrl.pathname.toLowerCase().replace(/\/+$/, '');
       if (pathname === '/api/v1/rate/origin-lookup') {
         hasLegacyOriginLookup = true;
       } else if (
@@ -9900,6 +9904,25 @@ export function evaluateLlmsTxt(rawBody, options = {}) {
       // Ignore unparseable URL candidate.
     }
   }
+  const missingMarkers = WAVE210_LLMS_TXT_REQUIRED_MARKERS.filter((m) => !text.includes(m));
+  const canonicalOriginLookupMarker = `${CANONICAL_API_ORIGIN}/v1/origin-lookup`;
+  const canonicalOriginEvidenceMarker = `${CANONICAL_API_ORIGIN}/v1/origin-evidence/`;
+  if (!hasCanonicalOriginLookup && !missingMarkers.includes(canonicalOriginLookupMarker)) {
+    missingMarkers.push(canonicalOriginLookupMarker);
+  }
+  if (!hasCanonicalOriginEvidence && !missingMarkers.includes(canonicalOriginEvidenceMarker)) {
+    missingMarkers.push(canonicalOriginEvidenceMarker);
+  }
+  checks.push(
+    makeCheck(
+      'required_sections_present',
+      missingMarkers.length === 0,
+      missingMarkers.length === 0
+        ? 'llms.txt includes all required AI, MCP, REST, and origin discovery sections.'
+        : `llms.txt missing required marker(s): ${missingMarkers.join(', ')}.`,
+      missingMarkers[0] ?? null
+    )
+  );
   const legacyOriginPaths = [];
   if (hasLegacyOriginLookup) legacyOriginPaths.push('/api/v1/rate/origin-lookup');
   if (hasLegacyOriginEvidence) legacyOriginPaths.push('/api/v1/rate/origin-evidence');
