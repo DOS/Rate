@@ -34,6 +34,8 @@ function assembleCorsHeaders(): Record<string, string> {
       }
     }
   }
+  headers['Content-Signal'] = 'ai-train=yes, search=yes, ai-input=yes';
+  headers['Access-Control-Expose-Headers'] = 'Content-Signal';
   headers['X-Content-Type-Options'] = 'nosniff';
   return headers;
 }
@@ -43,8 +45,6 @@ function assembleDiscoveryHeaders(): Record<string, string> {
   headers['Content-Type'] = 'text/plain; charset=utf-8';
   headers['Cache-Control'] =
     'public, s-maxage=3600, stale-while-revalidate=86400';
-  headers['Content-Signal'] = 'ai-train=yes, search=yes, ai-input=yes';
-  headers['Access-Control-Expose-Headers'] = 'Content-Signal';
   return headers;
 }
 
