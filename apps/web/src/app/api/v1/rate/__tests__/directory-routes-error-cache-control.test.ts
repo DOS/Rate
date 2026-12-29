@@ -567,10 +567,15 @@ function testStaticErrorHeaderCoverage() {
           `${target.label} PUBLIC_API_NOSNIFF_HEADERS must merge PUBLIC_API_CORS_HEADERS and nosniff`
         );
       }
+      const usesMergedCorsPolicyHeaders =
+        /headers:\s*\{\s*\.\.\.PUBLIC_API_CORS_HEADERS\s*,\s*\.\.\.buildPublicPolicyRateLimitHeaders\([^)]*\)\s*,?\s*\}/.test(
+          nextResponses[0]!
+        );
       assert.ok(
         nextResponses[0]!.includes('status: 204') &&
           (nextResponses[0]!.includes('headers: PUBLIC_API_CORS_HEADERS') ||
-            usesNosniffCorsHeaders),
+            usesNosniffCorsHeaders ||
+            usesMergedCorsPolicyHeaders),
         `${target.label} OPTIONS must preserve 204 + PUBLIC_API_CORS_HEADERS`
       );
     } else {
