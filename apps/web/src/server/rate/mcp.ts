@@ -1087,38 +1087,26 @@ const COMPARE_WEIGHT_KEYS = Array.from(
   new Set<RatingCriterionKey | 'screen'>([...RATING_CRITERION_KEYS, 'screen'])
 );
 
-const COMPARE_WEIGHT_LABEL_BY_KEY: ReadonlyMap<string, string> = (() => {
-  const map = new Map<string, string>([
-    ['screen', 'display quality (legacy alias for display)'],
-  ]);
-  for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
-    for (const criterion of getRatingCriteria(slug)) {
-      if (!map.has(criterion.key)) {
-        const enLabel = criterion.label?.en?.trim();
-        if (enLabel) {
-          map.set(criterion.key, enLabel);
-        }
-      }
-    }
-  }
-  return map;
-})();
+const MAX_COMPARE_WEIGHT_PROPERTIES = 16;
 
-function describeCompareWeightKey(key: RatingCriterionKey | 'screen'): string {
-  const label = COMPARE_WEIGHT_LABEL_BY_KEY.get(key) ?? key.replace(/_/g, ' ');
-  return `Relative weight (0 to 100) for ${label} when scoring compared items.`;
-}
+const COMPARE_WEIGHTS_DESCRIPTION =
+  'Optional custom weight overrides (0 to 100 per key, up to 16 keys) for the locked category. Common keys include display, performance, camera, battery, value, price, sound, anc, and comfort (plus legacy screen/camera/value aliases); valid keys for the locked category are returned in category_criteria_keys. Unknown keys are rejected; keys inapplicable to the locked category are ignored, and if no applicable positive weight remains, category default weights are used.';
+
+const COMPARE_WEIGHTS_MAP_JSON_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {},
+  additionalProperties: {
+    type: 'number',
+    minimum: 0,
+    maximum: 100,
+    description: 'Relative weight (0 to 100) for the criterion key.',
+  },
+  maxProperties: MAX_COMPARE_WEIGHT_PROPERTIES,
+  description: COMPARE_WEIGHTS_DESCRIPTION,
+};
 
 const COMPARE_WEIGHTS_SHAPE = Object.fromEntries(
-  COMPARE_WEIGHT_KEYS.map((key) => [
-    key,
-    z
-      .number()
-      .min(0)
-      .max(100)
-      .optional()
-      .describe(describeCompareWeightKey(key)),
-  ])
+  COMPARE_WEIGHT_KEYS.map((key) => [key, z.number().min(0).max(100).optional()])
 ) as Record<RatingCriterionKey | 'screen', z.ZodOptional<z.ZodNumber>>;
 
 const CompareDevicesByUseCaseInputSchema = z
@@ -1148,10 +1136,12 @@ const CompareDevicesByUseCaseInputSchema = z
       ),
     weights: z
       .strictObject(COMPARE_WEIGHTS_SHAPE)
+      .refine(
+        (w) => Object.keys(w).length <= MAX_COMPARE_WEIGHT_PROPERTIES,
+        `Provide at most ${MAX_COMPARE_WEIGHT_PROPERTIES} custom weight keys`
+      )
       .optional()
-      .describe(
-        'Optional custom weight overrides (0 to 100 per key) accepting any canonical v7/v8 RatingCriterionKey for the locked category (plus legacy screen/camera/value aliases). Falls back to persona weights when empty or invalid for the locked category.'
-      ),
+      .describe(COMPARE_WEIGHTS_DESCRIPTION),
     locale: MCP_LOCALE_FIELD,
   })
   .refine(
@@ -1779,7 +1769,6 @@ export interface McpToolDefinition {
 
 const MCP_SCHEMA_STRIPPED_KEYS = new Set([
   '$schema',
-  'additionalProperties',
   'propertyNames',
   '$defs',
   '$ref',
@@ -1948,6 +1937,20 @@ export function sanitizeMcpInputJsonSchema(node: unknown, depth = 0): unknown {
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     if (isUnsafeObjectKey(key) || MCP_SCHEMA_STRIPPED_KEYS.has(key)) {
+      continue;
+    }
+    if (key === 'additionalProperties') {
+      // DOS/Rate#4107 & #6336: Strip boolean additionalProperties (from
+      // z.strictObject()) for strict Gemini OpenAPI 3.0 subset compatibility,
+      // while preserving object-valued map schemas (e.g. weights).
+      const val = safeGetOwn(node, key);
+      if (isPlainRecord(val)) {
+        setOwnProperty(
+          out,
+          'additionalProperties',
+          sanitizeMcpInputJsonSchema(val, depth + 1)
+        );
+      }
       continue;
     }
     if (
@@ -2291,6 +2294,19 @@ function exportToolInputJsonSchema(schema: z.ZodType): Record<string, unknown> {
   return root;
 }
 
+function exportCompareDevicesInputJsonSchema(): Record<string, unknown> {
+  const root = exportToolInputJsonSchema(CompareDevicesByUseCaseInputSchema);
+  if (isPlainRecord(root.properties)) {
+    const compactWeights = sanitizeMcpInputJsonSchema(
+      COMPARE_WEIGHTS_MAP_JSON_SCHEMA
+    );
+    if (isPlainRecord(compactWeights)) {
+      setOwnProperty(root.properties, 'weights', compactWeights);
+    }
+  }
+  return root;
+}
+
 function buildMcpOutputSchema(
   properties: Record<string, Record<string, unknown>>
 ): Record<string, unknown> {
@@ -2422,7 +2438,7 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     title: 'Compare Products by Use Case',
     description:
       'Compare 2 to 4 same-category Rate product or item slugs side-by-side across category-scoped specs, verified multi-store floor prices, 5-star ratings, and weighted use-case scores. Use for head-to-head ranking of known same-category slugs; do not use for catalog search (use search_verified_catalog), category leaderboards (use get_category_leaderboard), or multi-item cart splits (use optimize_combo_cart). Locks to the first resolved slug category (excluding cross-category slugs), applies persona or custom criteria weights, and returns ok: false, isError: true when fewer than two requested slugs resolve.',
-    inputSchema: exportToolInputJsonSchema(CompareDevicesByUseCaseInputSchema),
+    inputSchema: exportCompareDevicesInputJsonSchema(),
     outputSchema: buildMcpOutputSchema({
       requested_slugs: {
         type: 'array',
