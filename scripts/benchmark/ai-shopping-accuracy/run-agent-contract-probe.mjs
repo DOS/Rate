@@ -7782,11 +7782,17 @@ export function evaluateMcpOriginResourceRead(rawResult, options = {}) {
   const badMdLinks = mdLinks.filter((rawLink) => {
     try {
       const parsedUrl = new URL(rawLink);
-      if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
+      if (parsedUrl.username || parsedUrl.password) {
         return true;
       }
       if (parsedUrl.hostname.toLowerCase() === CANONICAL_RATE_HOST) {
         return !isCanonicalRateUrl(rawLink) || hasLocalePrefixOnCanonicalRateUrl(rawLink);
+      }
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        return true;
+      }
+      if (parsedUrl.port !== '' && parsedUrl.port !== '80' && parsedUrl.port !== '443') {
+        return true;
       }
       return false;
     } catch {

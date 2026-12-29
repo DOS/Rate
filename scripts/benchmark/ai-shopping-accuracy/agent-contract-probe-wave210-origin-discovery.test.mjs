@@ -1754,6 +1754,7 @@ test('issue #6359: evaluateMcpOriginResourceRead validates truth-card structure,
     '## Regulatory Certifications (VN Decree 43/2017 & 111/2021)',
     '',
     '- [Verify](https://vnta.gov.vn/lookup)',
+    '- [Legacy Registry](http://tcvn.gov.vn/lookup)',
     '',
     '## DOS Chain Attestation',
     '',
@@ -1800,6 +1801,23 @@ test('issue #6359: evaluateMcpOriginResourceRead validates truth-card structure,
     headers: fx.headers,
   });
   assert.equal(checkById(badMimeRes, 'jsonrpc_valid')?.pass, false);
+
+  // External http:// link with credentials or non-default port, or http://rate.vn, must still fail.
+  for (const badLink of [
+    'http://user:extpass@tcvn.gov.vn/lookup',
+    'http://tcvn.gov.vn:8080/lookup',
+    'http://rate.vn/inspect',
+  ]) {
+    const linkCase = JSON.parse(fx.body);
+    linkCase.result.contents[0].text += `\n- [Ref](${badLink})\n`;
+    const linkRes = evaluateMcpOriginResourceRead(JSON.stringify(linkCase), {
+      httpStatus: 200,
+      latencyMs: 10,
+      headers: fx.headers,
+    });
+    assert.equal(checkById(linkRes, 'canonical_rate_urls')?.pass, false, `${badLink} must fail`);
+    assert.equal(JSON.stringify(linkRes).includes('extpass'), false);
+  }
 });
 
 test('issue #6359: evaluateMcpOriginCompletionZeroPiiNegative enforces -32602, zero suggestions, and zero PII echo', () => {
