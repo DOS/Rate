@@ -53,6 +53,7 @@ jobs:
             --wave200-vi \
             --wave205-rest \
             --wave210-origin-discovery \
+            --timeout-ms 10000 \
             --out agent-contract-probe-report.json
 
       - name: Upload redacted JSON probe report
