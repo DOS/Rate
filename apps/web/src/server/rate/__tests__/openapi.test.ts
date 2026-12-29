@@ -1942,29 +1942,39 @@ async function main() {
     path: string;
     method: 'get' | 'post';
     limitExample: number;
+    policyExample: string;
   }> = [
     {
       path: '/api/v1/rate/assistant/sessions',
       method: 'post',
       limitExample: 30,
+      policyExample: '30;w=60',
     },
     {
       path: '/api/v1/rate/assistant/sessions',
       method: 'get',
       limitExample: 30,
+      policyExample: '30;w=60',
     },
     {
       path: '/api/v1/rate/assistant/messages',
       method: 'post',
       limitExample: 10,
+      policyExample: '10;w=86400',
     },
     {
       path: '/api/v1/rate/assistant/interrupt',
       method: 'post',
       limitExample: 30,
+      policyExample: '30;w=60',
     },
   ];
-  for (const { path: apiPath, method, limitExample } of assistant429Cases) {
+  for (const {
+    path: apiPath,
+    method,
+    limitExample,
+    policyExample,
+  } of assistant429Cases) {
     const resp429 = spec.paths[apiPath]?.[method]?.responses['429'];
     assert.ok(resp429, `${method.toUpperCase()} ${apiPath} must document 429`);
     assert.equal(
@@ -1976,6 +1986,11 @@ async function main() {
       resp429.headers?.['Vary']?.schema?.example,
       'Origin, Cookie, Authorization',
       `${method.toUpperCase()} ${apiPath} 429 must document Vary`
+    );
+    assert.equal(
+      resp429.headers?.['X-Content-Type-Options']?.schema?.example,
+      'nosniff',
+      `${method.toUpperCase()} ${apiPath} 429 must document X-Content-Type-Options: nosniff`
     );
     assert.equal(
       resp429.headers?.['Retry-After']?.schema?.example,
@@ -1998,9 +2013,14 @@ async function main() {
       `${method.toUpperCase()} ${apiPath} 429 must document RateLimit-Reset`
     );
     assert.equal(
-      resp429.headers?.['RateLimit-Policy'],
-      undefined,
-      `${method.toUpperCase()} ${apiPath} 429 must not fabricate RateLimit-Policy`
+      resp429.headers?.['RateLimit-Policy']?.schema?.example,
+      policyExample,
+      `${method.toUpperCase()} ${apiPath} 429 must document RateLimit-Policy ${policyExample}`
+    );
+    assert.match(
+      resp429.headers?.['RateLimit-Policy']?.description ?? '',
+      /UPSTREAM_RATE_LIMITED/,
+      `${method.toUpperCase()} ${apiPath} 429 RateLimit-Policy must note UPSTREAM_RATE_LIMITED omission`
     );
     assert.match(
       resp429.description ?? '',

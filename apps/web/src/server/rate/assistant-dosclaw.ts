@@ -93,6 +93,8 @@ const MAX_SESSION_COOKIE_LENGTH = 2_048;
 
 const DAY_WINDOW_MS = 86_400_000;
 const MINUTE_WINDOW_MS = 60_000;
+const DAY_WINDOW_SECONDS = DAY_WINDOW_MS / 1_000;
+const MINUTE_WINDOW_SECONDS = MINUTE_WINDOW_MS / 1_000;
 const MIN_DURABLE_TTL_MS = 100;
 const MAX_DURABLE_KEY_LENGTH = 512;
 const MAX_DURABLE_EXHAUSTION_CACHE_ENTRIES = 5_000;
@@ -1229,6 +1231,7 @@ function buildPrivateHeaders(
   const headers = new Headers();
   headers.set('Cache-Control', 'private, no-store');
   headers.set('Vary', 'Origin, Cookie, Authorization');
+  headers.set('X-Content-Type-Options', 'nosniff');
 
   const rawOrigin = readSafeHeader(request, 'origin');
   if (rawOrigin && isSameOriginRequest(request)) {
@@ -1244,6 +1247,21 @@ function buildPrivateHeaders(
     }
   }
   return headers;
+}
+
+function buildAssistantRateLimitHeaders(
+  result: {
+    readonly limit: number;
+    readonly remaining: number;
+    readonly resetSeconds: number;
+  },
+  windowSeconds: typeof MINUTE_WINDOW_SECONDS | typeof DAY_WINDOW_SECONDS
+): Record<string, string> {
+  const base = buildRateLimitHeaders(result);
+  return {
+    ...base,
+    'RateLimit-Policy': `${base['RateLimit-Limit']};w=${windowSeconds}`,
+  };
 }
 
 function appendSetCookies(headers: Headers, setCookies: readonly string[]) {
@@ -2758,7 +2776,10 @@ export async function handleAssistantCreateSession(
             retryAfterSeconds: controlPeek.resetSeconds,
           },
           extraHeaders: {
-            ...buildRateLimitHeaders(controlPeek),
+            ...buildAssistantRateLimitHeaders(
+              controlPeek,
+              MINUTE_WINDOW_SECONDS
+            ),
             'Retry-After': String(controlPeek.resetSeconds),
           },
           setCookieHeaders: caller.setCookieHeaders,
@@ -2784,7 +2805,10 @@ export async function handleAssistantCreateSession(
               retryAfterSeconds: ipControlCheck.resetSeconds,
             },
             extraHeaders: {
-              ...buildRateLimitHeaders(ipControlCheck),
+              ...buildAssistantRateLimitHeaders(
+                ipControlCheck,
+                MINUTE_WINDOW_SECONDS
+              ),
               'Retry-After': String(ipControlCheck.resetSeconds),
             },
             setCookieHeaders: caller.setCookieHeaders,
@@ -2810,7 +2834,10 @@ export async function handleAssistantCreateSession(
             retryAfterSeconds: controlCheck.resetSeconds,
           },
           extraHeaders: {
-            ...buildRateLimitHeaders(controlCheck),
+            ...buildAssistantRateLimitHeaders(
+              controlCheck,
+              MINUTE_WINDOW_SECONDS
+            ),
             'Retry-After': String(controlCheck.resetSeconds),
           },
           setCookieHeaders: caller.setCookieHeaders,
@@ -3199,7 +3226,10 @@ export async function handleAssistantListEvents(
             retryAfterSeconds: controlCheck.resetSeconds,
           },
           extraHeaders: {
-            ...buildRateLimitHeaders(controlCheck),
+            ...buildAssistantRateLimitHeaders(
+              controlCheck,
+              MINUTE_WINDOW_SECONDS
+            ),
             'Retry-After': String(controlCheck.resetSeconds),
           },
         }
@@ -3630,7 +3660,8 @@ export async function handleAssistantSendMessage(
 
     const buildQuotaExceededResponse = (
       checkResult: RateLimitCheckResult,
-      message: string
+      message: string,
+      windowSeconds: typeof MINUTE_WINDOW_SECONDS | typeof DAY_WINDOW_SECONDS
     ) =>
       buildErrorResponse(request, 429, 'RATE_LIMITED', message, {
         details: {
@@ -3640,7 +3671,7 @@ export async function handleAssistantSendMessage(
           retryAfterSeconds: checkResult.resetSeconds,
         },
         extraHeaders: {
-          ...buildRateLimitHeaders(checkResult),
+          ...buildAssistantRateLimitHeaders(checkResult, windowSeconds),
           'Retry-After': String(checkResult.resetSeconds),
         },
         setCookieHeaders: caller.setCookieHeaders,
@@ -3663,11 +3694,14 @@ export async function handleAssistantSendMessage(
             retryAfterSeconds: guestGlobalResult.resetSeconds,
           },
           extraHeaders: {
-            ...buildRateLimitHeaders({
-              limit: limitPerDay,
-              remaining: 0,
-              resetSeconds: guestGlobalResult.resetSeconds,
-            }),
+            ...buildAssistantRateLimitHeaders(
+              {
+                limit: limitPerDay,
+                remaining: 0,
+                resetSeconds: guestGlobalResult.resetSeconds,
+              },
+              DAY_WINDOW_SECONDS
+            ),
             'Retry-After': String(guestGlobalResult.resetSeconds),
           },
           setCookieHeaders: caller.setCookieHeaders,
@@ -3690,11 +3724,14 @@ export async function handleAssistantSendMessage(
             retryAfterSeconds: globalResult.resetSeconds,
           },
           extraHeaders: {
-            ...buildRateLimitHeaders({
-              limit: limitPerDay,
-              remaining: 0,
-              resetSeconds: globalResult.resetSeconds,
-            }),
+            ...buildAssistantRateLimitHeaders(
+              {
+                limit: limitPerDay,
+                remaining: 0,
+                resetSeconds: globalResult.resetSeconds,
+              },
+              DAY_WINDOW_SECONDS
+            ),
             'Retry-After': String(globalResult.resetSeconds),
           },
           setCookieHeaders: caller.setCookieHeaders,
@@ -3771,7 +3808,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_actor_day',
             buildQuotaExceededResponse(
               cachedGuestDay,
-              'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+              'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.',
+              DAY_WINDOW_SECONDS
             )
           );
         }
@@ -3786,7 +3824,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_network_day',
             buildQuotaExceededResponse(
               cachedGuestNetDay,
-              'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+              'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.',
+              DAY_WINDOW_SECONDS
             )
           );
         }
@@ -3799,7 +3838,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_minute',
             buildQuotaExceededResponse(
               minuteCheck,
-              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+              'Too many messages per minute. Sign in with DOS.Me for higher limits.',
+              MINUTE_WINDOW_SECONDS
             )
           );
         }
@@ -3850,7 +3890,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_actor_day',
             buildQuotaExceededResponse(
               guestDailyRes,
-              'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+              'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.',
+              DAY_WINDOW_SECONDS
             )
           );
         }
@@ -3872,7 +3913,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_network_day',
             buildQuotaExceededResponse(
               guestNetDailyRes,
-              'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+              'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.',
+              DAY_WINDOW_SECONDS
             )
           );
         }
@@ -3959,7 +4001,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_actor_day',
             buildQuotaExceededResponse(
               cachedUserDay,
-              'Daily message limit reached. Please try again tomorrow.'
+              'Daily message limit reached. Please try again tomorrow.',
+              DAY_WINDOW_SECONDS
             )
           );
         }
@@ -3972,7 +4015,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_minute',
             buildQuotaExceededResponse(
               minuteCheck,
-              'Too many messages per minute. Please wait a moment.'
+              'Too many messages per minute. Please wait a moment.',
+              MINUTE_WINDOW_SECONDS
             )
           );
         }
@@ -4008,7 +4052,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_actor_day',
             buildQuotaExceededResponse(
               userDailyRes,
-              'Daily message limit reached. Please try again tomorrow.'
+              'Daily message limit reached. Please try again tomorrow.',
+              DAY_WINDOW_SECONDS
             )
           );
         }
@@ -4051,7 +4096,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_minute',
             buildQuotaExceededResponse(
               minutePeek,
-              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+              'Too many messages per minute. Sign in with DOS.Me for higher limits.',
+              MINUTE_WINDOW_SECONDS
             )
           );
         }
@@ -4064,7 +4110,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_minute',
             buildQuotaExceededResponse(
               minuteCheck,
-              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+              'Too many messages per minute. Sign in with DOS.Me for higher limits.',
+              MINUTE_WINDOW_SECONDS
             )
           );
         }
@@ -4078,7 +4125,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_minute',
             buildQuotaExceededResponse(
               minutePeek,
-              'Too many messages per minute. Please wait a moment.'
+              'Too many messages per minute. Please wait a moment.',
+              MINUTE_WINDOW_SECONDS
             )
           );
         }
@@ -4091,7 +4139,8 @@ export async function handleAssistantSendMessage(
             'rate_limited_minute',
             buildQuotaExceededResponse(
               minuteCheck,
-              'Too many messages per minute. Please wait a moment.'
+              'Too many messages per minute. Please wait a moment.',
+              MINUTE_WINDOW_SECONDS
             )
           );
         }
@@ -4133,7 +4182,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_actor_day',
           buildQuotaExceededResponse(
             dailyPeek,
-            'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+            'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.',
+            DAY_WINDOW_SECONDS
           )
         );
       }
@@ -4146,7 +4196,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_network_day',
           buildQuotaExceededResponse(
             dailyIpPeek,
-            'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+            'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.',
+            DAY_WINDOW_SECONDS
           )
         );
       }
@@ -4159,7 +4210,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_minute',
           buildQuotaExceededResponse(
             minutePeek,
-            'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+            'Too many messages per minute. Sign in with DOS.Me for higher limits.',
+            MINUTE_WINDOW_SECONDS
           )
         );
       }
@@ -4173,7 +4225,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_minute',
           buildQuotaExceededResponse(
             minuteCheck,
-            'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+            'Too many messages per minute. Sign in with DOS.Me for higher limits.',
+            MINUTE_WINDOW_SECONDS
           )
         );
       }
@@ -4186,7 +4239,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_actor_day',
           buildQuotaExceededResponse(
             actorDailyCheck,
-            'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+            'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.',
+            DAY_WINDOW_SECONDS
           )
         );
       }
@@ -4199,7 +4253,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_network_day',
           buildQuotaExceededResponse(
             dailyIpCheck,
-            'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+            'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.',
+            DAY_WINDOW_SECONDS
           )
         );
       }
@@ -4240,7 +4295,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_actor_day',
           buildQuotaExceededResponse(
             dailyPeek,
-            'Daily message limit reached. Please try again tomorrow.'
+            'Daily message limit reached. Please try again tomorrow.',
+            DAY_WINDOW_SECONDS
           )
         );
       }
@@ -4262,7 +4318,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_minute',
           buildQuotaExceededResponse(
             minutePeek,
-            'Too many messages per minute. Please wait a moment.'
+            'Too many messages per minute. Please wait a moment.',
+            MINUTE_WINDOW_SECONDS
           )
         );
       }
@@ -4273,7 +4330,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_minute',
           buildQuotaExceededResponse(
             minuteCheck,
-            'Too many messages per minute. Please wait a moment.'
+            'Too many messages per minute. Please wait a moment.',
+            MINUTE_WINDOW_SECONDS
           )
         );
       }
@@ -4286,7 +4344,8 @@ export async function handleAssistantSendMessage(
           'rate_limited_actor_day',
           buildQuotaExceededResponse(
             actorDailyCheck,
-            'Daily message limit reached. Please try again tomorrow.'
+            'Daily message limit reached. Please try again tomorrow.',
+            DAY_WINDOW_SECONDS
           )
         );
       }
@@ -4943,7 +5002,10 @@ export async function handleAssistantInterrupt(
             retryAfterSeconds: controlCheck.resetSeconds,
           },
           extraHeaders: {
-            ...buildRateLimitHeaders(controlCheck),
+            ...buildAssistantRateLimitHeaders(
+              controlCheck,
+              MINUTE_WINDOW_SECONDS
+            ),
             'Retry-After': String(controlCheck.resetSeconds),
           },
         }
