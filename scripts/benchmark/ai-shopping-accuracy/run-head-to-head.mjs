@@ -1151,8 +1151,12 @@ const REDACT_EMAIL_RE = new RegExp(EMAIL_PII_RE.source, `${EMAIL_PII_RE.flags}g`
 const REDACT_JWT_RE = new RegExp(JWT_PII_RE.source, `${JWT_PII_RE.flags}g`);
 const REDACT_PROVIDER_KEY_RE =
   /\b(?:sk-ant-(?:api\d+-)?[A-Za-z0-9_-]{16,}|sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\b/g;
+const ESCAPED_DOUBLE_QUOTED_VALUE_SRC =
+  '\\\\+"(?:[^\\\\]|\\\\+[^"\\\\])*(?:\\\\+"|\\\\*$)';
+const ESCAPED_SINGLE_QUOTED_VALUE_SRC =
+  "\\\\+'(?:[^\\\\]|\\\\+[^'\\\\])*(?:\\\\+'|\\\\*$)";
 const CREDENTIAL_QUOTED_VALUE_SRC =
-  '(?:\\\\+"(?:(?!\\\\+")[\\s\\S])*?(?:\\\\+"|$)|"(?:\\\\.|[^"\\\\])*(?:"|$)|\'(?:\\\\.|[^\'\\\\])*(?:\'|$))';
+  `(?:${ESCAPED_DOUBLE_QUOTED_VALUE_SRC}|${ESCAPED_SINGLE_QUOTED_VALUE_SRC}|"(?:\\\\.|[^"\\\\])*(?:"|$)|'(?:\\\\.|[^'\\\\])*(?:'|$))`;
 const AUTH_PARAM_SRC = `[A-Za-z0-9_-]+=(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)`;
 const REDACT_AUTH_HEADER_RE = new RegExp(
   `(?<![a-zA-Z0-9])(?:proxy[-_]?)?authorization(?![a-zA-Z0-9])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|(?:[A-Za-z][A-Za-z0-9+._-]*\\s+)?(?:${AUTH_PARAM_SRC}|${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)(?:\\s*,\\s*${AUTH_PARAM_SRC})*)`,
@@ -1171,7 +1175,7 @@ const REDACT_COOKIE_HEADER_RE = new RegExp(
   'gi'
 );
 const REDACT_CREDENTIAL_KV_RE = new RegExp(
-  `(?:(?<![a-zA-Z0-9])(?:x[-_]?auth[-_]?token|x[-_]?access[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|auth[-_]?token|client[-_]?secret|secret[-_]?key|private[-_]?key|password|passwd|credentials?|secret|bearer)(?![a-zA-Z0-9])|\\\\+["']token\\\\+["']|["']token["'])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)`,
+  `(?:(?<![a-zA-Z0-9])(?:x[-_]?auth[-_]?token|x[-_]?access[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|auth[-_]?token|client[-_]?secret|secret[-_]?key|private[-_]?key|password|passwd|credentials?|secret|bearer)(?![a-zA-Z0-9])|(?<!\\\\)\\\\+["']token\\\\+["']|["']token["'])\\\\*["']?\\s*[:=]\\s*(?:${CREDENTIAL_QUOTED_VALUE_SRC}|[^\\s"',;}\\\\]+)`,
   'gi'
 );
 const REDACT_CCCD_RE = new RegExp(CCCD_PII_RE.source, `${CCCD_PII_RE.flags}g`);
@@ -1256,7 +1260,7 @@ export function redactAndBoundErrorText(
   maxLen = MAX_ERROR_DETAIL_LENGTH
 ) {
   const collapsed = String(rawText ?? '')
-    .replace(/\\+[nrt]/g, ' ')
+    .replace(/(?<!\\)\\+[nrt]/g, ' ')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\p{Cf}+/gu, '')
     .replace(/\s+/g, ' ')
