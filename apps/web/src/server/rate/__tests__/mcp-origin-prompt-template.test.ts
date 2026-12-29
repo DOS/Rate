@@ -28,6 +28,7 @@ import {
 import {
   ORIGIN_INTL_PHONE_RE,
   ORIGIN_PII_LABEL_RE,
+  matchesOriginIntlPhone,
   resolveMcpCompletion,
 } from '../mcp-completions';
 import {
@@ -1662,6 +1663,10 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       '( +84 ) 28 3822 1234',
       '(+ 84) 28 3822 1234',
       '( + 84 ) 28 3822 1234',
+      `+ (44)${' '.repeat(30)}20 7946 0958`,
+      `+\u00A0(44)${'\u00A0'.repeat(30)}20   7946   0958`,
+      `+ ( 1 )${' '.repeat(30)}415 555 2671`,
+      `( + 44 )${' '.repeat(30)}20 7946 0958`,
       `0${' '.repeat(70)}901234567`,
     ] as const;
 
@@ -1694,6 +1699,23 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         true,
         `expected ORIGIN_INTL_PHONE_RE to match "${intl}"`
       );
+      assert.equal(
+        matchesOriginIntlPhone(intl),
+        true,
+        `expected matchesOriginIntlPhone to match "${intl}"`
+      );
+    }
+    for (const paddedIntl of [
+      `+ (44)${' '.repeat(30)}20 7946 0958`,
+      `+\u00A0(44)${'\u00A0'.repeat(30)}20\t7946   0958`,
+      `   + ( 1 )${' '.repeat(30)}415 555 2671   `,
+      `( + 44 )${' '.repeat(30)}20 7946 0958`,
+    ]) {
+      assert.equal(
+        matchesOriginIntlPhone(paddedIntl),
+        true,
+        `expected matchesOriginIntlPhone to match padded "${paddedIntl}"`
+      );
     }
     for (const safe of [
       'mobile-phone',
@@ -1705,6 +1727,7 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
       '840000000002',
       '849012345675',
       VALID_VN_EAN13,
+      VALID_ATT_UID,
     ]) {
       assert.equal(
         ORIGIN_PII_LABEL_RE.test(safe),
@@ -1715,6 +1738,11 @@ describe('DOS/Rate#6343 verify-product-origin prompt and rate://origin/{code} te
         ORIGIN_INTL_PHONE_RE.test(safe),
         false,
         `expected ORIGIN_INTL_PHONE_RE to allow "${safe}"`
+      );
+      assert.equal(
+        matchesOriginIntlPhone(safe),
+        false,
+        `expected matchesOriginIntlPhone to allow "${safe}"`
       );
     }
 
