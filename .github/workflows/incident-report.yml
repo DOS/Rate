@@ -1,21 +1,23 @@
 name: Incident report
 
-# The incident inbox for agents (DOS/Rate#1057, #6358). When CI fails on dev
-# or main, or the scheduled Agent Contract Probe fails against https://rate.vn,
+# The incident inbox for agents (DOS/Rate#1057, #6358, #6830). When CI fails on
+# dev or main, the scheduled Agent Contract Probe fails, or Production perf
+# budget fails (schedule or workflow_dispatch) against https://rate.vn,
 # open an `incident` issue (or comment on the open one) with the run, commit
 # and failing jobs; when every failing job passes again, close that issue
 # (scripts/ops/incident-report.mjs). Agents treat an open `incident` issue
 # as their first priority (AGENTS.md).
 # workflow_run only fires for this file as it is on the default branch (dev).
 # GitHub also runs `schedule` events against the default branch (dev), so
-# workflow_run.head_branch for scheduled Agent Contract Probe runs is `dev`
-# even though that job checks out `ref: main`. Allowing both `dev` and `main`
-# handles today's default branch and stays valid if it ever changes to `main`.
+# workflow_run.head_branch for scheduled runs is `dev` even when the job probes
+# https://rate.vn or checks out `ref: main`. Allowing both `dev` and `main`
+# handles today's default branch and stays valid for dispatched runs on `main`.
 on:
   workflow_run:
     workflows:
       - 'Verify Build & Typecheck (Zero-Strapi 2026)'
       - 'Agent Contract Probe'
+      - 'Production perf budget'
     types: [completed]
     branches: [dev, main]
 
@@ -25,7 +27,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: incident-${{ github.event.workflow_run.name }}-${{ github.event.workflow_run.head_branch }}
+  group: incident-${{ github.event.workflow_run.name }}-${{ github.event.workflow_run.name == 'Production perf budget' && 'production' || github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
@@ -33,6 +35,7 @@ jobs:
     name: Open or close the incident issue
     # - Verify CI: only branch pushes (PR runs report on the PR itself).
     # - Agent Contract Probe: only scheduled runs (ignore manual/PR runs).
+    # - Production perf budget: scheduled and workflow_dispatch runs.
     # `cancelled` counts as a failure: CI never cancels a push run itself, so
     # it means a job hit its timeout (or someone stopped a hung run).
     if: >-
@@ -40,7 +43,8 @@ jobs:
       contains(fromJSON('["dev","main"]'), github.event.workflow_run.head_branch) &&
       (
         (github.event.workflow_run.name == 'Verify Build & Typecheck (Zero-Strapi 2026)' && github.event.workflow_run.event == 'push') ||
-        (github.event.workflow_run.name == 'Agent Contract Probe' && github.event.workflow_run.event == 'schedule')
+        (github.event.workflow_run.name == 'Agent Contract Probe' && github.event.workflow_run.event == 'schedule') ||
+        (github.event.workflow_run.name == 'Production perf budget' && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event.workflow_run.event))
       )
     runs-on: ubuntu-latest
     timeout-minutes: 5

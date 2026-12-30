@@ -459,22 +459,111 @@ test('scheduled Agent Contract Probe incidents skip head-sha gate and format tri
   );
 });
 
-test('incident-report.yml matches Verify and Agent Contract Probe with strict event filtering and minimal permissions', () => {
+test('Production perf budget incidents track schedule and workflow_dispatch against a single rate.vn issue', () => {
+  const PERF_WF = 'Production perf budget';
+  const PERF_JOB = 'Perf budget (Production)';
+  const scheduledPerfRun = {
+    workflow: PERF_WF,
+    branch: 'dev',
+    event: 'schedule',
+    conclusion: 'failure',
+    url: 'https://github.com/DOS/Rate/actions/runs/52209528984',
+    sha: '1122334455667788',
+    commitTitle: 'chore: unrelated dev commit',
+  };
+  const dispatchedPerfRun = {
+    ...scheduledPerfRun,
+    branch: 'main',
+    event: 'workflow_dispatch',
+    url: 'https://github.com/DOS/Rate/actions/runs/52723805372',
+    sha: '9988776655443322',
+  };
+
+  assert.equal(requiresCurrentHead('schedule', PERF_WF), false);
+  assert.equal(requiresCurrentHead('workflow_dispatch', PERF_WF), false);
+  assert.equal(requiresCurrentHead('workflow_dispatch', 'Agent Contract Probe'), false);
+  assert.equal(requiresCurrentHead('workflow_dispatch', 'Verify Build & Typecheck (Zero-Strapi 2026)'), true);
+  assert.equal(requiresCurrentHead('push', PERF_WF), true);
+
+  // Schedule on dev and dispatch on main share the same incident title so a
+  // green manual run on main closes a failed weekly run on dev.
+  assert.equal(
+    incidentTitle(scheduledPerfRun),
+    'incident: Production perf budget failing on https://rate.vn'
+  );
+  assert.equal(incidentTitle(dispatchedPerfRun), incidentTitle(scheduledPerfRun));
+
+  const scheduledBody = failureBody(scheduledPerfRun, [PERF_JOB]);
+  assert.match(scheduledBody, /\*\*Production perf budget\*\* failure on `https:\/\/rate\.vn`\./);
+  assert.match(scheduledBody, /- Trigger: `schedule`/);
+  assert.match(scheduledBody, /- Workflow ref commit \(not the probed code, `dev`\): `11223344`/);
+  assert.match(scheduledBody, /next scheduled or dispatched run\./);
+
+  const dispatchedBody = failureBody(dispatchedPerfRun, [PERF_JOB]);
+  assert.match(dispatchedBody, /\*\*Production perf budget\*\* failure on `https:\/\/rate\.vn`\./);
+  assert.match(dispatchedBody, /- Trigger: `workflow_dispatch`/);
+  assert.match(dispatchedBody, /- Workflow ref commit \(not the probed code, `main`\): `99887766`/);
+  assert.match(dispatchedBody, /next scheduled or dispatched run\./);
+
+  const created = decide({
+    conclusion: 'failure',
+    jobs: [job(PERF_JOB, 'failure')],
+    open: null,
+  });
+  assert.deepEqual(created, {
+    action: 'create',
+    pending: [PERF_JOB],
+    failing: [PERF_JOB],
+  });
+
+  const openIssue = { number: 120, body: writePending(scheduledBody, created.pending) };
+  assert.deepEqual(
+    decide({
+      conclusion: 'success',
+      jobs: [job(PERF_JOB, 'success')],
+      open: openIssue,
+    }),
+    { action: 'close' }
+  );
+  assert.equal(
+    recoveredBody({ ...dispatchedPerfRun, conclusion: 'success' }),
+    'Recovered: https://github.com/DOS/Rate/actions/runs/52723805372 passed (workflow_dispatch run).'
+  );
+  assert.match(
+    unverifiedBody(
+      { ...dispatchedPerfRun, conclusion: 'success' },
+      [job(PERF_JOB, 'skipped')],
+      { pending: [PERF_JOB], unverified: [PERF_JOB] }
+    ),
+    /^https:\/\/github\.com\/DOS\/Rate\/actions\/runs\/52723805372 passed \(workflow_dispatch run\), but it does not prove recovery/
+  );
+});
+
+test('incident-report.yml matches Verify, Agent Contract Probe and Production perf budget with strict event filtering and minimal permissions', () => {
   const incidentYml = readWorkflow('incident-report.yml');
   const ciYml = readWorkflow('ci.yml');
   const probeYml = readWorkflow('agent-contract-probe.yml');
+  const perfYml = readWorkflow('perf-production.yml');
 
   const workflowName = (yml) => yml.match(/^name:\s*(.+)$/m)?.[1]?.trim();
   const verifyName = workflowName(ciYml);
   const probeName = workflowName(probeYml);
+  const perfName = workflowName(perfYml);
   assert.equal(verifyName, 'Verify Build & Typecheck (Zero-Strapi 2026)');
   assert.equal(probeName, 'Agent Contract Probe');
+  assert.equal(perfName, 'Production perf budget');
 
-  // Trigger lists both exact workflow names on dev and main
+  // Trigger lists all three exact workflow names on dev and main
   assert.ok(incidentYml.includes(`- '${verifyName}'`));
   assert.ok(incidentYml.includes(`- '${probeName}'`));
+  assert.ok(incidentYml.includes(`- '${perfName}'`));
   assert.match(incidentYml, /types:\s*\[completed\]/);
   assert.match(incidentYml, /branches:\s*\[dev,\s*main\]/);
+  // Concurrency serializes scheduled (dev) and dispatched (main) perf runs together
+  assert.match(
+    incidentYml,
+    /group: incident-\$\{\{ github\.event\.workflow_run\.name \}\}-\$\{\{ github\.event\.workflow_run\.name == 'Production perf budget' && 'production' \|\| github\.event\.workflow_run\.head_branch \}\}/
+  );
 
   // Minimal permissions and safe default-branch checkout (no untrusted PR ref)
   const permBlock = incidentYml.match(/^permissions:\n((?:  .+\n)+)/m)?.[1] ?? '';
@@ -516,6 +605,20 @@ test('incident-report.yml matches Verify and Agent Contract Probe with strict ev
     { name: probeName, event: 'push', head_branch: 'main', conclusion: 'failure', expect: false },
     { name: probeName, event: 'schedule', head_branch: 'dev', conclusion: 'skipped', expect: false },
     { name: probeName, event: 'schedule', head_branch: 'dev', conclusion: 'neutral', expect: false },
+    // Production perf budget: schedule and workflow_dispatch on dev/main only
+    { name: perfName, event: 'schedule', head_branch: 'dev', conclusion: 'failure', expect: true },
+    { name: perfName, event: 'schedule', head_branch: 'main', conclusion: 'failure', expect: true },
+    { name: perfName, event: 'schedule', head_branch: 'dev', conclusion: 'timed_out', expect: true },
+    { name: perfName, event: 'schedule', head_branch: 'dev', conclusion: 'cancelled', expect: true },
+    { name: perfName, event: 'schedule', head_branch: 'dev', conclusion: 'success', expect: true },
+    { name: perfName, event: 'workflow_dispatch', head_branch: 'dev', conclusion: 'failure', expect: true },
+    { name: perfName, event: 'workflow_dispatch', head_branch: 'main', conclusion: 'failure', expect: true },
+    { name: perfName, event: 'workflow_dispatch', head_branch: 'main', conclusion: 'success', expect: true },
+    { name: perfName, event: 'workflow_dispatch', head_branch: 'feat/x', conclusion: 'failure', expect: false },
+    { name: perfName, event: 'pull_request', head_branch: 'dev', conclusion: 'failure', expect: false },
+    { name: perfName, event: 'push', head_branch: 'main', conclusion: 'failure', expect: false },
+    { name: perfName, event: 'schedule', head_branch: 'dev', conclusion: 'skipped', expect: false },
+    { name: perfName, event: 'workflow_dispatch', head_branch: 'main', conclusion: 'neutral', expect: false },
     // Unrelated workflow
     { name: 'CodeQL', event: 'schedule', head_branch: 'dev', conclusion: 'failure', expect: false },
   ];
