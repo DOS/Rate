@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { describe, it } from 'node:test';
+import { PUBLIC_API_ENDPOINTS } from '@/server/rate/agent-telemetry';
 import {
   CANONICAL_RATE_ORIGIN,
   MCP_PROMPT_DEFINITIONS,
@@ -179,6 +180,18 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
     assert.ok(
       openApiLine.includes('`/merchants/directory`'),
       'llms.txt OpenAPI endpoint summary must include /merchants/directory'
+    );
+
+    const expectedOpenApiPaths = PUBLIC_API_ENDPOINTS.map((endpoint) =>
+      endpoint.replace(/^\/api\/v1\/rate/, '').replace(/\[([^\]]+)\]/g, '{$1}')
+    );
+    const missingPaths = expectedOpenApiPaths.filter(
+      (route) => !openApiLine.includes(`\`${route}\``)
+    );
+    assert.deepEqual(
+      missingPaths,
+      [],
+      `llms.txt OpenAPI summary bullet is missing PUBLIC_API_ENDPOINTS routes: ${missingPaths.join(', ')}`
     );
 
     const markdownLine = lines.find((line) =>
