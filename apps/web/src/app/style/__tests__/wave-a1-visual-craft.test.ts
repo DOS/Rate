@@ -339,10 +339,10 @@ describe('Wave A1 visual craft, spring motion, typography & subgrid (DOS/Rate#41
       /\.rate-product-card-footer\s*\{[^}]*grid-row:\s*7;[^}]*align-self:\s*stretch;[^}]*margin-top:\s*0;/,
       'tailwind.css must pin .rate-product-card-footer to body row 7 and stretch it vertically'
     );
-    assert.match(
+    assert.doesNotMatch(
       tailwindCss,
-      /\.rate-product-card-cta\s*\{\s*margin-top:\s*auto;\s*\}/,
-      'tailwind.css must anchor .rate-product-card-cta to the bottom of the stretched footer track'
+      /\.rate-product-card-cta\b/,
+      'tailwind.css must omit removed .rate-product-card-cta rule (DOS/Rate#6876)'
     );
 
     const compiledTailwind = await postcss([tailwindcss()]).process(

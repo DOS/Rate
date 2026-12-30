@@ -95,12 +95,10 @@ for (const theme of THEMES) {
   }
 }
 
-// DOS/Rate#3088: the same card CTA text for every product made a screen reader's links
-// list read "Xem chi tiet" 37 times (WCAG 2.4.4). Each CTA now carries an aria-label with
+// DOS/Rate#3088: repeated generic CTA text across cards/rows made a screen reader's
+// links list ambiguous (WCAG 2.4.4). Each remaining CTA carries an aria-label with
 // the item name that still contains the visible text (WCAG 2.5.3).
 const CTA_LABELS: [string, string][] = [
-  ['productCard', 'viewDetails'],
-  ['productCard', 'priceHistory'],
   ['rate.home', 'viewMerchantAuditBtn'],
   ['leaderboard', 'viewAuditDetailBtn'],
   ['leaderboard', 'view1v1DeepBtn'],
@@ -153,7 +151,7 @@ for (const lang of ['vi', 'en'] as const) {
         return { count, bad: bad.slice(0, 5) };
       }, visibleTexts);
       expect(found.bad).toEqual([]);
-      if (path === '/smartphones') expect(found.count).toBeGreaterThan(0);
+      if (path === '/merchants') expect(found.count).toBeGreaterThan(0);
     });
   }
 }

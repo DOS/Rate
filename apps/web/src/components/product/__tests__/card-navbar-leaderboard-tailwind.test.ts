@@ -493,9 +493,9 @@ async function main() {
 
       for (const hook of [
         'class="rate-card rate-product-card h-full"',
+        'class="rate-product-card-overlay-link"',
         'class="rate-product-card-body"',
         'class="rate-product-card-title"',
-        'data-slot="button"',
         'rate-stars',
         '4.3',
         '(3)',

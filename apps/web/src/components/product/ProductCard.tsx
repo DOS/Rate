@@ -32,7 +32,6 @@ import ProductImage from '@/components/elementary/ProductImage';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import StarRating from '@/components/elementary/StarRating';
-import { Button } from '@/components/ui/button';
 
 export interface ProductCardSpec {
   readonly key: string;
@@ -266,16 +265,13 @@ export default function ProductCard({
       ? normalizedCurrency
       : undefined;
 
-  const mediaLinkNode = (
-    <IntentLink
-      href={href}
+  const mediaNode = (
+    <div
       className={
         isPlaceCover
           ? 'rate-product-card-media-link is-place-cover overflow-hidden'
           : 'rate-product-card-media-link'
       }
-      tabIndex={-1}
-      aria-hidden="true"
       style={
         mediaTransitionName
           ? ({ '--rate-vt-media': mediaTransitionName } as React.CSSProperties)
@@ -312,11 +308,17 @@ export default function ProductCard({
       ) : (
         <ImagePlaceholder category={categoryPath} entityType={entityType} />
       )}
-    </IntentLink>
+    </div>
   );
 
   return (
     <article className="rate-card rate-product-card h-full">
+      <IntentLink
+        href={href}
+        className="rate-product-card-overlay-link"
+        tabIndex={-1}
+        aria-hidden="true"
+      />
       <div className="rate-product-card-media">
         <div className="rate-product-card-actions">
           <CompareQuickToggle
@@ -333,7 +335,7 @@ export default function ProductCard({
             }}
           />
         </div>
-        {mediaLinkNode}
+        {mediaNode}
       </div>
 
       <div className="rate-product-card-body">
@@ -377,8 +379,8 @@ export default function ProductCard({
           />
         </div>
 
-        <div className="rate-product-card-footer">
-          {!isOrganization && (
+        {!isOrganization && (
+          <div className="rate-product-card-footer">
             <div className="rate-product-card-price-row">
               <div>
                 {saleState === 'on_sale' && hasMinPrice ? (
@@ -448,31 +450,8 @@ export default function ProductCard({
                 )}
               </div>
             </div>
-          )}
-
-          <div className="rate-product-card-cta">
-            <Button variant="primary" size="sm" asChild>
-              <IntentLink
-                href={href}
-                aria-label={t('viewDetailsAria', { name })}
-              >
-                {t('viewDetails')}
-              </IntentLink>
-            </Button>
-            {!isOrganization && (
-              <Button variant="outline" size="sm" asChild>
-                <IntentLink
-                  href={`/inspect?q=${encodeURIComponent(safeSlug)}`}
-                  title={t('priceHistoryTitle')}
-                  aria-label={t('priceHistoryAria', { name })}
-                >
-                  <SpriteIcon name="graphUpArrow" aria-hidden="true" />
-                  <span>{t('priceHistory')}</span>
-                </IntentLink>
-              </Button>
-            )}
           </div>
-        </div>
+        )}
       </div>
     </article>
   );

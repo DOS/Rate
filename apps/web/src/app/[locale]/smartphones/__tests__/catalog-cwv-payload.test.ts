@@ -2069,6 +2069,11 @@ function run() {
       'fallbackServiceCat',
       'fallbackOrgCat',
       'fallbackGeneric',
+      'viewDetails',
+      'viewDetailsAria',
+      'priceHistory',
+      'priceHistoryAria',
+      'priceHistoryTitle',
     ]) {
       assert.equal(
         Object.hasOwn(deltaProductCard, deadCardKey),
@@ -2080,11 +2085,6 @@ function run() {
       'noReviews',
       'refPrice',
       'priceUpTo',
-      'viewDetails',
-      'viewDetailsAria',
-      'priceHistory',
-      'priceHistoryAria',
-      'priceHistoryTitle',
       'verified',
       'fromPrice',
     ]) {
