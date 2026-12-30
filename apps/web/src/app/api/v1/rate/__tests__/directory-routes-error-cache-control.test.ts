@@ -557,9 +557,10 @@ function testStaticErrorHeaderCoverage() {
         1,
         `${target.label} should have exactly one OPTIONS new NextResponse`
       );
-      const usesNosniffCorsHeaders = nextResponses[0]!.includes(
-        'headers: PUBLIC_API_NOSNIFF_HEADERS'
-      );
+      const usesNosniffCorsHeaders =
+        /headers:\s*(?:\{\s*\.\.\.)?PUBLIC_API_NOSNIFF_HEADERS\b/.test(
+          nextResponses[0]!
+        );
       if (usesNosniffCorsHeaders) {
         assert.match(
           src,
@@ -568,7 +569,7 @@ function testStaticErrorHeaderCoverage() {
         );
       }
       const usesMergedCorsPolicyHeaders =
-        /headers:\s*\{\s*\.\.\.PUBLIC_API_CORS_HEADERS\s*,\s*\.\.\.buildPublicPolicyRateLimitHeaders\([^)]*\)\s*,?\s*\}/.test(
+        /headers:\s*\{\s*\.\.\.PUBLIC_API_CORS_HEADERS\s*,\s*(?:\.\.\.buildPublicPolicyRateLimitHeaders\([^)]*\)\s*,\s*)?\[DATA_FRESHNESS_HEADER\]:\s*DATA_FRESHNESS_UNKNOWN\s*,?\s*\}/.test(
           nextResponses[0]!
         );
       assert.ok(

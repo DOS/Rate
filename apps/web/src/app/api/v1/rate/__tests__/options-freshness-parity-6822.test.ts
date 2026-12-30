@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, sep } from 'node:path';
 import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import {
@@ -135,13 +135,13 @@ describe('public REST v1 OPTIONS freshness parity (DOS/Rate#6822)', () => {
       .filter((file) => {
         const src = readFileSync(join(API_ROOT, file), 'utf8');
         return (
-          src.includes('function OPTIONS(') &&
-          src.includes('function GET(') &&
+          /\bexport\b[^\n]*\bOPTIONS\b/.test(src) &&
+          /\bexport\b[^\n]*\bGET\b/.test(src) &&
           /\bPUBLIC_API_(?:CORS|NOSNIFF)_HEADERS\b/.test(src)
         );
       })
       .map((file) =>
-        relative('.', file)
+        file
           .split(sep)
           .join('/')
           .replace(/\/route\.ts$/, '')
