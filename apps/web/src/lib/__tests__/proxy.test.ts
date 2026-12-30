@@ -1991,6 +1991,10 @@ async function main() {
       mcpNotFoundJsonRes.headers.get('content-signal'),
       'ai-train=yes, search=yes, ai-input=yes'
     );
+    assert.equal(
+      mcpNotFoundJsonRes.headers.get('access-control-expose-headers'),
+      'Content-Signal, Link'
+    );
     assert.equal(mcpNotFoundJsonRes.headers.get('link'), expectedMcpLinkHeader);
     assert.equal(mcpNotFoundJsonRes.headers.get('cache-control'), 'no-store');
   }
@@ -2068,7 +2072,10 @@ async function main() {
     assert.equal(postRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(postRes.headers.get('content-signal'), expectedContentSignal);
     assert.equal(postRes.headers.get('link'), expectedApiLinkHeader);
-    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+    assert.equal(
+      postRes.headers.get('access-control-expose-headers'),
+      expectedExposeHeaders
+    );
 
     const apiNotFoundRes = localeProxy(
       new NextRequest('https://api.rate.vn/does-not-exist', {
@@ -2096,6 +2103,10 @@ async function main() {
     assert.equal(
       apiNotFoundRes.headers.get('content-signal'),
       expectedContentSignal
+    );
+    assert.equal(
+      apiNotFoundRes.headers.get('access-control-expose-headers'),
+      expectedExposeHeaders
     );
     assert.equal(apiNotFoundRes.headers.get('link'), expectedApiLinkHeader);
   }
