@@ -5997,8 +5997,182 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6742: /buy-or-wait and /ai-digest error responses document
+  // Cache-Control, nosniff, freshness, Expose-Headers, and RateLimit-* parity.
+  {
+    const {
+      PUBLIC_API_CORS_HEADERS: runtimeCorsHeaders,
+      rateLimitExceededResponse: buildRateLimitExceededResponse,
+    } = await import('@/server/rate/api-handler');
+    const runtime429 = buildRateLimitExceededResponse(
+      'Rate limit exceeded.',
+      {
+        ...runtimeCorsHeaders,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Rate-Data-Freshness': 'unknown',
+      },
+      60,
+      { limit: 60, resetSeconds: 60, windowSeconds: 60 }
+    );
+    const expected429ExposeHeaders =
+      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness';
+    assert.equal(
+      runtime429.headers.get('Access-Control-Expose-Headers'),
+      expected429ExposeHeaders
+    );
+
+    const routeCases: readonly {
+      readonly apiPath: string;
+      readonly errorStatuses: readonly string[];
+    }[] = [
+      {
+        apiPath: '/api/v1/rate/buy-or-wait',
+        errorStatuses: ['400', '404', '500', '503'],
+      },
+      {
+        apiPath: '/api/v1/rate/ai-digest',
+        errorStatuses: ['400', '500', '503'],
+      },
+    ];
+
+    for (const routeCase of routeCases) {
+      const responses = spec.paths[routeCase.apiPath]?.get?.responses ?? {};
+      for (const status of routeCase.errorStatuses) {
+        const resp = responses[status];
+        assert.ok(resp, `GET ${routeCase.apiPath} ${status} must exist`);
+        const headers = resp.headers ?? {};
+        assert.equal(
+          headers['Cache-Control']?.schema?.example,
+          'no-store',
+          `GET ${routeCase.apiPath} ${status} must emit Cache-Control: no-store`
+        );
+        assert.equal(
+          headers['X-Content-Type-Options']?.schema?.example,
+          'nosniff',
+          `GET ${routeCase.apiPath} ${status} must emit X-Content-Type-Options: nosniff`
+        );
+        assert.equal(
+          headers['X-Rate-Data-Freshness']?.schema?.example,
+          'unknown',
+          `GET ${routeCase.apiPath} ${status} must emit X-Rate-Data-Freshness: unknown`
+        );
+        assert.equal(
+          headers['Access-Control-Expose-Headers']?.schema?.example,
+          PUBLIC_API_BASE_EXPOSE_HEADERS,
+          `GET ${routeCase.apiPath} ${status} must expose base public API headers`
+        );
+        assert.equal(headers['RateLimit-Limit']?.schema?.example, 60);
+        assert.equal(headers['RateLimit-Remaining']?.schema?.example, 59);
+        assert.equal(headers['RateLimit-Reset']?.schema?.example, 60);
+        assert.equal(headers['RateLimit-Policy']?.schema?.example, '60;w=60');
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(headers, 'Retry-After'),
+          false,
+          `GET ${routeCase.apiPath} ${status} must omit Retry-After`
+        );
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(headers, 'Vary'),
+          false,
+          `GET ${routeCase.apiPath} ${status} must omit Vary`
+        );
+        if (status === '500') {
+          assert.match(resp.description, /omits `code` via `jsonApiError`/);
+          assert.match(
+            String(headers['RateLimit-Limit']?.description ?? ''),
+            /60\/60\/60\/60;w=60/
+          );
+          assert.match(
+            String(headers['RateLimit-Limit']?.description ?? ''),
+            /120\/120\/60\/120;w=60/
+          );
+        }
+        if (status === '503') {
+          assert.match(resp.description, /code: "SERVICE_UNAVAILABLE"/);
+          assert.match(
+            String(headers['RateLimit-Limit']?.description ?? ''),
+            /60\/60\/60\/60;w=60/
+          );
+        }
+        assert.doesNotMatch(resp.description, /[\u2013\u2014]/);
+        for (const [hName, hSpec] of Object.entries(headers)) {
+          assert.doesNotMatch(
+            String(hSpec?.description ?? ''),
+            /[\u2013\u2014]/,
+            `GET ${routeCase.apiPath} ${status} header ${hName} description must use ASCII hyphens only`
+          );
+        }
+      }
+
+      const resp429 = responses['429'];
+      assert.ok(resp429, `GET ${routeCase.apiPath} 429 must exist`);
+      const headers429 = resp429.headers ?? {};
+      assert.equal(
+        headers429['Cache-Control']?.schema?.example,
+        runtime429.headers.get('Cache-Control')
+      );
+      assert.equal(
+        headers429['X-Content-Type-Options']?.schema?.example,
+        runtime429.headers.get('X-Content-Type-Options')
+      );
+      assert.equal(
+        headers429['X-Rate-Data-Freshness']?.schema?.example,
+        runtime429.headers.get('X-Rate-Data-Freshness')
+      );
+      assert.equal(
+        String(headers429['Retry-After']?.schema?.example),
+        runtime429.headers.get('Retry-After')
+      );
+      assert.equal(
+        String(headers429['RateLimit-Limit']?.schema?.example),
+        runtime429.headers.get('RateLimit-Limit')
+      );
+      assert.equal(
+        String(headers429['RateLimit-Remaining']?.schema?.example),
+        runtime429.headers.get('RateLimit-Remaining')
+      );
+      assert.equal(
+        String(headers429['RateLimit-Reset']?.schema?.example),
+        runtime429.headers.get('RateLimit-Reset')
+      );
+      assert.equal(
+        headers429['RateLimit-Policy']?.schema?.example,
+        runtime429.headers.get('RateLimit-Policy')
+      );
+      assert.equal(
+        headers429['Access-Control-Expose-Headers']?.schema?.example,
+        runtime429.headers.get('Access-Control-Expose-Headers')
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(headers429, 'Vary'),
+        false,
+        `GET ${routeCase.apiPath} 429 must omit Vary`
+      );
+      assert.doesNotMatch(resp429.description, /[\u2013\u2014]/);
+      for (const [hName, hSpec] of Object.entries(headers429)) {
+        assert.doesNotMatch(
+          String(hSpec?.description ?? ''),
+          /[\u2013\u2014]/,
+          `GET ${routeCase.apiPath} 429 header ${hName} description must use ASCII hyphens only`
+        );
+      }
+    }
+
+    // Opt-in flag leaves other publicRateLimitedResponse callers unchanged.
+    const products429Headers =
+      spec.paths['/api/v1/rate/products']?.get?.responses['429']?.headers ?? {};
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(
+        products429Headers,
+        'X-Rate-Data-Freshness'
+      ),
+      false,
+      'Unopted publicRateLimitedResponse callers must remain unchanged'
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6726, #6728, #6729, #6730, #6731, #6741)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6726, #6728, #6729, #6730, #6731, #6741, #6742)`
   );
 }
 
