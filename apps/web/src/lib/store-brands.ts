@@ -341,6 +341,8 @@ export interface OfferMerchantDisplay {
   readonly showStoreBadgeOnSecondLine: boolean;
 }
 
+const STRICT_ALIAS_OR_DOMAIN_RE = /^(?:https?:\/\/)?(?:www\.)?[a-z0-9.-]+\/?$/i;
+
 function normalizeDisplayCompare(value: string): string {
   return value
     .normalize('NFC')
@@ -375,7 +377,9 @@ export function resolveOfferMerchantDisplay(
   const platformFolded = cleanedPlatform
     ? normalizeDisplayCompare(cleanedPlatform)
     : '';
-  const merchantBrandKey = normalizeBrandKey(cleanedMerchant);
+  const merchantBrandKey = STRICT_ALIAS_OR_DOMAIN_RE.test(cleanedMerchant)
+    ? normalizeBrandKey(cleanedMerchant)
+    : '';
   const matchesKnownAlias =
     merchantBrandKey.length > 0 && BRAND_LOOKUP.get(merchantBrandKey) === brand;
 

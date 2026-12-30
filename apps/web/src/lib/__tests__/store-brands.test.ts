@@ -155,4 +155,18 @@ test('resolveOfferMerchantDisplay deduplicates identical merchant and store labe
   const shopeeDomain = resolveOfferMerchantDisplay('shopee', 'Shopee.vn');
   assert.equal(shopeeDomain.primaryLabel, 'Shopee');
   assert.equal(shopeeDomain.showStoreBadgeOnSecondLine, false);
+
+  const shopeeSlashSeller = resolveOfferMerchantDisplay(
+    'shopee',
+    'Shopee / Apple Store'
+  );
+  assert.equal(shopeeSlashSeller.primaryLabel, 'Shopee / Apple Store');
+  assert.equal(shopeeSlashSeller.showStoreBadgeOnSecondLine, true);
+
+  const shopeeUnicodeSeller = resolveOfferMerchantDisplay(
+    'shopee',
+    'Shopee 旗舰店'
+  );
+  assert.equal(shopeeUnicodeSeller.primaryLabel, 'Shopee 旗舰店');
+  assert.equal(shopeeUnicodeSeller.showStoreBadgeOnSecondLine, true);
 });
