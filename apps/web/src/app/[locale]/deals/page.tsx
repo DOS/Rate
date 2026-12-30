@@ -470,9 +470,9 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
         populatedCategorySlugs={populatedCategorySlugs}
       >
         {dealsStructuredData && <JsonLd data={dealsStructuredData} />}
-        <section className="bg-canvas py-[24px]!">
+        <section className="bg-canvas py-[16px]! sm:py-[20px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <Card className="rate-scoreboard-dark rate-surface-dark mb-[20px] p-[16px] sm:p-[20px]">
+            <Card className="rate-scoreboard-dark rate-surface-dark mb-[12px] p-[14px] sm:mb-[16px] sm:p-[16px]">
               <nav
                 aria-label={t('breadcrumbAriaLabel')}
                 data-testid="breadcrumb"

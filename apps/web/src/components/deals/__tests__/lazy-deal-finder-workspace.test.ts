@@ -477,24 +477,35 @@ describe('DealFinderSsrFacade SSR DOM & geometry parity across vi, en, cs', () =
         `facade (${locale}) must render show-more button with data-slot="button"`
       );
 
-      // Filter control card inputs parity
+      // Compact single-row toolbar & collapsed secondary filters parity (DOS/Rate#6936)
       assert.equal(facadeHtml.includes('type="search"'), true);
       assert.equal(
-        facadeHtml.includes('data-testid="deals-budget-slider"'),
+        facadeHtml.includes('data-testid="deals-toolbar-card"'),
         true
       );
-      assert.equal(facadeHtml.includes('type="range"'), true);
+      assert.equal(
+        facadeHtml.includes('data-testid="deals-filter-sheet-trigger"'),
+        true
+      );
+      assert.equal(
+        facadeHtml.includes('data-testid="deals-active-filters"'),
+        false
+      );
+      assert.equal(
+        facadeHtml.includes('data-testid="deals-budget-slider"'),
+        false
+      );
       assert.equal(
         facadeHtml.includes('data-testid="deals-category-group"'),
-        true
+        false
       );
-      assert.equal(
-        facadeHtml.includes('data-testid="deals-categories-toggle"'),
-        true
-      );
-      assert.equal(facadeHtml.includes('id="rate-deal-personas"'), true);
       assert.equal(
         facadeHtml.includes('data-testid="deals-seasonal-campaign-filter"'),
+        false
+      );
+      assert.equal(facadeHtml.includes('id="rate-deal-personas"'), false);
+      assert.equal(
+        facadeHtml.includes('data-testid="radar-store-filter-details"'),
         true
       );
       assert.equal(
@@ -505,6 +516,16 @@ describe('DealFinderSsrFacade SSR DOM & geometry parity across vi, en, cs', () =
         facadeHtml.includes('data-testid="radar-export-menu"'),
         false
       );
+
+      // Genuine deals vs fake sales appear immediately before AI triage and shopping intent strip
+      const facadeGenuineIdx = facadeHtml.indexOf(
+        'rate-radar-list-title is-good'
+      );
+      const facadeIntentIdx = facadeHtml.indexOf(
+        'data-testid="deals-shopping-intent-strip"'
+      );
+      assert.equal(facadeGenuineIdx > 0, true);
+      assert.equal(facadeIntentIdx > facadeGenuineIdx, true);
 
       // Deal Radar fixed-column store filter grid + stacked meta parity
       assert.equal(

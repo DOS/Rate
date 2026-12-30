@@ -681,8 +681,22 @@ function testSsrAcrossLocalesAndUrlInit() {
       `${locale}: styled links include data-slot="link"`
     );
     assert.ok(
+      defaultHtml.includes('data-testid="deals-toolbar-card"'),
+      `${locale}: compact toolbar renders cleanly on default /deals load`
+    );
+    assert.ok(
+      defaultHtml.includes('data-testid="deals-filter-sheet-trigger"'),
+      `${locale}: secondary filters open via filter drawer trigger`
+    );
+    assert.equal(
+      defaultHtml.includes('data-testid="deals-active-filters"'),
+      false,
+      `${locale}: active filter chip row is hidden when defaults are active`
+    );
+    assert.equal(
       defaultHtml.includes('data-testid="deals-category-group"'),
-      `${locale}: category chips render in clean wrapped group without horizontal scrollbar`
+      false,
+      `${locale}: category chips are collapsed inside closed filter drawer by default`
     );
     assert.ok(
       !defaultHtml.includes('[scrollbar-width:thin]'),
@@ -766,7 +780,7 @@ function testSsrAcrossLocalesAndUrlInit() {
       `${locale}: SSR page=2 renders items past the first 12`
     );
 
-    // Budget SSR via initialUrlState hydrates slider value and filters products above ceiling.
+    // Budget SSR via initialUrlState filters products above ceiling and surfaces active budget chip.
     const budgetHtml = renderToStaticMarkup(
       React.createElement(
         IntlProvider,
@@ -781,15 +795,14 @@ function testSsrAcrossLocalesAndUrlInit() {
       )
     );
     assert.ok(
-      budgetHtml.includes('data-testid="deals-budget-slider"'),
-      `${locale}: SSR renders budget slider`
+      budgetHtml.includes('data-testid="deals-active-filters"') &&
+        budgetHtml.includes('data-testid="deals-active-filter-budget"') &&
+        budgetHtml.includes('data-testid="deals-clear-filters-btn"'),
+      `${locale}: SSR renders active budget chip and clear-filters control when budget filter is active`
     );
     assert.ok(
-      budgetHtml.includes('min="5000000"') &&
-        budgetHtml.includes('max="65000000"') &&
-        budgetHtml.includes('step="2500000"') &&
-        budgetHtml.includes('value="20000000"'),
-      `${locale}: SSR budget slider reflects shared bounds and initialUrlState.budget`
+      budgetHtml.includes('data-testid="deals-filter-active-count"'),
+      `${locale}: SSR shows active filter count badge on filter trigger`
     );
     assert.ok(
       budgetHtml.includes('iPhone 16 Pro Max 256GB'),
@@ -819,8 +832,8 @@ function testSsrAcrossLocalesAndUrlInit() {
       `${locale}: SSR budget=5_000_000 hides ranked grid when no deals fit`
     );
     assert.ok(
-      emptyBudgetHtml.includes('value="5000000"'),
-      `${locale}: SSR budget=5_000_000 hydrates slider at lower bound`
+      emptyBudgetHtml.includes('data-testid="deals-active-filter-budget"'),
+      `${locale}: SSR budget=5_000_000 shows active budget chip at lower bound`
     );
   }
 }

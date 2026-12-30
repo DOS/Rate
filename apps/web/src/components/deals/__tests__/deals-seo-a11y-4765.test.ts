@@ -217,7 +217,24 @@ describe('/deals visible breadcrumb parity, coupon ARIA/live-region, and 44px bu
     }
   });
 
-  it('raises mobile budget range input touch target to min-h-[44px] sm:h-9 in both facade and workspace', () => {
+  it('raises mobile budget range input touch target to min-h-[44px] sm:h-9 inside filter sheet and toolbar trigger across facade and workspace', () => {
+    const workspaceSrc = readFileSync(
+      join(webSrcDir, 'components/deals/DealFinderWorkspace.tsx'),
+      'utf8'
+    );
+    const sliderSrcMatch = workspaceSrc.match(
+      /<input[\s\S]*?data-testid="deals-budget-slider"[\s\S]*?\/>/
+    );
+    assert.ok(
+      sliderSrcMatch,
+      'DealFinderWorkspace must define deals-budget-slider inside #dealsFilterSheet'
+    );
+    assert.match(
+      sliderSrcMatch[0],
+      /\bmin-h-\[44px\][^"]*\bsm:h-9\b[^"]*\bsm:min-h-9\b/,
+      'DealFinderWorkspace: budget slider must enforce min-h-[44px] on mobile and sm:h-9 sm:min-h-9 on desktop'
+    );
+
     for (const locale of ['en', 'vi'] as const) {
       const messages = pickClientMessages(CATALOGS[locale], 'deals');
       const facadeHtml = renderToStaticMarkup(
@@ -239,14 +256,17 @@ describe('/deals visible breadcrumb parity, coupon ARIA/live-region, and 44px bu
         ['DealFinderSsrFacade', facadeHtml],
         ['DealFinderWorkspace', clientHtml],
       ] as const) {
-        const sliderMatch = html.match(
-          /<input[^>]*data-testid="deals-budget-slider"[^>]*>/
+        const triggerMatch = html.match(
+          /<button[^>]*data-testid="deals-filter-sheet-trigger"[^>]*>/
         );
-        assert.ok(sliderMatch, `${locale}/${label}: budget slider must render`);
+        assert.ok(
+          triggerMatch,
+          `${locale}/${label}: filter drawer trigger must render`
+        );
         assert.match(
-          sliderMatch[0],
-          /\bmin-h-\[44px\][^"]*\bsm:h-9\b[^"]*\bsm:min-h-9\b/,
-          `${locale}/${label}: budget slider must enforce min-h-[44px] on mobile and sm:h-9 sm:min-h-9 on desktop`
+          triggerMatch[0],
+          /\bmin-h-\[44px\][^"]*\bsm:min-h-10\b/,
+          `${locale}/${label}: filter trigger must enforce min-h-[44px] on mobile and sm:min-h-10 on desktop`
         );
       }
     }

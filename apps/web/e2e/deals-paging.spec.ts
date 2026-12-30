@@ -19,10 +19,13 @@ test('deals load 12 at a time and filters restart paging', async ({ page }) => {
   // Keyboard focus moves to the first newly shown card.
   await expect(cards.nth(12).locator('a[href]').first()).toBeFocused();
 
-  // Any filter change starts again from the first page: the budget...
-  const budget = page.locator('input[type="range"]').first();
+  // Any filter change starts again from the first page: open filter drawer and adjust budget...
+  await page.locator('[data-testid="deals-filter-sheet-trigger"]').click();
+  const budget = page.locator('[data-testid="deals-budget-slider"]').first();
+  await expect(budget).toBeVisible();
   await budget.focus();
   await page.keyboard.press('ArrowLeft');
+  await page.locator('[data-testid="deals-filter-sheet-apply"]').click();
   await expect(cards).toHaveCount(12);
 
   // ...or a search.
