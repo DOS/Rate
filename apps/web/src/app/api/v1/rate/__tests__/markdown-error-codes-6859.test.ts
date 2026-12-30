@@ -139,4 +139,29 @@ describe('GET /api/v1/rate/markdown consistent error codes (#6859)', () => {
       }
     );
   });
+
+  it('returns 500 with code INTERNAL_ERROR when Deal Radar throws an unexpected error', async () => {
+    await withStubbedMarkdownRoute(
+      {
+        deals: {
+          getCrossPlatformDealRadarWithStatus: async () => {
+            throw new Error('synthetic boom');
+          },
+        },
+      },
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?path=/deals&locale=en`, {
+            headers: { 'x-forwarded-for': nextIp() },
+          })
+        );
+        assert.equal(res.status, 500);
+        assert.deepEqual(await res.json(), {
+          ok: false,
+          code: 'INTERNAL_ERROR',
+          error: 'Failed to render Markdown view',
+        });
+      }
+    );
+  });
 });

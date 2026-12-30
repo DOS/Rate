@@ -841,6 +841,7 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
             );
             assert.deepEqual(await res.json(), {
               ok: false,
+              code: 'INTERNAL_ERROR',
               error: 'Failed to render Markdown view',
             });
           }
@@ -887,6 +888,7 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
           assert.equal(Object.getPrototypeOf(guardInits.at(-1)?.headers), null);
           assert.deepEqual(await res.json(), {
             ok: false,
+            code: 'INTERNAL_ERROR',
             error: 'Failed to render Markdown view',
           });
         }
@@ -1000,6 +1002,7 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
             );
             assert.deepEqual(await res.json(), {
               ok: false,
+              code: 'INTERNAL_ERROR',
               error: 'Failed to render Markdown view',
             });
           }
@@ -1534,6 +1537,7 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
           assert.equal(err500Res.headers.get('x-injected'), null);
           assert.deepEqual(await err500Res.json(), {
             ok: false,
+            code: 'INTERNAL_ERROR',
             error: 'Failed to render Markdown view',
           });
 

@@ -2999,6 +2999,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       );
     }
     return markdownJsonErrorResponse(500, 'Failed to render Markdown view', {
+      code: 'INTERNAL_ERROR',
       ...(comboRateLimitHeaders ? { extraHeaders: comboRateLimitHeaders } : {}),
     });
   }
@@ -3025,7 +3026,9 @@ export async function GET(request: NextRequest | Request) {
           'Markdown view is temporarily unavailable',
           { code: 'SERVICE_UNAVAILABLE' }
         )
-      : markdownJsonErrorResponse(500, 'Failed to render Markdown view');
+      : markdownJsonErrorResponse(500, 'Failed to render Markdown view', {
+          code: 'INTERNAL_ERROR',
+        });
   }
 
   try {
