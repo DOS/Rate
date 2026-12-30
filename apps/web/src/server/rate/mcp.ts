@@ -17340,8 +17340,7 @@ export function buildRateLlmsFullTxt(): string {
   );
 
   const toolDetails = MCP_TOOL_DEFINITIONS.map(
-    (tool, index) =>
-      `${index + 1}. \`${tool.name}\` - ${tool.title}: ${tool.description}`
+    (tool, index) => `${index + 1}. \`${tool.name}\`: ${tool.description}`
   );
 
   return toWellFormedString(
@@ -17356,10 +17355,10 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 2. Strict 5-Star Rating Scale Policy',
       '',
-      '- Every Rate user-facing, Markdown, OG, and AI-cited score uses 5 stars: `★ X.X/5` (e.g. `★ 4.8/5`).',
+      '- All user-facing, Markdown, OG, and AI-cited scores use 5 stars: `★ X.X/5` (e.g. `★ 4.8/5`).',
       '- Expert/lab scores normalize to 5 stars (`★ 4.6/5`), labeled Expert Rating alongside Buyer Rating.',
       `- First-party telemetry (\`source_kind = 'public_telemetry'\`) is labeled Automated benchmark score (\`Điểm benchmark tự động\` / \`Automated benchmark score\` / \`Automatické benchmarkové skóre\`), links to ${AUTOMATED_BENCHMARK_METHODOLOGY_URL}, and is excluded from Search Review Snippet JSON-LD.`,
-      '- Never invent or display bare unscaled numbers for user-facing ratings.',
+      '- Never display bare unscaled numbers for user-facing ratings.',
       '',
       '## 3. 6-Axis Review Trust Model v2 & Bayesian Rating',
       '',
@@ -17376,13 +17375,13 @@ export function buildRateLlmsFullTxt(): string {
       '',
       `## 5. Model Context Protocol (MCP) Server - All ${MCP_TOOL_DEFINITIONS.length} Tools`,
       '',
-      `- Canonical Endpoint: \`POST ${CANONICAL_MCP_ORIGIN}\` (alias: \`POST ${CANONICAL_RATE_ORIGIN}/api/mcp\`, stateless Streamable HTTP, JSON-RPC 2.0)`,
+      `- Endpoint: \`POST ${CANONICAL_MCP_ORIGIN}\` (alias: \`POST ${CANONICAL_RATE_ORIGIN}/api/mcp\`, stateless Streamable HTTP, JSON-RPC 2.0)`,
       `- MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
-      `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
-      `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
-      `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call default (${MAX_SHOPPING_INTENT_MATCH_LIMIT} for \`match_shopping_intent\`, ${MAX_MCP_CHAIN_BRANCH_LIMIT} for \`get_chain_branches\`), ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
-      `- Surface Counts: ${MCP_TOOL_DEFINITIONS.length} tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} dynamic templates, ${MCP_PROMPT_DEFINITIONS.length} workflow prompts. Interactive autocomplete is available via \`completion/complete\`.`,
-      '- Localization: The 16 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`); catalog/item tools add localized `display_name` while preserving raw `name`, while `advise_buy_or_wait` localizes `reasons` and `summary_markdown`.',
+      `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
+      `- Protocols: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
+      `- Limits: Read-only, no key, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call default (${MAX_SHOPPING_INTENT_MATCH_LIMIT} for \`match_shopping_intent\`, ${MAX_MCP_CHAIN_BRANCH_LIMIT} for \`get_chain_branches\`), ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min/IP.`,
+      `- Surface Counts: ${MCP_TOOL_DEFINITIONS.length} tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} templates, ${MCP_PROMPT_DEFINITIONS.length} workflow prompts. Autocomplete: \`completion/complete\`.`,
+      '- Localization: 16 localized tools accept `locale` (`vi`|`en`, default `vi`); catalog/item tools add `display_name` (keep raw `name`), `advise_buy_or_wait` localizes `reasons` & `summary_markdown`.',
       '',
       ...toolDetails,
       '',
@@ -17390,67 +17389,53 @@ export function buildRateLlmsFullTxt(): string {
       '',
       ...MCP_RESOURCE_DEFINITIONS.map(
         (resource) =>
-          `- \`${resource.uri}\` (\`${resource.mimeType}\`) - ${resource.title}: ${resource.description}`
+          `- \`${resource.uri}\` (\`${resource.mimeType}\`): ${resource.description}`
       ),
       '',
-      '### Dynamic MCP Resource Templates (`resources/templates/list`, `resources/read`)',
+      '### Dynamic MCP Resource Templates (`resources/templates/list`, `resources/read`; `text/markdown`)',
       '',
       ...MCP_RESOURCE_TEMPLATE_DEFINITIONS.map(
         (template) =>
-          `- \`${template.uriTemplate}\` (\`${template.mimeType}\`) - ${template.title}: ${template.description}`
+          `- \`${template.uriTemplate}\`${template.mimeType === 'text/markdown' ? '' : ` (\`${template.mimeType}\`)`}: ${template.description}`
       ),
       '',
-      '### MCP Workflow Prompts (`prompts/list`, `prompts/get`, `completion/complete`)',
+      '### MCP Workflow Prompts (`prompts/list`, `prompts/get`, `completion/complete`; `*` = required)',
       '',
       ...MCP_PROMPT_DEFINITIONS.map((prompt) => {
         const argList = prompt.arguments
-          .map((arg) =>
-            arg.required
-              ? `\`${arg.name}\` (required)`
-              : `\`${arg.name}\` (optional)`
-          )
+          .map((arg) => (arg.required ? `\`${arg.name}\`*` : `\`${arg.name}\``))
           .join(', ');
-        return `- \`${prompt.name}\` (${argList}) - ${prompt.title}: ${prompt.description}`;
+        return `- \`${prompt.name}\` (${argList}): ${prompt.description}`;
       }),
       '',
       '#### `completion/complete` Examples (JSON-RPC 2.0)',
       '',
-      `- Resource template (\`${MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY}\`, 19 Deal Radar categories):`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_DIGEST_DEALS_CATEGORY}\` (19 Deal Radar):`,
       '  `{"jsonrpc":"2.0","id":1,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"rate://digest/deals/{category}"},"argument":{"name":"category","value":"smart"}}}`',
-      '- Prompt with `context.arguments.locale` (`build-shopping-plan` -> `goal` templates):',
+      '- `build-shopping-plan` (`context.arguments.locale` -> `goal`):',
       '  `{"jsonrpc":"2.0","id":2,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"build-shopping-plan"},"argument":{"name":"goal","value":"laptop"},"context":{"arguments":{"locale":"en"}}}}`',
-      '- Prompt with `context.arguments.category` (`advise-buy-or-wait` -> live `slug` prefix):',
+      '- `advise-buy-or-wait` (`context.arguments.category` -> `slug`):',
       '  `{"jsonrpc":"2.0","id":3,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"advise-buy-or-wait"},"argument":{"name":"slug","value":"apple-iphone"},"context":{"arguments":{"category":"smartphones"}}}}`',
-      `- Resource template (\`${MCP_RESOURCE_TEMPLATE_URI_ORIGIN}\`, Zero-PII; autocomplete returns product slugs, percent-encode \`/\` as \`%2F\` for brand MPNs such as \`MYX33VN%2FA\` in \`resources/read\`):`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_ORIGIN}\` (Zero-PII; completes slugs; encode \`/\` as \`%2F\` for MPNs e.g. \`MYX33VN%2FA\`):`,
       '  `{"jsonrpc":"2.0","id":4,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"rate://origin/{code}"},"argument":{"name":"code","value":"apple-iphone"}}}`',
       '  `{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"rate://origin/MYX33VN%2FA"}}`',
       '',
       '## 6. REST API v1 Endpoints & Localization (`?locale=vi|en`)',
       '',
-      `- Canonical OpenAPI 3.1.0 Spec: ${CANONICAL_API_ORIGIN}/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
-      `- Developer Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+      `- OpenAPI 3.1.0: ${CANONICAL_API_ORIGIN}/v1/openapi.json (alias: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json)`,
+      `- Developers: ${CANONICAL_RATE_ORIGIN}/developers`,
       `- RFC 9727 API Catalog: ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
-      `- Health Status: ${CANONICAL_RATE_ORIGIN}/api/health`,
-      '- Core Read Endpoints (`GET`, public CORS `*`, `?locale=vi|en` supported on product, deal, leaderboard, compare, versus, combo-cart, chain, merchant, stats, og, and markdown endpoints):',
-      '  - `/api/v1/rate/products` and `/api/v1/rate/products/{slug}`',
-      '  - `/api/v1/rate/item-size/{slug}`',
-      `  - \`${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\``,
-      '  - `/api/v1/rate/compare` and `/api/v1/rate/versus`',
-      `  - \`${CANONICAL_API_ORIGIN}/v1/combo-cart\``,
-      '  - `/api/v1/rate/deals`',
-      '  - `/api/v1/rate/leaderboard`',
-      '  - `/api/v1/rate/businesses` and `/api/v1/rate/businesses/{slug}` (verified business directory and public profile truth)',
-      '  - `/api/v1/rate/merchants`, `/api/v1/rate/merchants/directory`, and `/api/v1/rate/merchants/{id}`',
-      `  - \`/api/v1/rate/inspect\`, \`${CANONICAL_API_ORIGIN}/v1/origin-lookup\`, \`${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json\`, and \`/api/v1/rate/lookup\``,
-      '  - `/api/v1/rate/stats`',
+      `- Health: ${CANONICAL_RATE_ORIGIN}/api/health`,
+      '- Read (`GET`, CORS `*`, `?locale=vi|en` on product, deal, leaderboard, compare, versus, combo-cart, chain, merchant, stats, og, markdown):',
+      '  - `/api/v1/rate/products`, `/api/v1/rate/products/{slug}`, `/api/v1/rate/item-size/{slug}`, `/api/v1/rate/compare`, `/api/v1/rate/versus`, `/api/v1/rate/deals`, `/api/v1/rate/leaderboard`, `/api/v1/rate/stats`',
+      '  - `/api/v1/rate/businesses`, `/api/v1/rate/businesses/{slug}` (verified business profiles)',
+      '  - `/api/v1/rate/merchants`, `/api/v1/rate/merchants/directory`, `/api/v1/rate/merchants/{id}`',
+      '  - `/api/v1/rate/inspect`, `/api/v1/rate/lookup`, `/api/v1/rate/extension/lookup`, `/api/v1/rate/openapi`',
+      `  - \`${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\`, \`${CANONICAL_API_ORIGIN}/v1/combo-cart\`, \`${CANONICAL_API_ORIGIN}/v1/origin-lookup\`, \`${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json\`, \`${CANONICAL_API_ORIGIN}/v1/og\` (\`type=product|versus|deals|combo|business\`)`,
       '  - `/api/v1/rate/ai-digest` (`?format=json|markdown&locale=vi|en&category=<slug>&limit=1..20&officialOnly=true|false&platform=<slug|all>&minTrust=0..100`)',
-      '  - `/api/v1/rate/buy-or-wait` (`?slug=<slug>&locale=vi|en`)',
+      '  - `/api/v1/rate/buy-or-wait` (`?slug=<slug>&locale=vi|en`), `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en`)',
       '  - `/api/v1/rate/reviews`, `/api/v1/rate/requests` (`GET`, `POST`)',
       '  - `/api/v1/rate/watchlist` (`GET`, `POST`), `POST /api/v1/rate/watchlist/intent-parse`, `POST /api/v1/rate/watchlist/intent-match`, `POST /api/v1/rate/watchlist/intent-check`',
-      '  - `/api/v1/rate/extension/lookup`',
-      '  - `/api/v1/rate/openapi`',
-      `  - \`${CANONICAL_API_ORIGIN}/v1/og\` (\`type=product|versus|deals|combo|business\`)`,
-      '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en`)',
       '',
       '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',
       '',
@@ -17464,7 +17449,7 @@ export function buildRateLlmsFullTxt(): string {
       '## 9. Tracked Platforms (22)',
       '',
       '- Marketplaces (4): `shopee`, `lazada`, `tiki`, `tiktok`',
-      '- Authorized Tech & Electronics Chains (18): `cellphones`, `tgdd`, `dienmayxanh`, `topzone`, `fptshop`, `hoangha`, `didongviet`, `phongvu`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`',
+      '- Authorized Chains (18): `cellphones`, `tgdd`, `dienmayxanh`, `topzone`, `fptshop`, `hoangha`, `didongviet`, `phongvu`, `gearvn`, `nguyenkim`, `shopdunk`, `hacom`, `clickbuy`, `viettelstore`, `pico`, `mediamart`, `memoryzone`, `anphatpc`',
       '',
       '## 10. Discovery Index & Citation Rules',
       '',
