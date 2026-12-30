@@ -505,19 +505,19 @@ const CHECKOUT_GUARD_STYLES = `
   :host {
     all: initial;
     position: fixed;
-    right: 20px;
-    bottom: 24px;
+    right: 16px;
+    bottom: 20px;
     z-index: 2147483646;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
   .guard-card {
-    background: #12151a;
-    color: #f3f4f6;
-    border: 1.5px solid #d83030;
+    background: #ffffff;
+    color: #0f172a;
+    border: 1px solid #fecaca;
     border-radius: 14px;
     padding: 12px 14px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.62);
-    max-width: 420px;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+    max-width: 390px;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -538,28 +538,28 @@ const CHECKOUT_GUARD_STYLES = `
     width: 9px;
     height: 9px;
     border-radius: 50%;
-    background: #ff2e29;
-    box-shadow: 0 0 9px #ff2e29;
+    background: #e02420;
+    box-shadow: 0 0 0 3px #fef2f2;
     flex-shrink: 0;
   }
   .guard-brand {
     font-size: 13px;
     font-weight: 800;
-    color: #ffffff;
+    color: #0f172a;
   }
   .guard-badge {
-    background: rgba(216, 48, 48, 0.22);
-    color: #fca5a5;
-    border: 1px solid rgba(216, 48, 48, 0.45);
+    background: #fef2f2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
     border-radius: 999px;
     padding: 2px 8px;
     font-size: 12px;
     font-weight: 700;
   }
   .dismiss-btn {
-    background: #1c2027;
-    color: #d1d5db;
-    border: 1px solid #2a2f3a;
+    background: #f1f5f9;
+    color: #475569;
+    border: 1px solid #e2e8f0;
     border-radius: 8px;
     padding: 4px 9px;
     font-size: 12px;
@@ -568,11 +568,12 @@ const CHECKOUT_GUARD_STYLES = `
     flex-shrink: 0;
   }
   .dismiss-btn:hover {
-    color: #ffffff;
-    border-color: #4b5563;
+    background: #e2e8f0;
+    color: #0f172a;
+    border-color: #cbd5e1;
   }
   .guard-item {
-    border-top: 1px solid #232833;
+    border-top: 1px solid #e2e8f0;
     padding-top: 8px;
     display: flex;
     flex-direction: column;
@@ -581,18 +582,18 @@ const CHECKOUT_GUARD_STYLES = `
   .guard-item-title {
     font-size: 13px;
     font-weight: 700;
-    color: #ffffff;
+    color: #0f172a;
     line-height: 1.35;
   }
   .guard-item-body {
     font-size: 12.5px;
-    color: #d1d5db;
+    color: #475569;
     line-height: 1.45;
   }
   .guard-cta-link {
     align-self: flex-start;
     margin-top: 2px;
-    background: #d83030;
+    background: #e02420;
     color: #ffffff;
     text-decoration: none;
     border-radius: 8px;

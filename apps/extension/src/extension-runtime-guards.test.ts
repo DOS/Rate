@@ -3372,9 +3372,10 @@ function testTrustPillViewGuards(): void {
     'rendered Trust Pill HTML must contain zero inline event handlers'
   );
   assert.equal(/\/\s*10\b/i.test(hostileHtml), false);
-  assert.ok(hostileHtml.includes('data-pill-expert-stars="4.3"'));
+  // Expert chip is intentionally omitted from the compact floating Trust Pill (shown in Side Panel).
+  assert.equal(hostileHtml.includes('data-pill-expert-rating="true"'), false);
 
-  // 6. Automated benchmark score origin uses distinct label in Trust Pill & Side Panel (#4170)
+  // 6. Automated benchmark score origin uses distinct label in Trust Pill view model & Side Panel (#4170)
   const autoLookup = {
     matchStatus: 'canonical_model',
     isAccessoryOrPart: false,
@@ -3401,8 +3402,8 @@ function testTrustPillViewGuards(): void {
   assert.notEqual(autoPillModel.expertLabel, t('pillExpertLabel'));
 
   const autoPillHtml = renderTrustPillShadowHtml(autoLookup, 'en');
-  assert.ok(autoPillHtml.includes('data-score-origin="automated_benchmark"'));
-  assert.ok(autoPillHtml.includes(t('pillAutomatedBenchmarkLabel')));
+  assert.equal(autoPillHtml.includes('data-pill-expert-rating="true"'), false);
+  assert.equal(autoPillHtml.includes(t('pillExpertLabel')), false);
 
   const autoReviewCardHtml = renderReviewCardHtml(
     null,

@@ -1,23 +1,81 @@
 <!DOCTYPE html>
-<html lang="vi" class="dark">
+<html lang="vi">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="color-scheme" content="light dark" />
   <!-- Text comes from _locales through data-i18n* at load (DOS/Rate#1304). -->
   <title>Rate</title>
   <style>
     :root {
+      --bg-base: #f8fafc;
+      --bg-card: #ffffff;
+      --bg-card-alt: #f1f5f9;
+      --bg-input: #ffffff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text-main: #0f172a;
+      --text-primary: #0f172a;
+      --text-muted: #526071;
+      --text-subtle: #475569;
+      --accent: #e02420;
+      --accent-text: #b91c1c;
+      --green: #059669;
+      --green-text: #047857;
+      --amber: #d97706;
+      --amber-text: #b45309;
+      --blue: #2563eb;
+      --blue-text: #1d4ed8;
+      --danger-text: #b91c1c;
+      --indigo-text: #4338ca;
+      --surface-red: #fef2f2;
+      --border-red: #fecaca;
+      --surface-green: #ecfdf5;
+      --border-green: #a7f3d0;
+      --surface-amber: #fffbeb;
+      --border-amber: #fde68a;
+      --surface-blue: #eff6ff;
+      --border-blue: #bfdbfe;
+      --surface-neutral: #f1f5f9;
+      --divider-soft: #e2e8f0;
+      --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05);
+      --brand-dot-shadow: 0 0 0 3px rgba(224, 36, 32, 0.14);
+      --focus-ring: #2563eb;
+    }
+    html.dark {
       --bg-base: #0f1113;
       --bg-card: #16191e;
       --bg-card-alt: #1c2027;
+      --bg-input: #0b0d12;
       --border: #2a2f3a;
+      --border-strong: #374151;
       --text-main: #f3f4f6;
+      --text-primary: #f3f4f6;
       --text-muted: #9ca3af;
+      --text-subtle: #d1d5db;
       --accent: #d83030;
+      --accent-text: #ff6b67;
       --green: #2dba69;
+      --green-text: #34d399;
       --amber: #f59e0b;
+      --amber-text: #fbbf24;
       --blue: #3b82f6;
+      --blue-text: #60a5fa;
+      --danger-text: #f87171;
+      --indigo-text: #a5b4fc;
+      --surface-red: rgba(216, 48, 48, 0.18);
+      --border-red: rgba(216, 48, 48, 0.45);
+      --surface-green: rgba(45, 186, 105, 0.18);
+      --border-green: rgba(45, 186, 105, 0.45);
+      --surface-amber: rgba(245, 158, 11, 0.18);
+      --border-amber: rgba(245, 158, 11, 0.45);
+      --surface-blue: rgba(59, 130, 246, 0.18);
+      --border-blue: rgba(59, 130, 246, 0.45);
+      --surface-neutral: rgba(156, 163, 175, 0.18);
+      --divider-soft: rgba(42, 47, 58, 0.7);
+      --shadow-card: none;
+      --brand-dot-shadow: 0 0 10px #d83030;
+      --focus-ring: #60a5fa;
     }
     * {
       box-sizing: border-box;
@@ -31,6 +89,13 @@
       font-size: 13.5px;
       line-height: 1.55;
       padding: 16px;
+    }
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
     }
     .topbar {
       display: flex;
@@ -46,17 +111,17 @@
       gap: 8px;
       font-weight: 800;
       font-size: 16px;
-      color: #ffffff;
+      color: var(--text-main);
     }
     .brand-dot {
       width: 10px;
       height: 10px;
       border-radius: 50%;
       background: var(--accent);
-      box-shadow: 0 0 10px var(--accent);
+      box-shadow: var(--brand-dot-shadow);
     }
     .refresh-btn {
-      background: var(--bg-card-alt);
+      background: var(--bg-card);
       color: var(--text-main);
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -65,15 +130,47 @@
       font-weight: 600;
       cursor: pointer;
     }
+    .refresh-btn:hover {
+      background: var(--bg-card-alt);
+      border-color: var(--border-strong);
+    }
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      background: var(--bg-card);
+      color: var(--text-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .theme-btn:hover {
+      background: var(--bg-card-alt);
+      color: var(--text-main);
+      border-color: var(--border-strong);
+    }
+    .theme-btn .icon-sun {
+      display: none;
+    }
+    html.dark .theme-btn .icon-moon {
+      display: none;
+    }
+    html.dark .theme-btn .icon-sun {
+      display: block;
+    }
     .card {
       background: var(--bg-card);
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 14px;
       margin-bottom: 12px;
+      box-shadow: var(--shadow-card);
     }
     .card-title {
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.04em;
@@ -89,32 +186,32 @@
       margin-bottom: 8px;
     }
     .verdict-inflated_fake_sale {
-      background: rgba(216, 48, 48, 0.18);
-      color: #ff6b67;
-      border: 1px solid rgba(216, 48, 48, 0.45);
+      background: var(--surface-red);
+      color: var(--accent-text);
+      border: 1px solid var(--border-red);
     }
     .verdict-genuine_deal {
-      background: rgba(45, 186, 105, 0.18);
-      color: #34d399;
-      border: 1px solid rgba(45, 186, 105, 0.45);
+      background: var(--surface-green);
+      color: var(--green-text);
+      border: 1px solid var(--border-green);
     }
     .verdict-above_market,
     .verdict-implausibly_low {
-      background: rgba(245, 158, 11, 0.18);
-      color: #fbbf24;
-      border: 1px solid rgba(245, 158, 11, 0.45);
+      background: var(--surface-amber);
+      color: var(--amber-text);
+      border: 1px solid var(--border-amber);
     }
     .verdict-fair_market_price,
     .verdict-insufficient_data,
     .verdict-accessory_skip {
-      background: rgba(59, 130, 246, 0.18);
-      color: #60a5fa;
-      border: 1px solid rgba(59, 130, 246, 0.45);
+      background: var(--surface-blue);
+      color: var(--blue-text);
+      border: 1px solid var(--border-blue);
     }
     .product-name {
       font-size: 15px;
       font-weight: 700;
-      color: #ffffff;
+      color: var(--text-main);
       margin-bottom: 6px;
     }
     .stats-grid {
@@ -130,13 +227,13 @@
       padding: 8px 10px;
     }
     .stat-label {
-      font-size: 13px;
-      color: var(--text-muted);
+      font-size: 12px;
+      color: var(--text-subtle);
     }
     .stat-val {
       font-size: 14px;
       font-weight: 700;
-      color: #ffffff;
+      color: var(--text-main);
     }
     .variant-row {
       display: flex;
@@ -156,8 +253,8 @@
     }
     .variant-btn.active {
       border-color: var(--accent);
-      background: rgba(216, 48, 48, 0.18);
-      color: #ffffff;
+      background: var(--surface-red);
+      color: var(--accent-text);
     }
     .offer-item {
       display: flex;
@@ -176,17 +273,17 @@
     }
     .offer-shop {
       font-weight: 600;
-      color: #ffffff;
+      color: var(--text-main);
       font-size: 13px;
       overflow-wrap: anywhere;
     }
     .offer-meta {
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--text-muted);
     }
     .offer-price {
       font-weight: 700;
-      color: #34d399;
+      color: var(--green-text);
       white-space: nowrap;
     }
     /* Sold-out, discontinued and bait rows: a last price, not an offer (DOS/Rate#1297). */
@@ -196,30 +293,30 @@
     }
     .offer-mark {
       display: inline-block;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 700;
       padding: 1px 6px;
       border-radius: 999px;
       margin-left: 4px;
     }
     .offer-mark-muted {
-      background: rgba(156, 163, 175, 0.18);
-      color: #d1d5db;
+      background: var(--surface-neutral);
+      color: var(--text-subtle);
     }
     .offer-mark-warn {
-      background: rgba(245, 158, 11, 0.18);
-      color: #fbbf24;
+      background: var(--surface-amber);
+      color: var(--amber-text);
     }
     .offer-mark-best {
-      background: rgba(45, 186, 105, 0.18);
-      color: #34d399;
+      background: var(--surface-green);
+      color: var(--green-text);
     }
     .offer-mark-info {
-      background: rgba(59, 130, 246, 0.18);
-      color: #60a5fa;
+      background: var(--surface-blue);
+      color: var(--blue-text);
     }
     .offer-trust-high {
-      color: #34d399;
+      color: var(--green-text);
       font-weight: 600;
     }
     .btn-row {
@@ -243,7 +340,7 @@
     .btn-secondary {
       flex: 1;
       background: var(--bg-card-alt);
-      color: #ffffff;
+      color: var(--text-main);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 9px 12px;
@@ -253,31 +350,103 @@
       text-align: center;
       text-decoration: none;
     }
+    .btn-secondary:hover {
+      border-color: var(--border-strong);
+    }
     button.btn-secondary {
       font-family: inherit;
+    }
+    .settings-drawer {
+      padding: 0;
+      overflow: hidden;
+    }
+    .settings-summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-height: 40px;
+      padding: 10px 14px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-subtle);
+      cursor: pointer;
+      user-select: none;
+    }
+    .settings-summary::-webkit-details-marker {
+      display: none;
+    }
+    .settings-summary:hover {
+      background: var(--bg-card-alt);
+      color: var(--text-main);
+    }
+    .settings-chevron {
+      width: 7px;
+      height: 7px;
+      border-right: 1.8px solid currentColor;
+      border-bottom: 1.8px solid currentColor;
+      transform: rotate(45deg);
+      transition: transform 0.16s ease;
+      flex-shrink: 0;
+      margin-top: -3px;
+    }
+    .settings-drawer[open] .settings-chevron {
+      transform: rotate(-135deg);
+      margin-top: 3px;
+    }
+    .settings-body {
+      padding: 0 14px 14px;
+      border-top: 1px solid var(--border);
     }
     .privacy-row {
       display: flex;
       align-items: flex-start;
       gap: 8px;
-      font-size: 13px;
+      font-size: 12px;
+      line-height: 1.45;
       color: var(--text-muted);
-      margin-top: 8px;
+      margin-top: 10px;
+    }
+    .privacy-row strong {
+      color: var(--text-main);
+    }
+    .settings-advanced {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .settings-advanced-summary {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-subtle);
+      cursor: pointer;
+      user-select: none;
+    }
+    .settings-advanced-summary:hover {
+      color: var(--text-main);
+    }
+    .settings-label {
+      font-size: 12px;
+      color: var(--text-subtle);
     }
     .input-url {
       width: 100%;
-      background: var(--bg-card-alt);
-      color: #ffffff;
+      background: var(--bg-input);
+      color: var(--text-main);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 7px 10px;
       font-size: 13px;
       margin-top: 6px;
     }
+    .input-url::placeholder {
+      color: var(--text-muted);
+    }
     .btn-pin-alert {
       width: 100%;
       background: var(--bg-card-alt);
-      color: #ffffff;
+      color: var(--text-main);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 8px 12px;
@@ -288,9 +457,9 @@
       text-align: center;
     }
     .btn-pin-alert.active {
-      background: rgba(45, 186, 105, 0.16);
-      border-color: rgba(45, 186, 105, 0.5);
-      color: #34d399;
+      background: var(--surface-green);
+      border-color: var(--border-green);
+      color: var(--green-text);
     }
     .pinned-alert-row {
       padding: 8px 0;
@@ -310,7 +479,7 @@
     }
     .pin-remove-btn {
       background: var(--bg-card-alt);
-      color: var(--text-muted);
+      color: var(--text-subtle);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 4px 8px;
@@ -334,7 +503,7 @@
     .lang-btn {
       border: none;
       background: transparent;
-      color: var(--text-muted);
+      color: var(--text-subtle);
       font-family: inherit;
       font-size: 11px;
       font-weight: 700;
@@ -347,7 +516,7 @@
       color: #ffffff;
     }
     .bow-card {
-      border-color: #313847;
+      border-color: var(--border);
     }
     .bow-header {
       display: flex;
@@ -366,7 +535,7 @@
     .bow-heading {
       font-size: 14px;
       font-weight: 700;
-      color: #ffffff;
+      color: var(--text-main);
     }
     .bow-verdict {
       display: inline-block;
@@ -377,24 +546,24 @@
       white-space: nowrap;
     }
     .bow-verdict-buy_now {
-      background: rgba(45, 186, 105, 0.18);
-      color: #34d399;
-      border: 1px solid rgba(45, 186, 105, 0.45);
+      background: var(--surface-green);
+      color: var(--green-text);
+      border: 1px solid var(--border-green);
     }
     .bow-verdict-good_price {
-      background: rgba(59, 130, 246, 0.18);
-      color: #60a5fa;
-      border: 1px solid rgba(59, 130, 246, 0.45);
+      background: var(--surface-blue);
+      color: var(--blue-text);
+      border: 1px solid var(--border-blue);
     }
     .bow-verdict-wait_for_drop {
-      background: rgba(245, 158, 11, 0.18);
-      color: #fbbf24;
-      border: 1px solid rgba(245, 158, 11, 0.45);
+      background: var(--surface-amber);
+      color: var(--amber-text);
+      border: 1px solid var(--border-amber);
     }
     .bow-verdict-avoid_inflated {
-      background: rgba(216, 48, 48, 0.18);
-      color: #ff6b67;
-      border: 1px solid rgba(216, 48, 48, 0.45);
+      background: var(--surface-red);
+      color: var(--accent-text);
+      border: 1px solid var(--border-red);
     }
     .bow-confidence {
       display: flex;
@@ -411,13 +580,13 @@
       font-weight: 700;
     }
     .bow-band-high {
-      color: #34d399;
+      color: var(--green-text);
     }
     .bow-band-medium {
-      color: #fbbf24;
+      color: var(--amber-text);
     }
     .bow-band-low {
-      color: #9ca3af;
+      color: var(--text-muted);
     }
     .bow-meter {
       flex: 1;
@@ -431,13 +600,13 @@
     .bow-meter-fill {
       height: 100%;
       border-radius: 999px;
-      background: #9ca3af;
+      background: var(--text-muted);
     }
     .bow-meter-fill.bow-band-high {
-      background: #34d399;
+      background: var(--green);
     }
     .bow-meter-fill.bow-band-medium {
-      background: #fbbf24;
+      background: var(--amber);
     }
     .bow-chips {
       display: flex;
@@ -452,19 +621,19 @@
       border-radius: 999px;
       background: var(--bg-card-alt);
       border: 1px solid var(--border);
-      color: #d1d5db;
+      color: var(--text-subtle);
     }
     .bow-chip-ok {
-      border-color: rgba(45, 186, 105, 0.45);
-      color: #34d399;
+      border-color: var(--border-green);
+      color: var(--green-text);
     }
     .bow-chip-warn {
-      border-color: rgba(245, 158, 11, 0.45);
-      color: #fbbf24;
+      border-color: var(--border-amber);
+      color: var(--amber-text);
     }
     .bow-reason {
       font-size: 12.5px;
-      color: #d1d5db;
+      color: var(--text-subtle);
       margin-bottom: 10px;
       line-height: 1.45;
     }
@@ -491,8 +660,8 @@
       gap: 4px;
     }
     .bow-step-btn {
-      background: var(--bg-base);
-      color: #e5e7eb;
+      background: var(--bg-card);
+      color: var(--text-main);
       border: 1px solid var(--border);
       border-radius: 6px;
       padding: 5px 7px;
@@ -503,8 +672,8 @@
       white-space: nowrap;
     }
     .bow-step-btn:hover {
-      border-color: #60a5fa;
-      color: #ffffff;
+      border-color: var(--blue);
+      color: var(--blue-text);
     }
     .bow-compare-link {
       display: inline-flex;
@@ -513,23 +682,23 @@
       border-radius: 7px;
       font-size: 12px;
       font-weight: 600;
-      color: #cbd5e1;
+      color: var(--text-main);
       background: var(--bg-card-alt);
       border: 1px solid var(--border);
       text-decoration: none;
     }
     .bow-compare-link:hover {
-      border-color: #60a5fa;
-      color: #ffffff;
+      border-color: var(--blue);
+      color: var(--blue-text);
     }
     .bow-target-label {
       font-size: 11px;
-      color: var(--text-muted);
+      color: var(--text-subtle);
     }
     .bow-target-price {
       font-size: 14px;
       font-weight: 700;
-      color: #34d399;
+      color: var(--green-text);
     }
     .bow-pin-btn {
       background: var(--accent);
@@ -544,17 +713,17 @@
       white-space: nowrap;
     }
     .bow-pin-btn.active {
-      background: rgba(45, 186, 105, 0.16);
-      border-color: rgba(45, 186, 105, 0.5);
-      color: #34d399;
+      background: var(--surface-green);
+      border-color: var(--border-green);
+      color: var(--green-text);
     }
     .bow-notice {
       padding: 8px 10px;
       border-radius: 8px;
-      background: rgba(245, 158, 11, 0.12);
-      border: 1px solid rgba(245, 158, 11, 0.4);
+      background: var(--surface-amber);
+      border: 1px solid var(--border-amber);
       font-size: 12px;
-      color: #fcd34d;
+      color: var(--amber-text);
       line-height: 1.4;
     }
     .bow-target-hit-pill {
@@ -564,9 +733,9 @@
       border-radius: 999px;
       font-size: 11px;
       font-weight: 700;
-      background: rgba(45, 186, 105, 0.2);
-      border: 1px solid rgba(45, 186, 105, 0.55);
-      color: #34d399;
+      background: var(--surface-green);
+      border: 1px solid var(--border-green);
+      color: var(--green-text);
     }
     .bow-footer {
       margin-top: 8px;
@@ -583,35 +752,36 @@
       border-radius: 7px;
       font-size: 12px;
       font-weight: 700;
-      color: #e5e7eb;
+      color: var(--text-main);
       background: var(--bg-card-alt);
       border: 1px solid var(--border);
       text-decoration: none;
     }
     .bow-handoff-link:hover {
-      border-color: #60a5fa;
-      color: #ffffff;
+      border-color: var(--blue);
+      color: var(--blue-text);
     }
     .bow-handoff-link.prominent {
-      background: rgba(216, 48, 48, 0.18);
-      border-color: rgba(216, 48, 48, 0.55);
-      color: #fca5a5;
+      background: var(--surface-red);
+      border-color: var(--border-red);
+      color: var(--accent-text);
     }
     .bow-handoff-link.prominent:hover {
-      background: rgba(216, 48, 48, 0.28);
+      background: var(--accent);
+      border-color: var(--accent);
       color: #ffffff;
     }
     .bow-open-link {
       font-size: 12px;
       font-weight: 600;
-      color: #93c5fd;
+      color: var(--blue-text);
       text-decoration: none;
     }
     .bow-open-link:hover {
       text-decoration: underline;
     }
     .aid-card {
-      border-color: #2f3542;
+      border-color: var(--border);
     }
     .aid-header {
       display: flex;
@@ -630,12 +800,12 @@
     .aid-heading {
       font-size: 14px;
       font-weight: 700;
-      color: #ffffff;
+      color: var(--text-main);
     }
     .aid-view-all {
       font-size: 12px;
       font-weight: 600;
-      color: #93c5fd;
+      color: var(--blue-text);
       text-decoration: none;
       white-space: nowrap;
     }
@@ -655,10 +825,10 @@
       margin-bottom: 4px;
     }
     .aid-section-deal {
-      color: #34d399;
+      color: var(--green-text);
     }
     .aid-section-trap {
-      color: #ff6b67;
+      color: var(--accent-text);
     }
     .aid-row {
       display: flex;
@@ -666,7 +836,7 @@
       justify-content: space-between;
       gap: 8px;
       padding: 6px 0;
-      border-bottom: 1px solid rgba(42, 47, 58, 0.7);
+      border-bottom: 1px solid var(--divider-soft);
     }
     .aid-row:last-child {
       border-bottom: none;
@@ -685,7 +855,7 @@
     .aid-product-link {
       font-size: 12.5px;
       font-weight: 600;
-      color: #f3f4f6;
+      color: var(--text-main);
       text-decoration: none;
       overflow-wrap: anywhere;
     }
@@ -701,14 +871,14 @@
       white-space: nowrap;
     }
     .aid-pill-deal {
-      background: rgba(45, 186, 105, 0.16);
-      color: #34d399;
-      border: 1px solid rgba(45, 186, 105, 0.45);
+      background: var(--surface-green);
+      color: var(--green-text);
+      border: 1px solid var(--border-green);
     }
     .aid-pill-trap {
-      background: rgba(216, 48, 48, 0.16);
-      color: #ff6b67;
-      border: 1px solid rgba(216, 48, 48, 0.45);
+      background: var(--surface-red);
+      color: var(--accent-text);
+      border: 1px solid var(--border-red);
     }
     .aid-row-meta {
       display: flex;
@@ -724,23 +894,23 @@
       border-radius: 999px;
       font-size: 10px;
       font-weight: 700;
-      background: rgba(59, 130, 246, 0.16);
-      color: #60a5fa;
-      border: 1px solid rgba(59, 130, 246, 0.4);
+      background: var(--surface-blue);
+      color: var(--blue-text);
+      border: 1px solid var(--border-blue);
     }
     .aid-stars {
       font-weight: 700;
-      color: #fbbf24;
+      color: var(--amber-text);
       white-space: nowrap;
     }
     .aid-price {
       font-size: 12.5px;
       font-weight: 700;
-      color: #34d399;
+      color: var(--green-text);
       white-space: nowrap;
     }
     .aid-price-trap {
-      color: #ff6b67;
+      color: var(--accent-text);
     }
   </style>
 </head>
@@ -755,6 +925,10 @@
         <button id="btn-lang-vi" class="lang-btn" type="button" aria-pressed="true" data-i18n="langToggleVi">VI</button>
         <button id="btn-lang-en" class="lang-btn" type="button" aria-pressed="false" data-i18n="langToggleEn">EN</button>
       </div>
+      <button id="btn-theme-toggle" class="theme-btn" type="button" aria-pressed="false" data-i18n-aria-label="themeToggleToDarkAria">
+        <svg class="icon-moon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+        <svg class="icon-sun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+      </button>
       <button id="btn-refresh" class="refresh-btn" type="button" data-i18n="refresh"></button>
     </div>
   </div>
@@ -781,7 +955,7 @@
 
   <div id="panel-root" aria-live="polite">
     <div class="card">
-      <p style="color: #9ca3af;" data-i18n="panelLoading"></p>
+      <p style="color: var(--text-muted);" data-i18n="panelLoading"></p>
     </div>
   </div>
 
@@ -791,27 +965,37 @@
 
   <div id="pinned-alerts-slot"></div>
 
-  <div class="card">
-    <div class="card-title" data-i18n="privacyTitle"></div>
-    <label class="privacy-row">
-      <input type="checkbox" id="chk-crowd-optin" style="margin-top: 3px;" />
-      <span>
-        <strong data-i18n="optInTitle"></strong>
-        <span data-i18n="optInBody"></span>
-      </span>
-    </label>
-    <label class="privacy-row">
-      <input type="checkbox" id="chk-checkout-guard" checked style="margin-top: 3px;" />
-      <span>
-        <strong data-i18n="checkoutGuardToggleTitle"></strong>
-        <span data-i18n="checkoutGuardToggleBody"></span>
-      </span>
-    </label>
-    <div style="margin-top: 10px;">
-      <label for="inp-api-base" style="font-size: 13px; color: #9ca3af;" data-i18n="apiBaseLabel"></label>
-      <input id="inp-api-base" class="input-url" type="url" placeholder="https://rate.vn" />
+  <details class="card settings-drawer">
+    <summary class="settings-summary">
+      <span data-i18n="privacyTitle"></span>
+      <span class="settings-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="settings-body">
+      <label class="privacy-row">
+        <input type="checkbox" id="chk-crowd-optin" style="margin-top: 3px;" />
+        <span>
+          <strong data-i18n="optInTitle"></strong>
+          <span data-i18n="optInBody"></span>
+        </span>
+      </label>
+      <label class="privacy-row">
+        <input type="checkbox" id="chk-checkout-guard" checked style="margin-top: 3px;" />
+        <span>
+          <strong data-i18n="checkoutGuardToggleTitle"></strong>
+          <span data-i18n="checkoutGuardToggleBody"></span>
+        </span>
+      </label>
+      <details class="settings-advanced">
+        <summary class="settings-advanced-summary">
+          <span data-i18n="advancedSettingsTitle"></span>
+        </summary>
+        <div style="margin-top: 8px;">
+          <label for="inp-api-base" class="settings-label" data-i18n="apiBaseLabel"></label>
+          <input id="inp-api-base" class="input-url" type="url" placeholder="https://rate.vn" />
+        </div>
+      </details>
     </div>
-  </div>
+  </details>
 
   <script type="module" src="./sidepanel.js"></script>
 </body>

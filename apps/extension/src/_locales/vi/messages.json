@@ -903,6 +903,15 @@
   "langToggleAria": {
     "message": "Chọn ngôn ngữ giao diện"
   },
+  "themeToggleToDarkAria": {
+    "message": "Chuyển sang giao diện tối"
+  },
+  "themeToggleToLightAria": {
+    "message": "Chuyển sang giao diện sáng"
+  },
+  "advancedSettingsTitle": {
+    "message": "Cấu hình nâng cao"
+  },
   "onboardingStep1Badge": {
     "message": "Chào mừng đến với Rate"
   },
