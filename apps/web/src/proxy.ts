@@ -1084,7 +1084,10 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers':
+            'Content-Type, Accept, Authorization, X-Rate-Extension-Version',
           'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
+          Allow: 'GET, HEAD, OPTIONS',
           'Cache-Control': 'public, max-age=300',
           'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
           'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
@@ -1519,6 +1522,8 @@ export function localeProxy(req: NextRequest): NextResponse {
       }
     );
     response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    response.headers.set('Content-Signal', PUBLIC_CONTENT_SIGNAL_HEADER);
+    appendLinkHeader(response, API_DISCOVERY_LINK_HEADER);
     appendVaryHeader(response, 'Accept');
     return response;
   }
