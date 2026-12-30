@@ -142,6 +142,20 @@ function readReqBody(req) {
   });
 }
 
+// Fastest of up to 3 runs, stopping at the first one under the ceiling: a stall on a
+// contended CI runner hits one run, a super-linear regression hits all of them (DOS/Rate#6861).
+const LINEAR_TIME_CEILING_MS = 1000;
+
+function fastestRunMs(run) {
+  let bestMs = Infinity;
+  for (let attempt = 0; attempt < 3 && bestMs >= LINEAR_TIME_CEILING_MS; attempt += 1) {
+    const start = performance.now();
+    run();
+    bestMs = Math.min(bestMs, performance.now() - start);
+  }
+  return bestMs;
+}
+
 test('dry-run mode executes offline with zero network calls and passes all 19 probes', async () => {
   assert.equal(DEFAULT_SLUG, 'apple-iphone-16-pro-max-256gb');
   const report = await runAgentContractProbe({
@@ -1876,15 +1890,18 @@ test('issue #6569: GFM table URL extraction hardening and linear-time delimiter 
     false
   );
 
-  // 5. Linear-time check on 10,000-space indented lines (no quadratic backtracking).
-  const indent = ' '.repeat(10_000);
+  // 5. Linear-time check on 100,000-space indented lines (no quadratic backtracking).
+  const indent = ' '.repeat(100_000);
   const longHeader = `${indent}https://rate.vn|evil.example/\n${indent}---|---`;
   const longDelimiterLike = `${indent}|${'   -   |'.repeat(100)}x`;
-  const start = performance.now();
-  assert.equal(hasCanonicalRateOriginUrl(longHeader), false);
-  assert.equal(hasCanonicalRateOriginUrl(`${longDelimiterLike}\n${indent}https://rate.vn|evil.example/`), false);
-  const elapsedMs = performance.now() - start;
-  assert.ok(elapsedMs < 50, `Expected linear-time evaluation (< 50ms), took ${elapsedMs.toFixed(2)}ms`);
+  const elapsedMs = fastestRunMs(() => {
+    assert.equal(hasCanonicalRateOriginUrl(longHeader), false);
+    assert.equal(hasCanonicalRateOriginUrl(`${longDelimiterLike}\n${indent}https://rate.vn|evil.example/`), false);
+  });
+  assert.ok(
+    elapsedMs < LINEAR_TIME_CEILING_MS,
+    `Expected linear-time evaluation (< ${LINEAR_TIME_CEILING_MS}ms), took ${elapsedMs.toFixed(2)}ms`
+  );
 
   // 6. Column-0 URLs after a line containing a URL must refresh table state (no newline off-by-one).
   assert.equal(
@@ -2333,16 +2350,16 @@ test('issue #6594: depth>=1 blockquote list pop, same-line nested markers, and b
   );
   // Bounded loop count prevents pathological slowdown on deeply nested same-line markers.
   // Blank line closes the list items before the top-level table (#6660).
-  const deepNestedLine = `${'1. '.repeat(200)}\`\`\``;
-  const nestedStart = performance.now();
-  assert.equal(
-    hasCanonicalRateOriginUrl(`${deepNestedLine}\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes`),
-    true
-  );
-  const nestedElapsedMs = performance.now() - nestedStart;
+  const deepNestedLine = `${'1. '.repeat(20_000)}\`\`\``;
+  const nestedElapsedMs = fastestRunMs(() => {
+    assert.equal(
+      hasCanonicalRateOriginUrl(`${deepNestedLine}\n\nEndpoint|Notes\n---|---\nhttps://rate.vn|Notes`),
+      true
+    );
+  });
   assert.ok(
-    nestedElapsedMs < 50,
-    `Expected bounded same-line list parsing (< 50ms), took ${nestedElapsedMs.toFixed(2)}ms`
+    nestedElapsedMs < LINEAR_TIME_CEILING_MS,
+    `Expected bounded same-line list parsing (< ${LINEAR_TIME_CEILING_MS}ms), took ${nestedElapsedMs.toFixed(2)}ms`
   );
 
   // (3) Bare empty list markers at EOL (`10.`, `-`, `*`, `+`, `1)`, trailing whitespace).
@@ -3358,14 +3375,18 @@ test('issue #6650: track CommonMark 4.6 type-7 HTML blocks', () => {
   );
 
   // Linear-time safety check on adversarial long malformed open tag (no ReDoS).
-  const hostile = `<custom-el${'  data-a="1"'.repeat(2000)}!`;
-  const t0 = performance.now();
-  assert.deepEqual(summarizeLineStates(`${hostile}\na | b\n-|-`), [
-    'none(c=false)',
-    'header(c=true)',
-    'delimiter(c=true)',
-  ]);
-  assert.ok(performance.now() - t0 < 500);
+  const hostile = `<custom-el${'  data-a="1"'.repeat(20_000)}!`;
+  const elapsedMs = fastestRunMs(() => {
+    assert.deepEqual(summarizeLineStates(`${hostile}\na | b\n-|-`), [
+      'none(c=false)',
+      'header(c=true)',
+      'delimiter(c=true)',
+    ]);
+  });
+  assert.ok(
+    elapsedMs < LINEAR_TIME_CEILING_MS,
+    `Expected linear-time type-7 tag scan (< ${LINEAR_TIME_CEILING_MS}ms), took ${elapsedMs.toFixed(2)}ms`
+  );
 });
 
 test('issue #6651: terminate GFM table body on list-marker lines', () => {

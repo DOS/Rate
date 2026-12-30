@@ -61,11 +61,22 @@ async function main() {
   // Order of the input does not matter.
   assert.deepEqual([...implausiblyLowIndexes([3100, 700, 3000])], [1]);
   // Large lists stay fast (sorted once).
-  const many = Array.from({ length: 5000 }, (_, i) => 1_000_000 + i);
+  const many = Array.from({ length: 200_000 }, (_, i) => 1_000_000 + i);
   many.push(100_000);
-  const started = Date.now();
-  assert.deepEqual([...implausiblyLowIndexes(many)], [5000]);
-  assert.ok(Date.now() - started < 200, 'implausiblyLowIndexes is O(n log n)');
+  // Fastest of up to 3 runs, so one CI scheduling stall cannot fail the suite. At
+  // this size an O(n^2) pass takes several seconds on every run (DOS/Rate#6861).
+  const ceilingMs = 1000;
+  let fastestMs = Infinity;
+  for (let attempt = 0; attempt < 3 && fastestMs >= ceilingMs; attempt += 1) {
+    const started = performance.now();
+    const flagged = implausiblyLowIndexes(many);
+    fastestMs = Math.min(fastestMs, performance.now() - started);
+    assert.deepEqual([...flagged], [200_000]);
+  }
+  assert.ok(
+    fastestMs < ceilingMs,
+    `implausiblyLowIndexes is O(n log n), took ${fastestMs.toFixed(1)}ms`
+  );
 
   // With three offers, two equal low prices are the market, not bait.
   assert.equal(implausiblyLowIndexes([700, 700, 3000]).size, 0);

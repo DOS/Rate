@@ -31,6 +31,20 @@ const DATASET_PATH = path.join(__dirname, 'cases.ai-wave192.json');
 const SCORER_PATH = path.join(__dirname, 'ai-feature-scorer.mjs');
 const README_PATH = path.join(__dirname, 'README.md');
 
+// Fastest of up to 3 runs, stopping at the first one under the ceiling: a stall on a
+// contended CI runner hits one run, a super-linear regression hits all of them (DOS/Rate#6861).
+const LINEAR_TIME_CEILING_MS = 1000;
+
+function fastestRunMs(run) {
+  let bestMs = Infinity;
+  for (let attempt = 0; attempt < 3 && bestMs >= LINEAR_TIME_CEILING_MS; attempt += 1) {
+    const start = performance.now();
+    run();
+    bestMs = Math.min(bestMs, performance.now() - start);
+  }
+  return bestMs;
+}
+
 test('foldVietnameseText folds Vietnamese diacritics and d-stroke deterministically', () => {
   assert.equal(
     foldVietnameseText('  Điện   thoại   Đồng hồ ĐẸP  16GB  '),
@@ -1640,12 +1654,16 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
   }
 
   // ReDoS safety: pathological separator and grouped-digit payloads must resolve quickly.
-  const start = Date.now();
-  assert.equal(CCCD_PII_RE.test(`CCCD${'.('.repeat(20000)}`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD ${'0-'.repeat(20000)}`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD ${'1'.repeat(20000)}X`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD 100${'.000'.repeat(5000)}X`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD 100${'.000'.repeat(5000)} đồng đăng`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD 100${' 000'.repeat(5000)} đồng văn phòng phẩm`), false);
-  assert.ok(Date.now() - start < 250, `CCCD_PII_RE took too long: ${Date.now() - start}ms`);
+  const elapsedMs = fastestRunMs(() => {
+    assert.equal(CCCD_PII_RE.test(`CCCD${'.('.repeat(40_000)}`), false);
+    assert.equal(CCCD_PII_RE.test(`CCCD ${'0-'.repeat(40_000)}`), false);
+    assert.equal(CCCD_PII_RE.test(`CCCD ${'1'.repeat(40_000)}X`), false);
+    assert.equal(CCCD_PII_RE.test(`CCCD 100${'.000'.repeat(10_000)}X`), false);
+    assert.equal(CCCD_PII_RE.test(`CCCD 100${'.000'.repeat(10_000)} đồng đăng`), false);
+    assert.equal(CCCD_PII_RE.test(`CCCD 100${' 000'.repeat(10_000)} đồng văn phòng phẩm`), false);
+  });
+  assert.ok(
+    elapsedMs < LINEAR_TIME_CEILING_MS,
+    `CCCD_PII_RE took too long: ${elapsedMs.toFixed(1)}ms (expected < ${LINEAR_TIME_CEILING_MS}ms)`
+  );
 });

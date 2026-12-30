@@ -63,6 +63,10 @@ function makePlace(
   };
 }
 
+// Just under the default COVER_TIMEOUT_MS: a loader that ignored the short test
+// deadline would wait the full default, while a slow CI runner still passes (DOS/Rate#6861).
+const BOUNDED_WAIT_CEILING_MS = COVER_TIMEOUT_MS - 100;
+
 describe('place photo bridge loader hardening (Wave 159 / DOS/Rate#5518)', () => {
   describe('shared bounded outer deadline', () => {
     it('aborts when readGooglePlaceId stalls past deadlineMs and suppresses late rejections', async () => {
@@ -87,7 +91,10 @@ describe('place photo bridge loader hardening (Wave 159 / DOS/Rate#5518)', () =>
         const elapsed = Date.now() - started;
 
         assert.equal(result, null);
-        assert.ok(elapsed < 500, `expected bounded wait, got ${elapsed}ms`);
+        assert.ok(
+          elapsed < BOUNDED_WAIT_CEILING_MS,
+          `expected bounded wait, got ${elapsed}ms`
+        );
         assert.equal(calls.photos.length, 0);
 
         stalled.reject?.(new Error('late readGooglePlaceId failure'));
@@ -123,7 +130,10 @@ describe('place photo bridge loader hardening (Wave 159 / DOS/Rate#5518)', () =>
         const elapsed = Date.now() - started;
 
         assert.equal(result, null);
-        assert.ok(elapsed < 500, `expected bounded wait, got ${elapsed}ms`);
+        assert.ok(
+          elapsed < BOUNDED_WAIT_CEILING_MS,
+          `expected bounded wait, got ${elapsed}ms`
+        );
         assert.deepEqual(seenOptions, {
           skip: 0,
           count: 1,
@@ -221,7 +231,7 @@ describe('place photo bridge loader hardening (Wave 159 / DOS/Rate#5518)', () =>
       const elapsed = Date.now() - started;
       assert.equal(result, null);
       assert.ok(
-        elapsed < 500,
+        elapsed < BOUNDED_WAIT_CEILING_MS,
         `expected remaining ~25ms timeout, got ${elapsed}ms`
       );
     });

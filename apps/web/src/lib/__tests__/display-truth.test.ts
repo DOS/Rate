@@ -809,16 +809,33 @@ assert.equal(
     roundTripOrdered.plausibilityOffers
   )
 );
-const largeAlternatingOffers = Array.from({ length: 3000 }, (_, i) => ({
+// A narrow price range, so no offer is flagged as implausibly low and the
+// median cutoff pass (skipped when any offer is flagged) is timed too.
+const largeAlternatingOffers = Array.from({ length: 200_000 }, (_, i) => ({
   id: `offer-${i}`,
-  price_current: 3_000_000 + i * 1_000,
+  price_current: 3_000_000 + i * 10,
   availability: (i % 2 === 0 ? 'in_stock' : 'out_of_stock') as
     'in_stock' | 'out_of_stock',
 }));
-const sortStartedAt = Date.now();
-const orderedLarge = orderInspectOffers(largeAlternatingOffers);
-assert.equal(orderedLarge.listedOffers.length, 3000);
-assert.ok(Date.now() - sortStartedAt < 100, 'orderInspectOffers is O(n log n)');
+// Fastest of up to 3 runs, so one CI scheduling stall cannot fail the suite. At
+// this size an O(n^2) pass takes several seconds on every run (DOS/Rate#6861).
+const SORT_CEILING_MS = 2000;
+let fastestSortMs = Infinity;
+for (
+  let attempt = 0;
+  attempt < 3 && fastestSortMs >= SORT_CEILING_MS;
+  attempt += 1
+) {
+  const sortStartedAt = performance.now();
+  const orderedLarge = orderInspectOffers(largeAlternatingOffers);
+  fastestSortMs = Math.min(fastestSortMs, performance.now() - sortStartedAt);
+  assert.equal(orderedLarge.listedOffers.length, 200_000);
+  assert.equal(orderedLarge.implausibleOfferIds.size, 0);
+}
+assert.ok(
+  fastestSortMs < SORT_CEILING_MS,
+  `orderInspectOffers is O(n log n), took ${fastestSortMs.toFixed(1)}ms`
+);
 for (const locale of LOCALES) {
   const inspectClientMsgs = pickClientMessages(readLocale(locale), 'inspect');
   const detailSubset = inspectClientMsgs.productDetail as
