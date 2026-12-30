@@ -446,6 +446,10 @@ describe('GET / OPTIONS /api/v1/rate/lookup hardening (DOS/Rate#5662)', () => {
           oversizedRes.headers.get('x-content-type-options'),
           'nosniff'
         );
+        assert.equal(
+          ((await oversizedRes.json()) as { code?: string }).code,
+          'INVALID_QUERY'
+        );
         assert.equal(queries.length, queryCountBeforeCap);
 
         // 9. Malformed or throwing request.url returns 400 no-store + nosniff
@@ -458,6 +462,10 @@ describe('GET / OPTIONS /api/v1/rate/lookup hardening (DOS/Rate#5662)', () => {
         assert.equal(
           badUrlRes.headers.get('x-content-type-options'),
           'nosniff'
+        );
+        assert.equal(
+          ((await badUrlRes.json()) as { code?: string }).code,
+          'INVALID_QUERY'
         );
 
         const throwingUrlReq = {
@@ -477,6 +485,10 @@ describe('GET / OPTIONS /api/v1/rate/lookup hardening (DOS/Rate#5662)', () => {
         assert.equal(
           throwingUrlRes.headers.get('x-content-type-options'),
           'nosniff'
+        );
+        assert.equal(
+          ((await throwingUrlRes.json()) as { code?: string }).code,
+          'INVALID_QUERY'
         );
 
         // 10. Throwing request.nextUrl getter propagates to 500 no-store + nosniff
@@ -501,6 +513,10 @@ describe('GET / OPTIONS /api/v1/rate/lookup hardening (DOS/Rate#5662)', () => {
         assert.equal(
           throwingNextUrlRes.headers.get('x-content-type-options'),
           'nosniff'
+        );
+        assert.equal(
+          ((await throwingNextUrlRes.json()) as { code?: string }).code,
+          'INTERNAL_ERROR'
         );
       }
     );
@@ -530,12 +546,17 @@ describe('GET / OPTIONS /api/v1/rate/lookup hardening (DOS/Rate#5662)', () => {
         assert.equal(res.headers.get('access-control-allow-origin'), '*');
         const raw = await res.text();
         assert.equal(raw.includes('PGRST002'), false);
-        const body = JSON.parse(raw) as { ok: boolean; error: string };
+        const body = JSON.parse(raw) as {
+          ok: boolean;
+          error: string;
+          code: string;
+        };
         assert.equal(body.ok, false);
         assert.equal(
           body.error,
           'Rate lookup service is temporarily unavailable'
         );
+        assert.equal(body.code, 'SERVICE_UNAVAILABLE');
       }
     );
 
@@ -597,6 +618,10 @@ describe('GET / OPTIONS /api/v1/rate/lookup hardening (DOS/Rate#5662)', () => {
         const raw = await res.text();
         assert.equal(raw.includes('exploded'), false);
         assert.equal(raw.includes('upstream boom'), false);
+        assert.equal(
+          (JSON.parse(raw) as { code?: string }).code,
+          'INTERNAL_ERROR'
+        );
       }
     );
   });

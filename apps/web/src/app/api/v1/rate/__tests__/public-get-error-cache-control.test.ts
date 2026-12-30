@@ -442,6 +442,10 @@ async function testVersus() {
     new NextRequest('http://localhost/api/v1/rate/versus?slugA=same&slugB=same')
   );
   assertNoStoreErrorHeaders(res400, 400, 'versus 400');
+  assert.equal(
+    ((await res400.json()) as { code?: string }).code,
+    'INVALID_QUERY'
+  );
 
   // 404: variant pin with invalid item slug grammar (starts with '-')
   const res404PinGrammar = await GET(
@@ -452,9 +456,11 @@ async function testVersus() {
   assertNoStoreErrorHeaders(res404PinGrammar, 404, 'versus 404 pin grammar');
   const body404Pin = (await res404PinGrammar.json()) as {
     ok: boolean;
+    code?: string;
     requested_pair?: string[];
   };
   assert.equal(body404Pin.ok, false);
+  assert.equal(body404Pin.code, 'NOT_FOUND');
   assert.deepEqual(body404Pin.requested_pair, [
     '-bad-slug@128gb',
     'test-phone-beta',
@@ -472,9 +478,11 @@ async function testVersus() {
     assertNoStoreErrorHeaders(res404Plan, 404, 'versus 404 plan not_found');
     const body404Plan = (await res404Plan.json()) as {
       ok: boolean;
+      code?: string;
       requested_pair?: string[];
     };
     assert.equal(body404Plan.ok, false);
+    assert.equal(body404Plan.code, 'NOT_FOUND');
     assert.deepEqual(body404Plan.requested_pair, [
       'missing-one',
       'missing-two',
@@ -496,9 +504,11 @@ async function testVersus() {
     assertNoStoreErrorHeaders(res404Compared, 404, 'versus 404 compared < 2');
     const body404Compared = (await res404Compared.json()) as {
       ok: boolean;
+      code?: string;
       requested_pair?: string[];
     };
     assert.equal(body404Compared.ok, false);
+    assert.equal(body404Compared.code, 'NOT_FOUND');
     assert.deepEqual(body404Compared.requested_pair, [
       'missing-one',
       'missing-two',

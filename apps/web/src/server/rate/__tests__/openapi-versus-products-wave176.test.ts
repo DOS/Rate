@@ -369,7 +369,7 @@ describe('Wave 176 OpenAPI versus and products 400/503 parity (DOS/Rate#5748)', 
     };
     assert.equal(invalidPairBody.ok, false);
     assert.match(String(invalidPairBody.error ?? ''), /1v1 pair/i);
-    assert.equal(invalidPairBody.code, undefined);
+    assert.equal(invalidPairBody.code, 'INVALID_QUERY');
 
     // Live GET /api/v1/rate/products source + runtime 400 INVALID_QUERY checks
     const productsSrc = readFileSync(

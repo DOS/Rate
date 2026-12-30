@@ -679,7 +679,8 @@ async function handleLeaderboardGet(req: NextRequest) {
         500,
         'Failed to compute Rate leaderboard ranking',
         safeIsError(extracted.error) ? extracted.error : undefined,
-        PUBLIC_API_ERROR_HEADERS
+        PUBLIC_API_ERROR_HEADERS,
+        'INTERNAL_ERROR'
       );
     }
     if (extracted.kind === 'invalid_url') {
@@ -1008,7 +1009,8 @@ async function handleLeaderboardGet(req: NextRequest) {
       500,
       'Failed to compute Rate leaderboard ranking',
       safeIsError(err) ? err : undefined,
-      PUBLIC_API_ERROR_HEADERS
+      PUBLIC_API_ERROR_HEADERS,
+      'INTERNAL_ERROR'
     );
   }
 }
@@ -1045,7 +1047,8 @@ export async function GET(req: NextRequest) {
         500,
         'Failed to compute Rate leaderboard ranking',
         safeIsError(err) ? err : undefined,
-        PUBLIC_API_ERROR_HEADERS
+        PUBLIC_API_ERROR_HEADERS,
+        'INTERNAL_ERROR'
       );
     }
   }

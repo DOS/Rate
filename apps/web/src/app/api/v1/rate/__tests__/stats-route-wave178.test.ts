@@ -367,6 +367,7 @@ describe('Wave 178: /api/v1/rate/stats 503 outages, URL bounds, nosniff, and cyc
             assert.deepEqual(await res.json(), {
               ok: false,
               error: 'Failed to fetch platform stats',
+              code: 'INTERNAL_ERROR',
             });
           }
         );
@@ -390,6 +391,7 @@ describe('Wave 178: /api/v1/rate/stats 503 outages, URL bounds, nosniff, and cyc
             assert.deepEqual(await res.json(), {
               ok: false,
               error: 'Failed to fetch platform stats',
+              code: 'INTERNAL_ERROR',
             });
           }
         );
@@ -406,6 +408,7 @@ describe('Wave 178: /api/v1/rate/stats 503 outages, URL bounds, nosniff, and cyc
           assert.deepEqual(await res.json(), {
             ok: false,
             error: 'Failed to fetch platform stats',
+            code: 'INTERNAL_ERROR',
           });
         });
       } finally {

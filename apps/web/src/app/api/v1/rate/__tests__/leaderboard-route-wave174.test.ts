@@ -420,10 +420,15 @@ describe('Wave 174: /api/v1/rate/leaderboard 503 outages, URL bounds, nosniff, a
             500,
             'throwing isRateDataUnavailableError guard'
           );
-          const body = (await res.json()) as { ok: boolean; error: string };
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code: string;
+          };
           assert.deepEqual(body, {
             ok: false,
             error: 'Failed to compute Rate leaderboard ranking',
+            code: 'INTERNAL_ERROR',
           });
           assert.equal(body.error.includes('SQL'), false);
         }
