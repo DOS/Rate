@@ -10051,8 +10051,8 @@ async function executeCompareDevicesByUseCase(
         category_criteria_scores_5: scored.categoryCriteria,
         use_case_score_5: useCaseScore5,
         use_case_score_10:
-          useCaseScore5 != null
-            ? roundScore(displayedScore5(useCaseScore5) * 2, 1)
+          useCaseScore5 != null && useCaseScore5 > 0
+            ? roundScore(Math.min(5, useCaseScore5) * 2, 1)
             : null,
         authentic_review_count: scored.authenticReviewCount,
         filtered_noise_review_count: scored.filteredNoiseReviewCount,
@@ -13010,11 +13010,7 @@ async function executeGetCategoryLeaderboard(
       entry.combinedScore5 > 0 ? displayedScore5(entry.combinedScore5) : null;
     const buyerStars =
       entry.userScore5 > 0 ? displayedScore5(entry.userScore5) : null;
-    const expertStarsRaw = expertScore10ToStars5(entry.expertScore10);
-    const expertStars =
-      expertStarsRaw !== null && expertStarsRaw > 0
-        ? displayedScore5(expertStarsRaw)
-        : null;
+    const expertStars = expertScore10ToStars5(entry.expertScore10);
     const activeStars =
       entry.activeScore5 > 0 ? displayedScore5(entry.activeScore5) : null;
     const citationUrl =
@@ -13268,13 +13264,7 @@ async function executeGetReviewerProfile(
     .filter((entry): entry is Record<string, unknown> => isPlainRecord(entry))
     .slice(0, MAX_MCP_RESULT_ITEMS)
     .map((entry) => {
-      const convertedStars = expertScore10ToStars5(
-        safeGetOwn(entry, 'score10')
-      );
-      const rating5 =
-        convertedStars !== null && convertedStars > 0
-          ? displayedScore5(convertedStars)
-          : null;
+      const rating5 = expertScore10ToStars5(safeGetOwn(entry, 'score10'));
       const rawTargetHref = safeStringOrNull(safeGetOwn(entry, 'targetHref'));
       const targetUrl =
         rawTargetHref && rawTargetHref.startsWith('/')
