@@ -165,7 +165,10 @@ function assertReviewItemSecurityHeaders(
   res: Response,
   expectedStatus: number,
   label: string,
-  options: { readonly allowLongReset?: boolean } = {}
+  options: {
+    readonly allowLongReset?: boolean;
+    readonly expectedPolicy?: string;
+  } = {}
 ): void {
   assert.equal(res.status, expectedStatus, `${label}: unexpected status`);
   assert.equal(
@@ -211,10 +214,11 @@ function assertReviewItemSecurityHeaders(
     '15',
     `${label}: expected RateLimit-Limit: 15 (never 120)`
   );
+  const expectedPolicy = options.expectedPolicy ?? '15;w=60';
   assert.equal(
     res.headers.get('ratelimit-policy'),
-    '15;w=60',
-    `${label}: expected RateLimit-Policy: 15;w=60 (never 120;w=60)`
+    expectedPolicy,
+    `${label}: expected RateLimit-Policy: ${expectedPolicy} (never 120;w=60)`
   );
   const remaining = Number(res.headers.get('ratelimit-remaining'));
   assert.ok(
@@ -953,7 +957,7 @@ describe('Wave 190: /api/v1/rate/reviews/[id] rate-limit policy, URL bounds, nos
         );
       });
 
-      // RPC SQLSTATE 54000 -> 429 with 86400 Retry-After and 15;w=60 policy
+      // RPC SQLSTATE 54000 -> 429 with 86400 Retry-After and 15;w=86400 policy
       await withStubbedReviewItemRoute(
         {
           rpcHandler: async () => ({
@@ -969,6 +973,7 @@ describe('Wave 190: /api/v1/rate/reviews/[id] rate-limit policy, URL bounds, nos
           );
           assertReviewItemSecurityHeaders(patchRes, 429, 'PATCH RPC 54000', {
             allowLongReset: true,
+            expectedPolicy: '15;w=86400',
           });
           assert.equal(patchRes.headers.get('retry-after'), '86400');
           assert.equal(patchRes.headers.get('ratelimit-reset'), '86400');
@@ -980,6 +985,7 @@ describe('Wave 190: /api/v1/rate/reviews/[id] rate-limit policy, URL bounds, nos
           );
           assertReviewItemSecurityHeaders(delRes, 429, 'DELETE RPC 54000', {
             allowLongReset: true,
+            expectedPolicy: '15;w=86400',
           });
           assert.equal(delRes.headers.get('retry-after'), '86400');
           assert.equal(delRes.headers.get('ratelimit-reset'), '86400');

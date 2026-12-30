@@ -205,8 +205,14 @@ function assertThrottled429Headers(res: Response, label: string): void {
   );
   assert.equal(
     res.headers.get('ratelimit-policy'),
-    null,
-    `${label}: 429 must not leak default RateLimit-Policy`
+    '10;w=86400',
+    `${label}: 429 RateLimit-Policy mismatch`
+  );
+  assert.ok(
+    (res.headers.get('access-control-expose-headers') ?? '').includes(
+      'RateLimit-Policy'
+    ),
+    `${label}: 429 must expose RateLimit-Policy`
   );
 }
 

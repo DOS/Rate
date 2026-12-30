@@ -762,6 +762,13 @@ describe('POST /api/reviews/[id]/vote PostgREST envelope hardening (Wave 132 / #
         });
         assert.equal(res.status, 429, `54000 with status=${String(status)}`);
         assert.equal(res.headers.get('retry-after'), '3600');
+        assert.equal(res.headers.get('ratelimit-limit'), '60');
+        assert.equal(res.headers.get('ratelimit-policy'), '60;w=3600');
+        assert.ok(
+          (res.headers.get('access-control-expose-headers') ?? '').includes(
+            'RateLimit-Policy'
+          )
+        );
         assert.equal(res.headers.get('cache-control'), 'private, no-store');
         assert.equal(
           ((await res.json()) as { code?: string }).code,
@@ -785,6 +792,13 @@ describe('POST /api/reviews/[id]/vote PostgREST envelope hardening (Wave 132 / #
       });
       assert.equal(res.status, 429);
       assert.equal(res.headers.get('retry-after'), '3600');
+      assert.equal(res.headers.get('ratelimit-limit'), '60');
+      assert.equal(res.headers.get('ratelimit-policy'), '60;w=3600');
+      assert.ok(
+        (res.headers.get('access-control-expose-headers') ?? '').includes(
+          'RateLimit-Policy'
+        )
+      );
       assert.equal(
         ((await res.json()) as { code?: string }).code,
         'RATE_LIMIT_EXCEEDED'

@@ -1257,7 +1257,8 @@ export async function POST(
           rateLimitExceededResponse(
             'Daily submission limit reached (10 per 24h)',
             headers,
-            3600
+            86_400,
+            { limit: 10, windowSeconds: 86_400 }
           )
         );
       }

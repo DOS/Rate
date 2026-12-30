@@ -788,7 +788,9 @@ describe('social-link Wave 150 hardening (DOS/Rate#5399)', () => {
         routeCtx()
       );
       assert.equal(quotaRes.status, 429);
-      assert.equal(quotaRes.headers.get('retry-after'), '3600');
+      assert.equal(quotaRes.headers.get('retry-after'), '86400');
+      assert.equal(quotaRes.headers.get('ratelimit-limit'), '10');
+      assert.equal(quotaRes.headers.get('ratelimit-policy'), '10;w=86400');
 
       stubPostgrestEnvelope({
         data: null,
