@@ -1,7 +1,11 @@
 import 'server-only';
 import { NextResponse, type NextRequest } from 'next/server';
 import { buildRateOpenApiSpec } from './openapi';
-import { withPublicApiTelemetry } from './agent-telemetry';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  withPublicApiTelemetry,
+} from './agent-telemetry';
 import { PUBLIC_API_CORS_HEADERS, jsonApiError } from './api-handler';
 import { createLogger, serializeError } from '@/lib/logger';
 import {
@@ -679,6 +683,7 @@ export async function handleOpenApiOptions(): Promise<NextResponse> {
     headers: PUBLIC_API_CORS_HEADERS,
   });
   response.headers.set('X-Content-Type-Options', 'nosniff');
+  response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   return response;
 }
 
