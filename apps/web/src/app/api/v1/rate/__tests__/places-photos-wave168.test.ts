@@ -8,6 +8,8 @@ import {
   PlacePhotoValidationError,
 } from '@/server/rate/place-photo-processor';
 import {
+  PLACE_PHOTO_UPLOAD_WINDOW_SECONDS,
+  checkPlacePhotoUploadRateLimit,
   resetPlacePhotoRateLimitersForTests,
   resetPlacePhotosTestOverrides,
   type PlacePhotosAdminClient,
@@ -740,6 +742,56 @@ describe('Wave 168: /api/v1/rate/places/[id]/photos hardening (DOS/Rate#5635)', 
           }
         );
       }
+      // 4. POST 429 emits and exposes canonical RateLimit-Policy
+      assert.equal(
+        checkPlacePhotoUploadRateLimit('policy-window-user').windowSeconds,
+        PLACE_PHOTO_UPLOAD_WINDOW_SECONDS
+      );
+      await withStubbedRouteDeps(
+        {
+          placePhotos: {
+            authenticatePlacePhotoUser: async () => makeAuthOk(),
+            buildPlacePhotosResponseHeaders: () => ({
+              origin: ALLOWED_ORIGIN,
+              originAllowed: true,
+              headers: {
+                'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
+                'RateLimit-Policy': '999;w=1',
+              },
+            }),
+            checkPlacePhotoUploadRateLimit: () => ({
+              allowed: false,
+              limit: 20,
+              remaining: 0,
+              resetSeconds: 120,
+              retryAfterSeconds: 120,
+              windowSeconds: 600,
+            }),
+          },
+        },
+        async (route) => {
+          const res = await route.POST(
+            await makeValidUploadRequest(),
+            makeContext()
+          );
+          assert.equal(res.status, 429);
+          assertSecurityHeaders(res, 'POST 429 RateLimit-Policy', {
+            expectAllowOrigin: ALLOWED_ORIGIN,
+          });
+          assert.equal(res.headers.get('ratelimit-limit'), '20');
+          assert.equal(res.headers.get('ratelimit-remaining'), '0');
+          assert.equal(res.headers.get('ratelimit-reset'), '120');
+          assert.equal(res.headers.get('retry-after'), '120');
+          assert.equal(res.headers.get('ratelimit-policy'), '20;w=600');
+          const exposeTokens = (
+            res.headers.get('access-control-expose-headers') ?? ''
+          )
+            .toLowerCase()
+            .split(',')
+            .map((s) => s.trim());
+          assert.equal(exposeTokens.includes('ratelimit-policy'), true);
+        }
+      );
     });
   });
 

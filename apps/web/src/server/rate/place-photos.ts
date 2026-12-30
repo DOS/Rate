@@ -38,7 +38,9 @@ export const PLACE_PHOTO_REPORT_NOTE_MAX = 280;
 export const PLACE_PHOTO_MODERATION_REASON_MAX = 500;
 export const PLACE_PHOTO_BUCKET = PLACE_PHOTO_STORAGE_BUCKET;
 export const PLACE_PHOTO_UPLOAD_RATE_LIMIT = 20;
+export const PLACE_PHOTO_UPLOAD_WINDOW_SECONDS = 600;
 export const PLACE_PHOTO_REPORT_RATE_LIMIT = 15;
+export const PLACE_PHOTO_REPORT_WINDOW_SECONDS = 600;
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1257,7 +1259,7 @@ let cachedReadClient: PlacePhotosAdminClient | null = null;
 
 function createUploadLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
+    windowMs: PLACE_PHOTO_UPLOAD_WINDOW_SECONDS * 1_000,
     maxRequests: PLACE_PHOTO_UPLOAD_RATE_LIMIT,
     maxBuckets: 5_000,
   });
@@ -1265,7 +1267,7 @@ function createUploadLimiter() {
 
 function createReportLimiter() {
   return new BoundedSlidingWindowRateLimiter({
-    windowMs: 10 * 60_000,
+    windowMs: PLACE_PHOTO_REPORT_WINDOW_SECONDS * 1_000,
     maxRequests: PLACE_PHOTO_REPORT_RATE_LIMIT,
     maxBuckets: 5_000,
   });
@@ -1280,6 +1282,7 @@ export function checkPlacePhotoUploadRateLimit(userId: string): {
   remaining: number;
   resetSeconds: number;
   retryAfterSeconds: number;
+  windowSeconds: number;
 } {
   const result = uploadRateLimiter.check(`place-photo-upload:${userId}`);
   return {
@@ -1288,6 +1291,7 @@ export function checkPlacePhotoUploadRateLimit(userId: string): {
     remaining: result.remaining,
     resetSeconds: result.resetSeconds,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: PLACE_PHOTO_UPLOAD_WINDOW_SECONDS,
   };
 }
 
@@ -1297,6 +1301,7 @@ export function checkPlacePhotoReportRateLimit(userId: string): {
   remaining: number;
   resetSeconds: number;
   retryAfterSeconds: number;
+  windowSeconds: number;
 } {
   const result = reportRateLimiter.check(`place-photo-report:${userId}`);
   return {
@@ -1305,6 +1310,7 @@ export function checkPlacePhotoReportRateLimit(userId: string): {
     remaining: result.remaining,
     resetSeconds: result.resetSeconds,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: PLACE_PHOTO_REPORT_WINDOW_SECONDS,
   };
 }
 

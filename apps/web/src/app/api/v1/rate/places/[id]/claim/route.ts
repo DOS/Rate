@@ -818,6 +818,7 @@ function applySecurityResponseHeaders(
     readonly rateLimit?: {
       readonly limit: number;
       readonly resetSeconds: number;
+      readonly windowSeconds: number;
     };
   }
 ): void {
@@ -862,7 +863,6 @@ function applySecurityResponseHeaders(
   }
 
   if (options.status === 429) {
-    headerTarget.delete('RateLimit-Policy');
     if (options.retryAfterSeconds !== undefined) {
       headerTarget.set('Retry-After', String(options.retryAfterSeconds));
     }
@@ -883,6 +883,12 @@ function applySecurityResponseHeaders(
           String(options.rateLimit.resetSeconds)
         );
       }
+      headerTarget.set(
+        'RateLimit-Policy',
+        `${options.rateLimit.limit};w=${options.rateLimit.windowSeconds}`
+      );
+    } else {
+      headerTarget.delete('RateLimit-Policy');
     }
   }
 }
@@ -899,6 +905,7 @@ function ensurePrivateNoStore(
     readonly rateLimit?: {
       readonly limit: number;
       readonly resetSeconds: number;
+      readonly windowSeconds: number;
     };
   }
 ): NextResponse {
@@ -1959,7 +1966,11 @@ export async function POST(
           'Too many ownership claim requests. Please wait before submitting again.',
           { ...headers },
           limit.retryAfterSeconds,
-          { limit: limit.limit, resetSeconds: limit.resetSeconds }
+          {
+            limit: limit.limit,
+            resetSeconds: limit.resetSeconds,
+            windowSeconds: PLACE_CLAIM_CREATE_WINDOW_SECONDS,
+          }
         ),
         {
           fallbackHeaders: safeErrorHeaders,
@@ -1968,7 +1979,11 @@ export async function POST(
           exposeHeaders,
           includeRateLimitExpose: true,
           retryAfterSeconds: limit.retryAfterSeconds,
-          rateLimit: { limit: limit.limit, resetSeconds: limit.resetSeconds },
+          rateLimit: {
+            limit: limit.limit,
+            resetSeconds: limit.resetSeconds,
+            windowSeconds: PLACE_CLAIM_CREATE_WINDOW_SECONDS,
+          },
         }
       );
     }
@@ -2256,7 +2271,11 @@ export async function PATCH(
           'Too many DNS TXT verification attempts. Please wait before trying again.',
           { ...headers },
           limit.retryAfterSeconds,
-          { limit: limit.limit, resetSeconds: limit.resetSeconds }
+          {
+            limit: limit.limit,
+            resetSeconds: limit.resetSeconds,
+            windowSeconds: PLACE_CLAIM_VERIFY_WINDOW_SECONDS,
+          }
         ),
         {
           fallbackHeaders: safeErrorHeaders,
@@ -2265,7 +2284,11 @@ export async function PATCH(
           exposeHeaders,
           includeRateLimitExpose: true,
           retryAfterSeconds: limit.retryAfterSeconds,
-          rateLimit: { limit: limit.limit, resetSeconds: limit.resetSeconds },
+          rateLimit: {
+            limit: limit.limit,
+            resetSeconds: limit.resetSeconds,
+            windowSeconds: PLACE_CLAIM_VERIFY_WINDOW_SECONDS,
+          },
         }
       );
     }

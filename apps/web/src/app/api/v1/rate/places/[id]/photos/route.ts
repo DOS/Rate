@@ -24,6 +24,7 @@ import {
 import {
   PLACE_PHOTO_BUCKET,
   PLACE_PHOTO_UPLOAD_RATE_LIMIT,
+  PLACE_PHOTO_UPLOAD_WINDOW_SECONDS,
   authenticatePlacePhotoUser,
   buildPlacePhotosResponseHeaders,
   checkPlaceExists,
@@ -58,7 +59,6 @@ const MAX_SOURCE_LENGTH = 64;
 const MAX_HEADER_NAME_LENGTH = 128;
 const MAX_COPIED_HEADER_VALUE_LENGTH = 512;
 const MAX_UPLOADER_DISPLAY_NAME_LENGTH = 80;
-const UPLOAD_WINDOW_SECONDS = 600;
 const MIN_RETRY_AFTER_SECONDS = 1;
 const MAX_RETRY_AFTER_SECONDS = 86_400;
 const MAX_APPROVED_ROWS_SCAN = 48;
@@ -1114,7 +1114,7 @@ function normalizeRateLimitEnvelope(
   const clampedReset = clampRetryAfterSeconds(resetProp.value);
   const clampedRetryAfter = clampRetryAfterSeconds(retryAfterProp.value);
   const safeResetSeconds =
-    clampedReset ?? clampedRetryAfter ?? UPLOAD_WINDOW_SECONDS;
+    clampedReset ?? clampedRetryAfter ?? PLACE_PHOTO_UPLOAD_WINDOW_SECONDS;
   const safeRetryAfterSeconds = clampedRetryAfter ?? safeResetSeconds;
 
   return {
@@ -2101,7 +2101,11 @@ export async function POST(
           'Too many photo uploads. Please wait before uploading again.',
           { ...headers },
           limit.retryAfterSeconds,
-          { limit: limit.limit, resetSeconds: limit.resetSeconds }
+          {
+            limit: limit.limit,
+            resetSeconds: limit.resetSeconds,
+            windowSeconds: PLACE_PHOTO_UPLOAD_WINDOW_SECONDS,
+          }
         ),
         {
           fallbackHeaders: headers,

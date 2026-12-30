@@ -3,6 +3,8 @@ import Module from 'node:module';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  PLACE_PHOTO_REPORT_WINDOW_SECONDS,
+  checkPlacePhotoReportRateLimit,
   resetPlacePhotoRateLimitersForTests,
   resetPlacePhotosTestOverrides,
   type PlacePhotosAdminClient,
@@ -823,6 +825,7 @@ describe('Wave 164: /api/v1/rate/places/[id]/photos/[photoId]/report hardening (
           assert.equal(res.headers.get('ratelimit-remaining'), '0');
           assert.equal(res.headers.get('ratelimit-reset'), '86400');
           assert.equal(res.headers.get('retry-after'), '86400');
+          assert.equal(res.headers.get('ratelimit-policy'), '15;w=600');
           assertSecurityHeaders(res, 'POST 429 upper clamp');
         }
       );
@@ -846,21 +849,35 @@ describe('Wave 164: /api/v1/rate/places/[id]/photos/[photoId]/report hardening (
           assert.equal(res.status, 429);
           assert.equal(res.headers.get('retry-after'), '1');
           assert.equal(res.headers.get('ratelimit-reset'), '1');
+          assert.equal(res.headers.get('ratelimit-policy'), '15;w=600');
           assertSecurityHeaders(res, 'POST 429 lower clamp');
         }
       );
 
       // Explicit retryAfterSeconds clamped independently of resetSeconds
+      assert.equal(
+        checkPlacePhotoReportRateLimit('policy-window-user').windowSeconds,
+        PLACE_PHOTO_REPORT_WINDOW_SECONDS
+      );
       await withStubbedRouteDeps(
         {
           placePhotos: {
             authenticatePlacePhotoUser: async () => makeAuthOk(),
+            buildPlacePhotosResponseHeaders: () => ({
+              origin: ALLOWED_ORIGIN,
+              originAllowed: true,
+              headers: {
+                'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
+                'RateLimit-Policy': '999;w=1',
+              },
+            }),
             checkPlacePhotoReportRateLimit: () => ({
               allowed: false,
               limit: 15,
               remaining: 0,
               resetSeconds: 600,
               retryAfterSeconds: 45.2,
+              windowSeconds: PLACE_PHOTO_REPORT_WINDOW_SECONDS,
             }),
           },
         },
@@ -869,6 +886,7 @@ describe('Wave 164: /api/v1/rate/places/[id]/photos/[photoId]/report hardening (
           assert.equal(res.status, 429);
           assert.equal(res.headers.get('retry-after'), '46');
           assert.equal(res.headers.get('ratelimit-reset'), '600');
+          assert.equal(res.headers.get('ratelimit-policy'), '15;w=600');
           assertSecurityHeaders(res, 'POST 429 explicit retryAfterSeconds');
         }
       );
