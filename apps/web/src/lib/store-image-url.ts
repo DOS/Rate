@@ -41,16 +41,21 @@ const CF_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
  */
 export function isCfImageTransformEnabled(override?: boolean): boolean {
   if (typeof override === 'boolean') return override;
-  if (typeof process === 'undefined' || process === null) return false;
   try {
-    const env: unknown = process.env;
-    if (typeof env !== 'object' || env === null || Array.isArray(env)) {
-      return false;
-    }
     return process.env.NEXT_PUBLIC_CF_IMAGE_TRANSFORM === '1';
   } catch {
     return false;
   }
+}
+
+function resolveCfTransformFlag(options: unknown): boolean {
+  if (isPlainRecord(options)) {
+    const rawOverride = readSafeOwnProp(options, 'cfImageTransform');
+    if (rawOverride !== undefined) {
+      return rawOverride === true;
+    }
+  }
+  return isCfImageTransformEnabled();
 }
 
 function isValidCfProductSourceHost(host: string): boolean {
@@ -85,10 +90,17 @@ function parseCfProductImagePath(rawUrl: string): string | null {
     return null;
   }
   const schemeEnd = rawUrl.indexOf('://');
-  if (schemeEnd === -1) return null;
+  if (schemeEnd === -1 || rawUrl.slice(0, schemeEnd) !== 'https') return null;
   const afterScheme = rawUrl.slice(schemeEnd + 3);
   const pathStart = afterScheme.indexOf('/');
   if (pathStart === -1) return null;
+  const rawAuthority = afterScheme.slice(0, pathStart);
+  if (
+    rawAuthority !== CF_IMAGE_HOST &&
+    rawAuthority !== `${CF_IMAGE_HOST}:443`
+  ) {
+    return null;
+  }
   const rawPath = afterScheme.slice(pathStart);
   if (rawPath.includes('%') || rawPath.includes('//')) {
     return null;
@@ -277,13 +289,7 @@ export function sizedStoreImageUrl(
     return cleanUrl;
   }
   if (parsed.hostname === CF_IMAGE_HOST) {
-    const safeOptions = isPlainRecord(options) ? options : null;
-    const rawOverride = safeOptions
-      ? readSafeOwnProp(safeOptions, 'cfImageTransform')
-      : undefined;
-    const override =
-      typeof rawOverride === 'boolean' ? rawOverride : undefined;
-    if (!isCfImageTransformEnabled(override)) {
+    if (!resolveCfTransformFlag(options)) {
       return cleanUrl;
     }
     const cfProductPath = parseCfProductImagePath(url);
@@ -405,19 +411,14 @@ export function storeImageSrcSet(
     return null;
   }
   if (host === CF_IMAGE_HOST) {
-    const safeOptions = isPlainRecord(options) ? options : null;
-    const rawOverride = safeOptions
-      ? readSafeOwnProp(safeOptions, 'cfImageTransform')
-      : undefined;
-    const override =
-      typeof rawOverride === 'boolean' ? rawOverride : undefined;
-    if (!isCfImageTransformEnabled(override)) {
+    if (!resolveCfTransformFlag(options)) {
       return null;
     }
     const cfProductPath = parseCfProductImagePath(url);
     if (!cfProductPath) {
       return null;
     }
+    const safeOptions = isPlainRecord(options) ? options : null;
     const rawIntrinsicWidth = safeOptions
       ? readSafeOwnProp(safeOptions, 'intrinsicWidth')
       : undefined;

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { buildContentSecurityPolicy } from '../csp';
 import { sanitizeMerchantLogoUrl } from '../merchant-logo';
+import { buildPlacePhotoPublicUrl } from '../place-photo-urls';
 import {
   CF_IMAGE_HOST,
   CF_IMAGE_TRANSFORM_WIDTHS,
@@ -78,6 +79,7 @@ describe('Phase 2 Cloudflare R2 (cdn.rate.vn) allowlist and loader', () => {
       true
     );
     for (const badHost of [
+      'sub.cdn.rate.vn',
       'evil-cdn.rate.vn',
       'cdn.rate.vn.evil.com',
       '.cdn.rate.vn',
@@ -87,6 +89,17 @@ describe('Phase 2 Cloudflare R2 (cdn.rate.vn) allowlist and loader', () => {
     ]) {
       assert.equal(isAllowedReviewImageHost(badHost), false, badHost);
     }
+    assert.equal(
+      buildPlacePhotoPublicUrl('place-1/photo.webp', 'https://cdn.rate.vn'),
+      null
+    );
+    assert.equal(
+      buildPlacePhotoPublicUrl(
+        'place-1/photo.webp',
+        'https://sub.cdn.rate.vn'
+      ),
+      null
+    );
   });
 
   it('accepts versioned R2 merchant and business logo URLs in sanitizeMerchantLogoUrl', () => {
@@ -135,8 +148,24 @@ describe('Phase 2 Cloudflare R2 (cdn.rate.vn) allowlist and loader', () => {
       SAMPLE_PRODUCT_URL
     );
     assert.equal(
+      sizedStoreImageUrl(SAMPLE_PRODUCT_URL, 200, { cfImageTransform: true }),
+      cfTransformUrl(`/products/cdn2.cellphones.com.vn/${SAMPLE_HASH}`, 200)
+    );
+    assert.equal(
       storeImageSrcSet(SAMPLE_PRODUCT_URL, { intrinsicWidth: 1000 }),
       null
+    );
+    assert.equal(
+      storeImageSrcSet(SAMPLE_PRODUCT_URL, {
+        cfImageTransform: true,
+        intrinsicWidth: 400,
+      }),
+      [200, 400]
+        .map(
+          (w) =>
+            `${cfTransformUrl(`/products/cdn2.cellphones.com.vn/${SAMPLE_HASH}`, w)} ${w}w`
+        )
+        .join(', ')
     );
   });
 
@@ -144,6 +173,9 @@ describe('Phase 2 Cloudflare R2 (cdn.rate.vn) allowlist and loader', () => {
     process.env.NEXT_PUBLIC_CF_IMAGE_TRANSFORM = '1';
     const expectedPath = `/products/cdn.tgdd.vn/${SAMPLE_HASH}`;
     const widthCases: ReadonlyArray<readonly [number, number]> = [
+      [Number.NaN, 200],
+      [-5, 200],
+      [0, 200],
       [5, 200],
       [128, 200],
       [200, 200],
@@ -173,13 +205,48 @@ describe('Phase 2 Cloudflare R2 (cdn.rate.vn) allowlist and loader', () => {
       'explicit default port 443 is accepted'
     );
 
+    for (const nonBoolOverride of ['false', 0, null] as const) {
+      assert.equal(
+        sizedStoreImageUrl(SAMPLE_TGDD_URL, 400, {
+          cfImageTransform: nonBoolOverride as unknown as boolean,
+        }),
+        SAMPLE_TGDD_URL,
+        `non-boolean override must fail closed: ${String(nonBoolOverride)}`
+      );
+      assert.equal(
+        storeImageSrcSet(SAMPLE_TGDD_URL, {
+          cfImageTransform: nonBoolOverride as unknown as boolean,
+          intrinsicWidth: 1000,
+        }),
+        null,
+        `non-boolean override must fail closed in srcSet: ${String(nonBoolOverride)}`
+      );
+    }
+    assert.equal(
+      sizedStoreImageUrl(SAMPLE_TGDD_URL, 400, { cfImageTransform: false }),
+      SAMPLE_TGDD_URL
+    );
+    assert.equal(
+      storeImageSrcSet(SAMPLE_TGDD_URL, {
+        cfImageTransform: false,
+        intrinsicWidth: 1000,
+      }),
+      null
+    );
+
     const ineligibleUrls = [
       SAMPLE_MERCHANT_LOGO,
       SAMPLE_BUSINESS_LOGO,
       cfTransformUrl(expectedPath, 400),
       `http://cdn.rate.vn/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
+      `HTTPS://CDN.RATE.VN/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
+      `https://@cdn.rate.vn/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
+      `https://:@cdn.rate.vn/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
       `https://user:pass@cdn.rate.vn/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
+      `https://cdn.rate.vn:/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
+      `https://cdn.rate.vn:0443/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
       `https://cdn.rate.vn:8443/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
+      `https://cdn\uFF0Erate\uFF0Evn/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
       `https://sub.cdn.rate.vn/products/cdn.tgdd.vn/${SAMPLE_HASH}`,
       `https://cdn.rate.vn./products/cdn.tgdd.vn/${SAMPLE_HASH}`,
       `https://cdn.rate.vn/products/cdn.tgdd.vn/${SAMPLE_HASH}?n=1`,
