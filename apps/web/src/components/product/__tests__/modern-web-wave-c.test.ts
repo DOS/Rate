@@ -282,6 +282,23 @@ describe('Wave C: Mobile Thumb-Zone Quick Dock (DOS/Rate#4225)', () => {
       assert.match(fullHtml, /data-testid="mobile-dock-ask-ai"/);
       assert.match(fullHtml, /aria-controls="rate-assistant-sidebar"/);
       assert.match(fullHtml, /--rate-dock-cols:3/);
+      // Ask AI CTA sits on bg-brand with white text-brand-fg, so it must use
+      // the unboxed single-color starFill symbol instead of boxed rate-icon-star.
+      const askAiBtnMatch = fullHtml.match(
+        /<button[^>]*data-testid="mobile-dock-ask-ai"[^>]*>[\s\S]*?<\/button>/
+      );
+      assert.ok(askAiBtnMatch, 'mobile-dock-ask-ai button must render');
+      assert.ok(
+        askAiBtnMatch[0].includes(
+          'href="/img/icons.svg?v=4#rate-icon-starFill"'
+        ),
+        'mobile-dock-ask-ai must use unboxed starFill sprite symbol'
+      );
+      assert.equal(
+        askAiBtnMatch[0].includes('#rate-icon-star"'),
+        false,
+        'mobile-dock-ask-ai must not use boxed rate-icon-star tile'
+      );
       // Never collides with hero .rate-chip-btn selector counts.
       assert.equal(fullHtml.includes('rate-chip-btn'), false);
 

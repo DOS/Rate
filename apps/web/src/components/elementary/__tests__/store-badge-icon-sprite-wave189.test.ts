@@ -651,10 +651,10 @@ describe('StoreBadge and IconSprite Wave 189 hardening (DOS/Rate#5920)', () => {
         assert.match(html, /\baria-hidden="true"/);
         assert.ok(
           html.includes(
-            `<use href="/img/icons.svg?v=3#rate-icon-${name}"></use>`
+            `<use href="/img/icons.svg?v=4#rate-icon-${name}"></use>`
           ) ||
-            html.includes(`<use href="/img/icons.svg?v=3#rate-icon-${name}"/>`),
-          `${name} must reference /img/icons.svg?v=3#rate-icon-${name}`
+            html.includes(`<use href="/img/icons.svg?v=4#rate-icon-${name}"/>`),
+          `${name} must reference /img/icons.svg?v=4#rate-icon-${name}`
         );
         assertCleanMarkup(html, `SpriteIcon(${name})`);
       }
@@ -766,7 +766,7 @@ describe('StoreBadge and IconSprite Wave 189 hardening (DOS/Rate#5920)', () => {
       assert.equal(html.includes('evil-'), false);
       assert.match(html, /\bclass="safe-icon"/);
       assert.match(html, /\bdata-testid="hardened-icon"/);
-      assert.ok(html.includes('href="/img/icons.svg?v=3#rate-icon-star"'));
+      assert.ok(html.includes('href="/img/icons.svg?v=4#rate-icon-star"'));
       assertCleanMarkup(html, 'SpriteIcon(hostileOverrides)');
 
       // Inherited prototype props on direct call are ignored.
@@ -1129,11 +1129,11 @@ describe('StoreBadge and IconSprite Wave 189 hardening (DOS/Rate#5920)', () => {
       assert.equal(
         starRowHtml,
         '<svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 90 16" height="1em" width="5.625em" aria-hidden="true">' +
-          '<use href="/img/icons.svg?v=3#rate-icon-star" x="1" width="16" height="16"></use>' +
-          '<use href="/img/icons.svg?v=3#rate-icon-star" x="19" width="16" height="16"></use>' +
-          '<use href="/img/icons.svg?v=3#rate-icon-star" x="37" width="16" height="16"></use>' +
-          '<use href="/img/icons.svg?v=3#rate-icon-star" x="55" width="16" height="16"></use>' +
-          '<use href="/img/icons.svg?v=3#rate-icon-star" x="73" width="16" height="16"></use>' +
+          '<use href="/img/icons.svg?v=4#rate-icon-star" x="1" width="16" height="16"></use>' +
+          '<use href="/img/icons.svg?v=4#rate-icon-star" x="19" width="16" height="16"></use>' +
+          '<use href="/img/icons.svg?v=4#rate-icon-star" x="37" width="16" height="16"></use>' +
+          '<use href="/img/icons.svg?v=4#rate-icon-star" x="55" width="16" height="16"></use>' +
+          '<use href="/img/icons.svg?v=4#rate-icon-star" x="73" width="16" height="16"></use>' +
           '</svg>'
       );
       assert.equal((starRowHtml.match(/<use /g) ?? []).length, 5);
@@ -1145,7 +1145,7 @@ describe('StoreBadge and IconSprite Wave 189 hardening (DOS/Rate#5920)', () => {
       assert.equal(
         singleTileHtml,
         '<svg stroke="currentColor" fill="currentColor" stroke-width="0" viewBox="0 0 16 16" height="1em" width="1em" aria-hidden="true">' +
-          '<use href="/img/icons.svg?v=3#rate-icon-star" width="16" height="16"></use>' +
+          '<use href="/img/icons.svg?v=4#rate-icon-star" width="16" height="16"></use>' +
           '</svg>'
       );
       assert.equal((singleTileHtml.match(/<use /g) ?? []).length, 1);
