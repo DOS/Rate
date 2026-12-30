@@ -319,11 +319,12 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
       document.querySelector('[data-testid="catalog-1v1-go-btn"]')
     );
     const sortBtn = readBox(document.querySelector('#shortfilter'));
-    const cardCtas = Array.from(
-      document.querySelectorAll('.rate-product-card-cta [data-slot="button"]')
-    )
-      .slice(0, 4)
-      .map(readBox);
+    const cardCtaCount = document.querySelectorAll(
+      '.rate-product-card-cta'
+    ).length;
+    const cardOverlayCount = document.querySelectorAll(
+      '.rate-product-card-overlay-link'
+    ).length;
 
     // Inject a long unbroken slash-separated product name into the first card.
     const longSlashTitle =
@@ -339,7 +340,8 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
     return {
       toolbarCta,
       sortBtn,
-      cardCtas,
+      cardCtaCount,
+      cardOverlayCount,
       overflow: {
         hasCard: Boolean(card && body && title && titleLink),
         cardScrollDiff: card ? card.scrollWidth - card.clientWidth : 999,
@@ -365,14 +367,8 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
     radius: '8px',
     textTransform: 'none',
   });
-  expect(catalogMetrics.cardCtas.length).toBeGreaterThanOrEqual(2);
-  for (const cta of catalogMetrics.cardCtas) {
-    expect(cta).toEqual({
-      height: 36,
-      radius: '8px',
-      textTransform: 'none',
-    });
-  }
+  expect(catalogMetrics.cardCtaCount).toBe(0);
+  expect(catalogMetrics.cardOverlayCount).toBeGreaterThanOrEqual(1);
   expect(catalogMetrics.overflow.hasCard).toBe(true);
   expect(catalogMetrics.overflow.cardScrollDiff).toBeLessThanOrEqual(1);
   expect(catalogMetrics.overflow.bodyScrollDiff).toBeLessThanOrEqual(1);

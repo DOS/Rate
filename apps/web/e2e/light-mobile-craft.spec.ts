@@ -317,14 +317,14 @@ async function assertProductCardControlsContrast(page: Page, where: string) {
   ).toBeGreaterThanOrEqual(2);
   expectReadable(quickActionMeasures, `${where} quick-action buttons`);
 
-  const ctaMeasures = await contrastOf(
-    page.locator('.rate-product-card-cta :is(a, button)')
+  const titleLinkMeasures = await contrastOf(
+    page.locator('.rate-product-card-title a')
   );
   expect(
-    ctaMeasures.length,
-    `${where}: product card CTA controls measured`
-  ).toBeGreaterThanOrEqual(2);
-  expectReadable(ctaMeasures, `${where} card CTAs`);
+    titleLinkMeasures.length,
+    `${where}: product card title links measured`
+  ).toBeGreaterThanOrEqual(1);
+  expectReadable(titleLinkMeasures, `${where} card title links`);
 
   const compactBadges = page.locator(
     '.rate-product-card [data-testid="radar-badge"][data-radar-compact="true"]'
@@ -684,17 +684,17 @@ for (const colorScheme of ['light', 'dark'] as const) {
         `/ mobile 390px (${colorScheme})`
       );
 
-      const ctaHeights = await measureTouchHeights(
-        page.locator('.rate-product-card-cta :is(a, button)')
+      const overlayHeights = await measureTouchHeights(
+        page.locator('.rate-product-card-overlay-link')
       );
       expect(
-        ctaHeights.length,
-        `mobile ProductCard CTAs (${colorScheme})`
-      ).toBeGreaterThanOrEqual(2);
+        overlayHeights.length,
+        `mobile ProductCard overlay links (${colorScheme})`
+      ).toBeGreaterThanOrEqual(1);
       expectMinTouchHeight(
-        ctaHeights,
-        36,
-        `/ mobile 390px ProductCard CTAs (${colorScheme})`
+        overlayHeights,
+        44,
+        `/ mobile 390px ProductCard overlay links (${colorScheme})`
       );
 
       await assertProductCardControlsContrast(

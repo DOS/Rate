@@ -1016,7 +1016,7 @@
 
 /* Progressive multi-column CSS Subgrid alignment (DOS/Rate#4146): aligns all
    8 vertical ProductCard tracks (media, meta, title, 5-star scores, Deal Radar
-   verdict, specs, variant chips, and bottom price/CTA footer) across sibling
+   verdict, specs, variant chips, and bottom price footer) across sibling
    cards in multi-column home and catalog grids with 0 extra DOM nodes. */
 @supports (grid-template-rows: subgrid) {
   @media (min-width: 768px) {
@@ -1067,10 +1067,6 @@
       align-self: stretch;
       min-width: 0;
       margin-top: 0;
-    }
-
-    :is(.rate-catalog-grid, .grid) .rate-product-card-cta {
-      margin-top: auto;
     }
   }
 

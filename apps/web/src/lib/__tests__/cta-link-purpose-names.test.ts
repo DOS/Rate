@@ -23,8 +23,6 @@ const pick = (m: Messages, path: string): string => {
 
 // [visible text key, aria-label key, placeholders the label must carry]
 const CTAS: [string, string, string[]][] = [
-  ['productCard.viewDetails', 'productCard.viewDetailsAria', ['name']],
-  ['productCard.priceHistory', 'productCard.priceHistoryAria', ['name']],
   [
     'rate.home.viewMerchantAuditBtn',
     'rate.home.viewMerchantAuditAria',
@@ -69,8 +67,6 @@ for (const loc of ['vi', 'en']) {
 // The components wire the labels onto the links.
 const src = (p: string) => readFileSync(webFile(p), 'utf8');
 for (const [file, token] of [
-  ['src/components/product/ProductCard.tsx', "t('viewDetailsAria', { name })"],
-  ['src/components/product/ProductCard.tsx', "t('priceHistoryAria', { name })"],
   ['src/app/[locale]/page.tsx', "'home.viewMerchantAuditAria'"],
   [
     'src/components/leaderboard/LeaderboardExplorer.tsx',

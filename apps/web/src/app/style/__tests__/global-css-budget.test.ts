@@ -588,11 +588,11 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     );
     for (const active of [
       '.rate-product-card',
+      '.rate-product-card-overlay-link',
       '.rate-product-card-media',
       '.rate-product-card-media-link',
       '.rate-surface-dark .rate-product-card-media-link img',
       '.rate-product-card-title',
-      '.rate-product-card-cta',
     ]) {
       assert.equal(
         hasCompiledSelector(productCardCompiled, active),
@@ -600,6 +600,11 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
         `compiled product-card.css must include ${active}`
       );
     }
+    assert.equal(
+      hasCompiledSelector(productCardCompiled, '.rate-product-card-cta'),
+      false,
+      'compiled product-card.css must omit dead .rate-product-card-cta rule (DOS/Rate#6876)'
+    );
     assert.equal(
       hasCompiledSelector(productCardCompiled, '.rate-product-card-desc'),
       false,
