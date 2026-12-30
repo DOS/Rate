@@ -539,7 +539,7 @@ describe('Wave 182 OpenAPI rate/reviews 400, 503, and param bounds parity (DOS/R
       );
     }
 
-    // 3. Invalid query params (missing identifier, slug > 120, invalid star/limit) return 400
+    // 3. Invalid query params (missing identifier, invalid slug/masterProductId/star/limit/cursor) return 400 INVALID_QUERY
     const invalidParamCases: Array<{ label: string; url: string }> = [
       {
         label: 'missing slug and masterProductId',
@@ -548,6 +548,10 @@ describe('Wave 182 OpenAPI rate/reviews 400, 503, and param bounds parity (DOS/R
       {
         label: 'slug exceeding 120 chars',
         url: `${BASE_URL}?slug=${overLenSlug}`,
+      },
+      {
+        label: 'invalid masterProductId UUID',
+        url: `${BASE_URL}?masterProductId=not-a-uuid`,
       },
       {
         label: 'out-of-range star (6)',
@@ -560,6 +564,10 @@ describe('Wave 182 OpenAPI rate/reviews 400, 503, and param bounds parity (DOS/R
       {
         label: 'fractional limit (1.5)',
         url: `${BASE_URL}?slug=apple-iphone-16&limit=1.5`,
+      },
+      {
+        label: 'invalid cursor token',
+        url: `${BASE_URL}?slug=apple-iphone-16&cursor=not-a-valid-cursor`,
       },
     ];
 
@@ -579,7 +587,11 @@ describe('Wave 182 OpenAPI rate/reviews 400, 503, and param bounds parity (DOS/R
       };
       assert.equal(body.ok, false);
       assert.match(String(body.error ?? ''), /\?star=1\.\.5.*\?limit=1\.\.200/);
-      assert.equal(body.code, undefined);
+      assert.equal(
+        body.code,
+        'INVALID_QUERY',
+        `${testCase.label}: expected code INVALID_QUERY`
+      );
     }
 
     // 4. Upstream reviews/catalog outage returns 503 SERVICE_UNAVAILABLE
