@@ -46,10 +46,18 @@ test('the expert verdict label has 4.5:1 on the light card', async ({
 test('the rank 3 badge gradient keeps white text at 4.5:1', async ({
   page,
 }) => {
-  await page.goto('/leaderboard');
-  await waitForLeaderboardReady(page, '/leaderboard');
-  const badge = page.locator('[data-slot="badge"]', { hasText: /#3/ }).first();
-  test.skip((await badge.count()) === 0, 'seed has fewer than three ranks');
+  const path = '/leaderboard?cat=smartphones';
+  await page.goto(path);
+  await waitForLeaderboardReady(page, path);
+  // Wait for the Top 3 podium dark surface (.rate-scoreboard-dark) that
+  // renders after /api/leaderboard-rows resolves.
+  await expect(page.locator('.rate-scoreboard-dark').first()).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const badge = page
+    .getByTestId('leaderboard-podium-rank-3')
+    .locator('[data-slot="badge"]', { hasText: /#3/ })
+    .first();
+  await expect(badge).toBeVisible();
   const image = await badge.evaluate(
     (el) => getComputedStyle(el).backgroundImage
   );
