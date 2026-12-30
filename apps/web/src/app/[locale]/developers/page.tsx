@@ -591,7 +591,7 @@ export default async function DevelopersPage({
                   <span>{t('heroBadge')}</span>
                 </Badge>
                 <h1 className="mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
-                  {t('heroTitlePrefix')}{' '}
+                  {t('heroTitlePrefix')} -{' '}
                   <span className="text-ink-primary">
                     Rate API &amp; Rate MCP Server ({t('heroTitleHighlight')})
                   </span>
