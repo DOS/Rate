@@ -392,6 +392,8 @@ async function main() {
 
   // Dedicated 200 text/plain robots.txt on mcp.rate.vn
   {
+    const expectedMcpDiscoveryLink =
+      '</.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
     for (const robotsPath of ['/robots.txt', '/ROBOTS.TXT']) {
       const res = localeProxy(
         makeReq(`https://mcp.rate.vn${robotsPath}`, {
@@ -409,12 +411,13 @@ async function main() {
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
       assert.equal(
         res.headers.get('access-control-expose-headers'),
-        'Content-Signal'
+        'Content-Signal, Link'
       );
       assert.equal(
         res.headers.get('content-signal'),
         'ai-train=yes, search=yes, ai-input=yes'
       );
+      assert.equal(res.headers.get('link'), expectedMcpDiscoveryLink);
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       const body = await res.text();
       assert.equal(
@@ -448,12 +451,13 @@ async function main() {
     assert.equal(headRes.headers.get('cache-control'), 'public, max-age=3600');
     assert.equal(
       headRes.headers.get('access-control-expose-headers'),
-      'Content-Signal'
+      'Content-Signal, Link'
     );
     assert.equal(
       headRes.headers.get('content-signal'),
       'ai-train=yes, search=yes, ai-input=yes'
     );
+    assert.equal(headRes.headers.get('link'), expectedMcpDiscoveryLink);
     assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(headRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(await headRes.text(), '');
@@ -468,12 +472,13 @@ async function main() {
     assert.equal(optionsRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(
       optionsRes.headers.get('access-control-expose-headers'),
-      'Content-Signal'
+      'Content-Signal, Link'
     );
     assert.equal(
       optionsRes.headers.get('content-signal'),
       'ai-train=yes, search=yes, ai-input=yes'
     );
+    assert.equal(optionsRes.headers.get('link'), expectedMcpDiscoveryLink);
     assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(optionsRes.headers.get('x-content-type-options'), 'nosniff');
 
@@ -486,8 +491,15 @@ async function main() {
     assert.equal(postRes.status, 405);
     assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(postRes.headers.get('cache-control'), 'no-store');
-    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
-    assert.equal(postRes.headers.get('content-signal'), null);
+    assert.equal(
+      postRes.headers.get('access-control-expose-headers'),
+      'Content-Signal, Link'
+    );
+    assert.equal(
+      postRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(postRes.headers.get('link'), expectedMcpDiscoveryLink);
     assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
   }
 
@@ -1174,12 +1186,13 @@ async function main() {
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
       assert.equal(
         res.headers.get('access-control-expose-headers'),
-        'Content-Signal'
+        expectedApiSubdomainExposeHeaders
       );
       assert.equal(
         res.headers.get('content-signal'),
-        'ai-train=yes, search=yes, ai-input=yes'
+        expectedApiSubdomainContentSignal
       );
+      assert.equal(res.headers.get('link'), expectedApiSubdomainDiscoveryLink);
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       const body = await res.text();
       assert.equal(
@@ -1221,11 +1234,15 @@ async function main() {
     assert.equal(headRes.headers.get('cache-control'), 'public, max-age=3600');
     assert.equal(
       headRes.headers.get('access-control-expose-headers'),
-      'Content-Signal'
+      expectedApiSubdomainExposeHeaders
     );
     assert.equal(
       headRes.headers.get('content-signal'),
-      'ai-train=yes, search=yes, ai-input=yes'
+      expectedApiSubdomainContentSignal
+    );
+    assert.equal(
+      headRes.headers.get('link'),
+      expectedApiSubdomainDiscoveryLink
     );
     assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(headRes.headers.get('x-content-type-options'), 'nosniff');
@@ -1241,11 +1258,15 @@ async function main() {
     assert.equal(optionsRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(
       optionsRes.headers.get('access-control-expose-headers'),
-      'Content-Signal'
+      expectedApiSubdomainExposeHeaders
     );
     assert.equal(
       optionsRes.headers.get('content-signal'),
-      'ai-train=yes, search=yes, ai-input=yes'
+      expectedApiSubdomainContentSignal
+    );
+    assert.equal(
+      optionsRes.headers.get('link'),
+      expectedApiSubdomainDiscoveryLink
     );
     assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(optionsRes.headers.get('x-content-type-options'), 'nosniff');
@@ -1259,8 +1280,18 @@ async function main() {
     assert.equal(postRes.status, 405);
     assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(postRes.headers.get('cache-control'), 'no-store');
-    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
-    assert.equal(postRes.headers.get('content-signal'), null);
+    assert.equal(
+      postRes.headers.get('access-control-expose-headers'),
+      expectedApiSubdomainExposeHeaders
+    );
+    assert.equal(
+      postRes.headers.get('content-signal'),
+      expectedApiSubdomainContentSignal
+    );
+    assert.equal(
+      postRes.headers.get('link'),
+      expectedApiSubdomainDiscoveryLink
+    );
     assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
   }
 

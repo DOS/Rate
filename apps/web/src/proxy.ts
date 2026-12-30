@@ -750,15 +750,16 @@ function buildSubdomainJsonResponse(
 function buildSubdomainRobotsTxtResponse(
   method: string,
   hostLabel: string,
-  allowPaths: readonly string[]
+  allowPaths: readonly string[],
+  discoveryLinkHeader: string
 ): NextResponse {
   if (method === 'OPTIONS') {
-    return new NextResponse(null, {
+    const response = new NextResponse(null, {
       status: 204,
       headers: {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-        'Access-Control-Expose-Headers': 'Content-Signal',
+        'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
         Allow: 'GET, HEAD, OPTIONS',
         'Cache-Control': 'public, max-age=3600',
         'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
@@ -766,9 +767,11 @@ function buildSubdomainRobotsTxtResponse(
         'X-Content-Type-Options': 'nosniff',
       },
     });
+    appendLinkHeader(response, discoveryLinkHeader);
+    return response;
   }
   if (method !== 'GET' && method !== 'HEAD') {
-    return buildSubdomainJsonResponse(
+    const response = buildSubdomainJsonResponse(
       method,
       {
         error: {
@@ -778,10 +781,14 @@ function buildSubdomainRobotsTxtResponse(
       },
       405,
       {
+        'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
         Allow: 'GET, HEAD, OPTIONS',
         'Cache-Control': 'no-store',
+        'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
       }
     );
+    appendLinkHeader(response, discoveryLinkHeader);
+    return response;
   }
   const lines = [
     'User-agent: *',
@@ -791,17 +798,22 @@ function buildSubdomainRobotsTxtResponse(
   ];
   const headers: Record<string, string> = {
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Expose-Headers': 'Content-Signal',
+    'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
     'Cache-Control': 'public, max-age=3600',
     'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
     'Content-Type': 'text/plain; charset=utf-8',
     'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
     'X-Content-Type-Options': 'nosniff',
   };
-  return new NextResponse(method === 'HEAD' ? null : lines.join('\n'), {
-    status: 200,
-    headers,
-  });
+  const response = new NextResponse(
+    method === 'HEAD' ? null : lines.join('\n'),
+    {
+      status: 200,
+      headers,
+    }
+  );
+  appendLinkHeader(response, discoveryLinkHeader);
+  return response;
 }
 
 function splitUnquoted(input: string, delimiter: ',' | ';'): string[] {
@@ -983,7 +995,8 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
     return buildSubdomainRobotsTxtResponse(
       req.method,
       MCP_SUBDOMAIN_HOST,
-      MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS
+      MCP_SUBDOMAIN_ROBOTS_ALLOW_PATHS,
+      MCP_SUBDOMAIN_DISCOVERY_LINK_HEADER
     );
   }
   if (lowerPath === '/llms.txt' || lowerPath === '/llms.txt/') {
@@ -1088,7 +1101,8 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
     return buildSubdomainRobotsTxtResponse(
       req.method,
       API_SUBDOMAIN_HOST,
-      API_SUBDOMAIN_ROBOTS_ALLOW_PATHS
+      API_SUBDOMAIN_ROBOTS_ALLOW_PATHS,
+      API_SUBDOMAIN_DISCOVERY_LINK_HEADER
     );
   }
   if (lowerPath === '/') {
