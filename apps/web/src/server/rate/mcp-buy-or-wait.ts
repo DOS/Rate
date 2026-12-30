@@ -481,6 +481,7 @@ export async function executeAdviseBuyOrWait(
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -500,6 +501,7 @@ export async function executeAdviseBuyOrWait(
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -507,7 +509,10 @@ export async function executeAdviseBuyOrWait(
 
   const data = serviceResult.data;
   const canonicalUrl = toCanonicalRateCitationUrl(data.canonicalUrl);
-  const observedAt = resolveValidIsoTimestamp(data.observedAt) ?? snapshotAt;
+  const dbObservedAt = resolveValidIsoTimestamp(data.observedAt);
+  const usedCacheSnapshot =
+    serviceResult.freshnessSource === 'cache_snapshot' || dbObservedAt === null;
+  const observedAt = dbObservedAt ?? snapshotAt;
   const sanitizedReasons = data.reasons
     .slice(0, 4)
     .map((reason) => sanitizeOutputText(reason, 280));
@@ -539,5 +544,6 @@ export async function executeAdviseBuyOrWait(
     summary_markdown: formatBuyOrWaitMarkdown(normalizedResult),
     canonical_citation_url: canonicalUrl,
     observed_at: observedAt,
+    ...(usedCacheSnapshot ? { freshness_source: 'cache_snapshot' } : {}),
   });
 }

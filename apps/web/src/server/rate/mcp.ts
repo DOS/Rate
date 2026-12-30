@@ -2645,6 +2645,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: ['string', 'null'],
         description: 'Newest ISO-8601 UTC deal price observation timestamp.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
       deals: {
         type: 'array',
         items: { type: 'object' },
@@ -2952,6 +2956,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'integer',
         description: 'Count of incoming relations returned.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Item Relations Graph'),
   },
@@ -3118,6 +3126,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         items: { type: 'object' },
         description:
           'Verified store listings with optional localized display_name.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Merchant Trust Profile'),
@@ -3431,6 +3443,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'string',
         description: 'Newest verified offer ISO timestamp or "unknown".',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
     }),
     annotations: READ_ONLY_ANNOTATIONS(
       'Match Natural-Language Shopping Intent'
@@ -3507,6 +3523,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'string',
         description:
           'Bounded Markdown advice summary with canonical rate.vn citation URL.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Advise Buy or Wait'),
@@ -10480,8 +10500,10 @@ async function executeGetGenuineDeals(
   });
   const radar = safePlainRecordOrEmpty(rawRadar);
 
-  const radarObservedAt =
-    resolveValidIsoTimestamp(safeGetOwn(radar, 'generatedAt')) ?? snapshotAt;
+  const validRadarObservedAt = resolveValidIsoTimestamp(
+    safeGetOwn(radar, 'generatedAt')
+  );
+  const radarObservedAt = validRadarObservedAt ?? snapshotAt;
 
   const rawDeals = denseArrayElements<unknown>(
     safeGetOwn(radar, 'genuineDeals')
@@ -10530,6 +10552,8 @@ async function executeGetGenuineDeals(
         resolveValidIsoTimestamp(safeGetOwn(deal, 'price_observed_at')) ??
         resolveValidIsoTimestamp(safeGetOwn(deal, 'observed_at'));
       const effectiveDealObservedAt = sourceDealObservedAt ?? radarObservedAt;
+      const dealUsesCacheSnapshot =
+        sourceDealObservedAt === null && validRadarObservedAt === null;
       const jreviewsScore10 = toSafeFiniteNumberOrNull(
         safeGetOwn(deal, 'jreviewsScore10')
       );
@@ -10598,11 +10622,16 @@ async function executeGetGenuineDeals(
         ),
         price_observed_at: effectiveDealObservedAt,
         observed_at: effectiveDealObservedAt,
+        ...(dealUsesCacheSnapshot
+          ? { freshness_source: 'cache_snapshot' as const }
+          : {}),
       };
     });
 
   const newestDealPriceObserved = resolveNewestFreshnessIso(
-    filteredDeals.map((d) => d.price_observed_at)
+    filteredDeals
+      .filter((d) => d.freshness_source !== 'cache_snapshot')
+      .map((d) => d.price_observed_at)
   );
   const summaryPriceObservedAt =
     newestDealPriceObserved !== DATA_FRESHNESS_UNKNOWN
@@ -10630,6 +10659,7 @@ async function executeGetGenuineDeals(
     max_limit: MAX_MCP_RESULT_ITEMS,
     canonical_citation_url: buildCanonicalRateUrl('/deals'),
     observed_at: radarObservedAt,
+    ...(validRadarObservedAt ? {} : { freshness_source: 'cache_snapshot' }),
     ...(filteredDeals.length > 0
       ? { price_observed_at: summaryPriceObservedAt }
       : {}),
@@ -11927,6 +11957,8 @@ async function executeGetItemRelations(
   let itemSummary: Record<string, unknown> | null = null;
   let citationUrl = CANONICAL_RATE_ORIGIN;
   let observedAt = snapshotAt;
+  let freshnessSource: 'product_updated_at' | 'cache_snapshot' =
+    'cache_snapshot';
 
   if (resolvedItem) {
     const categorySlug = await resolveCategorySlugForRateItem(
@@ -11934,7 +11966,9 @@ async function executeGetItemRelations(
       readers
     );
     citationUrl = buildCategoryItemCitationUrl(categorySlug, resolvedItem.slug);
-    observedAt = resolveProductObservedAt(resolvedItem, snapshotAt).observedAt;
+    const resolvedObs = resolveProductObservedAt(resolvedItem, snapshotAt);
+    observedAt = resolvedObs.observedAt;
+    freshnessSource = resolvedObs.freshnessSource;
     itemSummary = {
       id: resolvedItem.id,
       slug: sanitizeMcpPublicText(resolvedItem.slug, 120),
@@ -11968,10 +12002,9 @@ async function executeGetItemRelations(
     if (storedProduct) {
       const categorySlug = getMasterProductCategorySlug(storedProduct);
       citationUrl = buildCanonicalRateUrl(getMasterProductHref(storedProduct));
-      observedAt = resolveProductObservedAt(
-        storedProduct,
-        snapshotAt
-      ).observedAt;
+      const resolvedObs = resolveProductObservedAt(storedProduct, snapshotAt);
+      observedAt = resolvedObs.observedAt;
+      freshnessSource = resolvedObs.freshnessSource;
       const rawMasterItemId =
         compareItemId ??
         (typeof (storedProduct as { item_id?: unknown }).item_id === 'string'
@@ -12013,6 +12046,7 @@ async function executeGetItemRelations(
       incoming_count: 0,
       canonical_citation_url: CANONICAL_RATE_ORIGIN,
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
     });
   }
 
@@ -12160,6 +12194,9 @@ async function executeGetItemRelations(
     incoming_count: incomingRelations.length,
     canonical_citation_url: citationUrl,
     observed_at: observedAt,
+    ...(freshnessSource === 'cache_snapshot'
+      ? { freshness_source: 'cache_snapshot' }
+      : {}),
   });
 }
 
@@ -12657,6 +12694,7 @@ async function executeGetMerchantTrustProfile(
       listing_count: 0,
       canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/merchants`,
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
     });
   }
 
@@ -12670,9 +12708,10 @@ async function executeGetMerchantTrustProfile(
     safeId || safeSlug,
     `${CANONICAL_RATE_ORIGIN}/merchants`
   );
-  const observedAt =
-    resolveValidIsoTimestamp(safeGetOwn(profileRec, 'updated_at')) ??
-    snapshotAt;
+  const dbObservedAt = resolveValidIsoTimestamp(
+    safeGetOwn(profileRec, 'updated_at')
+  );
+  const observedAt = dbObservedAt ?? snapshotAt;
   const { dosafeRiskScore, reviewRiskScore, riskScore, trustScore } =
     resolveSafeMerchantRiskBundle(merchantProfile);
   const storeRating5 = resolveDisplayFiveStarRating(
@@ -12800,6 +12839,7 @@ async function executeGetMerchantTrustProfile(
     trust_score: trustScore,
     canonical_citation_url: canonicalUrl,
     observed_at: observedAt,
+    ...(dbObservedAt ? {} : { freshness_source: 'cache_snapshot' }),
   };
 
   return buildToolCallResult({
@@ -12816,6 +12856,7 @@ async function executeGetMerchantTrustProfile(
     listings,
     canonical_citation_url: canonicalUrl,
     observed_at: observedAt,
+    ...(dbObservedAt ? {} : { freshness_source: 'cache_snapshot' }),
   });
 }
 
