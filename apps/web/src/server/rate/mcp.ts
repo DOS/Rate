@@ -14496,9 +14496,43 @@ function jsonRpcResultResponse(
   return res;
 }
 
+function splitUnquotedHeaderValue(
+  input: string,
+  delimiter: ',' | ';'
+): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && ch === delimiter) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (inQuotes) return null;
+  parts.push(input.slice(start));
+  return parts;
+}
+
 function isValidJsonContentType(rawHeader: string | null): boolean {
   if (typeof rawHeader !== 'string') return false;
-  const parts = rawHeader.split(';').map((s) => s.trim());
+  const rawParts = splitUnquotedHeaderValue(rawHeader, ';');
+  if (rawParts === null) return false;
+  const parts = rawParts.map((s) => s.trim());
   const mediaType = (parts[0] ?? '').toLowerCase();
   if (mediaType !== 'application/json') return false;
   for (const param of parts.slice(1)) {
@@ -14519,8 +14553,12 @@ function isValidJsonContentType(rawHeader: string | null): boolean {
 
 function acceptsJsonResponse(acceptHeader: string | null): boolean {
   if (acceptHeader === null || !acceptHeader.trim()) return true;
-  for (const entry of acceptHeader.split(',')) {
-    const segments = entry.split(';').map((s) => s.trim());
+  const entries = splitUnquotedHeaderValue(acceptHeader, ',');
+  if (entries === null) return false;
+  for (const entry of entries) {
+    const rawSegments = splitUnquotedHeaderValue(entry, ';');
+    if (rawSegments === null) return false;
+    const segments = rawSegments.map((s) => s.trim());
     const mediaRange = (segments[0] ?? '').toLowerCase();
     if (
       mediaRange !== 'application/json' &&
