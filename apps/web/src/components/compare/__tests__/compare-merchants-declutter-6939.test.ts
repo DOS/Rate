@@ -21,6 +21,10 @@ import MerchantDirectoryExplorer, {
   sanitizeMerchantDirectoryPriceVnd,
   type MerchantDirectoryExplorerItem,
 } from '../../merchants/MerchantDirectoryExplorer';
+import {
+  createEmptyPendingMerchantDirectoryInteraction,
+  replayPendingMerchantDirectoryInteraction,
+} from '../../merchants/LazyMerchantDirectoryExplorer';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const localesDir = path.resolve(here, '../../../../locales');
@@ -368,7 +372,52 @@ describe('DOS/Rate#6939: /compare & /merchants declutter guards', () => {
     );
     // Zero /10 ratings and zero em-dashes.
     assert.doesNotMatch(html, /\d+(?:[.,]\d+)?\s*\/\s*10\b/);
-    assert.equal(html.includes('—'), false);
-    assert.equal(html.includes('–'), false);
+    assert.equal(html.includes('\u2014'), false);
+    assert.equal(html.includes('\u2013'), false);
+  });
+
+  it('replays secondaryFiltersOpen onto the hydrated explorer <details> before restoring focus', () => {
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    let focusedCount = 0;
+    let openAtFocusTime = false;
+    const mockDetails = { open: false };
+    const mockRiskSelect = {
+      focus: () => {
+        focusedCount += 1;
+        openAtFocusTime = mockDetails.open;
+      },
+      querySelector: (sel: string) =>
+        sel === 'option[value="safe"]' ? {} : null,
+    };
+    const mockContainer = {
+      isConnected: true,
+      querySelector: (sel: string) =>
+        sel === '[data-testid="merchant-secondary-filters"]'
+          ? mockDetails
+          : null,
+      querySelectorAll: (sel: string) =>
+        sel === 'select' ? [mockRiskSelect] : [],
+    };
+    (globalThis as { document?: unknown }).document = {
+      activeElement: null,
+      body: {},
+      documentElement: {},
+    };
+    try {
+      const pending = createEmptyPendingMerchantDirectoryInteraction();
+      pending.secondaryFiltersOpen = true;
+      pending.focusControl = { kind: 'risk-select' };
+      const cancel = replayPendingMerchantDirectoryInteraction(
+        mockContainer as unknown as HTMLElement,
+        pending
+      );
+      assert.equal(mockDetails.open, true);
+      assert.equal(focusedCount, 1);
+      assert.equal(openAtFocusTime, true);
+      assert.equal(pending.secondaryFiltersOpen, false);
+      cancel();
+    } finally {
+      (globalThis as { document?: unknown }).document = prevDoc;
+    }
   });
 });

@@ -41,7 +41,21 @@ async function revealLazySectionIfPresent(page: Page, section: string) {
   });
 }
 
+async function revealSecondaryFiltersIfPresent(
+  page: Page,
+  name: string | RegExp
+) {
+  if (name !== 'Lọc theo rủi ro đánh giá') return;
+  const details = page.getByTestId('merchant-secondary-filters').first();
+  if ((await details.count()) === 0) return;
+  const isOpen = await details.evaluate((el) => (el as HTMLDetailsElement).open);
+  if (!isOpen) {
+    await details.locator('summary').first().click();
+  }
+}
+
 async function pressedIn(page: Page, name: string | RegExp) {
+  await revealSecondaryFiltersIfPresent(page, name);
   const group = page.getByRole('group', { name }).first();
   await expect(group).toBeVisible();
   return group.getByRole('button', { pressed: true });

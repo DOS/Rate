@@ -5856,7 +5856,11 @@ export default function CompareWorkspace({
                     {t('categoryPickerEmpty')}
                   </div>
                 ) : (
-                  <div className={styles.catPopGrid}>
+                  <div
+                    className={styles.catPopGrid}
+                    role="group"
+                    aria-label={t('categoryTabsAria')}
+                  >
                     {groupedCategoryChips.map((group) => (
                       <div key={group.key}>
                         <div className={styles.catGroupTitle}>

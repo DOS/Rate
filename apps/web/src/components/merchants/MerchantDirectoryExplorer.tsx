@@ -2733,6 +2733,18 @@ export default function MerchantDirectoryExplorer({
     (verifiedSafeOnly ? 1 : 0) +
     (riskTier !== 'all' ? 1 : 0) +
     (seedingTier !== 'all' ? 1 : 0);
+  const [secondaryFiltersOpen, setSecondaryFiltersOpen] = useState(
+    () => activeSecondaryFilterCount > 0
+  );
+  const [prevSecondaryCount, setPrevSecondaryCount] = useState(
+    activeSecondaryFilterCount
+  );
+  if (activeSecondaryFilterCount !== prevSecondaryCount) {
+    setPrevSecondaryCount(activeSecondaryFilterCount);
+    if (prevSecondaryCount === 0 && activeSecondaryFilterCount > 0) {
+      setSecondaryFiltersOpen(true);
+    }
+  }
   const pastedShopUrl = useMemo(
     () => extractInspectableShopUrl(query),
     [query]
@@ -2970,7 +2982,8 @@ export default function MerchantDirectoryExplorer({
           </div>
 
           <details
-            open={activeSecondaryFilterCount > 0 ? true : undefined}
+            open={secondaryFiltersOpen}
+            onToggle={(e) => setSecondaryFiltersOpen(e.currentTarget.open)}
             className="mt-[8px]"
             data-testid="merchant-secondary-filters"
           >
