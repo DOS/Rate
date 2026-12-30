@@ -1069,7 +1069,15 @@ describe('social-link auth propagation & PostgREST envelope hardening (DOS/Rate#
       );
       assert.equal(limit500Res.status, 429);
       assertPrivateNoStore(limit500Res, '54000 rate limit on HTTP 500');
-      assert.equal(limit500Res.headers.get('retry-after'), '3600');
+      assert.equal(limit500Res.headers.get('retry-after'), '86400');
+      assert.equal(limit500Res.headers.get('ratelimit-limit'), '10');
+      assert.equal(limit500Res.headers.get('ratelimit-policy'), '10;w=86400');
+      assert.ok(
+        (
+          limit500Res.headers.get('access-control-expose-headers') ?? ''
+        ).includes('RateLimit-Policy'),
+        '54000 rate limit on HTTP 500: expose RateLimit-Policy'
+      );
       assertAllowedCors(
         limit500Res,
         ALLOWED_ORIGIN,
@@ -1104,7 +1112,9 @@ describe('social-link auth propagation & PostgREST envelope hardening (DOS/Rate#
       );
       assert.equal(limit400Res.status, 429);
       assertPrivateNoStore(limit400Res, '54000 rate limit on HTTP 400');
-      assert.equal(limit400Res.headers.get('retry-after'), '3600');
+      assert.equal(limit400Res.headers.get('retry-after'), '86400');
+      assert.equal(limit400Res.headers.get('ratelimit-limit'), '10');
+      assert.equal(limit400Res.headers.get('ratelimit-policy'), '10;w=86400');
       assertAllowedCors(
         limit400Res,
         ALLOWED_ORIGIN,
@@ -1125,7 +1135,12 @@ describe('social-link auth propagation & PostgREST envelope hardening (DOS/Rate#
         limitOmittedStatusRes,
         '54000 rate limit on omitted status'
       );
-      assert.equal(limitOmittedStatusRes.headers.get('retry-after'), '3600');
+      assert.equal(limitOmittedStatusRes.headers.get('retry-after'), '86400');
+      assert.equal(limitOmittedStatusRes.headers.get('ratelimit-limit'), '10');
+      assert.equal(
+        limitOmittedStatusRes.headers.get('ratelimit-policy'),
+        '10;w=86400'
+      );
       PostgrestBuilderProto.then = ORIGINAL_POSTGREST_THEN;
 
       // Non-PostgREST proxy/gateway outages (502/503/504/0) and thrown errors stay 503 even with 54000.

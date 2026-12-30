@@ -2330,6 +2330,8 @@ async function testCookieSessions() {
   );
   assert.equal(limitedVoteRes.status, 429);
   assert.equal(limitedVoteRes.headers.get('retry-after'), '3600');
+  assert.equal(limitedVoteRes.headers.get('ratelimit-limit'), '60');
+  assert.equal(limitedVoteRes.headers.get('ratelimit-policy'), '60;w=3600');
   assert.equal((await limitedVoteRes.json()).code, 'RATE_LIMIT_EXCEEDED');
   voteRejectionCode = '42501';
 

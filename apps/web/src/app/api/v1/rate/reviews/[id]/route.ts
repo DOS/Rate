@@ -411,21 +411,28 @@ function buildReviewItemHeaders(
 
 function withReviewItem429Headers(
   response: NextResponse,
-  limit: number = REVIEW_MUTATION_RATE_LIMIT_MAX_REQUESTS
+  limit: number = REVIEW_MUTATION_RATE_LIMIT_MAX_REQUESTS,
+  windowSeconds: number = REVIEW_MUTATION_RATE_LIMIT_WINDOW_SECONDS
 ): NextResponse {
   const safeLimit =
     typeof limit === 'number' && Number.isFinite(limit) && limit >= 1
       ? Math.min(100_000, Math.floor(limit))
       : REVIEW_MUTATION_RATE_LIMIT_MAX_REQUESTS;
+  const safeWindowSeconds =
+    typeof windowSeconds === 'number' &&
+    Number.isFinite(windowSeconds) &&
+    windowSeconds >= 1
+      ? Math.min(86_400, Math.floor(windowSeconds))
+      : REVIEW_MUTATION_RATE_LIMIT_WINDOW_SECONDS;
   const policyHeaders = buildPublicPolicyRateLimitHeaders(
     safeLimit,
-    REVIEW_MUTATION_RATE_LIMIT_WINDOW_SECONDS
+    safeWindowSeconds
   );
   const policyValue =
     Object.hasOwn(policyHeaders, 'RateLimit-Policy') &&
     typeof policyHeaders['RateLimit-Policy'] === 'string'
       ? policyHeaders['RateLimit-Policy']
-      : REVIEW_MUTATION_RATE_LIMIT_POLICY;
+      : `${safeLimit};w=${safeWindowSeconds}`;
   try {
     response.headers.set('RateLimit-Policy', policyValue);
     response.headers.set(
@@ -1165,9 +1172,11 @@ export async function PATCH(
           {
             limit: rateLimit.limit,
             resetSeconds: rateLimit.resetSeconds,
+            windowSeconds: REVIEW_MUTATION_RATE_LIMIT_WINDOW_SECONDS,
           }
         ),
-        rateLimit.limit
+        rateLimit.limit,
+        REVIEW_MUTATION_RATE_LIMIT_WINDOW_SECONDS
       );
     }
 
@@ -1420,9 +1429,11 @@ export async function PATCH(
                 {
                   limit: rateLimit.limit,
                   resetSeconds: 86_400,
+                  windowSeconds: 86_400,
                 }
               ),
-              rateLimit.limit
+              rateLimit.limit,
+              86_400
             );
           }
           if (rejection) {
@@ -1588,9 +1599,11 @@ export async function DELETE(
           {
             limit: rateLimit.limit,
             resetSeconds: rateLimit.resetSeconds,
+            windowSeconds: REVIEW_MUTATION_RATE_LIMIT_WINDOW_SECONDS,
           }
         ),
-        rateLimit.limit
+        rateLimit.limit,
+        REVIEW_MUTATION_RATE_LIMIT_WINDOW_SECONDS
       );
     }
 
@@ -1645,9 +1658,11 @@ export async function DELETE(
                 {
                   limit: rateLimit.limit,
                   resetSeconds: 86_400,
+                  windowSeconds: 86_400,
                 }
               ),
-              rateLimit.limit
+              rateLimit.limit,
+              86_400
             );
           }
           if (rejection) {
