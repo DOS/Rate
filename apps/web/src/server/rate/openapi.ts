@@ -3260,7 +3260,9 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 2,048 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': rateLimitedResponse(
-              'More than 20 email preferences update requests per minute per user and client IP.'
+              'More than 20 email preferences update requests per minute per user and client IP.',
+              60,
+              20
             ),
             '500': errorResponse('Failed to update email preferences.'),
             '502': errorResponse(
