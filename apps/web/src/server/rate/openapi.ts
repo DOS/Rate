@@ -301,6 +301,42 @@ const STATIC_PUBLIC_200_RUNTIME_HEADERS: Record<
   },
 };
 
+const BUSINESS_PUBLIC_200_RUNTIME_HEADERS: Record<
+  string,
+  { description: string; schema: { type: string; example?: string | number } }
+> = {
+  Vary: ORIGIN_VARY_HEADER,
+  ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
+  'RateLimit-Limit': {
+    description:
+      'Static policy limit (120) emitted on healthy 200 responses from shared public API rate-limit headers. Omitted on degraded `no-store` responses.',
+    schema: { type: 'integer', example: 120 },
+  },
+  'RateLimit-Remaining': {
+    description:
+      'Static policy limit (120) emitted on healthy 200 responses (no per-caller counter is decremented). Omitted on degraded `no-store` responses.',
+    schema: { type: 'integer', example: 120 },
+  },
+  'RateLimit-Reset': {
+    description:
+      'Static policy window duration in seconds (60) emitted on healthy 200 responses. Omitted on degraded `no-store` responses.',
+    schema: { type: 'integer', example: 60 },
+  },
+  'RateLimit-Policy': {
+    description:
+      'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on healthy 200 responses. Omitted on degraded `no-store` responses.',
+    schema: { type: 'string', example: '120;w=60' },
+  },
+  'Access-Control-Expose-Headers': {
+    description:
+      'Response headers readable by cross-origin browser clients on healthy 200 responses. On degraded `no-store` responses, `RateLimit-*` headers are omitted and this header exposes `X-Rate-Data-Freshness` only.',
+    schema: {
+      type: 'string',
+      example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+    },
+  },
+};
+
 const OPENAPI_COMPONENT_HEADERS: Record<
   string,
   { description: string; schema: { type: string; example?: string | number } }
@@ -1428,6 +1464,15 @@ function buildBaseRateOpenApiSpec(
                     example: PUBLIC_API_BASE_EXPOSE_HEADERS,
                   },
                 },
+                'Server-Timing': {
+                  description:
+                    'Per-step database timing metrics (for example `location`, `facets`, and `total` durations in ms) emitted on variant-list 200 responses when non-empty (omitted on `group=item`).',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'location;dur=12.3, facets;dur=35.4, total;dur=48.0',
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -1515,22 +1560,7 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=60, stale-while-revalidate=300'
                 ),
-                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
-                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
-                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
-                'RateLimit-Remaining': {
-                  description:
-                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
-                  schema: { type: 'integer', example: 120 },
-                },
-                'Access-Control-Expose-Headers': {
-                  description:
-                    'Response headers readable by cross-origin browser clients.',
-                  schema: {
-                    type: 'string',
-                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
-                  },
-                },
+                ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
               },
               content: jsonBody({
                 type: 'object',
@@ -1640,22 +1670,7 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=300, stale-while-revalidate=600'
                 ),
-                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
-                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
-                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
-                'RateLimit-Remaining': {
-                  description:
-                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
-                  schema: { type: 'integer', example: 120 },
-                },
-                'Access-Control-Expose-Headers': {
-                  description:
-                    'Response headers readable by cross-origin browser clients.',
-                  schema: {
-                    type: 'string',
-                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
-                  },
-                },
+                ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
               },
               content: jsonBody({
                 type: 'object',
@@ -6391,7 +6406,7 @@ function buildBaseRateOpenApiSpec(
                 ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
                 'RateLimit-Limit': {
                   description:
-                    'Static policy limit (120) emitted on 200 responses from shared public API CORS headers. Enforced per-instance limits are 60 req/min per client (plus 20 req/min per client and 300 req/min globally when `?cursor=` is present); 429 responses emit `RateLimit-Limit: 60` without `RateLimit-Policy`.',
+                    'Static policy limit (120) emitted on 200 responses from shared public API CORS headers. Enforced per-instance limits are 60 req/min per client (plus 20 req/min per client and 300 req/min globally when `?cursor=` is present); 429 responses emit `RateLimit-Limit: 60` and `RateLimit-Policy: 60;w=60`.',
                   schema: { type: 'integer', example: 120 },
                 },
                 'RateLimit-Remaining': {
@@ -6401,7 +6416,7 @@ function buildBaseRateOpenApiSpec(
                 },
                 'RateLimit-Policy': {
                   description:
-                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on 200 responses (not emitted on 429 responses).',
+                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on 200 responses (429 responses emit `RateLimit-Policy: 60;w=60`).',
                   schema: { type: 'string', example: '120;w=60' },
                 },
               },
@@ -6586,7 +6601,8 @@ function buildBaseRateOpenApiSpec(
             '409': errorResponse('This user already reviewed the product.'),
             '429': rateLimitedResponse(
               'More than 5 reviews by this user in 24 hours.',
-              86_400
+              86_400,
+              5
             ),
             '502': errorResponse('The review could not be stored.'),
             '503': errorResponse('Review submission is not deployed here.'),
@@ -8329,6 +8345,37 @@ function buildBaseRateOpenApiSpec(
                       '`schema_ready` is `false` or `degraded` is `true` (primary or auxiliary review-request DB reads fail transiently)',
                   }
                 ),
+                Vary: ORIGIN_VARY_HEADER,
+                ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
+                'RateLimit-Limit': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses, including degraded `no-store` responses, from shared public API CORS headers.',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (120) emitted on 200 responses, including degraded `no-store` responses (no per-caller counter is decremented).',
+                  schema: { type: 'integer', example: 120 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds (60) emitted on 200 responses, including degraded `no-store` responses.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`), emitted on 200 responses including degraded `no-store` responses.',
+                  schema: { type: 'string', example: '120;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients. Includes `Retry-After` alongside the static `RateLimit-*` headers and `X-Rate-Data-Freshness` on both healthy and degraded `no-store` 200 responses.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+                  },
+                },
               },
               content: {
                 'application/json': {
@@ -9317,6 +9364,7 @@ function buildBaseRateOpenApiSpec(
                       'the read client is unavailable, primary business queries fail, or approved listing count aggregation degrades',
                   }
                 ),
+                ...BUSINESS_PUBLIC_200_RUNTIME_HEADERS,
               },
               content: jsonBody({
                 type: 'object',
@@ -9385,6 +9433,7 @@ function buildBaseRateOpenApiSpec(
                       'auxiliary approved listings or listing enrichment reads degrade',
                   }
                 ),
+                ...BUSINESS_PUBLIC_200_RUNTIME_HEADERS,
               },
               content: jsonBody({
                 type: 'object',

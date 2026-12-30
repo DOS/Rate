@@ -85,7 +85,9 @@ export function buildPlacePhotoPublicUrl(
     return null;
   }
 
-  if (!isAllowedReviewImageHost(hostname) && !isLocalOrTestHost) {
+  const isAllowedSupabaseHost =
+    hostname.endsWith('.supabase.co') && isAllowedReviewImageHost(hostname);
+  if (!isAllowedSupabaseHost && !isLocalOrTestHost) {
     return null;
   }
 

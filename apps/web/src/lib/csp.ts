@@ -234,7 +234,7 @@ export interface InlineScriptPolicyOptions {
  *   (`cached: true`, routes in csp-routes.ts), keeping ISR fast (DOS/Rate#1348).
  * - Styles stay `'unsafe-inline'`: React `style` attributes and Next.js inline
  *   styles have no nonce.
- * - Images come from any HTTPS shop CDN (as `images.remotePatterns`).
+ * - Images come from any HTTPS shop CDN including `https://cdn.rate.vn` (as `images.remotePatterns`).
  * - `connect-src` adds the DOS Chain public read-only verification API origin
  *   (`https://doschain.com`), the Supabase project, and optional Sentry ingest
  *   origin.

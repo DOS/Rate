@@ -702,17 +702,37 @@ const REVIEWS_POST_HEADERS: Record<string, string> = {
 const REVIEWS_POST_HEADER_ENTRIES: ReadonlyArray<readonly [string, string]> =
   Object.entries(REVIEWS_POST_HEADERS);
 
+const REVIEWS_POST_DAILY_LIMIT = 5;
+const REVIEWS_POST_DAILY_WINDOW_SECONDS = 86_400;
+
 const REVIEWS_GET_ERROR_HEADERS: Record<string, string> = {
   ...REVIEWS_CORS_HEADERS,
   'Cache-Control': 'no-store',
 };
 
+const REVIEWS_POST_RATE_LIMIT_HEADER_KEYS: ReadonlySet<string> = new Set([
+  'ratelimit-limit',
+  'ratelimit-remaining',
+  'ratelimit-reset',
+  'ratelimit-policy',
+  'access-control-expose-headers',
+]);
+
 function withPostHeaders(response: NextResponse): NextResponse {
+  // Preserve per-window RateLimit-* and Expose-Headers set by rateLimitExceededResponse on 429 (#6677).
+  const preserveRateLimitHeaders = response.status === 429;
   for (let i = 0; i < REVIEWS_POST_HEADER_ENTRIES.length; i += 1) {
     const entry = REVIEWS_POST_HEADER_ENTRIES[i];
-    if (entry) {
-      response.headers.set(entry[0], entry[1]);
+    if (!entry) continue;
+    const [key, value] = entry;
+    if (
+      preserveRateLimitHeaders &&
+      REVIEWS_POST_RATE_LIMIT_HEADER_KEYS.has(key.toLowerCase()) &&
+      response.headers.has(key)
+    ) {
+      continue;
     }
+    response.headers.set(key, value);
   }
   return response;
 }
@@ -774,7 +794,8 @@ async function handleReviewsGet(request: NextRequest): Promise<NextResponse> {
       return rateLimitExceededResponse(
         verdict.message,
         REVIEWS_GET_ERROR_HEADERS,
-        60
+        60,
+        { windowSeconds: 60 }
       );
     }
 
@@ -1137,12 +1158,16 @@ export async function POST(request: NextRequest) {
             rpcEnvelope.error,
             REVIEW_RPC_REJECTIONS
           );
-          // The database counts 5 reviews per rolling 24 hours (#1400).
+          // The database counts 5 reviews per rolling 24 hours (#1400, #6677).
           if (rejection?.status === 429) {
             return rateLimitExceededResponse(
               rejection.error,
               REVIEWS_POST_HEADERS,
-              86_400
+              REVIEWS_POST_DAILY_WINDOW_SECONDS,
+              {
+                limit: REVIEWS_POST_DAILY_LIMIT,
+                windowSeconds: REVIEWS_POST_DAILY_WINDOW_SECONDS,
+              }
             );
           }
           if (rejection) {
@@ -1524,7 +1549,11 @@ async function submitReviewV2(
       return rateLimitExceededResponse(
         rejection.error,
         REVIEWS_POST_HEADERS,
-        86_400
+        REVIEWS_POST_DAILY_WINDOW_SECONDS,
+        {
+          limit: REVIEWS_POST_DAILY_LIMIT,
+          windowSeconds: REVIEWS_POST_DAILY_WINDOW_SECONDS,
+        }
       );
     }
     if (rejection) {

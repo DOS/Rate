@@ -24,6 +24,14 @@ describe('RFC 9116 /.well-known/security.txt route (DOS/Rate#3353)', () => {
       'public, s-maxage=3600, stale-while-revalidate=86400'
     );
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(
+      res.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(
+      res.headers.get('access-control-expose-headers'),
+      'Content-Signal'
+    );
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     assert.ok(
       res.headers.get('access-control-allow-methods'),
@@ -79,6 +87,14 @@ describe('RFC 9116 /.well-known/security.txt route (DOS/Rate#3353)', () => {
 
     assert.equal(res.status, 204);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(
+      res.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(
+      res.headers.get('access-control-expose-headers'),
+      'Content-Signal'
+    );
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     assert.ok(
       res.headers.get('access-control-allow-methods'),

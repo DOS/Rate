@@ -235,16 +235,21 @@ export function addReviewStarCounts(
 }
 
 /**
- * Hosts allowed to serve review and place photos (#1964, #3576). A host matches
- * when it equals an entry or is a subdomain of it. Includes Shopee/Tiki CDN
- * hosts plus the Rate shared Supabase storage hosts (prod & beta).
+ * Hosts allowed to serve review and place photos (#1964, #3576, #6683).
+ * Marketplace and Supabase hosts match exact or subdomain; `cdn.rate.vn`
+ * matches strictly as an exact host (no arbitrary subdomains).
  */
+const EXACT_ONLY_REVIEW_IMAGE_HOSTS: ReadonlySet<string> = new Set([
+  'cdn.rate.vn',
+]);
+
 export const REVIEW_IMAGE_HOST_ALLOWLIST: readonly string[] = [
   'susercontent.com',
   'cf.shopee.vn',
   'tikicdn.com',
   'gulptwduchsjcsbndmua.supabase.co',
   'oyajkbadsykigtfrpdpg.supabase.co',
+  'cdn.rate.vn',
 ];
 
 /** True when `host` (lowercase hostname) is an allowlisted review-photo host. */
@@ -263,7 +268,13 @@ export function isAllowedReviewImageHost(host: string): boolean {
   }
   for (let i = 0; i < REVIEW_IMAGE_HOST_ALLOWLIST.length; i += 1) {
     const allowed = REVIEW_IMAGE_HOST_ALLOWLIST[i]!;
-    if (host === allowed || host.endsWith(`.${allowed}`)) {
+    if (host === allowed) {
+      return true;
+    }
+    if (
+      !EXACT_ONLY_REVIEW_IMAGE_HOSTS.has(allowed) &&
+      host.endsWith(`.${allowed}`)
+    ) {
       return true;
     }
   }

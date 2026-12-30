@@ -758,8 +758,10 @@ function buildSubdomainRobotsTxtResponse(
       headers: {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Expose-Headers': 'Content-Signal',
         Allow: 'GET, HEAD, OPTIONS',
         'Cache-Control': 'public, max-age=3600',
+        'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
         'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
         'X-Content-Type-Options': 'nosniff',
       },
@@ -789,7 +791,9 @@ function buildSubdomainRobotsTxtResponse(
   ];
   const headers: Record<string, string> = {
     'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Content-Signal',
     'Cache-Control': 'public, max-age=3600',
+    'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
     'Content-Type': 'text/plain; charset=utf-8',
     'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
     'X-Content-Type-Options': 'nosniff',

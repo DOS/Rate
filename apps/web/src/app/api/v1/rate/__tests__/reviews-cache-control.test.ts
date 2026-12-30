@@ -493,6 +493,27 @@ async function testBehavioralCacheHeaders() {
     const resV2RateLimit = await POST(postReq(validV2Review, GOOD_TOKEN));
     assert.equal(resV2RateLimit.status, 429);
     assert.equal(resV2RateLimit.headers.get('retry-after'), '86400');
+    assert.equal(resV2RateLimit.headers.get('ratelimit-limit'), '5');
+    assert.equal(resV2RateLimit.headers.get('ratelimit-remaining'), '0');
+    assert.equal(resV2RateLimit.headers.get('ratelimit-reset'), '86400');
+    assert.equal(resV2RateLimit.headers.get('ratelimit-policy'), '5;w=86400');
+    const v2Exposed429 = (
+      resV2RateLimit.headers.get('access-control-expose-headers') ?? ''
+    )
+      .split(',')
+      .map((h) => h.trim().toLowerCase());
+    for (const required of [
+      'retry-after',
+      'ratelimit-limit',
+      'ratelimit-remaining',
+      'ratelimit-reset',
+      'ratelimit-policy',
+    ]) {
+      assert.ok(
+        v2Exposed429.includes(required),
+        `POST v2 429 must expose ${required} in Access-Control-Expose-Headers`
+      );
+    }
     assertPrivateNoStore(resV2RateLimit, 'POST v2 429 RATE_LIMIT_EXCEEDED');
 
     rpcResponder = () => ({
@@ -556,6 +577,27 @@ async function testBehavioralCacheHeaders() {
     const resV1RateLimit = await POST(postReq(validV1Review, GOOD_TOKEN));
     assert.equal(resV1RateLimit.status, 429);
     assert.equal(resV1RateLimit.headers.get('retry-after'), '86400');
+    assert.equal(resV1RateLimit.headers.get('ratelimit-limit'), '5');
+    assert.equal(resV1RateLimit.headers.get('ratelimit-remaining'), '0');
+    assert.equal(resV1RateLimit.headers.get('ratelimit-reset'), '86400');
+    assert.equal(resV1RateLimit.headers.get('ratelimit-policy'), '5;w=86400');
+    const v1Exposed429 = (
+      resV1RateLimit.headers.get('access-control-expose-headers') ?? ''
+    )
+      .split(',')
+      .map((h) => h.trim().toLowerCase());
+    for (const required of [
+      'retry-after',
+      'ratelimit-limit',
+      'ratelimit-remaining',
+      'ratelimit-reset',
+      'ratelimit-policy',
+    ]) {
+      assert.ok(
+        v1Exposed429.includes(required),
+        `POST v1 429 must expose ${required} in Access-Control-Expose-Headers`
+      );
+    }
     assertPrivateNoStore(resV1RateLimit, 'POST v1 429 RATE_LIMIT_EXCEEDED');
 
     rpcResponder = () => ({

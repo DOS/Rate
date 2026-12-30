@@ -4276,14 +4276,61 @@ async function main() {
     '/api/v1/rate/products/{slug}',
     '/api/v1/rate/item-size/{slug}',
   ] as const) {
+    const headers200 =
+      spec.paths[apiPath]?.get?.responses['200']?.headers ?? {};
     assert.match(
-      String(
-        spec.paths[apiPath]?.get?.responses['200']?.headers?.[
-          'RateLimit-Remaining'
-        ]?.description ?? ''
-      ),
+      String(headers200['RateLimit-Remaining']?.description ?? ''),
       /no per-caller counter is decremented/i,
       `${apiPath} 200 RateLimit-Remaining must note static CORS headers without a route limiter`
+    );
+    // DOS/Rate#6676: static policy descriptions from STATIC_PUBLIC_200_RUNTIME_HEADERS.
+    assert.match(
+      String(headers200['RateLimit-Limit']?.description ?? ''),
+      /static policy limit \(120\)/i,
+      `${apiPath} 200 RateLimit-Limit must describe static policy limit (120)`
+    );
+    assert.match(
+      String(headers200['RateLimit-Reset']?.description ?? ''),
+      /static policy window duration in seconds \(60\)/i,
+      `${apiPath} 200 RateLimit-Reset must describe static policy window duration (60s)`
+    );
+    assert.match(
+      String(headers200['RateLimit-Policy']?.description ?? ''),
+      /static 120 req\/min policy/i,
+      `${apiPath} 200 RateLimit-Policy must describe static 120 req/min policy`
+    );
+  }
+  {
+    // DOS/Rate#6676: GET /products 200 documents optional Server-Timing for variant-list responses only.
+    const serverTimingHeader =
+      spec.paths['/api/v1/rate/products']?.get?.responses['200']?.headers?.[
+        'Server-Timing'
+      ];
+    assert.ok(
+      serverTimingHeader,
+      '/api/v1/rate/products 200 must document Server-Timing'
+    );
+    assert.equal(serverTimingHeader.schema?.type, 'string');
+    assert.match(
+      String(serverTimingHeader.schema?.example ?? ''),
+      /;dur=\d/,
+      '/api/v1/rate/products 200 Server-Timing example must use dur= format'
+    );
+    const serverTimingDesc = String(serverTimingHeader.description ?? '');
+    assert.match(
+      serverTimingDesc,
+      /variant-list/i,
+      '/api/v1/rate/products 200 Server-Timing description must specify variant-list responses'
+    );
+    assert.match(
+      serverTimingDesc,
+      /omitted on `group=item`/i,
+      '/api/v1/rate/products 200 Server-Timing description must note omission on group=item'
+    );
+    assert.doesNotMatch(
+      serverTimingDesc,
+      /[\u2013\u2014]/,
+      '/api/v1/rate/products 200 Server-Timing description must use ASCII hyphens only'
     );
   }
 
@@ -4412,14 +4459,164 @@ async function main() {
       '/api/v1/rate/reviews GET 200 RateLimit-Remaining must note quota consumption'
     );
     assert.match(
+      String(reviews200Headers['RateLimit-Limit']?.description ?? ''),
+      /429 responses emit `RateLimit-Limit: 60` and `RateLimit-Policy: 60;w=60`/,
+      '/api/v1/rate/reviews GET 200 RateLimit-Limit must match 429 RateLimit-Policy'
+    );
+    assert.match(
       String(reviews200Headers['RateLimit-Policy']?.description ?? ''),
-      /not emitted on 429 responses/i,
-      '/api/v1/rate/reviews GET 200 RateLimit-Policy must note omission on 429'
+      /429 responses emit `RateLimit-Policy: 60;w=60`/i,
+      '/api/v1/rate/reviews GET 200 RateLimit-Policy must match 429 emission'
+    );
+  }
+  {
+    // DOS/Rate#6677: POST /api/v1/rate/reviews 429 declares 5/24h quota and RateLimit-Policy: 5;w=86400.
+    const reviewsPost429Headers =
+      spec.paths['/api/v1/rate/reviews']?.post?.responses['429']?.headers ?? {};
+    assert.equal(
+      reviewsPost429Headers['Retry-After']?.schema?.example,
+      86_400,
+      'POST /api/v1/rate/reviews 429 Retry-After must be 86400'
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Limit']?.schema?.example,
+      5,
+      'POST /api/v1/rate/reviews 429 RateLimit-Limit must be 5'
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Remaining']?.schema?.example,
+      0,
+      'POST /api/v1/rate/reviews 429 RateLimit-Remaining must be 0'
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Reset']?.schema?.example,
+      86_400,
+      'POST /api/v1/rate/reviews 429 RateLimit-Reset must be 86400'
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Policy']?.schema?.example,
+      '5;w=86400',
+      'POST /api/v1/rate/reviews 429 RateLimit-Policy must be 5;w=86400'
     );
   }
 
+  // DOS/Rate#6673: GET /businesses, /businesses/{slug}, and /requests 200 document all 9 runtime headers (120;w=60).
+  for (const apiPath of [
+    '/api/v1/rate/businesses',
+    '/api/v1/rate/businesses/{slug}',
+    '/api/v1/rate/requests',
+  ] as const) {
+    const resp200 = spec.paths[apiPath]?.get?.responses['200'];
+    assert.ok(resp200, `GET ${apiPath} 200 must exist`);
+    const headers200 = resp200.headers ?? {};
+    assert.equal(headers200.Vary?.schema?.example, 'Origin');
+    assert.equal(
+      headers200['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.deepEqual(
+      headers200['X-Rate-Data-Freshness'],
+      RATE_DATA_FRESHNESS_HEADER_SPEC
+    );
+    assert.equal(
+      String(headers200['RateLimit-Limit']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Limit']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Remaining']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Remaining']
+    );
+    assert.equal(
+      String(headers200['RateLimit-Reset']?.schema?.example),
+      public120PolicyHeaders['RateLimit-Reset']
+    );
+    assert.equal(
+      headers200['RateLimit-Policy']?.schema?.example,
+      public120PolicyHeaders['RateLimit-Policy']
+    );
+    assert.equal(headers200['RateLimit-Policy']?.schema?.example, '120;w=60');
+    assert.match(
+      String(headers200['RateLimit-Remaining']?.description ?? ''),
+      /no per-caller counter is decremented/i,
+      `${apiPath} 200 RateLimit-Remaining must note no per-caller counter is decremented`
+    );
+    for (const hName of [
+      'Cache-Control',
+      'Vary',
+      'X-Content-Type-Options',
+      'X-Rate-Data-Freshness',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'Access-Control-Expose-Headers',
+    ]) {
+      assert.ok(headers200[hName], `${apiPath} 200 must document ${hName}`);
+      assert.doesNotMatch(
+        String(headers200[hName]?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${apiPath} 200 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+  }
+  for (const apiPath of [
+    '/api/v1/rate/businesses',
+    '/api/v1/rate/businesses/{slug}',
+  ] as const) {
+    const headers200 =
+      spec.paths[apiPath]?.get?.responses['200']?.headers ?? {};
+    assert.equal(
+      headers200['Access-Control-Expose-Headers']?.schema?.example,
+      PUBLIC_API_BASE_EXPOSE_HEADERS
+    );
+    for (const hName of [
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+    ]) {
+      assert.match(
+        String(headers200[hName]?.description ?? ''),
+        /Omitted on degraded `no-store` responses/i,
+        `${apiPath} 200 ${hName} must note degraded no-store omission`
+      );
+    }
+    assert.match(
+      String(headers200['Access-Control-Expose-Headers']?.description ?? ''),
+      /exposes `X-Rate-Data-Freshness` only/i,
+      `${apiPath} 200 Access-Control-Expose-Headers must note X-Rate-Data-Freshness-only on degraded no-store responses`
+    );
+  }
+  {
+    const requests200Headers =
+      spec.paths['/api/v1/rate/requests']?.get?.responses['200']?.headers ?? {};
+    assert.equal(
+      requests200Headers['Access-Control-Expose-Headers']?.schema?.example,
+      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness'
+    );
+    assert.match(
+      String(
+        requests200Headers['Access-Control-Expose-Headers']?.description ?? ''
+      ),
+      /Includes `Retry-After`/i,
+      '/api/v1/rate/requests GET 200 Access-Control-Expose-Headers must note Retry-After inclusion'
+    );
+    for (const hName of [
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+    ]) {
+      assert.match(
+        String(requests200Headers[hName]?.description ?? ''),
+        /including degraded `no-store` responses/i,
+        `/api/v1/rate/requests GET 200 ${hName} must note degraded no-store emission`
+      );
+    }
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677)`
   );
 }
 

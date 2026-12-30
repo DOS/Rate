@@ -90,6 +90,10 @@ const nextConfig = {
     remotePatterns: [
       {
         protocol: "https",
+        hostname: "cdn.rate.vn",
+      },
+      {
+        protocol: "https",
         hostname: "*",
       },
       {
