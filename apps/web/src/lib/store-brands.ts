@@ -375,10 +375,14 @@ export function resolveOfferMerchantDisplay(
   const platformFolded = cleanedPlatform
     ? normalizeDisplayCompare(cleanedPlatform)
     : '';
+  const merchantBrandKey = normalizeBrandKey(cleanedMerchant);
+  const matchesKnownAlias =
+    merchantBrandKey.length > 0 && BRAND_LOOKUP.get(merchantBrandKey) === brand;
 
   if (
     merchantFolded === brandLabelFolded ||
-    (platformFolded.length > 0 && merchantFolded === platformFolded)
+    (platformFolded.length > 0 && merchantFolded === platformFolded) ||
+    matchesKnownAlias
   ) {
     return {
       brand,

@@ -94,7 +94,7 @@ function renderReviews(
 }
 
 describe('PDP review header alignment and offer merchant dedup (#6921)', () => {
-  test('locks review header row to nowrap with flex-1 author cluster and pins stars top-right', () => {
+  test('locks review header row to nowrap with flex-1 author cluster and overflow-wrap', () => {
     const css = readFileSync(
       resolve(WEB_ROOT, 'src/components/reviews/JReviewsSection.module.css'),
       'utf8'
@@ -103,18 +103,25 @@ describe('PDP review header alignment and offer merchant dedup (#6921)', () => {
       css,
       /\.chd\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*align-items:\s*flex-start;/
     );
-    assert.match(css, /\.cau\s*\{[^}]*flex:\s*1\s+1\s+0%;/);
+    assert.match(
+      css,
+      /\.cau\s*\{[^}]*flex:\s*1\s+1\s+0%;[^}]*overflow-wrap:\s*anywhere;/
+    );
   });
 
   test('moves routedToMerchantBadge and sponsorship badges below row 1 in both JReviewsSection and JReviewsSsrFacade', () => {
     const merchantRoutedReview = makeReview('rev-merchant-routed', {
+      comment: 'Đóng gói đẹp, giao hàng nhanh',
+    });
+    const sponsoredReview = makeReview('rev-sponsored-balanced', {
       comment:
-        'Shop giao hàng trễ 3 ngày, đóng gói sơ sài, đổi trả khó khăn với cửa hàng.',
+        'Máy được tài trợ, dùng tốt nhưng pin hơi tiếc một chút khi chơi game',
     });
 
     for (const locale of ['vi', 'en'] as const) {
-      const expectedBadge = (locale === 'vi' ? viMessages : enMessages).reviews
-        .routedToMerchantBadge;
+      const msgs = (locale === 'vi' ? viMessages : enMessages).reviews;
+      const expectedMerchantBadge = msgs.routedToMerchantBadge;
+      const expectedSponsoredBadge = msgs.sponsorshipBadgeSponsoredBalanced;
 
       for (const Component of [JReviewsSection, JReviewsSsrFacade]) {
         const html = renderReviews(Component, locale, [merchantRoutedReview]);
@@ -123,25 +130,44 @@ describe('PDP review header alignment and offer merchant dedup (#6921)', () => {
         const cardHtml = html.slice(cardIdx);
 
         const starIdx = cardHtml.indexOf('rate-stars');
-        const badgeIdx = cardHtml.indexOf(expectedBadge);
+        const badgeRowIdx = cardHtml.indexOf(
+          'flex flex-wrap items-center gap-2'
+        );
+        const badgeIdx = cardHtml.indexOf(expectedMerchantBadge);
         assert.ok(starIdx > 0, `${locale}: renders star rating`);
         assert.ok(
           cardHtml.includes('shrink-0'),
           `${locale}: keeps shrink-0 on star rating`
         );
-
-        // Star rating must appear inside the header row BEFORE the badge row.
         assert.ok(
-          starIdx < cardHtml.indexOf('flex flex-wrap items-center gap-2'),
+          starIdx < badgeRowIdx,
           `${locale}: stars render inside header row before badge row`
         );
+        assert.ok(
+          badgeIdx > badgeRowIdx,
+          `${locale}: routedToMerchantBadge must actually render below row 1`
+        );
 
-        if (badgeIdx >= 0) {
-          assert.ok(
-            badgeIdx > starIdx,
-            `${locale}: routedToMerchantBadge renders below row 1 after stars`
-          );
-        }
+        const sponsoredHtml = renderReviews(Component, locale, [
+          sponsoredReview,
+        ]);
+        const spCardIdx = sponsoredHtml.indexOf('data-testid="review-card"');
+        assert.ok(spCardIdx >= 0, `${locale}: renders sponsored review card`);
+        const spCardHtml = sponsoredHtml.slice(spCardIdx);
+        const spStarIdx = spCardHtml.indexOf('rate-stars');
+        const spBadgeRowIdx = spCardHtml.indexOf(
+          'flex flex-wrap items-center gap-2'
+        );
+        const spBadgeIdx = spCardHtml.indexOf(expectedSponsoredBadge);
+        assert.ok(spStarIdx > 0, `${locale}: renders sponsored star rating`);
+        assert.ok(
+          spStarIdx < spBadgeRowIdx,
+          `${locale}: stars stay above badge row on sponsored card`
+        );
+        assert.ok(
+          spBadgeIdx > spBadgeRowIdx,
+          `${locale}: sponsorship badge must render below row 1`
+        );
       }
     }
   });
@@ -152,8 +178,10 @@ describe('PDP review header alignment and offer merchant dedup (#6921)', () => {
       'utf8'
     );
     const sellersStart = pageSrc.indexOf('data-testid="pdv-sidebar-sellers"');
+    const sellersEnd = pageSrc.indexOf('{/* Card 4:', sellersStart);
     assert.ok(sellersStart >= 0, 'pdv-sidebar-sellers exists');
-    const sellersSlice = pageSrc.slice(sellersStart, sellersStart + 4200);
+    assert.ok(sellersEnd > sellersStart, 'Card 4 follows pdv-sidebar-sellers');
+    const sellersSlice = pageSrc.slice(sellersStart, sellersEnd);
     assert.ok(
       sellersSlice.includes('resolveOfferMerchantDisplay('),
       'sidebar cheapest offers uses resolveOfferMerchantDisplay'
@@ -162,8 +190,9 @@ describe('PDP review header alignment and offer merchant dedup (#6921)', () => {
       sellersSlice.includes('!showStoreBadgeOnSecondLine'),
       'renders inline StoreLogoIcon on line 1 when merchant matches store label'
     );
-    assert.ok(
-      sellersSlice.includes('showStoreBadgeOnSecondLine && ('),
+    assert.match(
+      sellersSlice,
+      /\{showStoreBadgeOnSecondLine && \(/,
       'renders second-line store badge only when merchant differs from store label'
     );
     assert.doesNotMatch(

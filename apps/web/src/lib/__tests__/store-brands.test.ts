@@ -147,4 +147,12 @@ test('resolveOfferMerchantDisplay deduplicates identical merchant and store labe
   );
   assert.equal(dmxBranch.primaryLabel, 'Điện Máy Xanh Quận 1');
   assert.equal(dmxBranch.showStoreBadgeOnSecondLine, true);
+
+  const tgddAlias = resolveOfferMerchantDisplay('tgdd', 'thegioididong');
+  assert.equal(tgddAlias.primaryLabel, 'Thế Giới Di Động');
+  assert.equal(tgddAlias.showStoreBadgeOnSecondLine, false);
+
+  const shopeeDomain = resolveOfferMerchantDisplay('shopee', 'Shopee.vn');
+  assert.equal(shopeeDomain.primaryLabel, 'Shopee');
+  assert.equal(shopeeDomain.showStoreBadgeOnSecondLine, false);
 });
