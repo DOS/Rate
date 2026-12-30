@@ -16086,28 +16086,30 @@ export async function handleMcpHttpPost(
                   activeProtocolVersion
                 );
               }
-              const auditLimit = checkMcpLimiter(
-                auditLimiter,
-                clientKey,
-                inspectRateLimiter,
-                MCP_RETRY_AFTER_SECONDS
-              );
-              if (!auditLimit.allowed) {
-                return jsonRpcErrorResponse(
-                  429,
-                  requestId,
-                  -32029,
-                  'Rate limit exceeded. Maximum 30 listing URL audits per minute.',
-                  {
-                    code: 'RATE_LIMIT_EXCEEDED',
-                    retryAfterSeconds: auditLimit.retryAfterSeconds,
-                  },
-                  buildMcp429Headers(
-                    auditLimit.retryAfterSeconds,
-                    auditLimit.rateLimit
-                  ),
-                  activeProtocolVersion
+              if (!isInternalCaller) {
+                const auditLimit = checkMcpLimiter(
+                  auditLimiter,
+                  clientKey,
+                  inspectRateLimiter,
+                  MCP_RETRY_AFTER_SECONDS
                 );
+                if (!auditLimit.allowed) {
+                  return jsonRpcErrorResponse(
+                    429,
+                    requestId,
+                    -32029,
+                    'Rate limit exceeded. Maximum 30 listing URL audits per minute.',
+                    {
+                      code: 'RATE_LIMIT_EXCEEDED',
+                      retryAfterSeconds: auditLimit.retryAfterSeconds,
+                    },
+                    buildMcp429Headers(
+                      auditLimit.retryAfterSeconds,
+                      auditLimit.rateLimit
+                    ),
+                    activeProtocolVersion
+                  );
+                }
               }
               const result = await executeAuditListingUrl(parsed.data, readers);
               return jsonRpcResultResponse(
@@ -16721,6 +16723,7 @@ export async function handleMcpHttpPost(
           const safeErrorResult = buildToolCallResult(
             {
               ok: false,
+              tool: sanitizeMcpPublicText(toolName, 80),
               error:
                 'Temporary service error while reading verified catalog data. Please retry shortly.',
               canonical_citation_url: CANONICAL_RATE_ORIGIN,

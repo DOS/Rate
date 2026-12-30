@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import {
+  payloadTooLargeResponse,
+  rateLimitExceededResponse,
+} from '../api-handler';
+import {
   callObservationRpc,
   hasNetworkHashSalt,
   ingestKey,
@@ -119,6 +123,7 @@ async function testObservationHeaders(): Promise<void> {
     'Access-Control-Allow-Headers': 'Content-Type, X-Rate-Extension-Version',
     'Cache-Control': 'no-store',
     Vary: 'Origin',
+    'X-Content-Type-Options': 'nosniff',
   };
 
   // No request / null / undefined / malformed non-plain requests never throw.
@@ -819,6 +824,8 @@ async function testRpcFailureResponse(): Promise<void> {
     );
     assert.equal(plainRes.status, c.status);
     assert.equal(nullProtoRes.status, c.status);
+    assert.equal(plainRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(nullProtoRes.headers.get('x-content-type-options'), 'nosniff');
     const plainBody = (await plainRes.json()) as Record<string, unknown>;
     const nullProtoBody = (await nullProtoRes.json()) as Record<
       string,
@@ -934,6 +941,8 @@ async function testObservationResponseAndOptions(): Promise<void> {
   );
   assert.equal(r1.status, 200);
   assert.equal(r2.status, 200);
+  assert.equal(r1.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(r2.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(await r1.json(), await r2.json());
   assert.equal(r1.headers.get('x-resp'), '1');
   assert.equal(r2.headers.get('x-resp'), '1');
@@ -981,10 +990,25 @@ async function testObservationResponseAndOptions(): Promise<void> {
   );
 
   // Convenience response wrappers work with null/malformed requests.
-  assert.equal(notEnabledResponse(null).status, 404);
-  assert.equal(unavailableResponse(null).status, 503);
-  assert.equal(webPageRefusedResponse(null).status, 403);
-  assert.equal(notJsonResponse(null).status, 415);
+  for (const [res, expectedStatus] of [
+    [notEnabledResponse(null), 404],
+    [unavailableResponse(null), 503],
+    [webPageRefusedResponse(null), 403],
+    [notJsonResponse(null), 415],
+    [payloadTooLargeResponse(observationHeaders(extReq)), 413],
+    [
+      rateLimitExceededResponse(
+        'Too many requests; try again in a minute.',
+        observationHeaders(extReq),
+        60,
+        { limit: 60, resetSeconds: 60, windowSeconds: 60 }
+      ),
+      429,
+    ],
+  ] as const) {
+    assert.equal(res.status, expectedStatus);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  }
 
   // observationOptions checks env safely (ignoring polluted Object.prototype).
   await withEnv({ RATE_EXTENSION_OBSERVATIONS: undefined }, async () => {
@@ -994,6 +1018,7 @@ async function testObservationResponseAndOptions(): Promise<void> {
       async () => {
         const res = observationOptions(extReq);
         assert.equal(res.status, 404);
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
         assert.equal(
           ((await res.json()) as Record<string, unknown>).code,
           'NOT_ENABLED'
@@ -1010,10 +1035,12 @@ async function testObservationResponseAndOptions(): Promise<void> {
       'chrome-extension://abcdef12'
     );
     assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
 
     const badReqRes = observationOptions([] as unknown as Request);
     assert.equal(badReqRes.status, 204);
     assert.equal(badReqRes.headers.get('access-control-allow-origin'), null);
+    assert.equal(badReqRes.headers.get('x-content-type-options'), 'nosniff');
   });
 }
 

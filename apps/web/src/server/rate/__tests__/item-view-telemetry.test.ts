@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { NextRequest } from 'next/server';
 import { BoundedSlidingWindowRateLimiter } from '../api-handler';
 import {
@@ -371,6 +374,7 @@ test('valid same-origin item view records via record_item_view with no-store hea
 
   assert.equal(res1.status, 202);
   assert.equal(res1.headers.get('cache-control'), 'no-store');
+  assert.equal(res1.headers.get('x-content-type-options'), 'nosniff');
   assert.ok(res1.headers.get('vary')?.includes('Origin'));
   assert.ok(res1.headers.get('ratelimit-limit'));
   assert.deepEqual(await res1.json(), {
@@ -401,6 +405,7 @@ test('valid same-origin item view records via record_item_view with no-store hea
     }
   );
   assert.equal(res2.status, 202);
+  assert.equal(res2.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(db.getItemReads(), 1);
   assert.equal(db.getCategoryReads(), 1);
   assert.equal(db.rpcCalls.length, 2);
@@ -435,6 +440,7 @@ test('cross-origin Origin and non-same-origin Sec-Fetch-Site requests are reject
     });
     assert.equal(res.status, 403);
     assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     const payload = (await res.json()) as { code: string; ok: boolean };
     assert.equal(payload.ok, false);
     assert.equal(payload.code, 'ORIGIN_NOT_ALLOWED');
@@ -453,6 +459,7 @@ test('cross-origin Origin and non-same-origin Sec-Fetch-Site requests are reject
   );
   assert.equal(okOptions.status, 204);
   assert.equal(okOptions.headers.get('cache-control'), 'no-store');
+  assert.equal(okOptions.headers.get('x-content-type-options'), 'nosniff');
 
   const crossOptions = await handleItemViewTelemetryOptions(
     new Request(ENDPOINT_URL, {
@@ -464,6 +471,7 @@ test('cross-origin Origin and non-same-origin Sec-Fetch-Site requests are reject
   );
   assert.equal(crossOptions.status, 403);
   assert.equal(crossOptions.headers.get('cache-control'), 'no-store');
+  assert.equal(crossOptions.headers.get('x-content-type-options'), 'nosniff');
 });
 
 test('strict Content-Type, body size, JSON syntax, UUID, and canonical category validation reject invalid inputs before DB access', async () => {
@@ -480,6 +488,7 @@ test('strict Content-Type, body size, JSON syntax, UUID, and canonical category 
   );
   assert.equal(formRes.status, 415);
   assert.equal(formRes.headers.get('cache-control'), 'no-store');
+  assert.equal(formRes.headers.get('x-content-type-options'), 'nosniff');
 
   // Oversized payload (> 1024 bytes) -> 413
   const hugeRes = await handleItemViewTelemetryPost(
@@ -494,6 +503,7 @@ test('strict Content-Type, body size, JSON syntax, UUID, and canonical category 
   );
   assert.equal(hugeRes.status, 413);
   assert.equal(hugeRes.headers.get('cache-control'), 'no-store');
+  assert.equal(hugeRes.headers.get('x-content-type-options'), 'nosniff');
 
   // Invalid JSON -> 400
   const badJsonRes = await handleItemViewTelemetryPost(
@@ -502,6 +512,7 @@ test('strict Content-Type, body size, JSON syntax, UUID, and canonical category 
   );
   assert.equal(badJsonRes.status, 400);
   assert.equal(badJsonRes.headers.get('cache-control'), 'no-store');
+  assert.equal(badJsonRes.headers.get('x-content-type-options'), 'nosniff');
 
   const invalidBodies: unknown[] = [
     null,
@@ -753,6 +764,7 @@ test('per-IP sliding-window burst rate limiter caps floods at 429 with Retry-Aft
   );
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get('cache-control'), 'no-store');
+  assert.equal(limited.headers.get('x-content-type-options'), 'nosniff');
   assert.ok(limited.headers.get('retry-after'));
   assert.equal(limited.headers.get('ratelimit-limit'), '3');
   assert.equal(limited.headers.get('ratelimit-remaining'), '0');
@@ -894,11 +906,34 @@ test('in-flight write coalescer batches concurrent multi-visitor increments into
   );
   assert.equal(noAdminRes.status, 503);
   assert.equal(noAdminRes.headers.get('cache-control'), 'no-store');
+  assert.equal(noAdminRes.headers.get('x-content-type-options'), 'nosniff');
 });
 
 test('route.ts exports OPTIONS and POST with force-dynamic and handles revoked Proxies safely', async () => {
   assert.equal(routeModule.dynamic, 'force-dynamic');
   assert.equal(routeModule.runtime, 'nodejs');
+
+  const routeSource = readFileSync(
+    join(
+      dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '..',
+      '..',
+      'app',
+      'api',
+      'v1',
+      'rate',
+      'telemetry',
+      'item-view',
+      'route.ts'
+    ),
+    'utf8'
+  );
+  assert.match(
+    routeSource,
+    /const\s+FALLBACK_NO_STORE_HEADERS\s*=\s*\{[\s\S]*?'X-Content-Type-Options':\s*'nosniff'/,
+    'FALLBACK_NO_STORE_HEADERS must include X-Content-Type-Options: nosniff'
+  );
 
   const optRes = await routeModule.OPTIONS(
     new NextRequest(ENDPOINT_URL, {
@@ -908,15 +943,18 @@ test('route.ts exports OPTIONS and POST with force-dynamic and handles revoked P
   );
   assert.equal(optRes.status, 204);
   assert.equal(optRes.headers.get('cache-control'), 'no-store');
+  assert.equal(optRes.headers.get('x-content-type-options'), 'nosniff');
 
   const { proxy, revoke } = Proxy.revocable({} as NextRequest, {});
   revoke();
   const revokedOptRes = await routeModule.OPTIONS(proxy);
   assert.equal(revokedOptRes.status, 204);
   assert.equal(revokedOptRes.headers.get('cache-control'), 'no-store');
+  assert.equal(revokedOptRes.headers.get('x-content-type-options'), 'nosniff');
   const revokedRes = await routeModule.POST(proxy);
   assert.equal(revokedRes.status, 400);
   assert.equal(revokedRes.headers.get('cache-control'), 'no-store');
+  assert.equal(revokedRes.headers.get('x-content-type-options'), 'nosniff');
 });
 
 test('isolates MAX_URL_LENGTH scheme check boundary, blank/overlong Sec-Fetch-Site rejection, specifications.category_slug fallback, and Object.prototype pollution immunity', async () => {

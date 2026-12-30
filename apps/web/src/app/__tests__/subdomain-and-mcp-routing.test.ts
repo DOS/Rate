@@ -34,6 +34,7 @@ async function main() {
     extractNormalizedHostname,
     isMcpAliasPath,
     localeProxy,
+    prefersMcpSubdomainMarkdown,
     proxy,
     sanitizeForwardedHostHeader,
   } = await import('../../proxy');
@@ -352,6 +353,7 @@ async function main() {
       '/.well-known/agent-card.json',
       '/.well-known/ai-plugin.json',
       '/.well-known/api-catalog',
+      '/.well-known/security.txt',
     ]) {
       const res = localeProxy(
         makeReq(`https://mcp.rate.vn${wkPath}`, {
@@ -377,6 +379,7 @@ async function main() {
   for (const [rawPath, expectedPath] of [
     ['/.WELL-KNOWN/MCP.JSON', '/.well-known/mcp.json'],
     ['/.WELL-KNOWN/API-CATALOG', '/.well-known/api-catalog'],
+    ['/.Well-Known/Security.TXT', '/.well-known/security.txt'],
   ] as const) {
     const res = localeProxy(
       makeReq(`https://mcp.rate.vn${rawPath}`, {
@@ -429,6 +432,7 @@ async function main() {
           'Allow: /.well-known/agent-card.json$',
           'Allow: /.well-known/ai-plugin.json$',
           'Allow: /.well-known/api-catalog$',
+          'Allow: /.well-known/security.txt$',
           'Allow: /llms.txt$',
           'Allow: /llms-full.txt$',
           'Disallow: /',
@@ -512,7 +516,8 @@ async function main() {
     '/v1/openapi.json',
     '/api/v1/rate/products',
     '/health',
-    '/.well-known/security.txt',
+    '/.well-known/security.txt/extra',
+    '/.well-known/unknown.txt',
     '/sitemap.xml',
     '/foo.png',
     '/mcp/extra',
@@ -664,6 +669,56 @@ async function main() {
         'ai-train=yes, search=yes, ai-input=yes'
       );
       assert.equal(res.headers.get('link'), expectedMcpDiscoveryLink);
+    }
+
+    // Fail-closed Accept header parsing regression tests (#6818)
+    for (const [acceptHeader, expected] of [
+      ['text/markdown; foo="bar, application/json', false],
+      ['text/markdown; foo="bar\\', false],
+      ['text/markdown; foo="bar\\\\\\"', false],
+      ['text/markdown; q=0.9, application/json; foo="unterminated', false],
+      ['text/markdown; foo="bar\\\\", application/json; q=0.5', true],
+      ['text/markdown; foo="a\\"b,application/json;q=1"; q=0.8', true],
+      ['text/markdown; foo="a;q=0"; q=0.9', true],
+      ['text/markdown; q=1; q=0', false],
+      ['text/markdown; q=0; q=1', true],
+      ['text/markdown; q=0.8, application/json; q=0.2; q=0.9', false],
+      ['text/markdown; q=1.', false],
+      ['text/markdown; q=0.', false],
+      ['text/markdown; q=0.5, application/json; q=1.', false],
+      ['text/markdown; q=1; q=1.', false],
+      ['text/markdown; q=1; q=bad', false],
+      ['text/markdown; q=bad; q=1', false],
+      ['text/markdown; q=1, application/json; q=bad', false],
+    ] as const) {
+      assert.equal(
+        prefersMcpSubdomainMarkdown(acceptHeader),
+        expected,
+        `prefersMcpSubdomainMarkdown(${JSON.stringify(acceptHeader)})`
+      );
+    }
+
+    for (const malformedAccept of [
+      'text/markdown; foo="bar, application/json',
+      'text/markdown; foo="bar\\',
+      'text/markdown; q=1; q=0',
+      'text/markdown; q=1.',
+    ]) {
+      const res = localeProxy(
+        makeReq('https://mcp.rate.vn/', {
+          method: 'GET',
+          headers: {
+            host: 'mcp.rate.vn',
+            accept: malformedAccept,
+          },
+        })
+      );
+      assert.equal(res.status, 200);
+      assert.equal(
+        res.headers.get('x-middleware-rewrite'),
+        'https://mcp.rate.vn/api/mcp',
+        `GET mcp.rate.vn/ with ${JSON.stringify(malformedAccept)} must fail closed to /api/mcp`
+      );
     }
 
     // /llms.txt and /llms-full.txt exposed on mcp.rate.vn (case-insensitive & trailing-slash normalized)

@@ -114,6 +114,7 @@ const ITEM_VIEW_OUTCOME_SET: ReadonlySet<string> = new Set(ITEM_VIEW_OUTCOMES);
 const BASE_NO_STORE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Cache-Control': 'no-store',
   Vary: 'Origin, Sec-Fetch-Site',
+  'X-Content-Type-Options': 'nosniff',
 });
 
 const OPTIONS_NO_STORE_HEADERS: Readonly<Record<string, string>> =
@@ -121,6 +122,7 @@ const OPTIONS_NO_STORE_HEADERS: Readonly<Record<string, string>> =
     'Cache-Control': 'no-store',
     Vary: 'Origin, Sec-Fetch-Site',
     Allow: 'POST, OPTIONS',
+    'X-Content-Type-Options': 'nosniff',
   });
 
 export interface ItemViewRateSchemaClient {

@@ -325,11 +325,32 @@ function copySanitizedHeaders(
     ) {
       continue;
     }
+    if (lower.startsWith('ratelimit-') && !options.allowRateLimitHeaders) {
+      continue;
+    }
     if (
-      (lower.startsWith('ratelimit-') ||
-        lower === 'access-control-expose-headers') &&
+      lower === 'access-control-expose-headers' &&
       !options.allowRateLimitHeaders
     ) {
+      const hasFreshness = prop.value
+        .split(',')
+        .some(
+          (token) =>
+            token.trim().toLowerCase() === DATA_FRESHNESS_HEADER.toLowerCase()
+        );
+      if (!hasFreshness) {
+        continue;
+      }
+      const prevKey = existingByLower.get(lower);
+      if (prevKey && prevKey !== 'Access-Control-Expose-Headers') {
+        delete target[prevKey];
+      }
+      setSafeOwnProperty(
+        target,
+        'Access-Control-Expose-Headers',
+        DATA_FRESHNESS_HEADER
+      );
+      existingByLower.set(lower, 'Access-Control-Expose-Headers');
       continue;
     }
     if (

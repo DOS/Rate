@@ -10,6 +10,7 @@ export const runtime = 'nodejs';
 const FALLBACK_NO_STORE_HEADERS = {
   'Cache-Control': 'no-store',
   Vary: 'Origin, Sec-Fetch-Site',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 export async function OPTIONS(request?: NextRequest) {
