@@ -203,7 +203,7 @@ export function reviewsRateLimitKey(
 }
 
 export type ReviewsReadLimitVerdict =
-  { allowed: true } | { allowed: false; message: string };
+  { allowed: true } | { allowed: false; message: string; limit: number };
 
 /**
  * Checks the limits for one review read. `cursor` is true for the uncached
@@ -225,6 +225,7 @@ export function checkReviewsReadLimit(
     return {
       allowed: false,
       message: `Rate limit exceeded. Maximum ${REVIEWS_GET_LIMIT_PER_MINUTE} review reads per minute.`,
+      limit: REVIEWS_GET_LIMIT_PER_MINUTE,
     };
   }
   if (!isCursor) return { allowed: true };
@@ -232,12 +233,14 @@ export function checkReviewsReadLimit(
     return {
       allowed: false,
       message: `Rate limit exceeded. Maximum ${REVIEWS_CURSOR_LIMIT_PER_MINUTE} paginated review reads per minute.`,
+      limit: REVIEWS_CURSOR_LIMIT_PER_MINUTE,
     };
   }
   if (!reviewsCursorGlobalRateLimiter.allow('global')) {
     return {
       allowed: false,
       message: 'Paginated review reads are busy. Retry in a minute.',
+      limit: REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE,
     };
   }
   return { allowed: true };

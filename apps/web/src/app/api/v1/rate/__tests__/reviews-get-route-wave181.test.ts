@@ -428,6 +428,114 @@ describe('Wave 181: GET /api/v1/rate/reviews 503 outages, URL bounds, nosniff, a
             Date.now = origNow;
           }
 
+          // GET 429 cursor limits (per-client 20/min and global 300/min, DOS/Rate#6687)
+          // Pin clock 10 minutes in the past so global bucket expires once Date.now is restored.
+          const cursorPinnedNow = origNow() - 600_000;
+          Date.now = () => cursorPinnedNow;
+          try {
+            const cursorClientIp = nextIp();
+            let cursorClient429: Response | null = null;
+            for (let i = 0; i < 21; i += 1) {
+              const r = await route.GET(
+                new NextRequest(
+                  `${BASE_URL}?slug=${MASTER_SLUG}&cursor=cursor-page-token`,
+                  { headers: { 'x-forwarded-for': cursorClientIp } }
+                )
+              );
+              if (r.status === 429) {
+                cursorClient429 = r;
+                break;
+              }
+            }
+            assert.ok(
+              cursorClient429,
+              'expected 429 after 20 per-client cursor GET requests'
+            );
+            assertGetErrorInvariants(
+              cursorClient429,
+              429,
+              'GET cursor per-client 429'
+            );
+            assert.equal(cursorClient429.headers.get('retry-after'), '60');
+            assert.equal(cursorClient429.headers.get('ratelimit-limit'), '20');
+            assert.equal(
+              cursorClient429.headers.get('ratelimit-remaining'),
+              '0'
+            );
+            assert.equal(cursorClient429.headers.get('ratelimit-reset'), '60');
+            assert.equal(
+              cursorClient429.headers.get('ratelimit-policy'),
+              '20;w=60'
+            );
+            const exposedCursorClient429 = (
+              cursorClient429.headers.get('access-control-expose-headers') ?? ''
+            )
+              .split(',')
+              .map((h) => h.trim().toLowerCase());
+            assert.ok(
+              exposedCursorClient429.includes('ratelimit-policy'),
+              'GET cursor per-client 429 must expose RateLimit-Policy'
+            );
+
+            // Rotate client keys until the global 300/min cursor ceiling trips.
+            let cursorGlobal429: Response | null = null;
+            for (let i = 0; i < 320; i += 1) {
+              const r = await route.GET(
+                new NextRequest(
+                  `${BASE_URL}?slug=${MASTER_SLUG}&cursor=cursor-page-token`,
+                  {
+                    headers: {
+                      'x-forwarded-for': `198.51.${182 + Math.floor(i / 250)}.${(i % 250) + 1}`,
+                    },
+                  }
+                )
+              );
+              if (r.status === 429) {
+                cursorGlobal429 = r;
+                break;
+              }
+            }
+            assert.ok(
+              cursorGlobal429,
+              'expected 429 after 300 global cursor GET requests'
+            );
+            assertGetErrorInvariants(
+              cursorGlobal429,
+              429,
+              'GET cursor global 429'
+            );
+            assert.equal(cursorGlobal429.headers.get('retry-after'), '60');
+            assert.equal(cursorGlobal429.headers.get('ratelimit-limit'), '300');
+            assert.equal(
+              cursorGlobal429.headers.get('ratelimit-remaining'),
+              '0'
+            );
+            assert.equal(cursorGlobal429.headers.get('ratelimit-reset'), '60');
+            assert.equal(
+              cursorGlobal429.headers.get('ratelimit-policy'),
+              '300;w=60'
+            );
+            const exposedCursorGlobal429 = (
+              cursorGlobal429.headers.get('access-control-expose-headers') ?? ''
+            )
+              .split(',')
+              .map((h) => h.trim().toLowerCase());
+            assert.ok(
+              exposedCursorGlobal429.includes('ratelimit-policy'),
+              'GET cursor global 429 must expose RateLimit-Policy'
+            );
+            const bodyCursorGlobal429 = (await cursorGlobal429.json()) as {
+              ok: boolean;
+              code: string;
+              error: string;
+            };
+            assert.equal(bodyCursorGlobal429.ok, false);
+            assert.equal(bodyCursorGlobal429.code, 'RATE_LIMIT_EXCEEDED');
+            assert.match(bodyCursorGlobal429.error, /busy/i);
+          } finally {
+            Date.now = origNow;
+          }
+
           // POST 401 unauthenticated and 413 payload-too-large preserve private, no-store and emit nosniff
           const origSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
           const origSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;

@@ -6406,17 +6406,17 @@ function buildBaseRateOpenApiSpec(
                 ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
                 'RateLimit-Limit': {
                   description:
-                    'Static policy limit (120) emitted on 200 responses from shared public API CORS headers. Enforced per-instance limits are 60 req/min per client (plus 20 req/min per client and 300 req/min globally when `?cursor=` is present); 429 responses emit `RateLimit-Limit: 60` and `RateLimit-Policy: 60;w=60`.',
+                    'Static policy limit (120) emitted on 200 responses from shared public API CORS headers. Enforced per-instance limits are 60 req/min per client (plus 20 req/min per client and 300 req/min globally when `?cursor=` is present); 429 responses emit the tripped quota (`RateLimit-Limit: 60` for general reads, `20` for per-client `?cursor=`, or `300` for the global `?cursor=` ceiling).',
                   schema: { type: 'integer', example: 120 },
                 },
                 'RateLimit-Remaining': {
                   description:
-                    'Static policy limit (120) emitted on 200 responses (the request still consumes the enforced 60 req/min quota, plus 20 req/min per client and 300 req/min global quotas when `?cursor=` is present, but the live remaining count is not reported on 200; 429 responses emit `RateLimit-Remaining: 0`).',
+                    'Static policy limit (120) emitted on 200 responses (the request still consumes the enforced 60 req/min quota, plus 20 req/min per client and 300 req/min global quotas when `?cursor=` is present, but the live remaining count is not reported on 200; 429 responses emit `RateLimit-Remaining: 0` for the tripped quota).',
                   schema: { type: 'integer', example: 120 },
                 },
                 'RateLimit-Policy': {
                   description:
-                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on 200 responses (429 responses emit `RateLimit-Policy: 60;w=60`).',
+                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on 200 responses (429 responses emit `RateLimit-Policy: 60;w=60` for general reads, `20;w=60` for per-client `?cursor=`, or `300;w=60` for the global `?cursor=` ceiling).',
                   schema: { type: 'string', example: '120;w=60' },
                 },
               },
@@ -6465,7 +6465,7 @@ function buildBaseRateOpenApiSpec(
               'Product not found, or not published (`code: "NOT_FOUND"`).'
             ),
             '429': publicRateLimitedResponse(
-              'More than 60 requests per minute from this client IP, or more than 20 cursor-paginated requests per minute per client / 300 per minute globally when `?cursor=` is used (counted on each server instance).',
+              'More than 60 requests per minute from this client IP (`RateLimit-Limit: 60`, `RateLimit-Policy: 60;w=60`), or more than 20 cursor-paginated requests per minute per client (`RateLimit-Limit: 20`, `RateLimit-Policy: 20;w=60`) / 300 per minute globally (`RateLimit-Limit: 300`, `RateLimit-Policy: 300;w=60`) when `?cursor=` is used (counted on each server instance).',
               60,
               60
             ),
