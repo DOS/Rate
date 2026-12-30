@@ -71,8 +71,10 @@ import {
 } from '@/lib/isr-guards';
 import { createLogger, serializeError } from '@/lib/logger';
 import type { AggregateRatingJsonLdNode } from '@/lib/seo';
+import { DATA_FRESHNESS_HEADER } from './agent-telemetry';
 import {
   BoundedSlidingWindowRateLimiter,
+  PUBLIC_API_BASE_EXPOSE_HEADERS,
   PUBLIC_API_RATE_LIMIT_HEADERS,
   type RateLimitCheckResult,
 } from './api-handler';
@@ -345,10 +347,13 @@ export function buildBusinessApiResponseHeaders(
     ...(options?.publicCache === true
       ? {
           ...PUBLIC_API_RATE_LIMIT_HEADERS,
-          'Access-Control-Expose-Headers':
-            'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+          'Access-Control-Expose-Headers': PUBLIC_API_BASE_EXPOSE_HEADERS,
         }
-      : {}),
+      : options?.publicCache === false
+        ? {
+            'Access-Control-Expose-Headers': DATA_FRESHNESS_HEADER,
+          }
+        : {}),
   };
 
   if (origin !== null && originAllowed) {

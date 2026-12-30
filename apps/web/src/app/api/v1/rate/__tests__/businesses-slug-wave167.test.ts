@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
+import { DATA_FRESHNESS_HEADER } from '@/server/rate/agent-telemetry';
+import { PUBLIC_API_BASE_EXPOSE_HEADERS } from '@/server/rate/api-handler';
 import * as businessesSlugRoute from '../businesses/[slug]/route';
 
 const SAMPLE_SLUG = 'fptshop-com-vn';
@@ -428,6 +430,10 @@ describe('GET / OPTIONS /api/v1/rate/businesses/[slug] hardening (DOS/Rate#5621)
               variant.label
             );
             assert.equal(res.headers.get('ratelimit-limit'), '120');
+            assert.equal(
+              res.headers.get('access-control-expose-headers'),
+              PUBLIC_API_BASE_EXPOSE_HEADERS
+            );
             assert.deepEqual(publicCacheCalls, [false, true]);
           } else {
             assert.equal(
@@ -436,6 +442,10 @@ describe('GET / OPTIONS /api/v1/rate/businesses/[slug] hardening (DOS/Rate#5621)
               variant.label
             );
             assert.equal(res.headers.get('ratelimit-limit'), null);
+            assert.equal(
+              res.headers.get('access-control-expose-headers'),
+              DATA_FRESHNESS_HEADER
+            );
             assert.deepEqual(publicCacheCalls, [false]);
           }
           const body = (await res.json()) as {
@@ -447,6 +457,57 @@ describe('GET / OPTIONS /api/v1/rate/businesses/[slug] hardening (DOS/Rate#5621)
         }
       );
     }
+  });
+
+  it('exposes X-Rate-Data-Freshness on OPTIONS 204/403 and strips spoofed expose tokens on no-store (DOS/Rate#6821)', async () => {
+    const allowedOpt = await businessesSlugRoute.OPTIONS(
+      makeOptionsRequest(SAMPLE_SLUG, { Origin: 'https://rate.vn' })
+    );
+    assert.equal(allowedOpt.status, 204);
+    assert.equal(
+      allowedOpt.headers.get('access-control-expose-headers'),
+      DATA_FRESHNESS_HEADER
+    );
+    assert.equal(allowedOpt.headers.get('ratelimit-limit'), null);
+
+    const disallowedOpt = await businessesSlugRoute.OPTIONS(
+      makeOptionsRequest(SAMPLE_SLUG, { Origin: 'https://evil.example' })
+    );
+    assert.equal(disallowedOpt.status, 403);
+    assert.equal(
+      disallowedOpt.headers.get('access-control-expose-headers'),
+      DATA_FRESHNESS_HEADER
+    );
+    assert.equal(disallowedOpt.headers.get('ratelimit-limit'), null);
+
+    await withStubbedRouteDeps(
+      {
+        businesses: {
+          buildBusinessApiResponseHeaders: () => ({
+            origin: 'https://rate.vn',
+            originAllowed: true,
+            headers: {
+              'Access-Control-Allow-Origin': 'https://rate.vn',
+              'Access-Control-Allow-Credentials': 'true',
+              'access-control-expose-headers':
+                'RateLimit-Limit, X-Evil, x-rate-data-freshness',
+              'RateLimit-Limit': '120',
+            },
+          }),
+        },
+      },
+      async (route) => {
+        const optRes = await route.OPTIONS(
+          makeOptionsRequest(SAMPLE_SLUG, { Origin: 'https://rate.vn' })
+        );
+        assert.equal(optRes.status, 204);
+        assert.equal(
+          optRes.headers.get('access-control-expose-headers'),
+          DATA_FRESHNESS_HEADER
+        );
+        assert.equal(optRes.headers.get('ratelimit-limit'), null);
+      }
+    );
   });
 
   it('enforces Vary: Origin and X-Content-Type-Options: nosniff without mutating shared/frozen headers in OPTIONS or GET', async () => {
