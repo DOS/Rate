@@ -4469,6 +4469,36 @@ async function main() {
       '/api/v1/rate/reviews GET 200 RateLimit-Policy must match 429 emission'
     );
   }
+  {
+    // DOS/Rate#6677: POST /api/v1/rate/reviews 429 declares 5/24h quota and RateLimit-Policy: 5;w=86400.
+    const reviewsPost429Headers =
+      spec.paths['/api/v1/rate/reviews']?.post?.responses['429']?.headers ?? {};
+    assert.equal(
+      reviewsPost429Headers['Retry-After']?.schema?.example,
+      86_400,
+      'POST /api/v1/rate/reviews 429 Retry-After must be 86400'
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Limit']?.schema?.example,
+      5,
+      'POST /api/v1/rate/reviews 429 RateLimit-Limit must be 5'
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Remaining']?.schema?.example,
+      0,
+      'POST /api/v1/rate/reviews 429 RateLimit-Remaining must be 0'
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Reset']?.schema?.example,
+      86_400,
+      'POST /api/v1/rate/reviews 429 RateLimit-Reset must be 86400'
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Policy']?.schema?.example,
+      '5;w=86400',
+      'POST /api/v1/rate/reviews 429 RateLimit-Policy must be 5;w=86400'
+    );
+  }
 
   // DOS/Rate#6673: GET /businesses, /businesses/{slug}, and /requests 200 document all 9 runtime headers (120;w=60).
   for (const apiPath of [
@@ -4586,7 +4616,7 @@ async function main() {
   }
 
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677)`
   );
 }
 
