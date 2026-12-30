@@ -3,6 +3,7 @@ import Module from 'node:module';
 import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import { RateDataUnavailableError } from '@/lib/rate-api';
+import * as realApiHandler from '@/server/rate/api-handler';
 import * as realBuyOrWaitService from '@/server/rate/buy-or-wait';
 import { buildRateOpenApiSpec } from '@/server/rate/openapi';
 import type * as BuyOrWaitRouteModule from '../buy-or-wait/route';
@@ -60,7 +61,8 @@ const MOCK_RESULT = {
 
 async function withStubbedRoute(
   executeStub: typeof realBuyOrWaitService.executeBuyOrWaitAdvice,
-  fn: (route: typeof BuyOrWaitRouteModule) => Promise<void>
+  fn: (route: typeof BuyOrWaitRouteModule) => Promise<void>,
+  apiHandlerOverrides?: Partial<typeof realApiHandler>
 ): Promise<void> {
   const modInternals = Module as unknown as {
     _load: (
@@ -83,6 +85,12 @@ async function withStubbedRoute(
       return {
         ...realBuyOrWaitService,
         executeBuyOrWaitAdvice: executeStub,
+      };
+    }
+    if (apiHandlerOverrides && req === '@/server/rate/api-handler') {
+      return {
+        ...realApiHandler,
+        ...apiHandlerOverrides,
       };
     }
     return origLoad.call(this, req, parent, isMain);
@@ -263,6 +271,52 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
         }
       );
     }
+  });
+
+  it('answers 500 with 60/60/60/60;w=60 policy headers on outer GET catch (DOS/Rate#6779)', async () => {
+    let rlCalls = 0;
+    await withStubbedRoute(
+      async () => {
+        throw new Error('trigger inner catch');
+      },
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?slug=iphone-16-256gb`, {
+            headers: { 'x-forwarded-for': '203.0.113.199' },
+          })
+        );
+        assert.equal(
+          rlCalls,
+          1,
+          'must escape inner catch into outer GET catch'
+        );
+        assert.equal(res.status, 500);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.headers.get('x-rate-data-freshness'), 'unknown');
+        assert.equal(res.headers.get('access-control-allow-origin'), '*');
+        assert.equal(res.headers.get('ratelimit-limit'), '60');
+        assert.equal(res.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res.headers.get('ratelimit-reset'), '60');
+        assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
+        assert.equal(res.headers.get('retry-after'), null);
+        const body = (await res.json()) as {
+          ok: boolean;
+          error: string;
+          code?: string;
+        };
+        assert.deepEqual(body, {
+          ok: false,
+          error: 'Failed to compute buy-or-wait advice',
+        });
+      },
+      {
+        buildRateLimitHeaders: () => {
+          rlCalls += 1;
+          throw new Error('escape inner catch');
+        },
+      }
+    );
   });
 
   it('registers /api/v1/rate/buy-or-wait and schemas in OpenAPI 3.1.0 spec', () => {

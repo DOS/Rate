@@ -362,6 +362,10 @@ interface OgRouteStubs {
   isrGuards?: Record<string, unknown>;
   nextServer?: Record<string, unknown>;
   comboCart?: Record<string, unknown>;
+  serverRate?: Record<string, unknown>;
+  itemRoute?: Record<string, unknown>;
+  itemCompare?: Record<string, unknown>;
+  deals?: Record<string, unknown>;
 }
 
 async function withStubbedOgRoute(
@@ -375,6 +379,18 @@ async function withStubbedOgRoute(
     string,
     unknown
   >;
+  const realServerRate = stubs.serverRate
+    ? (require('@/server/rate') as Record<string, unknown>)
+    : null;
+  const realItemRoute = stubs.itemRoute
+    ? (require('@/server/rate/item-route') as Record<string, unknown>)
+    : null;
+  const realItemCompare = stubs.itemCompare
+    ? (require('@/server/rate/item-compare') as Record<string, unknown>)
+    : null;
+  const realDeals = stubs.deals
+    ? (require('@/server/rate/deals') as Record<string, unknown>)
+    : null;
 
   const previousEntry = require.cache[routePath];
   delete require.cache[routePath];
@@ -396,6 +412,26 @@ async function withStubbedOgRoute(
     }
     if (req === '@/server/rate/combo-cart' && stubs.comboCart) {
       return { ...realComboCart, ...stubs.comboCart };
+    }
+    if (req === '@/server/rate' && stubs.serverRate && realServerRate) {
+      return { ...realServerRate, ...stubs.serverRate };
+    }
+    if (
+      req === '@/server/rate/item-route' &&
+      stubs.itemRoute &&
+      realItemRoute
+    ) {
+      return { ...realItemRoute, ...stubs.itemRoute };
+    }
+    if (
+      req === '@/server/rate/item-compare' &&
+      stubs.itemCompare &&
+      realItemCompare
+    ) {
+      return { ...realItemCompare, ...stubs.itemCompare };
+    }
+    if (req === '@/server/rate/deals' && stubs.deals && realDeals) {
+      return { ...realDeals, ...stubs.deals };
     }
     return origLoad.call(this, req, parent, isMain);
   };
@@ -1886,6 +1922,454 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
           assert.equal(optRes.headers.get('x-polluted'), null);
         }
       );
+    });
+  });
+
+  describe('6. Default resolver X-Rate-Data-Freshness (DOS/Rate#6789)', () => {
+    const CATEGORY_ID = 'cat-smartphones';
+
+    function makeMasterProduct(
+      id: string,
+      slug: string,
+      name: string,
+      updatedAt: string
+    ) {
+      return {
+        id,
+        slug,
+        name,
+        model: name,
+        brand: 'RateLab',
+        status: 'published',
+        category_id: CATEGORY_ID,
+        entity_type: 'product',
+        rating_score: 4.5,
+        user_rating_weighted: 4.5,
+        average_rating: 4.5,
+        expert_rating: 8.6,
+        total_reviews: 40,
+        authentic_review_count: 36,
+        min_price: 15_000_000,
+        max_price: 17_000_000,
+        merchant_count: 2,
+        criteria_scores: {},
+        expert_criteria_scores: {},
+        metadata: { category_slug: 'smartphones' },
+        specifications: {},
+        key_specs: {},
+        thumbnail: null,
+        images: [],
+        updated_at: updatedAt,
+      };
+    }
+
+    function makeOffer(id: string, observedAt: string, price = 15_000_000) {
+      return {
+        id,
+        merchant_id: 'merchant-1',
+        merchant_name: 'Shop A',
+        platform: 'shopee',
+        availability: 'in_stock',
+        price_current: price,
+        observed_at: observedAt,
+      };
+    }
+
+    it('product default resolver reports newest timestamp for single product and chunked offers', async () => {
+      const productUpdatedAt = '2026-12-01T08:00:00.000Z';
+      const olderOfferIso = '2026-12-05T10:00:00.000Z';
+      const newestChunkedOfferIso = '2026-12-20T14:30:00.000Z';
+      const singleProduct = makeMasterProduct(
+        'prod-single',
+        'wave184-phone',
+        'Wave 184 Single Phone',
+        productUpdatedAt
+      );
+      const chunkedOffers = Array.from({ length: 205 }, (_, idx) =>
+        makeOffer(
+          `offer-single-${idx}`,
+          idx === 204 ? newestChunkedOfferIso : olderOfferIso
+        )
+      );
+
+      await withStubbedOgRoute(
+        {
+          itemRoute: {
+            getCachedCatalogSlugResolution: async () => null,
+            getCachedCategorySlugById: async () =>
+              new Map([[CATEGORY_ID, 'smartphones']]),
+            getCachedItemVariants: async () => [],
+          },
+          serverRate: {
+            getCachedMasterProductBySlug: async (slug: string) =>
+              slug === singleProduct.slug ? singleProduct : null,
+            getCachedMasterProductOffers: async (id: string) =>
+              id === singleProduct.id ? chunkedOffers : [],
+            getCachedFilteredReviewCountsByMaster: async () => ({}),
+          },
+        },
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(PRODUCT_URL, {
+              headers: { 'x-forwarded-for': nextIp() },
+            })
+          );
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('content-type'), 'image/png');
+          assert.equal(
+            res.headers.get('x-rate-data-freshness'),
+            newestChunkedOfferIso
+          );
+        }
+      );
+    });
+
+    it('product default resolver reports newest timestamp across all Item variants (including non-default variant chunked offers and product timestamps)', async () => {
+      const defaultProductIso = '2026-12-02T00:00:00.000Z';
+      const defaultOfferIso = '2026-12-04T00:00:00.000Z';
+      const secondaryProductIso = '2026-12-12T09:15:00.000Z';
+      const secondaryOfferOldIso = '2026-12-06T00:00:00.000Z';
+      const secondaryOfferNewestIso = '2026-12-23T18:45:00.000Z';
+
+      const defaultProduct = makeMasterProduct(
+        'prod-var-a',
+        'wave184-phone-128gb',
+        'Wave 184 Phone 128GB',
+        defaultProductIso
+      );
+      const secondaryProduct = makeMasterProduct(
+        'prod-var-b',
+        'wave184-phone-256gb',
+        'Wave 184 Phone 256GB',
+        secondaryProductIso
+      );
+      const itemRecord = {
+        id: 'item-wave184-phone',
+        slug: 'wave184-phone',
+        name: 'Wave 184 Phone',
+        default_variant_id: 'var-a',
+      };
+      const variants = [
+        {
+          id: 'var-a',
+          slug: 'wave184-phone-128gb',
+          variant_key: '128gb',
+          min_price: 15_000_000,
+          max_price: 16_000_000,
+          merchant_count: 2,
+        },
+        {
+          id: 'var-b',
+          slug: 'wave184-phone-256gb',
+          variant_key: '256gb',
+          min_price: 18_000_000,
+          max_price: 19_000_000,
+          merchant_count: 2,
+        },
+      ];
+      const bySlug = new Map([
+        [defaultProduct.slug, defaultProduct],
+        [secondaryProduct.slug, secondaryProduct],
+      ]);
+
+      // Case A: non-default variant offer past index 200 wins
+      await withStubbedOgRoute(
+        {
+          itemRoute: {
+            getCachedCatalogSlugResolution: async () => ({
+              kind: 'item',
+              item: itemRecord,
+            }),
+            getCachedCategorySlugById: async () =>
+              new Map([[CATEGORY_ID, 'smartphones']]),
+            getCachedItemVariants: async () => variants,
+          },
+          serverRate: {
+            getCachedMasterProductBySlug: async (slug: string) =>
+              bySlug.get(slug) ?? null,
+            getCachedMasterProductOffers: async (id: string) => {
+              if (id === defaultProduct.id) {
+                return [makeOffer('offer-a-1', defaultOfferIso, 15_000_000)];
+              }
+              if (id === secondaryProduct.id) {
+                return Array.from({ length: 210 }, (_, idx) =>
+                  makeOffer(
+                    `offer-b-${idx}`,
+                    idx === 209
+                      ? secondaryOfferNewestIso
+                      : secondaryOfferOldIso,
+                    18_000_000
+                  )
+                );
+              }
+              return [];
+            },
+            getCachedFilteredReviewCountsByMaster: async () => ({}),
+          },
+        },
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(PRODUCT_URL, {
+              headers: { 'x-forwarded-for': nextIp() },
+            })
+          );
+          assert.equal(res.status, 200);
+          assert.equal(
+            res.headers.get('x-rate-data-freshness'),
+            secondaryOfferNewestIso
+          );
+        }
+      );
+
+      // Case B: variant fallback branch records non-default variant product.updated_at when newer than offers
+      await withStubbedOgRoute(
+        {
+          itemRoute: {
+            getCachedCatalogSlugResolution: async () => ({
+              kind: 'variant',
+              item: itemRecord,
+              variant: {
+                id: 'var-missing',
+                slug: 'wave184-phone-512gb',
+                variant_key: '512gb',
+              },
+            }),
+            getCachedCategorySlugById: async () =>
+              new Map([[CATEGORY_ID, 'smartphones']]),
+            getCachedItemVariants: async () => variants,
+          },
+          serverRate: {
+            getCachedMasterProductBySlug: async (slug: string) =>
+              bySlug.get(slug) ?? null,
+            getCachedMasterProductOffers: async (id: string) => {
+              if (id === defaultProduct.id) {
+                return [makeOffer('offer-a-1', defaultOfferIso, 15_000_000)];
+              }
+              if (id === secondaryProduct.id) {
+                return [
+                  makeOffer('offer-b-1', secondaryOfferOldIso, 18_000_000),
+                ];
+              }
+              return [];
+            },
+            getCachedFilteredReviewCountsByMaster: async () => ({}),
+          },
+        },
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(
+              `${BASE_URL}?type=product&slug=wave184-phone-512gb&locale=en`,
+              { headers: { 'x-forwarded-for': nextIp() } }
+            )
+          );
+          assert.equal(res.status, 200);
+          assert.equal(
+            res.headers.get('x-rate-data-freshness'),
+            secondaryProductIso
+          );
+        }
+      );
+    });
+
+    it('versus default resolver reports newest timestamp across both compared products', async () => {
+      const prodAIso = '2026-12-08T06:00:00.000Z';
+      const prodBIso = '2026-12-19T11:20:00.000Z';
+      const prodA = makeMasterProduct(
+        'prod-vs-a',
+        'wave184-phone-a',
+        'Wave 184 Phone A',
+        prodAIso
+      );
+      const prodB = makeMasterProduct(
+        'prod-vs-b',
+        'wave184-phone-b',
+        'Wave 184 Phone B',
+        prodBIso
+      );
+
+      await withStubbedOgRoute(
+        {
+          itemCompare: {
+            resolveVersusPlan: async () => ({
+              kind: 'render',
+              slugA: prodA.slug,
+              slugB: prodB.slug,
+              canonical: `/compare/${prodA.slug}-vs-${prodB.slug}`,
+            }),
+          },
+          itemRoute: {
+            getCachedCategorySlugById: async () =>
+              new Map([[CATEGORY_ID, 'smartphones']]),
+          },
+          serverRate: {
+            getCachedCompareMasterProducts: async () => [prodA, prodB],
+          },
+        },
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(VERSUS_URL, {
+              headers: { 'x-forwarded-for': nextIp() },
+            })
+          );
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('content-type'), 'image/png');
+          assert.equal(res.headers.get('x-rate-data-freshness'), prodBIso);
+        }
+      );
+    });
+
+    it('deals default resolver reports newest timestamp from deal radar records', async () => {
+      const olderDealIso = '2026-12-07T03:00:00.000Z';
+      const newestTrapIso = '2026-12-21T16:05:00.000Z';
+
+      await withStubbedOgRoute(
+        {
+          deals: {
+            getCrossPlatformDealRadarWithStatus: async () => ({
+              radar: {
+                genuineDeals: [
+                  {
+                    productName: 'Wave 184 Deal Phone',
+                    categorySlug: 'smartphones',
+                    currency: 'VND',
+                    priceCurrent: 12_000_000,
+                    savingsVsMedianPct: 18,
+                    marketOfferCount: 4,
+                    observed_at: olderDealIso,
+                  },
+                ],
+                fakeSaleTraps: [
+                  {
+                    productName: 'Wave 184 Trap Phone',
+                    observed_at: newestTrapIso,
+                  },
+                ],
+                totalOffersAnalyzed: 40,
+                totalClustersAnalyzed: 12,
+              },
+              degraded: false,
+            }),
+          },
+        },
+        async (route) => {
+          const res = await route.GET(
+            new NextRequest(DEALS_URL, {
+              headers: { 'x-forwarded-for': nextIp() },
+            })
+          );
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get('content-type'), 'image/png');
+          assert.equal(res.headers.get('x-rate-data-freshness'), newestTrapIso);
+        }
+      );
+    });
+
+    it('business default resolver reports newest timestamp across business row and approved listings', async () => {
+      const newestListingIso = '2026-12-24T22:10:00.000Z';
+      const businessWithNewerListing = {
+        ...BUSINESS_ROW,
+        updated_at: '2026-12-10T00:00:00.000Z',
+      };
+      const listingsWithNewer = HUNDRED_BUSINESS_LISTINGS.map((row, idx) =>
+        idx === 42 ? { ...row, updated_at: newestListingIso } : row
+      );
+      const client = {
+        schema: () => ({
+          from: (table: string) => {
+            const filters: Array<(row: Record<string, unknown>) => boolean> =
+              [];
+            let headCountMode = false;
+            const execute = () => {
+              const source: Array<Record<string, unknown>> =
+                table === 'businesses'
+                  ? [businessWithNewerListing]
+                  : table === 'business_listings'
+                    ? listingsWithNewer
+                    : table === 'items'
+                      ? [BUSINESS_ITEM_ROW]
+                      : [];
+              return source.filter((row) => filters.every((fn) => fn(row)));
+            };
+            const builder: Record<string, unknown> = {
+              select(
+                _cols?: string,
+                opts?: { count?: string; head?: boolean }
+              ) {
+                if (opts?.head === true && opts?.count === 'exact') {
+                  headCountMode = true;
+                }
+                return builder;
+              },
+              eq(col: string, val: unknown) {
+                filters.push((row) => row[col] === val);
+                return builder;
+              },
+              in(col: string, vals: readonly unknown[]) {
+                filters.push((row) => vals.includes(row[col]));
+                return builder;
+              },
+              order: () => builder,
+              limit: (n: number) => {
+                const rows = execute();
+                return Promise.resolve({
+                  data: rows.slice(0, n),
+                  count: rows.length,
+                  error: null,
+                  status: 200,
+                });
+              },
+              range: (from: number, to: number) => {
+                const rows = execute();
+                return Promise.resolve({
+                  data: rows.slice(from, to + 1),
+                  count: rows.length,
+                  error: null,
+                  status: 200,
+                });
+              },
+              maybeSingle: () =>
+                Promise.resolve({
+                  data: execute()[0] ?? null,
+                  error: null,
+                  status: 200,
+                }),
+              then: <TResult1 = unknown>(
+                onfulfilled?:
+                  ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
+                onrejected?:
+                  ((reason: unknown) => TResult1 | PromiseLike<TResult1>) | null
+              ) => {
+                const rows = execute();
+                if (table === 'business_listings' && headCountMode) {
+                  return Promise.resolve({
+                    data: null,
+                    count: rows.length,
+                    error: null,
+                    status: 200,
+                  }).then(onfulfilled, onrejected);
+                }
+                return Promise.resolve({
+                  data: rows,
+                  count: rows.length,
+                  error: null,
+                  status: 200,
+                }).then(onfulfilled, onrejected);
+              },
+            };
+            return builder;
+          },
+        }),
+      } as unknown as BusinessesClient;
+
+      setBusinessesTestOverrides({ readClient: client });
+      const res = await ogRoute.GET(
+        new NextRequest(BUSINESS_URL, {
+          headers: { 'x-forwarded-for': nextIp() },
+        })
+      );
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('content-type'), 'image/png');
+      assert.equal(res.headers.get('x-rate-data-freshness'), newestListingIso);
     });
   });
 });

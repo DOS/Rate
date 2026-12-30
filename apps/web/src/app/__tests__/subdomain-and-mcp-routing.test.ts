@@ -1200,7 +1200,33 @@ async function main() {
         [
           'User-agent: *',
           'Allow: /v1/openapi.json$',
+          'Allow: /v1/openapi$',
           'Allow: /api/v1/rate/openapi.json$',
+          'Allow: /health$',
+          'Allow: /api/health$',
+          'Allow: /v1/ai-digest$',
+          'Allow: /v1/ai-digest?',
+          'Allow: /v1/buy-or-wait?',
+          'Allow: /v1/products$',
+          'Allow: /v1/products/',
+          'Allow: /v1/products?',
+          'Allow: /v1/deals$',
+          'Allow: /v1/deals?',
+          'Allow: /v1/leaderboard$',
+          'Allow: /v1/leaderboard?',
+          'Allow: /v1/stats$',
+          'Allow: /v1/stats?',
+          'Allow: /v1/merchants$',
+          'Allow: /v1/merchants/',
+          'Allow: /v1/merchants?',
+          'Allow: /v1/businesses$',
+          'Allow: /v1/businesses/',
+          'Allow: /v1/businesses?',
+          'Allow: /v1/markdown?',
+          'Allow: /v1/compare?',
+          'Allow: /v1/versus?',
+          'Allow: /v1/lookup?',
+          'Allow: /v1/inspect?',
           'Allow: /v1/origin-lookup$',
           'Allow: /v1/origin-lookup?',
           'Allow: /v1/origin-evidence/',
@@ -1214,10 +1240,117 @@ async function main() {
           'Allow: /.well-known/ai-plugin.json$',
           'Allow: /.well-known/api-catalog$',
           'Allow: /.well-known/security.txt$',
+          'Disallow: /v1/products/*/social-link',
+          'Disallow: /v1/merchants/*/bait-report',
           'Disallow: /',
           '',
         ].join('\n')
       );
+
+      // Verify RFC 9309 longest-match decisions for public vs private/bare routes
+      const rules = body
+        .split('\n')
+        .map((line) => {
+          const m = /^(Allow|Disallow):\s*(.*)$/.exec(line);
+          return m && m[1] && m[2]
+            ? { directive: m[1] as 'Allow' | 'Disallow', pattern: m[2] }
+            : null;
+        })
+        .filter(
+          (r): r is { directive: 'Allow' | 'Disallow'; pattern: string } =>
+            r !== null
+        );
+      const isAllowedByRobots = (target: string): boolean => {
+        let bestLen = -1;
+        let bestDirective: 'Allow' | 'Disallow' = 'Allow';
+        for (const rule of rules) {
+          const endsWithDollar = rule.pattern.endsWith('$');
+          const core = endsWithDollar
+            ? rule.pattern.slice(0, -1)
+            : rule.pattern;
+          const regexStr =
+            '^' +
+            core
+              .split('*')
+              .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+              .join('.*') +
+            (endsWithDollar ? '$' : '');
+          if (!new RegExp(regexStr).test(target)) continue;
+          const len = rule.pattern.length;
+          if (
+            len > bestLen ||
+            (len === bestLen && rule.directive === 'Allow')
+          ) {
+            bestLen = len;
+            bestDirective = rule.directive;
+          }
+        }
+        return bestDirective === 'Allow';
+      };
+
+      for (const allowedTarget of [
+        '/v1/openapi',
+        '/health',
+        '/api/health',
+        '/v1/ai-digest',
+        '/v1/ai-digest?q=iphone',
+        '/v1/buy-or-wait?q=iphone-16',
+        '/v1/products',
+        '/v1/products/iphone-16',
+        '/v1/products?q=iphone',
+        '/v1/deals',
+        '/v1/deals?category=smartphones',
+        '/v1/leaderboard',
+        '/v1/leaderboard?category=smartphones',
+        '/v1/stats',
+        '/v1/stats?scope=public',
+        '/v1/merchants',
+        '/v1/merchants/directory',
+        '/v1/merchants/abc-123',
+        '/v1/merchants?q=cellphones',
+        '/v1/businesses',
+        '/v1/businesses/my-cafe',
+        '/v1/businesses?city=hcm',
+        '/v1/markdown?path=/vi/smartphones',
+        '/v1/compare?ids=a,b',
+        '/v1/versus?a=iphone&b=samsung',
+        '/v1/lookup?url=https://example.com',
+        '/v1/inspect?url=https://example.com',
+      ]) {
+        assert.equal(
+          isAllowedByRobots(allowedTarget),
+          true,
+          `expected ${allowedTarget} to be allowed by api.rate.vn/robots.txt`
+        );
+      }
+
+      for (const disallowedTarget of [
+        '/v1/buy-or-wait',
+        '/v1/markdown',
+        '/v1/compare',
+        '/v1/versus',
+        '/v1/lookup',
+        '/v1/inspect',
+        '/v1/products/iphone-16/social-link',
+        '/v1/products/iphone-16/social-link?x=1',
+        '/v1/products/iphone-16/social-link/',
+        '/v1/merchants/abc-123/bait-report',
+        '/v1/merchants/abc-123/bait-report?x=1',
+        '/v1/merchants/abc-123/bait-report/',
+        '/v1/admin/reviews',
+        '/v1/assistant/messages',
+        '/v1/business/listings',
+        '/v1/extension/lookup',
+        '/v1/telemetry/item-view',
+        '/v1/watchlist',
+        '/v1/reviews/my-ids',
+      ]) {
+        assert.equal(
+          isAllowedByRobots(disallowedTarget),
+          false,
+          `expected ${disallowedTarget} to be disallowed by api.rate.vn/robots.txt`
+        );
+      }
     }
 
     const headRes = localeProxy(

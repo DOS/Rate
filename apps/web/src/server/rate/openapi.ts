@@ -103,6 +103,9 @@ interface OpenApiResponse {
     'text/event-stream'?: {
       schema: Record<string, unknown>;
     };
+    'application/x-suggestions+json'?: {
+      schema: Record<string, unknown>;
+    };
   };
 }
 
@@ -564,8 +567,31 @@ const ASSISTANT_PRIVATE_RESPONSE_HEADERS: Record<
   'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
 };
 
-function assistantErrorResponse(description: string): OpenApiResponse {
-  return errorResponse(description, { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS });
+function assistantErrorResponse(
+  description: string,
+  options?: {
+    retryAfterDescription?: string;
+    retryAfterExample?: number;
+  }
+): OpenApiResponse {
+  const headers: NonNullable<OpenApiResponse['headers']> = {
+    ...ASSISTANT_PRIVATE_RESPONSE_HEADERS,
+    ...(options?.retryAfterDescription !== undefined ||
+    options?.retryAfterExample !== undefined
+      ? {
+          'Retry-After': {
+            description:
+              options.retryAfterDescription ??
+              'Optional seconds to wait before retrying.',
+            schema: {
+              type: 'integer',
+              example: options.retryAfterExample ?? 2,
+            },
+          },
+        }
+      : {}),
+  };
+  return errorResponse(description, headers);
 }
 
 /**
@@ -3963,13 +3989,13 @@ function buildBaseRateOpenApiSpec(
               { deploymentScopedOmission: true }
             ),
             '500': intentErrorResponse(
-              'Internal error while matching shopping intent against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` via `jsonApiError`).',
+              'Internal error while matching shopping intent against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` on both inner (`jsonApiError`) and outer (`NextResponse.json`) paths).',
               true,
               {
                 rateLimit: {
                   limit: 20,
                   remaining: 19,
-                  note: 'Omitted on `OPTIONS` 500.',
+                  note: 'Pre-charge errors and outer `POST` catch emit static policy headers (`20/20/60/20;w=60`, never `120;w=60`). Omitted on `OPTIONS` 500.',
                 },
               }
             ),
@@ -3980,11 +4006,12 @@ function buildBaseRateOpenApiSpec(
                 rateLimit: {
                   limit: 20,
                   remaining: 19,
+                  note: 'Pre-charge errors and outer `POST` catch emit static policy headers (`20/20/60/20;w=60`, never `120;w=60`).',
                 },
                 extraHeaders: {
                   'Retry-After': {
                     description:
-                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`).',
+                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`; outer `POST` catch 503 and data-unavailable 503 always emit `Retry-After: 5`).',
                     schema: { type: 'integer', example: 5 },
                   },
                 },
@@ -4154,13 +4181,13 @@ function buildBaseRateOpenApiSpec(
               { deploymentScopedOmission: true, includesIngressScope: true }
             ),
             '500': intentErrorResponse(
-              'Internal error while batch-checking shopping intents against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` via `jsonApiError`).',
+              'Internal error while batch-checking shopping intents against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` on both inner (`jsonApiError`) and outer (`NextResponse.json`) paths).',
               true,
               {
                 rateLimit: {
                   limit: 20,
                   remaining: 20,
-                  note: 'Pre-charge errors emit static policy headers (`20/20/60/20;w=60`). Omitted on `OPTIONS` 500.',
+                  note: 'Pre-charge errors and outer `POST` catch emit static policy headers (`20/20/60/20;w=60`, never `120;w=60`). Omitted on `OPTIONS` 500.',
                 },
               }
             ),
@@ -4171,12 +4198,12 @@ function buildBaseRateOpenApiSpec(
                 rateLimit: {
                   limit: 20,
                   remaining: 20,
-                  note: 'Pre-charge errors emit static policy headers (`20/20/60/20;w=60`).',
+                  note: 'Pre-charge errors and outer `POST` catch emit static policy headers (`20/20/60/20;w=60`, never `120;w=60`).',
                 },
                 extraHeaders: {
                   'Retry-After': {
                     description:
-                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`).',
+                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`; outer `POST` catch 503 and data-unavailable 503 always emit `Retry-After: 5`).',
                     schema: { type: 'integer', example: 5 },
                   },
                 },
@@ -4413,7 +4440,8 @@ function buildBaseRateOpenApiSpec(
             '429': publicRateLimitedResponse(
               'More than 60 combo-cart requests per minute from this client IP.',
               60,
-              60
+              60,
+              { includePublicErrorHeaders: true }
             ),
             '500': publicNoStoreErrorResponse('Failed to optimize combo cart.'),
             '503': publicNoStoreErrorResponse(
@@ -4463,7 +4491,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Parsed URL metadata, matched master product, offers, merchant audit summary, and `data.radarSignal`.',
+                'Parsed URL metadata, matched master product, offers, merchant audit summary, and `data.radarSignal` (`application/json`), or an OpenSearch 1.1 Suggestion tuple `[query, titles, descriptions, urls]` (`application/x-suggestions+json`) when `?format=opensearch` is passed.',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=30, stale-while-revalidate=120'
@@ -4499,13 +4527,71 @@ function buildBaseRateOpenApiSpec(
                   },
                 },
               },
-              content: jsonBody({
-                type: 'object',
-                properties: {
-                  ok: { type: 'boolean', example: true },
-                  data: { $ref: '#/components/schemas/InspectionResult' },
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      data: { $ref: '#/components/schemas/InspectionResult' },
+                    },
+                  },
                 },
-              }),
+                'application/x-suggestions+json': {
+                  schema: {
+                    type: 'array',
+                    description:
+                      'OpenSearch 1.1 Suggestion tuple `[query, titles, descriptions, urls]` returned when `?format=opensearch` is passed (empty or omitted `q`/`url` returns `["", [], [], []]`).',
+                    minItems: 4,
+                    maxItems: 4,
+                    items: false,
+                    prefixItems: [
+                      {
+                        type: 'string',
+                        maxLength: 256,
+                        description:
+                          'Sanitized echoed query string (empty string when `q` and `url` are omitted or whitespace-only).',
+                      },
+                      {
+                        type: 'array',
+                        maxItems: 10,
+                        items: {
+                          type: 'string',
+                          maxLength: 160,
+                        },
+                        description:
+                          'Completion titles (product display names or merchant shop names).',
+                      },
+                      {
+                        type: 'array',
+                        maxItems: 10,
+                        items: {
+                          type: 'string',
+                          maxLength: 180,
+                        },
+                        description:
+                          'Short descriptions aligned by index with completion titles (brand, 5-star rating, or merchant platform and rating).',
+                      },
+                      {
+                        type: 'array',
+                        maxItems: 10,
+                        items: {
+                          type: 'string',
+                          format: 'uri',
+                        },
+                        description:
+                          'Canonical `https://rate.vn` destination URLs aligned by index with completion titles.',
+                      },
+                    ],
+                    example: [
+                      'iphone 16',
+                      ['iPhone 16 Pro Max 256GB'],
+                      ['Apple - ★ 4.7/5 (120)'],
+                      ['https://rate.vn/smartphones/iphone-16-pro-max-256gb'],
+                    ],
+                  },
+                },
+              },
             },
             '400': publicNoStoreErrorResponse(
               'Neither `q` nor `url` was given.'
@@ -8589,9 +8675,8 @@ function buildBaseRateOpenApiSpec(
               60,
               {
                 rateLimitNote:
-                  'When the rate-limit check did not complete before a handler error, falls back to static policy `60/60/60/60;w=60`. The outer `GET` catch fallback emits static `120/120/60/120;w=60` from `PUBLIC_API_CORS_HEADERS`.',
-                remainingNote:
-                  'Equals `60` when falling back to static `60;w=60` or `120` on the outer `GET` catch fallback.',
+                  'Falls back to static policy `60/60/60/60;w=60` when the rate-limit check did not complete or on the outer `GET` catch fallback.',
+                remainingNote: 'Equals `60` on static fallback responses.',
                 resetNote: 'Equals `60` on static fallback responses.',
               }
             ),
@@ -8801,9 +8886,8 @@ function buildBaseRateOpenApiSpec(
               60,
               {
                 rateLimitNote:
-                  'When the rate-limit check did not complete before a handler error, falls back to static policy `60/60/60/60;w=60`. The outer `GET` catch fallback emits static `120/120/60/120;w=60` from `PUBLIC_API_CORS_HEADERS`.',
-                remainingNote:
-                  'Equals `60` when falling back to static `60;w=60` or `120` on the outer `GET` catch fallback.',
+                  'Falls back to static policy `60/60/60/60;w=60` when the rate-limit check did not complete or on the outer `GET` catch fallback.',
+                remainingNote: 'Equals `60` on static fallback responses.',
                 resetNote: 'Equals `60` on static fallback responses.',
               }
             ),
@@ -11349,6 +11433,9 @@ function buildBaseRateOpenApiSpec(
               'Malformed JSON or invalid session options.'
             ),
             '403': assistantErrorResponse('Cross-origin request rejected.'),
+            '404': assistantErrorResponse(
+              'Assistant session not found (`code: "SESSION_NOT_FOUND"`).'
+            ),
             '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
               'Best-effort per-instance session creation burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP, 60/min per guest IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy` (`30;w=60` per caller+IP or `60;w=60` per guest IP).',
@@ -11367,7 +11454,14 @@ function buildBaseRateOpenApiSpec(
             '502': assistantErrorResponse(
               'Sanitized upstream assistant error.'
             ),
-            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '503': assistantErrorResponse(
+              'DOS Claw assistant is unavailable or waking up (`AGENT_STARTING`).',
+              {
+                retryAfterDescription:
+                  'Optional seconds to wait before retrying. Emitted on `AGENT_STARTING` 503 responses (parsed from upstream `Retry-After`, capped at 60s, default 2s); omitted on other 503 responses.',
+                retryAfterExample: 2,
+              }
+            ),
             '504': assistantErrorResponse(
               'Upstream assistant request timed out.'
             ),
@@ -11462,7 +11556,14 @@ function buildBaseRateOpenApiSpec(
             '502': assistantErrorResponse(
               'Sanitized upstream assistant error.'
             ),
-            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '503': assistantErrorResponse(
+              'DOS Claw assistant is unavailable or waking up (`AGENT_STARTING`).',
+              {
+                retryAfterDescription:
+                  'Optional seconds to wait before retrying. Emitted on `AGENT_STARTING` 503 responses (parsed from upstream `Retry-After`, capped at 60s, default 2s); omitted on other 503 responses.',
+                retryAfterExample: 2,
+              }
+            ),
             '504': assistantErrorResponse(
               'Upstream assistant request timed out.'
             ),
@@ -11535,7 +11636,24 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Server-Sent Events (`text/event-stream`) stream from DOS Claw or sanitized JSON fallback.',
-              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
+              headers: {
+                ...ASSISTANT_PRIVATE_RESPONSE_HEADERS,
+                'RateLimit-Limit': {
+                  description:
+                    'Active daily message limit for the caller tier (10/day for guests, 50/day for signed-in DOS.Me users). `RateLimit-Policy` is not emitted on 200 responses.',
+                  schema: { type: 'integer', example: 10 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining messages in the active daily quota window (bounded by the stricter applicable network or global daily bucket where enforced).',
+                  schema: { type: 'integer', example: 9 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active daily quota window resets (up to 86400s).',
+                  schema: { type: 'integer', example: 86400 },
+                },
+              },
               content: {
                 'text/event-stream': {
                   schema: { type: 'string' },
@@ -11582,7 +11700,12 @@ function buildBaseRateOpenApiSpec(
               'Sanitized upstream assistant error.'
             ),
             '503': assistantErrorResponse(
-              'Assistant unavailable, durable quota verification unavailable (`QUOTA_STORE_UNAVAILABLE`), or waking up (`AGENT_STARTING`).'
+              'Assistant unavailable, durable quota verification unavailable (`QUOTA_STORE_UNAVAILABLE`), or waking up (`AGENT_STARTING`).',
+              {
+                retryAfterDescription:
+                  'Optional seconds to wait before retrying. Emitted on `AGENT_STARTING` 503 responses (parsed from upstream `Retry-After`, capped at 60s, default 2s) and on `QUOTA_STORE_UNAVAILABLE` 503 responses (5s); omitted on other 503 responses.',
+                retryAfterExample: 2,
+              }
             ),
             '504': assistantErrorResponse(
               'Upstream assistant request timed out.'
@@ -14372,6 +14495,7 @@ export function buildRateOpenApiSpec(
 
 const NON_PUBLIC_RATE_LIMIT_200_PATHS = new Set<string>([
   '/api/v1/rate/places/{id}/google-photos',
+  '/api/v1/rate/assistant/sessions',
 ]);
 
 /**

@@ -10,6 +10,7 @@ import type {
   CrossPlatformDealRadarResponse,
   CrossPlatformDealRadarWithStatusResult,
 } from '@/server/rate/deals';
+import * as realApiHandler from '@/server/rate/api-handler';
 import { PUBLIC_API_MARKDOWN_EXPOSE_HEADERS } from '@/server/rate/api-handler';
 import type * as AiDigestRouteModule from '../ai-digest/route';
 
@@ -133,7 +134,8 @@ async function withStubbedRoute(
     platform?: string;
     limit?: number;
   }) => Promise<CrossPlatformDealRadarWithStatusResult>,
-  fn: (route: typeof AiDigestRouteModule) => Promise<void>
+  fn: (route: typeof AiDigestRouteModule) => Promise<void>,
+  apiHandlerOverrides?: Partial<typeof realApiHandler>
 ): Promise<void> {
   const modInternals = Module as unknown as {
     _load: (
@@ -155,6 +157,12 @@ async function withStubbedRoute(
     if (req === '@/server/rate/deals') {
       return {
         getCrossPlatformDealRadarWithStatus: radarStub,
+      };
+    }
+    if (apiHandlerOverrides && req === '@/server/rate/api-handler') {
+      return {
+        ...realApiHandler,
+        ...apiHandlerOverrides,
       };
     }
     return origLoad.call(this, req, parent, isMain);
@@ -587,6 +595,52 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         }
       );
     }
+  });
+
+  it('answers 500 with 60/60/60/60;w=60 policy headers on outer GET catch (DOS/Rate#6779)', async () => {
+    let rlCalls = 0;
+    await withStubbedRoute(
+      async () => {
+        throw new Error('trigger inner catch');
+      },
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}`, {
+            headers: { 'x-forwarded-for': '203.0.113.199' },
+          })
+        );
+        assert.equal(
+          rlCalls,
+          1,
+          'must escape inner catch into outer GET catch'
+        );
+        assert.equal(res.status, 500);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.headers.get('x-rate-data-freshness'), 'unknown');
+        assert.equal(res.headers.get('access-control-allow-origin'), '*');
+        assert.equal(res.headers.get('ratelimit-limit'), '60');
+        assert.equal(res.headers.get('ratelimit-remaining'), '60');
+        assert.equal(res.headers.get('ratelimit-reset'), '60');
+        assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
+        assert.equal(res.headers.get('retry-after'), null);
+        const body = (await res.json()) as {
+          ok: boolean;
+          error: string;
+          code?: string;
+        };
+        assert.deepEqual(body, {
+          ok: false,
+          error: 'Failed to load AI deal digest',
+        });
+      },
+      {
+        buildRateLimitHeaders: () => {
+          rlCalls += 1;
+          throw new Error('escape inner catch');
+        },
+      }
+    );
   });
 
   it('allowlists ai-digest in proxy.ts and documents it in OpenAPI 3.1.0', () => {

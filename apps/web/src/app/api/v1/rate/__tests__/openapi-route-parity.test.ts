@@ -16,6 +16,7 @@ import { NextRequest } from 'next/server';
 import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
 import {
   DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
   PUBLIC_API_ENDPOINTS,
 } from '@/server/rate/agent-telemetry';
 import { RATE_DATA_FRESHNESS_HEADER_SPEC } from '@/server/rate/openapi';
@@ -135,6 +136,21 @@ async function testRouteSpecAndHeaderParity() {
   assert.equal(opt2.status, 204);
   assert.equal(opt1.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(opt2.headers.get('x-content-type-options'), 'nosniff');
+  for (const opt of [opt1, opt2]) {
+    const exposeHeaders = (
+      opt.headers.get('access-control-expose-headers') ?? ''
+    )
+      .split(',')
+      .map((h) => h.trim().toLowerCase());
+    assert.ok(
+      exposeHeaders.includes(DATA_FRESHNESS_HEADER.toLowerCase()),
+      `OPTIONS response Access-Control-Expose-Headers must include ${DATA_FRESHNESS_HEADER}`
+    );
+    assert.equal(
+      opt.headers.get(DATA_FRESHNESS_HEADER),
+      DATA_FRESHNESS_UNKNOWN
+    );
+  }
   assert.deepEqual(snapshotHeaders(opt1), snapshotHeaders(opt2));
 
   // GET 200 deep-equal OpenAPI 3.1 spec + headers across origins and Request/NextRequest
