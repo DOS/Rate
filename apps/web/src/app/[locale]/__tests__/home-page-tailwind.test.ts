@@ -492,6 +492,8 @@ async function main() {
 
   for (const expectedToken of [
     'hero-header rate-surface-dark rate-ink-on-dark',
+    'rate-hero-highlight',
+    'rate-battle-thumb',
     'data-slot="link"',
     'rate-category-grid',
     'rate-category-card',
@@ -512,6 +514,40 @@ async function main() {
       `app/[locale]/page.tsx must include ${expectedToken}`
     );
   }
+  assert.equal(
+    /paddingTop:\s*['"]4\.5rem['"]|paddingBottom:\s*['"]5rem['"]/.test(pageSrc),
+    false,
+    'app/[locale]/page.tsx must not inline oversized hero paddingTop/paddingBottom (DOS/Rate#6940)'
+  );
+  const homeCssSrc = readFileSync(
+    join(webSrcDir, 'app/style/home.css'),
+    'utf8'
+  );
+  assert.equal(
+    /height\s*:\s*100vh|padding\s*:\s*170px\s+0/.test(homeCssSrc),
+    false,
+    'home.css .hero-header must not hardcode height: 100vh or padding: 170px 0 (DOS/Rate#6940)'
+  );
+  assert.match(
+    homeCssSrc,
+    /\.hero-header\s*\{[^}]*min-height:\s*clamp\([^)]*svh[^)]*\)/s,
+    'home.css .hero-header must use svh-based clamp() min-height (DOS/Rate#6940)'
+  );
+  assert.match(
+    homeCssSrc,
+    /\.rate-hero-highlight\s*\{[^}]*box-decoration-break:\s*clone;/s,
+    'home.css .rate-hero-highlight must use box-decoration-break: clone for clean mobile wrapping (DOS/Rate#6940)'
+  );
+  assert.match(
+    homeCssSrc,
+    /\.rate-battle-thumb\s*\{[^}]*aspect-ratio:\s*1\s*\/\s*1;/s,
+    'home.css .rate-battle-thumb must enforce square 1/1 aspect-ratio (DOS/Rate#6940)'
+  );
+  assert.match(
+    homeCssSrc,
+    /\.rate-battle-thumb\s+img\s*\{[^}]*object-fit:\s*contain;/s,
+    'home.css .rate-battle-thumb img must use object-fit: contain (DOS/Rate#6940)'
+  );
   assert.equal(
     pageSrc.includes('text-fg-muted!'),
     false,
@@ -1130,6 +1166,27 @@ async function main() {
         html.includes('hero-header rate-surface-dark rate-ink-on-dark'),
         `${locale}: hero dark surface classes`
       );
+      for (const kpiIcon of [
+        '#home-icon-boxSeam',
+        '#home-icon-graphUpArrow',
+        '#home-icon-checkCircleFill',
+        '#home-icon-shop',
+      ]) {
+        assert.ok(
+          html.includes(kpiIcon),
+          `${locale}: KPI telemetry strip must include sprite icon ${kpiIcon} (DOS/Rate#6940)`
+        );
+      }
+      assert.ok(
+        html.includes('rate-hero-highlight'),
+        `${locale}: hero highlight pill must apply .rate-hero-highlight (DOS/Rate#6940)`
+      );
+      if (html.includes('rate-battle-card')) {
+        assert.ok(
+          html.includes('rate-battle-thumb'),
+          `${locale}: .rate-battle-card must render .rate-battle-thumb thumbnails (DOS/Rate#6940)`
+        );
+      }
       const expectedHeroCounters =
         locale === 'vi'
           ? {

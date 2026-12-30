@@ -169,6 +169,20 @@
   gap: 0.75rem;
 }
 
+.rate-battle-thumb {
+  width: 3rem;
+  height: 3rem;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+}
+
+.rate-battle-thumb img {
+  width: 100%;
+  height: 100%;
+  padding: 0.25rem;
+  object-fit: contain;
+}
+
 .rate-battle-name {
   font-size: 0.9375rem;
   font-weight: 700;
@@ -541,32 +555,30 @@
 }
 
 .hero-header {
-  padding: 5em 0;
+  padding-block: clamp(2.25rem, 4.5vw, 3.25rem);
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   align-items: center;
-  min-height: 650px;
+  min-height: clamp(28rem, 52svh, 34rem);
+}
+
+.rate-hero-highlight {
+  display: inline;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 @media (min-width: 992px) {
   .hero-header {
-    min-height: 650px;
-    padding: 120px 0;
-  }
-}
-
-@media (min-width: 1200px) {
-  .hero-header {
-    min-height: 700px;
-    padding: 120px 0;
+    min-height: clamp(30rem, 54svh, 36rem);
+    padding-block: clamp(2.5rem, 4.2vw, 3.5rem);
   }
 }
 
 @media (min-width: 1500px) {
   .hero-header {
-    min-height: 750px;
-    height: 100vh;
-    padding: 170px 0;
+    min-height: clamp(32rem, 56svh, 38rem);
+    padding-block: 3.75rem;
   }
 }
