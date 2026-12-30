@@ -2012,6 +2012,18 @@ async function main() {
       assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
       assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      if (method === 'OPTIONS') {
+        assert.equal(
+          res.headers.get('allow'),
+          'GET, HEAD, OPTIONS',
+          'OPTIONS api.rate.vn/ Allow'
+        );
+        assert.equal(
+          res.headers.get('access-control-allow-headers'),
+          'Content-Type, Accept, Authorization, X-Rate-Extension-Version',
+          'OPTIONS api.rate.vn/ Access-Control-Allow-Headers'
+        );
+      }
     }
 
     const postRes = localeProxy(
@@ -2029,6 +2041,53 @@ async function main() {
     assert.equal(postRes.headers.get('content-signal'), null);
     assert.equal(postRes.headers.get('link'), null);
     assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+  }
+
+  // rate.vn/mcp and /mcp/ protocol rewrites carry Content-Signal and Link parity (#6739)
+  {
+    const expectedContentSignal = 'ai-train=yes, search=yes, ai-input=yes';
+    for (const [label, url, method, accept] of [
+      ['POST /mcp', 'https://rate.vn/mcp', 'POST', 'application/json'],
+      ['POST /mcp/', 'https://rate.vn/mcp/', 'POST', 'application/json'],
+      [
+        'GET /mcp Accept: application/json',
+        'https://rate.vn/mcp',
+        'GET',
+        'application/json',
+      ],
+    ] as const) {
+      const req = new NextRequest(url, {
+        method,
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept,
+        },
+      });
+      const res = await proxy(req);
+      assert.equal(res.status, 200, `${label} status`);
+      assert.equal(
+        res.headers.get('x-middleware-rewrite'),
+        'https://rate.vn/api/mcp',
+        `${label} rewrite target`
+      );
+      assert.equal(
+        res.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+        `${label} X-Robots-Tag`
+      );
+      assert.equal(
+        res.headers.get('content-signal'),
+        expectedContentSignal,
+        `${label} Content-Signal`
+      );
+      assert.equal(
+        res.headers.get('link'),
+        expectedLinkHeader,
+        `${label} Link`
+      );
+      assert.equal(res.headers.get('vary'), 'Accept', `${label} Vary`);
+    }
   }
 
   console.warn(
