@@ -77,7 +77,13 @@ function clipCodePoints(value: string, maxUnits: number): string {
     if (out.length + ch.length > maxUnits) break;
     out += ch;
   }
-  return out;
+  if (out.length < value.length && !/\s/.test(value[out.length]!)) {
+    const lastSpace = out.lastIndexOf(' ');
+    if (lastSpace >= Math.floor(maxUnits * 0.5)) {
+      return out.slice(0, lastSpace).trimEnd();
+    }
+  }
+  return out.trimEnd();
 }
 
 function toValidCompetitorPrice(value: unknown): number {

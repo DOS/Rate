@@ -11,7 +11,10 @@ import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import InfoTip from '@/components/elementary/InfoTip';
 import { StoreLogoIcon } from '@/components/elementary/StoreBadge';
-import { resolveStoreBrand } from '@/lib/store-brands';
+import {
+  resolveOfferMerchantDisplay,
+  resolveStoreBrand,
+} from '@/lib/store-brands';
 import { notFound, permanentRedirect } from 'next/navigation';
 import {
   getCachedCategorySlugById,
@@ -4112,11 +4115,14 @@ export async function ProductDetailView({
                   <div>
                     {sidebarCheapestOffers.map((offer, idx) => {
                       const rawRisk = offer.merchant?.risk_score;
-                      const merchantDisplayName =
-                        (typeof offer.merchant?.name === 'string' &&
-                        offer.merchant.name.trim()
-                          ? offer.merchant.name.trim()
-                          : null) ?? offer.platform;
+                      const {
+                        brand: offerBrand,
+                        primaryLabel: merchantDisplayName,
+                        showStoreBadgeOnSecondLine,
+                      } = resolveOfferMerchantDisplay(
+                        offer.platform,
+                        offer.merchant?.name
+                      );
                       const trustScore =
                         typeof rawRisk === 'number' && Number.isFinite(rawRisk)
                           ? Math.max(
@@ -4143,7 +4149,14 @@ export async function ProductDetailView({
                       return (
                         <div key={offer.id} className="rate-sb-row">
                           <div className="min-w-0 flex-1">
-                            <div className="truncate font-semibold">
+                            <div className="flex min-w-0 items-center gap-[6px] font-semibold">
+                              {!showStoreBadgeOnSecondLine && (
+                                <StoreLogoIcon
+                                  platform={offer.platform}
+                                  brand={offerBrand}
+                                  size="xs"
+                                />
+                              )}
                               {outbound ? (
                                 <a
                                   href={outbound.href}
@@ -4154,7 +4167,7 @@ export async function ProductDetailView({
                                       : 'noopener noreferrer'
                                   }
                                   data-slot="link"
-                                  className="block max-w-full truncate py-[4px] text-fg-primary no-underline hover:underline"
+                                  className="block min-w-0 flex-1 truncate py-[4px] text-fg-primary no-underline hover:underline"
                                 >
                                   <ContentText
                                     text={merchantDisplayName}
@@ -4162,18 +4175,18 @@ export async function ProductDetailView({
                                   />
                                 </a>
                               ) : (
-                                <ContentText
-                                  text={merchantDisplayName}
-                                  locale={locale}
-                                />
+                                <span className="min-w-0 flex-1 truncate">
+                                  <ContentText
+                                    text={merchantDisplayName}
+                                    locale={locale}
+                                  />
+                                </span>
                               )}
                             </div>
-                            <div className="mt-[2px] flex flex-wrap items-center gap-[6px] text-xs text-fg-secondary">
-                              {(() => {
-                                const offerBrand = resolveStoreBrand(
-                                  offer.platform
-                                );
-                                return (
+                            {(showStoreBadgeOnSecondLine ||
+                              trustScore != null) && (
+                              <div className="mt-[2px] flex flex-wrap items-center gap-[6px] text-xs text-fg-secondary">
+                                {showStoreBadgeOnSecondLine && (
                                   <>
                                     <StoreLogoIcon
                                       platform={offer.platform}
@@ -4190,16 +4203,16 @@ export async function ProductDetailView({
                                       {offerBrand.label}
                                     </span>
                                   </>
-                                );
-                              })()}
-                              {trustScore != null && (
-                                <StarRating
-                                  variant="single"
-                                  value={trustScore / 20}
-                                  size="sm"
-                                />
-                              )}
-                            </div>
+                                )}
+                                {trustScore != null && (
+                                  <StarRating
+                                    variant="single"
+                                    value={trustScore / 20}
+                                    size="sm"
+                                  />
+                                )}
+                              </div>
+                            )}
                           </div>
                           <span
                             className={`rate-tabular shrink-0 font-bold ${

@@ -335,6 +335,73 @@ export function resolveStoreBrand(platformOrDomain: unknown): StoreBrandMeta {
   };
 }
 
+export interface OfferMerchantDisplay {
+  readonly brand: StoreBrandMeta;
+  readonly primaryLabel: string;
+  readonly showStoreBadgeOnSecondLine: boolean;
+}
+
+const STRICT_ALIAS_OR_DOMAIN_RE = /^(?:https?:\/\/)?(?:www\.)?[a-z0-9.-]+\/?$/i;
+
+function normalizeDisplayCompare(value: string): string {
+  return value
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLocaleLowerCase('vi');
+}
+
+/**
+ * Deduplicates a seller/merchant name against the resolved platform store brand
+ * label case-insensitively so compact offer rows never repeat identical names
+ * on consecutive lines (e.g. "Điện Máy Xanh" then "[DM] Điện Máy Xanh").
+ */
+export function resolveOfferMerchantDisplay(
+  platformOrDomain: unknown,
+  merchantName?: unknown
+): OfferMerchantDisplay {
+  const brand = resolveStoreBrand(platformOrDomain);
+  const cleanedMerchant = sanitizeRawText(merchantName, 120);
+  const cleanedPlatform = sanitizeRawText(platformOrDomain, 80);
+
+  if (!cleanedMerchant) {
+    return {
+      brand,
+      primaryLabel: brand.label,
+      showStoreBadgeOnSecondLine: false,
+    };
+  }
+
+  const merchantFolded = normalizeDisplayCompare(cleanedMerchant);
+  const brandLabelFolded = normalizeDisplayCompare(brand.label);
+  const platformFolded = cleanedPlatform
+    ? normalizeDisplayCompare(cleanedPlatform)
+    : '';
+  const merchantBrandKey = STRICT_ALIAS_OR_DOMAIN_RE.test(cleanedMerchant)
+    ? normalizeBrandKey(cleanedMerchant)
+    : '';
+  const matchesKnownAlias =
+    merchantBrandKey.length > 0 && BRAND_LOOKUP.get(merchantBrandKey) === brand;
+
+  if (
+    merchantFolded === brandLabelFolded ||
+    (platformFolded.length > 0 && merchantFolded === platformFolded) ||
+    matchesKnownAlias
+  ) {
+    return {
+      brand,
+      primaryLabel: brand.label,
+      showStoreBadgeOnSecondLine: false,
+    };
+  }
+
+  return {
+    brand,
+    primaryLabel: cleanedMerchant,
+    showStoreBadgeOnSecondLine: true,
+  };
+}
+
 export function formatStoreDisplayLabel(
   platformOrDomain: unknown,
   merchantName?: unknown
