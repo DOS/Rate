@@ -410,13 +410,13 @@ type DealDisplayItem = {
 function attachDealDisplayName<T extends DealDisplayItem>(
   item: T,
   locale: SupportedRateLocale
-): (T & { display_name: string }) | null {
+): (Omit<T, 'rawRating5'> & { display_name: string }) | null {
   if (!isPlainRecord(item)) return null;
   const out: Record<string, unknown> = {};
   const keys = safeOwnRecordKeys(item);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    if (key === undefined) continue;
+    if (key === undefined || key === 'rawRating5') continue;
     setOwnProperty(out, key, safeGetOwn(item, key));
   }
   let displayName = '';
@@ -432,15 +432,15 @@ function attachDealDisplayName<T extends DealDisplayItem>(
         : '';
   }
   setOwnProperty(out, 'display_name', displayName);
-  return out as T & { display_name: string };
+  return out as Omit<T, 'rawRating5'> & { display_name: string };
 }
 
 function mapDealItems<T extends DealDisplayItem>(
   rawList: unknown,
   locale: SupportedRateLocale
-): Array<T & { display_name: string }> {
+): Array<Omit<T, 'rawRating5'> & { display_name: string }> {
   const dense = denseArrayItems<T>(rawList, MAX_DEAL_LIST_ITEMS);
-  const out: Array<T & { display_name: string }> = [];
+  const out: Array<Omit<T, 'rawRating5'> & { display_name: string }> = [];
   for (let i = 0; i < dense.length; i += 1) {
     const item = dense[i];
     if (item === undefined) continue;

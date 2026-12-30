@@ -1297,6 +1297,22 @@ function formatExpertMarkdownStars(
   return formatMarkdownStars5(stars, locale);
 }
 
+function formatDealMarkdownStars(
+  deal: unknown,
+  locale: SupportedRateLocale
+): string {
+  const rawRating5 = ownProp(deal, 'rawRating5');
+  if (
+    typeof rawRating5 === 'number' &&
+    Number.isFinite(rawRating5) &&
+    rawRating5 > 0
+  ) {
+    const formatted = formatMarkdownStars5(rawRating5, locale);
+    if (formatted !== 'N/A') return formatted;
+  }
+  return formatExpertMarkdownStars(ownProp(deal, 'jreviewsScore10'), locale);
+}
+
 function formatAutomatedBenchmarkScoreLabel(
   locale: SupportedRateLocale
 ): string {
@@ -1400,7 +1416,7 @@ export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
       const priceStr = formatListingPrice(deal.priceCurrent, 'VND', locale, {
         categorySlug: deal.categorySlug,
       });
-      const stars = formatExpertMarkdownStars(deal.jreviewsScore10, locale);
+      const stars = formatDealMarkdownStars(deal, locale);
       const isAutoDeal =
         ownProp(deal, 'expertScoreOrigin') === 'automated_benchmark';
       const scorePrefix = isAutoDeal
