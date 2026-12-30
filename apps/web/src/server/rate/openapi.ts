@@ -4844,10 +4844,54 @@ function buildBaseRateOpenApiSpec(
             '400': publicNoStoreErrorResponse(
               'Missing, over-length (> 64 raw characters), malformed, alphanumeric serial, or invalid-checksum GTIN (`code: "INVALID_GTIN"`), rejected 15/16-digit IMEI/IMEISV or IMEI-prefixed string (`code: "IMEI_NOT_ALLOWED"`), or an invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, protocol-relative or backslash-prefixed, non-`http:`/`https:` scheme, containing ASCII control characters or raw UTF-16 lone surrogates; fail-fast `code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.'
             ),
-            '429': publicRateLimitedResponse(
-              'More than 30 requests per minute from this client IP (shared with `/lookup`, `/inspect`, and `/origin-evidence/{uid}`), or more than 10 live origin lookups per minute when `?fresh=1` is set (counted on each server instance).',
-              60,
-              30
+            '429': errorResponse(
+              'More than 30 requests per minute from this client IP (shared with `/lookup`, `/inspect`, and `/origin-evidence/{uid}`, emitting `RateLimit-Policy: 30;w=60`), or more than 10 live origin lookups per minute when `?fresh=1` is set (emitting `RateLimit-Policy: 10;w=60`; counted on each server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`, and `X-Rate-Data-Freshness: unknown` (all exposed in `Access-Control-Expose-Headers`).',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'Retry-After': {
+                  description: 'Seconds to wait before retrying.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active rate-limit window (`30` for standard lookups emitting `30;w=60`, `10` for `?fresh=1` burst denials emitting `10;w=60`).',
+                  schema: { type: 'integer', example: 30 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window (0 on 429).',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the active quota and window duration in seconds (`30;w=60` for standard lookups, `10;w=60` for `?fresh=1` burst denials).',
+                  schema: { type: 'string', example: '30;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry, rate-limit, and freshness response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              }
             ),
             '500': publicNoStoreErrorResponse(
               'Origin lookup failed unexpectedly.'
