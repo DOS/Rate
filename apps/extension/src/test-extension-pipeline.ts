@@ -26290,7 +26290,7 @@ async function runTests() {
     assert.equal(singleSkuMatchedSignal.skuId, 'ssr-sku-512');
     assert.equal(singleSkuMatchedSignal.extractorSource, 'dom');
 
-    // 8. Version parity 2.1.2 across manifest.json, package.json & CHROMEWEBSTORE.md
+    // 8. Version parity 2.1.3 across manifest.json, package.json & CHROMEWEBSTORE.md
     const manifestV21 = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../manifest.json'), 'utf8')
     ) as { version: string };
@@ -26301,9 +26301,9 @@ async function runTests() {
       path.resolve(__dirname, '../CHROMEWEBSTORE.md'),
       'utf8'
     );
-    assert.equal(manifestV21.version, '2.1.2');
-    assert.equal(pkgV21.version, '2.1.2');
-    assert.ok(cwsV21.includes('**Current Version:** 2.1.2'));
+    assert.equal(manifestV21.version, '2.1.3');
+    assert.equal(pkgV21.version, '2.1.3');
+    assert.ok(cwsV21.includes('**Current Version:** 2.1.3'));
 
     // 9. DOS/Rate#5184: Default Vietnamese override, VI/EN switcher & 4-step onboarding HTML structure
     const {
@@ -26403,7 +26403,7 @@ async function runTests() {
       onboardingV211Html,
       /<details[\s\S]*?data-i18n="onboardingOptInBody"[\s\S]*?<\/details>/
     );
-    assert.equal(onboardingV211Html.includes('v2.1.2'), true);
+    assert.equal(onboardingV211Html.includes('v2.1.3'), true);
     assert.ok(
       onboardingV211Html.includes('id="step-counter" aria-live="polite"'),
       'step counter must announce step transitions via aria-live'
