@@ -140,7 +140,16 @@ function safeString(value: unknown): string {
 
 export const REVIEW_IMAGES_MAX = 6;
 
-export { sizedStoreImageUrl, storeImageSrcSet } from './store-image-url';
+export {
+  CF_IMAGE_HOST,
+  CF_IMAGE_TRANSFORM_WIDTHS,
+  isCfImageTransformEnabled,
+  sizedStoreImageUrl,
+  storeImageSrcSet,
+  type CfImageTransformOptions,
+  type CfImageTransformWidth,
+  type StoreImageSrcSetOptions,
+} from './store-image-url';
 
 export const REAL_ESTATE_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
   ...REAL_ESTATE_PLACE_CATEGORY_SLUGS,

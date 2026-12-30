@@ -235,9 +235,10 @@ export function addReviewStarCounts(
 }
 
 /**
- * Hosts allowed to serve review and place photos (#1964, #3576). A host matches
- * when it equals an entry or is a subdomain of it. Includes Shopee/Tiki CDN
- * hosts plus the Rate shared Supabase storage hosts (prod & beta).
+ * Hosts allowed to serve review and place photos (#1964, #3576, #6683). A host
+ * matches when it equals an entry or is a subdomain of it. Includes Shopee/Tiki
+ * CDN hosts, the Rate shared Supabase storage hosts (prod & beta), and the
+ * Cloudflare R2 custom media domain (`cdn.rate.vn`).
  */
 export const REVIEW_IMAGE_HOST_ALLOWLIST: readonly string[] = [
   'susercontent.com',
@@ -245,6 +246,7 @@ export const REVIEW_IMAGE_HOST_ALLOWLIST: readonly string[] = [
   'tikicdn.com',
   'gulptwduchsjcsbndmua.supabase.co',
   'oyajkbadsykigtfrpdpg.supabase.co',
+  'cdn.rate.vn',
 ];
 
 /** True when `host` (lowercase hostname) is an allowlisted review-photo host. */
