@@ -33,6 +33,7 @@
 
 /* Home and directory category tiles: the whole tile is one link. */
 .rate-category-card {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -48,6 +49,7 @@
 
 .rate-category-card-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.625rem;
@@ -119,4 +121,24 @@
   color: var(--rate-crimson-text);
   white-space: nowrap;
   transition: gap 0.15s ease;
+}
+
+@container (max-width: 14rem) {
+  .rate-category-card-icon {
+    width: 2rem;
+    height: 2rem;
+    font-size: 1rem;
+  }
+}
+
+@container (min-width: 17rem) {
+  .rate-category-card-top {
+    flex-wrap: nowrap;
+  }
+
+  .rate-category-card-icon {
+    width: 2.5rem;
+    height: 2.5rem;
+    font-size: 1.25rem;
+  }
 }
