@@ -5075,8 +5075,87 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6729: GET /api/v1/rate/origin-lookup 429 documents exact runtime
+  // headers and both 30;w=60 (standard) and 10;w=60 (?fresh=1 burst) policies.
+  {
+    const originLookup429 =
+      spec.paths['/api/v1/rate/origin-lookup']?.get?.responses['429'];
+    assert.ok(
+      originLookup429,
+      'GET /api/v1/rate/origin-lookup 429 must be documented'
+    );
+    const desc429 = String(originLookup429.description ?? '');
+    assert.match(desc429, /code:\s*"RATE_LIMIT_EXCEEDED"/);
+    assert.match(desc429, /30;w=60/);
+    assert.match(desc429, /10;w=60/);
+    assert.match(desc429, /\?fresh=1/);
+    assert.match(desc429, /X-Rate-Data-Freshness:\s*unknown/);
+    assert.match(desc429, /Cache-Control:\s*no-store/);
+    assert.match(desc429, /X-Content-Type-Options:\s*nosniff/);
+    assert.match(desc429, /Access-Control-Expose-Headers/);
+    assert.doesNotMatch(
+      desc429,
+      /[\u2013\u2014]/,
+      'GET /api/v1/rate/origin-lookup 429 description must use ASCII hyphens only'
+    );
+
+    const headers429 = originLookup429.headers ?? {};
+    assert.equal(headers429['Cache-Control']?.schema?.example, 'no-store');
+    assert.equal(
+      headers429['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(headers429['Retry-After']?.schema?.example, 60);
+    assert.equal(headers429['RateLimit-Limit']?.schema?.example, 30);
+    assert.equal(headers429['RateLimit-Remaining']?.schema?.example, 0);
+    assert.equal(headers429['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(headers429['RateLimit-Policy']?.schema?.example, '30;w=60');
+    assert.equal(
+      headers429['X-Rate-Data-Freshness']?.schema?.example,
+      'unknown'
+    );
+    assert.equal(
+      headers429['Access-Control-Expose-Headers']?.schema?.example,
+      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+    );
+
+    const limitDesc = String(headers429['RateLimit-Limit']?.description ?? '');
+    assert.match(limitDesc, /30;w=60/);
+    assert.match(limitDesc, /10;w=60/);
+    assert.match(limitDesc, /\?fresh=1/);
+
+    const policyDesc = String(
+      headers429['RateLimit-Policy']?.description ?? ''
+    );
+    assert.match(policyDesc, /30;w=60/);
+    assert.match(policyDesc, /10;w=60/);
+    assert.match(policyDesc, /\?fresh=1/);
+
+    for (const hName of [
+      'Cache-Control',
+      'X-Content-Type-Options',
+      'Retry-After',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'X-Rate-Data-Freshness',
+      'Access-Control-Expose-Headers',
+    ]) {
+      assert.ok(
+        headers429[hName],
+        `GET /api/v1/rate/origin-lookup 429 must document ${hName}`
+      );
+      assert.doesNotMatch(
+        String(headers429[hName]?.description ?? ''),
+        /[\u2013\u2014]/,
+        `GET /api/v1/rate/origin-lookup 429 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6729)`
   );
 }
 
