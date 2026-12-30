@@ -228,6 +228,56 @@ function publicNoStoreErrorResponse(description: string): OpenApiResponse {
   });
 }
 
+function publicActiveLimitErrorResponse(
+  description: string,
+  maxRequests = 60,
+  windowSeconds = 60,
+  options?: {
+    rateLimitNote?: string;
+    remainingNote?: string;
+    resetNote?: string;
+  }
+): OpenApiResponse {
+  const noteSuffix = options?.rateLimitNote ? ` ${options.rateLimitNote}` : '';
+  const remainingSuffix = options?.remainingNote
+    ? ` ${options.remainingNote}`
+    : '';
+  const resetSuffix = options?.resetNote ? ` ${options.resetNote}` : '';
+  return errorResponse(description, {
+    'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+    'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+    [DATA_FRESHNESS_HEADER]: {
+      ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+      description:
+        'Freshness timestamp header; always emitted as `unknown` on error responses.',
+      schema: { type: 'string', example: 'unknown' },
+    },
+    'RateLimit-Limit': {
+      description: `Maximum requests permitted in the active ${windowSeconds}s rate-limit window.${noteSuffix}`,
+      schema: { type: 'integer', example: maxRequests },
+    },
+    'RateLimit-Remaining': {
+      description: `Remaining requests in the active ${windowSeconds}s rate-limit window.${remainingSuffix}`,
+      schema: { type: 'integer', example: Math.max(0, maxRequests - 1) },
+    },
+    'RateLimit-Reset': {
+      description: `Seconds until the active ${windowSeconds}s rate-limit window resets.${resetSuffix}`,
+      schema: { type: 'integer', example: windowSeconds },
+    },
+    'RateLimit-Policy': {
+      description: `Structured RFC RateLimit-Policy header advertising the ${maxRequests} req/min quota and ${windowSeconds}s window.${noteSuffix}`,
+      schema: { type: 'string', example: `${maxRequests};w=${windowSeconds}` },
+    },
+    'Access-Control-Expose-Headers': {
+      description: 'Response headers readable by cross-origin browser clients.',
+      schema: {
+        type: 'string',
+        example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+      },
+    },
+  });
+}
+
 const PUBLIC_RATE_LIMIT_RESPONSE_HEADERS: Record<
   string,
   { description: string; schema: { type: string; example?: string | number } }
@@ -420,6 +470,7 @@ function publicRateLimitedResponse(
   options?: {
     deploymentScopedOmission?: boolean;
     includesIngressScope?: boolean;
+    includePublicErrorHeaders?: boolean;
   }
 ): OpenApiResponse {
   const base = rateLimitedResponse(
@@ -428,6 +479,25 @@ function publicRateLimitedResponse(
     maxRequests,
     {
       'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+      ...(options?.includePublicErrorHeaders
+        ? {
+            'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+            [DATA_FRESHNESS_HEADER]: {
+              ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+              description:
+                'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+              schema: { type: 'string', example: 'unknown' },
+            },
+            'Access-Control-Expose-Headers': {
+              description:
+                'Response headers readable by cross-origin browser clients on 429 responses.',
+              schema: {
+                type: 'string',
+                example: `Retry-After, ${PUBLIC_API_BASE_EXPOSE_HEADERS}`,
+              },
+            },
+          }
+        : {}),
     }
   );
   if (!options?.deploymentScopedOmission) {
@@ -8441,22 +8511,44 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': publicNoStoreErrorResponse(
-              'Missing, duplicate, or invalid `slug` or `locale` query parameter (`INVALID_QUERY`, `INVALID_SLUG`, or `INVALID_LOCALE`).'
+            '400': publicActiveLimitErrorResponse(
+              'Missing, duplicate, or invalid `slug` or `locale` query parameter (`INVALID_QUERY`, `INVALID_SLUG`, or `INVALID_LOCALE`).',
+              60,
+              60
             ),
-            '404': publicNoStoreErrorResponse(
-              'No published master product matched the supplied `slug` (`code: "NOT_FOUND"`).'
+            '404': publicActiveLimitErrorResponse(
+              'No published master product matched the supplied `slug` (`code: "NOT_FOUND"`).',
+              60,
+              60
             ),
             '429': publicRateLimitedResponse(
               'More than 60 requests per minute from this client IP.',
               60,
-              60
+              60,
+              { includePublicErrorHeaders: true }
             ),
-            '500': publicNoStoreErrorResponse(
-              'Unexpected server error while computing buy-or-wait advice.'
+            '500': publicActiveLimitErrorResponse(
+              'Unexpected server error while computing buy-or-wait advice (omits `code` via `jsonApiError`).',
+              60,
+              60,
+              {
+                rateLimitNote:
+                  'When the rate-limit check did not complete before a handler error, falls back to static policy `60/60/60/60;w=60`. The outer `GET` catch fallback emits static `120/120/60/120;w=60` from `PUBLIC_API_CORS_HEADERS`.',
+                remainingNote:
+                  'Equals `60` when falling back to static `60;w=60` or `120` on the outer `GET` catch fallback.',
+                resetNote: 'Equals `60` on static fallback responses.',
+              }
             ),
-            '503': publicNoStoreErrorResponse(
-              'Buy-or-wait advisor is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).'
+            '503': publicActiveLimitErrorResponse(
+              'Buy-or-wait advisor is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).',
+              60,
+              60,
+              {
+                rateLimitNote:
+                  'Falls back to static policy `60/60/60/60;w=60` when the rate-limit check did not complete.',
+                remainingNote: 'Equals `60` on static fallback responses.',
+                resetNote: 'Equals `60` on static fallback responses.',
+              }
             ),
           },
         },
@@ -8636,19 +8728,39 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': publicNoStoreErrorResponse(
-              'Invalid or duplicate `format`, `locale`, `category`, `limit`, `officialOnly`, `platform`, or `minTrust` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, `INVALID_LIMIT`, `INVALID_OFFICIAL_ONLY`, `INVALID_PLATFORM`, or `INVALID_MIN_TRUST`).'
+            '400': publicActiveLimitErrorResponse(
+              'Invalid or duplicate `format`, `locale`, `category`, `limit`, `officialOnly`, `platform`, or `minTrust` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, `INVALID_LIMIT`, `INVALID_OFFICIAL_ONLY`, `INVALID_PLATFORM`, or `INVALID_MIN_TRUST`).',
+              60,
+              60
             ),
             '429': publicRateLimitedResponse(
               'More than 60 requests per minute from this client IP.',
               60,
-              60
+              60,
+              { includePublicErrorHeaders: true }
             ),
-            '500': publicNoStoreErrorResponse(
-              'Unexpected server error while building the AI deal digest.'
+            '500': publicActiveLimitErrorResponse(
+              'Unexpected server error while building the AI deal digest (omits `code` via `jsonApiError`).',
+              60,
+              60,
+              {
+                rateLimitNote:
+                  'When the rate-limit check did not complete before a handler error, falls back to static policy `60/60/60/60;w=60`. The outer `GET` catch fallback emits static `120/120/60/120;w=60` from `PUBLIC_API_CORS_HEADERS`.',
+                remainingNote:
+                  'Equals `60` when falling back to static `60;w=60` or `120` on the outer `GET` catch fallback.',
+                resetNote: 'Equals `60` on static fallback responses.',
+              }
             ),
-            '503': publicNoStoreErrorResponse(
-              'AI deal digest is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).'
+            '503': publicActiveLimitErrorResponse(
+              'AI deal digest is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).',
+              60,
+              60,
+              {
+                rateLimitNote:
+                  'Falls back to static policy `60/60/60/60;w=60` when the rate-limit check did not complete.',
+                remainingNote: 'Equals `60` on static fallback responses.',
+                resetNote: 'Equals `60` on static fallback responses.',
+              }
             ),
           },
         },
