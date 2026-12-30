@@ -103,6 +103,9 @@ interface OpenApiResponse {
     'text/event-stream'?: {
       schema: Record<string, unknown>;
     };
+    'application/x-suggestions+json'?: {
+      schema: Record<string, unknown>;
+    };
   };
 }
 
@@ -4463,7 +4466,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Parsed URL metadata, matched master product, offers, merchant audit summary, and `data.radarSignal`.',
+                'Parsed URL metadata, matched master product, offers, merchant audit summary, and `data.radarSignal` (`application/json`), or an OpenSearch 1.1 Suggestion tuple `[query, titles, descriptions, urls]` (`application/x-suggestions+json`) when `?format=opensearch` is passed.',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=30, stale-while-revalidate=120'
@@ -4499,13 +4502,71 @@ function buildBaseRateOpenApiSpec(
                   },
                 },
               },
-              content: jsonBody({
-                type: 'object',
-                properties: {
-                  ok: { type: 'boolean', example: true },
-                  data: { $ref: '#/components/schemas/InspectionResult' },
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      data: { $ref: '#/components/schemas/InspectionResult' },
+                    },
+                  },
                 },
-              }),
+                'application/x-suggestions+json': {
+                  schema: {
+                    type: 'array',
+                    description:
+                      'OpenSearch 1.1 Suggestion tuple `[query, titles, descriptions, urls]` returned when `?format=opensearch` is passed (empty or omitted `q`/`url` returns `["", [], [], []]`).',
+                    minItems: 4,
+                    maxItems: 4,
+                    items: false,
+                    prefixItems: [
+                      {
+                        type: 'string',
+                        maxLength: 256,
+                        description:
+                          'Sanitized echoed query string (empty string when `q` and `url` are omitted or whitespace-only).',
+                      },
+                      {
+                        type: 'array',
+                        maxItems: 10,
+                        items: {
+                          type: 'string',
+                          maxLength: 160,
+                        },
+                        description:
+                          'Completion titles (product display names or merchant shop names).',
+                      },
+                      {
+                        type: 'array',
+                        maxItems: 10,
+                        items: {
+                          type: 'string',
+                          maxLength: 180,
+                        },
+                        description:
+                          'Short descriptions aligned by index with completion titles (brand, 5-star rating, or merchant platform and rating).',
+                      },
+                      {
+                        type: 'array',
+                        maxItems: 10,
+                        items: {
+                          type: 'string',
+                          format: 'uri',
+                        },
+                        description:
+                          'Canonical `https://rate.vn` destination URLs aligned by index with completion titles.',
+                      },
+                    ],
+                    example: [
+                      'iphone 16',
+                      ['iPhone 16 Pro Max 256GB'],
+                      ['Apple - ★ 4.7/5 (120)'],
+                      ['https://rate.vn/smartphones/iphone-16-pro-max-256gb'],
+                    ],
+                  },
+                },
+              },
             },
             '400': publicNoStoreErrorResponse(
               'Neither `q` nor `url` was given.'
