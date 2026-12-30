@@ -239,29 +239,27 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
     }
   });
 
-  test('renders symmetric dual risk panels, mt-auto aligned lower stacks, and omits export buttons', () => {
+  test('renders single prominent trust badge, collapsible secondary filters & risk details, mt-auto aligned lower stacks, and omits export buttons', () => {
     const html = renderExplorer('vi');
 
-    assert.match(
-      html,
-      /class="[^"]*\bgrid\b[^"]*\bgrid-cols-1\b[^"]*\bdivide-y\b[^"]*\bdivide-border-subtle\b[^"]*\bsm:grid-cols-2\b[^"]*\bsm:divide-x\b[^"]*\bsm:divide-y-0\b/
-    );
     assert.doesNotMatch(html, /sm:border-r-\[1px\]/);
-
-    const riskCellMatches = Array.from(
-      html.matchAll(/<div\b([^>]*\bpy-\[8px\][^>]*)>/g)
+    assert.ok(
+      html.includes('data-testid="merchant-secondary-filters"'),
+      'expected collapsible secondary filters <details>'
     );
-    assert.equal(riskCellMatches.length, 4);
-    for (const [, attrs] of riskCellMatches) {
-      const classes = classTokens(attrs!);
-      assert.equal(classes.has('py-[8px]'), true);
-      assert.equal(classes.has('first:pt-0'), true);
-      assert.equal(classes.has('last:pb-0'), true);
-      assert.equal(classes.has('sm:px-[12px]'), true);
-      assert.equal(classes.has('sm:py-0'), true);
-      assert.equal(classes.has('first:sm:pl-0'), true);
-      assert.equal(classes.has('last:sm:pr-0'), true);
-    }
+    assert.ok(
+      html.includes('data-testid="merchant-secondary-risk-details"'),
+      'expected collapsible secondary risk details <details> on cards'
+    );
+    // Secondary risk details start closed so Trust Score stays the single prominent index (#6939).
+    assert.doesNotMatch(
+      html,
+      /<details[^>]*data-testid="merchant-secondary-risk-details"[^>]*\bopen(?:=|\s|>)/
+    );
+    assert.doesNotMatch(
+      html,
+      /<details[^>]*data-testid="merchant-secondary-filters"[^>]*\bopen(?:=|\s|>)/
+    );
 
     // Lower stack aligns evenly across sibling cards inside flex h-full flex-col cards.
     assert.match(

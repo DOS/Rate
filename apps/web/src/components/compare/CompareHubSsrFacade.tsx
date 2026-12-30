@@ -77,7 +77,11 @@ import {
   scoredCategoryCriteriaForProducts,
 } from '@/lib/use-case-weights';
 import { buildCompareCategoryChips } from './category-chips';
-import { INITIAL_VISIBLE_SPEC_ROWS } from './compare-v5-helpers';
+import {
+  INITIAL_VISIBLE_SPEC_ROWS,
+  countCompareSummaryTiles,
+  resolveCompareSummaryGridClass,
+} from './compare-v5-helpers';
 import { CompareIcon } from './CompareIcon';
 import styles from './CompareWorkspace.module.css';
 import { isPlainOrDelegatedRecord } from '@/lib/client-guards';
@@ -887,11 +891,6 @@ export default function CompareHubSsrFacade({
   );
   const activeCategoryBasketCount =
     categoryChips.find((chip) => chip.slug === activeCategory)?.count ?? 0;
-  const activeChip = categoryChips.find((chip) => chip.isActive);
-  const peerChips = categoryChips.filter((chip) => !chip.isActive).slice(0, 3);
-  const quickCategoryChips = activeChip
-    ? [activeChip, ...peerChips]
-    : categoryChips.slice(0, 4);
 
   const isNonRetailCategory =
     isOrganizationCategorySlug(activeCategory) ||
@@ -969,6 +968,9 @@ export default function CompareHubSsrFacade({
           return { bestRated, lowestPrice, highestMemory, bestBattery };
         })()
       : null;
+  const summaryTileCount = countCompareSummaryTiles(headToHeadSummary);
+  const summaryGridCls = resolveCompareSummaryGridClass(summaryTileCount);
+  const isSingleSummaryTile = summaryTileCount === 1;
 
   const addSlotAriaLabel = cleanAriaLabel(
     t('addSameCategoryTitle', { unit: activeCategoryMeta.unitLabel })
@@ -1090,28 +1092,6 @@ export default function CompareHubSsrFacade({
       <Card className="rate-card mb-[16px] min-w-0 max-w-full p-[16px]">
         <div className={styles.toolbarTop}>
           <div className={styles.toolbarLeft}>
-            <div
-              className={styles.quickCatGroup}
-              role="group"
-              aria-label={t('categoryTabsAria')}
-            >
-              {quickCategoryChips.map((chip, idx) => (
-                <Button
-                  key={chip.slug}
-                  type="button"
-                  variant={chip.isActive ? 'primary' : 'outline'}
-                  size="sm"
-                  className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
-                  aria-pressed={chip.isActive}
-                  data-compare-quick-cat={chip.slug}
-                  data-compare-quick-cat-index={idx}
-                >
-                  {`${chip.label} `}
-                  <span className="rate-tabular">({chip.count})</span>
-                </Button>
-              ))}
-            </div>
-
             <div className={styles.catPickerWrap}>
               <button
                 type="button"
@@ -1180,8 +1160,8 @@ export default function CompareHubSsrFacade({
 
       {/* Top Autocomplete Search & Control Bar */}
       <Card className="rate-card mb-[24px] min-w-0 max-w-full p-[16px] md:p-[24px]">
-        <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
-          <div className="min-w-0 lg:col-span-5">
+        <div className="grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
+          <div className="min-w-0 lg:col-span-6">
             <label
               htmlFor="compare-autocomplete-input"
               className="mb-[6px] block text-[13px] font-bold tracking-[0.02em] text-fg-secondary uppercase"
@@ -1223,8 +1203,8 @@ export default function CompareHubSsrFacade({
             </div>
           </div>
 
-          <div className="min-w-0 lg:col-span-7">
-            <div className="flex flex-wrap items-center gap-[8px] lg:justify-end lg:pt-[16px]">
+          <div className="min-w-0 lg:col-span-6">
+            <div className="flex flex-wrap items-center gap-x-[16px] gap-y-[8px] lg:min-h-[40px] lg:justify-end">
               <div className="flex min-h-[44px] items-center gap-[8px] sm:min-h-[24px]">
                 <input
                   id="toggle-diff-only"
@@ -1254,96 +1234,103 @@ export default function CompareHubSsrFacade({
                   {t('highlightWinnersToggle')}
                 </label>
               </div>
+            </div>
+          </div>
+        </div>
 
+        {/* Balanced Action Toolbar Row (prevents orphan dangling buttons) */}
+        <div className="mt-[14px] flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[14px]">
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              wrap
+              className="min-h-[44px] whitespace-nowrap sm:min-h-9"
+              data-compare-action="copy-link"
+            >
+              {t('copyCompareLinkBtn')}
+            </Button>
+
+            {watchableProducts.length > 0 &&
+              !isOrganizationCategorySlug(activeCategory) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  data-compare-action="watch-all"
+                >
+                  {t('watchAllGroupBtn', {
+                    count: watchableProducts.length,
+                  })}
+                </Button>
+              )}
+
+            {products.length > 0 && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 wrap
                 className="min-h-[44px] whitespace-nowrap sm:min-h-9"
-                data-compare-action="copy-link"
+                data-testid="compare-clear-all-btn"
+                data-compare-action="clear-all"
               >
-                {t('copyCompareLinkBtn')}
+                {t('trayClearAll')}
               </Button>
+            )}
+          </div>
 
-              {products.length > 0 && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] whitespace-nowrap sm:min-h-9"
-                  data-testid="compare-clear-all-btn"
-                  data-compare-action="clear-all"
+          <div className="flex flex-wrap items-center gap-[8px]">
+            {direct1v1Href && (
+              <Button
+                variant="outline-primary"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                asChild
+              >
+                <IntentLink href={direct1v1Href}>
+                  {t('deep1v1PageBtn')}
+                </IntentLink>
+              </Button>
+            )}
+
+            {comboCartHref && (
+              <Button
+                variant="outline-success"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                asChild
+              >
+                <IntentLink
+                  href={safeCompareInternalHref(comboCartHref, '/watchlist')}
+                  data-testid="compare-combo-cart-link"
                 >
-                  {t('trayClearAll')}
-                </Button>
-              )}
+                  {t('comboCartBtn', { count: products.length })}
+                </IntentLink>
+              </Button>
+            )}
 
-              {direct1v1Href && (
-                <Button
-                  variant="outline-primary"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  asChild
-                >
-                  <IntentLink href={direct1v1Href}>
-                    {t('deep1v1PageBtn')}
-                  </IntentLink>
-                </Button>
-              )}
-
-              {watchableProducts.length > 0 &&
-                !isOrganizationCategorySlug(activeCategory) && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    data-compare-action="watch-all"
-                  >
-                    {t('watchAllGroupBtn', {
-                      count: watchableProducts.length,
-                    })}
-                  </Button>
-                )}
-
-              {comboCartHref && (
-                <Button
-                  variant="outline-success"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  asChild
-                >
-                  <IntentLink
-                    href={safeCompareInternalHref(comboCartHref, '/watchlist')}
-                    data-testid="compare-combo-cart-link"
-                  >
-                    {t('comboCartBtn', { count: products.length })}
-                  </IntentLink>
-                </Button>
-              )}
-
-              {showCompareDealHunt && dealHuntHref && dealHuntCopy && (
-                <a
-                  href={dealHuntHref}
-                  data-testid="compare-ai-deal-hunt-btn"
-                  data-slot="ai-deal-hunt-button"
-                  aria-label={`${dealHuntCopy.buttonAriaPrefix}: ${watchableProducts.map((p) => p.name).join(', ')}`}
-                  className="inline-flex min-h-[44px] min-w-0 cursor-pointer items-center justify-center gap-[6px] rounded-[var(--rate-radius-btn)] border border-ink-primary/40 bg-brand-bg px-[12px] text-center text-[13px] leading-[1.15] font-semibold whitespace-normal text-ink-primary no-underline transition-colors hover:border-ink-primary hover:bg-brand-bg/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
-                >
-                  <span>{dealHuntCopy.buttonLabel}</span>
-                </a>
-              )}
-            </div>
+            {showCompareDealHunt && dealHuntHref && dealHuntCopy && (
+              <a
+                href={dealHuntHref}
+                data-testid="compare-ai-deal-hunt-btn"
+                data-slot="ai-deal-hunt-button"
+                aria-label={`${dealHuntCopy.buttonAriaPrefix}: ${watchableProducts.map((p) => p.name).join(', ')}`}
+                className="inline-flex min-h-[44px] min-w-0 cursor-pointer items-center justify-center gap-[6px] rounded-[var(--rate-radius-btn)] border border-ink-primary/40 bg-brand-bg px-[12px] text-center text-[13px] leading-[1.15] font-semibold whitespace-normal text-ink-primary no-underline transition-colors hover:border-ink-primary hover:bg-brand-bg/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none"
+              >
+                <span>{dealHuntCopy.buttonLabel}</span>
+              </a>
+            )}
           </div>
         </div>
 
-        {categoryLockedCandidates.length >= 2 && (
-          <div className="mt-[16px] flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px]">
+        {quickAddCandidates.length > 0 && (
+          <div className="mt-[14px] flex flex-wrap items-center gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[14px]">
             <span className="mr-[4px] text-[13px] font-medium text-fg-secondary">
               {t('quickAddSameCategory', {
                 unit: activeCategoryMeta.unitLabel,
@@ -1620,15 +1607,22 @@ export default function CompareHubSsrFacade({
               </IntentLink>
             </Button>
           </div>
-          <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-4">
+          <div
+            className={summaryGridCls}
+            data-summary-tiles={String(summaryTileCount)}
+          >
             {headToHeadSummary.bestRated && (
               <div className="min-w-0">
-                <div className="h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
-                  <div className="mb-[4px] text-[13px] font-bold text-ink-success">
-                    {t('verdictHighestRatedTitle')}
-                  </div>
-                  <div className="truncate font-bold text-fg-primary">
-                    {headToHeadSummary.bestRated.name}
+                <div
+                  className={`h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]${isSingleSummaryTile ? ' sm:flex sm:items-center sm:justify-between sm:gap-[16px]' : ''}`}
+                >
+                  <div className={isSingleSummaryTile ? 'min-w-0' : ''}>
+                    <div className="mb-[4px] text-[13px] font-bold text-ink-success">
+                      {t('verdictHighestRatedTitle')}
+                    </div>
+                    <div className="truncate font-bold text-fg-primary">
+                      {headToHeadSummary.bestRated.name}
+                    </div>
                   </div>
                   <StarRating
                     value={getEffectiveRating(headToHeadSummary.bestRated)}
@@ -1640,12 +1634,16 @@ export default function CompareHubSsrFacade({
             )}
             {headToHeadSummary.highestMemory && (
               <div className="min-w-0">
-                <div className="h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
-                  <div className="mb-[4px] text-[13px] font-bold text-[var(--rate-ink-expert)]">
-                    {t('verdictTopHardwareTitle')}
-                  </div>
-                  <div className="truncate font-bold text-fg-primary">
-                    {headToHeadSummary.highestMemory.name}
+                <div
+                  className={`h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]${isSingleSummaryTile ? ' sm:flex sm:items-center sm:justify-between sm:gap-[16px]' : ''}`}
+                >
+                  <div className={isSingleSummaryTile ? 'min-w-0' : ''}>
+                    <div className="mb-[4px] text-[13px] font-bold text-[var(--rate-ink-expert)]">
+                      {t('verdictTopHardwareTitle')}
+                    </div>
+                    <div className="truncate font-bold text-fg-primary">
+                      {headToHeadSummary.highestMemory.name}
+                    </div>
                   </div>
                   <div className="rate-tabular text-[13px] text-fg-secondary">
                     {(() => {
@@ -1669,12 +1667,16 @@ export default function CompareHubSsrFacade({
             )}
             {headToHeadSummary.bestBattery && (
               <div className="min-w-0">
-                <div className="h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
-                  <div className="mb-[4px] text-[13px] font-bold text-ink-warning">
-                    {t('verdictBestBatteryTitle')}
-                  </div>
-                  <div className="truncate font-bold text-fg-primary">
-                    {headToHeadSummary.bestBattery.name}
+                <div
+                  className={`h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]${isSingleSummaryTile ? ' sm:flex sm:items-center sm:justify-between sm:gap-[16px]' : ''}`}
+                >
+                  <div className={isSingleSummaryTile ? 'min-w-0' : ''}>
+                    <div className="mb-[4px] text-[13px] font-bold text-ink-warning">
+                      {t('verdictBestBatteryTitle')}
+                    </div>
+                    <div className="truncate font-bold text-fg-primary">
+                      {headToHeadSummary.bestBattery.name}
+                    </div>
                   </div>
                   <div className="rate-tabular text-[13px] text-fg-secondary">
                     {(() => {
@@ -1691,12 +1693,16 @@ export default function CompareHubSsrFacade({
             )}
             {headToHeadSummary.lowestPrice && (
               <div className="min-w-0">
-                <div className="h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]">
-                  <div className="mb-[4px] text-[13px] font-bold text-fg-secondary">
-                    {t('verdictLowestPriceTitle')}
-                  </div>
-                  <div className="truncate font-bold text-fg-primary">
-                    {headToHeadSummary.lowestPrice.name}
+                <div
+                  className={`h-full rounded-[10px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px]${isSingleSummaryTile ? ' sm:flex sm:items-center sm:justify-between sm:gap-[16px]' : ''}`}
+                >
+                  <div className={isSingleSummaryTile ? 'min-w-0' : ''}>
+                    <div className="mb-[4px] text-[13px] font-bold text-fg-secondary">
+                      {t('verdictLowestPriceTitle')}
+                    </div>
+                    <div className="truncate font-bold text-fg-primary">
+                      {headToHeadSummary.lowestPrice.name}
+                    </div>
                   </div>
                   <div className="rate-tabular text-[13px] text-fg-secondary">
                     {(() => {

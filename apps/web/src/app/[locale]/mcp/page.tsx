@@ -263,6 +263,84 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
   },
 };
 
+type McpToolGroupId =
+  'catalog_price' | 'reviews_trust' | 'compare_deals' | 'business_places';
+
+const MCP_TOOL_GROUP_NAMES: Readonly<
+  Record<McpToolGroupId, readonly string[]>
+> = {
+  catalog_price: [
+    'search_verified_catalog',
+    'get_22_store_offers_and_price_truth',
+    'get_price_history_summary',
+    'calculate_effective_price',
+    'optimize_combo_cart',
+    'advise_buy_or_wait',
+  ],
+  reviews_trust: [
+    'get_item_review_highlights',
+    'get_merchant_trust_profile',
+    'get_reviewer_profile',
+    'audit_listing_url',
+    'verify_product_origin',
+  ],
+  compare_deals: [
+    'compare_devices_by_use_case',
+    'get_genuine_deals',
+    'get_category_leaderboard',
+    'get_item_relations',
+    'match_shopping_intent',
+  ],
+  business_places: [
+    'search_verified_businesses',
+    'get_business_profile',
+    'get_chain_branches',
+    'get_place_location_facets',
+    'get_bank_type_facets',
+  ],
+};
+
+interface McpDeclutterCopy {
+  readonly moreClientsSummary: string;
+  readonly readOnlySectionNote: string;
+  readonly toolGroupLabels: Readonly<Record<McpToolGroupId, string>>;
+  readonly toolCountSuffix: string;
+  readonly discoveryDetailsSummary: string;
+}
+
+const MCP_DECLUTTER_COPY: Readonly<
+  Record<SupportedRateLocale, McpDeclutterCopy>
+> = {
+  vi: {
+    moreClientsSummary:
+      'Cấu hình khác: Claude Desktop, ChatGPT/Codex, Gemini CLI & cURL',
+    readOnlySectionNote: `Tất cả ${MCP_TOOL_DEFINITIONS.length} công cụ chỉ đọc (Read-only, readOnlyHint: true) và trả về nguồn trích dẫn rate.vn.`,
+    toolGroupLabels: {
+      catalog_price: 'Danh mục & Giá thật',
+      reviews_trust: 'Đánh giá & Độ tin cậy',
+      compare_deals: 'So sánh & Deal thật',
+      business_places: 'Doanh nghiệp & Địa điểm',
+    },
+    toolCountSuffix: 'công cụ',
+    discoveryDetailsSummary:
+      'Xem đầy đủ 12 liên kết chuẩn khám phá (OpenAPI, SEP-1649, registry, llms.txt)',
+  },
+  en: {
+    moreClientsSummary:
+      'More clients: Claude Desktop, ChatGPT/Codex, Gemini CLI & cURL',
+    readOnlySectionNote: `All ${MCP_TOOL_DEFINITIONS.length} tools are read-only (readOnlyHint: true) and return canonical rate.vn citation URLs.`,
+    toolGroupLabels: {
+      catalog_price: 'Catalog & Price Truth',
+      reviews_trust: 'Reviews & Trust',
+      compare_deals: 'Compare & Genuine Deals',
+      business_places: 'Business & Places',
+    },
+    toolCountSuffix: 'tools',
+    discoveryDetailsSummary:
+      'Show all 12 discovery & standards links (OpenAPI, SEP-1649, registry, llms.txt)',
+  },
+};
+
 const CLAUDE_DESKTOP_SNIPPET = JSON.stringify(
   {
     mcpServers: {
@@ -416,6 +494,7 @@ export default async function McpServerPage({
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
   const copy = MCP_PAGE_COPY[lang];
+  const declutterCopy = MCP_DECLUTTER_COPY[lang];
 
   const [stats, tNav] = await Promise.all([
     getCachedRatePlatformStats().catch((error: unknown) =>
@@ -435,6 +514,28 @@ export default async function McpServerPage({
   const hasOriginToolRegistered = MCP_TOOL_DEFINITIONS.some(
     (tool) => (tool.name as string) === 'verify_product_origin'
   );
+
+  const groupedToolNames = new Set<string>(
+    Object.values(MCP_TOOL_GROUP_NAMES).flat()
+  );
+  const unmappedTools = MCP_TOOL_DEFINITIONS.filter(
+    (tool) => !groupedToolNames.has(tool.name)
+  );
+  const toolGroups = (
+    [
+      'catalog_price',
+      'reviews_trust',
+      'compare_deals',
+      'business_places',
+    ] as const
+  ).map((id) => {
+    const names = new Set<string>(MCP_TOOL_GROUP_NAMES[id]);
+    const tools = MCP_TOOL_DEFINITIONS.filter((tool) => names.has(tool.name));
+    if (id === 'catalog_price' && unmappedTools.length > 0) {
+      return { id, tools: [...tools, ...unmappedTools] };
+    }
+    return { id, tools };
+  });
 
   const surfaceSummaryItems = [
     {
@@ -505,7 +606,7 @@ export default async function McpServerPage({
               </h1>
               <p
                 data-testid="mcp-hero-subtitle"
-                className="mb-[20px]! max-w-[760px] text-[17px] leading-[1.6]! text-fg-secondary!"
+                className="mb-[20px]! max-w-[65ch] text-[17px] leading-[1.6]! text-fg-secondary!"
               >
                 {copy.heroSubtitle}
               </p>
@@ -606,26 +707,24 @@ export default async function McpServerPage({
             </div>
           </div>
 
-          <Card className="mt-[24px] border-[1px] border-solid border-border-subtle p-[16px]">
-            <dl
-              data-testid="mcp-surface-summary"
-              className="m-0 grid grid-cols-2 gap-[12px] sm:grid-cols-4 sm:gap-[16px]"
-            >
-              {surfaceSummaryItems.map((item) => (
-                <div
-                  key={item.key}
-                  className="min-w-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px] sm:px-[14px] sm:py-[12px]"
-                >
-                  <dt className="text-[12px] leading-[1.4] font-medium text-fg-secondary sm:text-[13px]">
-                    {item.label}
-                  </dt>
-                  <dd className="rate-tabular m-0 mt-[2px] text-[24px] leading-[1.15] font-bold text-fg-primary">
-                    {item.count}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </Card>
+          <dl
+            data-testid="mcp-surface-summary"
+            className="m-0 mt-[20px] grid grid-cols-2 gap-[8px] sm:grid-cols-4 sm:gap-[10px]"
+          >
+            {surfaceSummaryItems.map((item) => (
+              <div
+                key={item.key}
+                className="flex min-w-0 items-center justify-between gap-[8px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[8px]"
+              >
+                <dt className="truncate text-[12px] leading-[1.3] font-medium text-fg-secondary">
+                  {item.label}
+                </dt>
+                <dd className="rate-tabular m-0 shrink-0 text-[16px] leading-[1.2] font-bold text-fg-primary">
+                  {item.count}
+                </dd>
+              </div>
+            ))}
+          </dl>
         </div>
       </section>
 
@@ -640,7 +739,10 @@ export default async function McpServerPage({
       </section>
 
       {/* Quickstart Client Snippets */}
-      <section id="quickstart" className="bg-canvas py-[48px]!">
+      <section
+        id="quickstart"
+        className="bg-canvas py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_560px]"
+      >
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="mb-[24px]">
             <Badge variant="info" className="mb-[8px]">
@@ -649,7 +751,7 @@ export default async function McpServerPage({
             <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
               {copy.quickstartTitle}
             </h2>
-            <p className="mb-[0px]! max-w-[780px] text-[15px] leading-[1.6]! text-fg-secondary!">
+            <p className="mb-[0px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
               {copy.quickstartSubtitle}
             </p>
           </div>
@@ -718,105 +820,131 @@ export default async function McpServerPage({
             </Card>
           </div>
 
-          <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
-            <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
-              <figcaption
-                id="mcp-snippet-claude-desktop"
-                className="mb-[8px] text-[13px] font-semibold text-fg-primary"
-              >
-                {copy.claudeDesktopCaption}
-              </figcaption>
-              <pre
-                role="region"
-                aria-labelledby="mcp-snippet-claude-desktop"
-                className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
-              >
-                <code>{CLAUDE_DESKTOP_SNIPPET}</code>
-              </pre>
-            </figure>
-
-            <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
-              <figcaption
-                id="mcp-snippet-cursor"
-                className="mb-[8px] text-[13px] font-semibold text-fg-primary"
-              >
-                {copy.cursorClaudeCodeCaption}
-              </figcaption>
-              <pre
-                role="region"
-                aria-labelledby="mcp-snippet-cursor"
-                className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
-              >
-                <code>{CURSOR_CLAUDE_CODE_SNIPPET}</code>
-              </pre>
-            </figure>
-
-            <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
-              <figcaption
-                id="mcp-snippet-codex"
-                className="mb-[8px] text-[13px] font-semibold text-fg-primary"
-              >
-                {copy.chatgptCodexCaption}
-              </figcaption>
-              <pre
-                role="region"
-                aria-labelledby="mcp-snippet-codex"
-                className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-warning"
-              >
-                <code>{CHATGPT_CODEX_SNIPPET}</code>
-              </pre>
-            </figure>
-
-            <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
-              <figcaption
-                id="mcp-snippet-gemini"
-                className="mb-[8px] text-[13px] font-semibold text-fg-primary"
-              >
-                {copy.geminiCliCaption}
-              </figcaption>
-              <pre
-                role="region"
-                aria-labelledby="mcp-snippet-gemini"
-                className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
-              >
-                <code>{GEMINI_CLI_SNIPPET}</code>
-              </pre>
-            </figure>
-          </div>
-
-          <figure className="mt-[16px] mb-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+          <figure className="m-0 mb-[16px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
             <figcaption
-              id="mcp-snippet-curl"
+              id="mcp-snippet-cursor"
               className="mb-[8px] text-[13px] font-semibold text-fg-primary"
             >
-              {copy.curlCaption}
+              {copy.cursorClaudeCodeCaption}
             </figcaption>
             <pre
               role="region"
-              aria-labelledby="mcp-snippet-curl"
-              className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre-wrap break-all text-ink-warning"
+              aria-labelledby="mcp-snippet-cursor"
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+              tabIndex={0}
+              className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-info focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
             >
-              <code>{CURL_PROBE_SNIPPET}</code>
+              <code>{CURSOR_CLAUDE_CODE_SNIPPET}</code>
             </pre>
           </figure>
+
+          <details className="group rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface">
+            <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-[8px] px-[16px] py-[10px] text-[14px] font-semibold text-fg-primary select-none [&::-webkit-details-marker]:hidden">
+              <RouteUiIcon
+                name="arrowRight"
+                size={14}
+                aria-hidden="true"
+                className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+              />
+              <span>{declutterCopy.moreClientsSummary}</span>
+            </summary>
+            <div className="flex flex-col gap-[16px] border-t-[1px] border-solid border-border-subtle p-[16px]">
+              <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
+                <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+                  <figcaption
+                    id="mcp-snippet-claude-desktop"
+                    className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+                  >
+                    {copy.claudeDesktopCaption}
+                  </figcaption>
+                  <pre
+                    role="region"
+                    aria-labelledby="mcp-snippet-claude-desktop"
+                    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                    tabIndex={0}
+                    className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-info focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                  >
+                    <code>{CLAUDE_DESKTOP_SNIPPET}</code>
+                  </pre>
+                </figure>
+
+                <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+                  <figcaption
+                    id="mcp-snippet-codex"
+                    className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+                  >
+                    {copy.chatgptCodexCaption}
+                  </figcaption>
+                  <pre
+                    role="region"
+                    aria-labelledby="mcp-snippet-codex"
+                    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                    tabIndex={0}
+                    className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                  >
+                    <code>{CHATGPT_CODEX_SNIPPET}</code>
+                  </pre>
+                </figure>
+
+                <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+                  <figcaption
+                    id="mcp-snippet-gemini"
+                    className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+                  >
+                    {copy.geminiCliCaption}
+                  </figcaption>
+                  <pre
+                    role="region"
+                    aria-labelledby="mcp-snippet-gemini"
+                    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                    tabIndex={0}
+                    className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-info focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                  >
+                    <code>{GEMINI_CLI_SNIPPET}</code>
+                  </pre>
+                </figure>
+              </div>
+
+              <figure className="m-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
+                <figcaption
+                  id="mcp-snippet-curl"
+                  className="mb-[8px] text-[13px] font-semibold text-fg-primary"
+                >
+                  {copy.curlCaption}
+                </figcaption>
+                <pre
+                  role="region"
+                  aria-labelledby="mcp-snippet-curl"
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                  tabIndex={0}
+                  className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                >
+                  <code>{CURL_PROBE_SNIPPET}</code>
+                </pre>
+              </figure>
+            </div>
+          </details>
         </div>
       </section>
 
       {/* Read-only Tool Catalog */}
       <section
         id="tools"
-        className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!"
+        className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_460px]"
       >
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-          <div className="mb-[24px]">
+          <div className="mb-[20px]">
             <Badge variant="success" className="mb-[8px]">
               {copy.toolsBadge}
             </Badge>
             <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
               {copy.toolsTitle}
             </h2>
-            <p className="mb-[0px]! max-w-[820px] text-[15px] leading-[1.6]! text-fg-secondary!">
+            <p className="mb-[6px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
               {copy.toolsSubtitle}
+            </p>
+            <p className="mb-[0px]! max-w-[65ch] text-[13px] leading-[1.5]! font-medium text-fg-secondary!">
+              {declutterCopy.readOnlySectionNote}
             </p>
           </div>
 
@@ -824,7 +952,6 @@ export default async function McpServerPage({
             <Card className="mb-[16px] border-brand/40 p-[18px]">
               <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
                 <Badge variant="brand">{copy.originHighlightBadge}</Badge>
-                <Badge variant="default">{copy.readOnlyBadge}</Badge>
               </div>
               <h3 className="mb-[4px]! text-[16px]! font-bold! text-fg-primary!">
                 <code className="font-mono text-ink-primary">
@@ -836,243 +963,276 @@ export default async function McpServerPage({
                   ''
                 )}
               </h3>
-              <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+              <p className="mb-[0px]! max-w-[65ch] text-[13px] leading-[1.5]! text-fg-secondary!">
                 {copy.originHighlightBody}
               </p>
             </Card>
           )}
 
-          <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 md:grid-cols-2">
-            {MCP_TOOL_DEFINITIONS.map((tool) => (
-              <li key={tool.name}>
-                <Card className="h-full p-[16px]">
-                  <div className="mb-[6px] flex flex-wrap items-center justify-between gap-[8px]">
-                    <h3 className="m-0 text-[14px]! font-bold! text-fg-primary!">
-                      <code className="font-mono break-all text-ink-primary">
-                        {tool.name}
-                      </code>
-                    </h3>
-                    <Badge variant="default">{copy.readOnlyBadge}</Badge>
-                  </div>
-                  <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
-                    {tool.description}
-                  </p>
-                </Card>
-              </li>
+          <div className="flex flex-col gap-[10px]">
+            {toolGroups.map((group) => (
+              <details
+                key={group.id}
+                className="group rounded-[12px] border-[1px] border-solid border-border-subtle bg-elevated/40"
+              >
+                <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-[10px] px-[14px] py-[10px] text-[14px] font-semibold text-fg-primary select-none [&::-webkit-details-marker]:hidden">
+                  <span className="flex min-w-0 items-center gap-[8px]">
+                    <RouteUiIcon
+                      name="arrowRight"
+                      size={14}
+                      aria-hidden="true"
+                      className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                    />
+                    <span className="min-w-0 break-words">
+                      {declutterCopy.toolGroupLabels[group.id]}
+                    </span>
+                  </span>
+                  <Badge variant="default" className="shrink-0">
+                    {group.tools.length} {declutterCopy.toolCountSuffix}
+                  </Badge>
+                </summary>
+                <ul className="m-0 grid list-none grid-cols-1 gap-[10px] border-t-[1px] border-solid border-border-subtle p-[12px] md:grid-cols-2">
+                  {group.tools.map((tool) => (
+                    <li key={tool.name}>
+                      <Card className="h-full p-[14px]">
+                        <h3 className="m-0 mb-[4px]! text-[14px]! font-bold! text-fg-primary!">
+                          <code className="font-mono break-all text-ink-primary">
+                            {tool.name}
+                          </code>
+                        </h3>
+                        <p className="mb-[0px]! max-w-[65ch] text-[13px] leading-[1.5]! text-fg-secondary!">
+                          {tool.description}
+                        </p>
+                      </Card>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             ))}
-          </ul>
+          </div>
         </div>
       </section>
 
       {/* Discovery & Standards */}
       <section
         id="discovery"
-        className="border-t-[1px] border-solid border-border-subtle bg-canvas py-[48px]!"
+        className="border-t-[1px] border-solid border-border-subtle bg-canvas py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_220px]"
       >
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-          <div className="mb-[24px]">
+          <div className="mb-[18px]">
             <Badge variant="brand" className="mb-[8px]">
               {copy.discoveryBadge}
             </Badge>
             <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
               {copy.discoveryTitle}
             </h2>
-            <p className="mb-[0px]! max-w-[780px] text-[15px] leading-[1.6]! text-fg-secondary!">
+            <p className="mb-[0px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
               {copy.discoverySubtitle}
             </p>
           </div>
 
-          <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 md:grid-cols-2 lg:grid-cols-3">
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  /.well-known/mcp/server-card.json
-                </div>
-                <a
-                  data-slot="link"
-                  href="/.well-known/mcp/server-card.json"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryServerCardLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  server.json ({MCP_REGISTRY_NAME})
-                </div>
-                <a
-                  data-slot="link"
-                  href={REGISTRY_MANIFEST_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryRegistryManifestLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  claude.ai/directory/rate-vn
-                </div>
-                <a
-                  data-slot="link"
-                  href={CLAUDE_DIRECTORY_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryClaudeDirectoryLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  glama.ai/mcp/connectors/{MCP_REGISTRY_NAME}
-                </div>
-                <a
-                  data-slot="link"
-                  href={GLAMA_CONNECTOR_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryGlamaDirectoryLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  /.well-known/mcp.json
-                </div>
-                <a
-                  data-slot="link"
-                  href="/.well-known/mcp.json"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryLegacyMcpLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  /.well-known/ai-plugin.json
-                </div>
-                <a
-                  data-slot="link"
-                  href="/.well-known/ai-plugin.json"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryAiPluginLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  /.well-known/agent-card.json
-                </div>
-                <a
-                  data-slot="link"
-                  href="/.well-known/agent-card.json"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryAgentCardLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  {OPENAPI_URL}
-                </div>
-                <a
-                  data-slot="link"
-                  href={OPENAPI_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryOpenApiLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  /llms.txt
-                </div>
-                <a
-                  data-slot="link"
-                  href="/llms.txt"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryLlmsLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  /llms-full.txt
-                </div>
-                <a
-                  data-slot="link"
-                  href="/llms-full.txt"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryLlmsFullLabel}
-                </a>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  /developers
-                </div>
-                <IntentLink
-                  href="/developers"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryDevelopersLabel}
-                </IntentLink>
-              </Card>
-            </li>
-            <li>
-              <Card className="h-full p-[16px]">
-                <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
-                  github.com/DOS/Rate
-                </div>
-                <a
-                  data-slot="link"
-                  href={GITHUB_ORG_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
-                >
-                  {copy.discoveryGithubLabel}
-                </a>
-              </Card>
-            </li>
-          </ul>
+          <details className="group rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface">
+            <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-[8px] px-[16px] py-[10px] text-[14px] font-semibold text-fg-primary select-none [&::-webkit-details-marker]:hidden">
+              <RouteUiIcon
+                name="arrowRight"
+                size={14}
+                aria-hidden="true"
+                className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+              />
+              <span>{declutterCopy.discoveryDetailsSummary}</span>
+            </summary>
+            <ul className="m-0 grid list-none grid-cols-1 gap-[12px] border-t-[1px] border-solid border-border-subtle p-[16px] md:grid-cols-2 lg:grid-cols-3">
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    /.well-known/mcp/server-card.json
+                  </div>
+                  <a
+                    data-slot="link"
+                    href="/.well-known/mcp/server-card.json"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryServerCardLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    server.json ({MCP_REGISTRY_NAME})
+                  </div>
+                  <a
+                    data-slot="link"
+                    href={REGISTRY_MANIFEST_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryRegistryManifestLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    claude.ai/directory/rate-vn
+                  </div>
+                  <a
+                    data-slot="link"
+                    href={CLAUDE_DIRECTORY_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryClaudeDirectoryLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    glama.ai/mcp/connectors/{MCP_REGISTRY_NAME}
+                  </div>
+                  <a
+                    data-slot="link"
+                    href={GLAMA_CONNECTOR_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryGlamaDirectoryLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    /.well-known/mcp.json
+                  </div>
+                  <a
+                    data-slot="link"
+                    href="/.well-known/mcp.json"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryLegacyMcpLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    /.well-known/ai-plugin.json
+                  </div>
+                  <a
+                    data-slot="link"
+                    href="/.well-known/ai-plugin.json"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryAiPluginLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    /.well-known/agent-card.json
+                  </div>
+                  <a
+                    data-slot="link"
+                    href="/.well-known/agent-card.json"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryAgentCardLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    {OPENAPI_URL}
+                  </div>
+                  <a
+                    data-slot="link"
+                    href={OPENAPI_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryOpenApiLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    /llms.txt
+                  </div>
+                  <a
+                    data-slot="link"
+                    href="/llms.txt"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryLlmsLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    /llms-full.txt
+                  </div>
+                  <a
+                    data-slot="link"
+                    href="/llms-full.txt"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryLlmsFullLabel}
+                  </a>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    /developers
+                  </div>
+                  <IntentLink
+                    href="/developers"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryDevelopersLabel}
+                  </IntentLink>
+                </Card>
+              </li>
+              <li>
+                <Card className="h-full p-[16px]">
+                  <div className="mb-[4px] font-mono text-[12px] text-ink-primary">
+                    github.com/DOS/Rate
+                  </div>
+                  <a
+                    data-slot="link"
+                    href={GITHUB_ORG_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[44px] items-center text-[14px] font-semibold text-fg-primary underline hover:text-brand-hover sm:min-h-9"
+                  >
+                    {copy.discoveryGithubLabel}
+                  </a>
+                </Card>
+              </li>
+            </ul>
+          </details>
         </div>
       </section>
     </PageShell>

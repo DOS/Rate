@@ -1100,7 +1100,7 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
       allErrorHtml.includes('data-testid="deals-ai-triage-retry-err-a"')
     );
 
-    // Mounted inside DealFinderSsrFacade between deals-shopping-intent-strip and radarGoodTitle.
+    // Mounted inside DealFinderSsrFacade after genuine deals/fake-sales grid and before shopping-intent strip (DOS/Rate#6936).
     const facadeHtml = renderWithProviders(
       React.createElement(DealFinderSsrFacade, {
         products: [],
@@ -1108,26 +1108,26 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
       }),
       'en'
     );
-    const facadeIntentIdx = facadeHtml.indexOf(
-      'data-testid="deals-shopping-intent-strip"'
+    const facadeGenuineListIdx = facadeHtml.indexOf(
+      'rate-radar-list-title is-good'
     );
     const facadeTriageIdx = facadeHtml.indexOf(
       'data-testid="deals-ai-triage-trigger"'
     );
-    const facadeGenuineListIdx = facadeHtml.indexOf(
-      'rate-radar-list-title is-good'
+    const facadeIntentIdx = facadeHtml.indexOf(
+      'data-testid="deals-shopping-intent-strip"'
     );
     assert.ok(
-      facadeIntentIdx > 0,
-      'DealFinderSsrFacade must render deals-shopping-intent-strip'
+      facadeGenuineListIdx > 0,
+      'DealFinderSsrFacade must render genuine deals heading'
     );
     assert.ok(
-      facadeTriageIdx > facadeIntentIdx,
-      'LazyDealsAiTriage must mount after deals-shopping-intent-strip in DealFinderSsrFacade'
+      facadeTriageIdx > facadeGenuineListIdx,
+      'LazyDealsAiTriage must mount after genuine deals grid in DealFinderSsrFacade'
     );
     assert.ok(
-      facadeGenuineListIdx > facadeTriageIdx,
-      'LazyDealsAiTriage must mount before radarGoodTitle in DealFinderSsrFacade'
+      facadeIntentIdx > facadeTriageIdx,
+      'deals-shopping-intent-strip must mount after LazyDealsAiTriage in DealFinderSsrFacade'
     );
     assert.equal(EM_EN_DASH_RE.test(facadeHtml), false);
 
@@ -1144,7 +1144,7 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
       false
     );
 
-    // Mounted inside DealFinderWorkspace above genuine deals list.
+    // Mounted inside DealFinderWorkspace after genuine deals grid (DOS/Rate#6936).
     const wsHtml = renderWithProviders(
       React.createElement(DealFinderWorkspace, {
         products: [],
@@ -1159,8 +1159,8 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
       'LazyDealsAiTriage must mount in DealFinderWorkspace'
     );
     assert.ok(
-      genuineListIdx > triageIdx,
-      'LazyDealsAiTriage must appear above the genuine deals grid'
+      triageIdx > genuineListIdx,
+      'LazyDealsAiTriage must appear after the genuine deals grid so deals sit above the fold'
     );
 
     // Hidden when campaign filter is inflated_presale_warnings.

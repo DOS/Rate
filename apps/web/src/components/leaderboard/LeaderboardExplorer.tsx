@@ -132,7 +132,9 @@ import CategoryPickerPopover, {
   type CategoryPickerPopoverCopy,
 } from './CategoryPickerPopover';
 import {
+  LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT,
   formatCompactViewCount,
+  formatLeaderboardHubExpandLabel,
   normalizeCategorySearchText,
   resolveHubPreviewItemHref,
   type LeaderboardHubCategoryPreview,
@@ -1964,6 +1966,7 @@ export default function LeaderboardExplorer({
     initialView === 'hub' && hasHub ? 'hub' : 'category'
   );
   const [hubQuery, setHubQuery] = useState<string>('');
+  const [showAllHub, setShowAllHub] = useState<boolean>(false);
 
   const [activeCategory, setActiveCategory] =
     useState<CanonicalCategorySlug>(initialCategory);
@@ -3185,6 +3188,15 @@ export default function LeaderboardExplorer({
     });
   }, [hubPreviews, hubQuery, tabBySlug]);
 
+  const isHubFiltering = normalizeCategorySearchText(hubQuery).length > 0;
+  const canToggleHubAll =
+    !isHubFiltering &&
+    filteredHubPreviews.length > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT;
+  const visibleHubPreviews =
+    canToggleHubAll && !showAllHub
+      ? filteredHubPreviews.slice(0, LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT)
+      : filteredHubPreviews;
+
   const activeCategoryTab = tabBySlug.get(activeCategory);
   const activeCategoryIconName = activeCategoryTab?.iconName;
 
@@ -3468,201 +3480,230 @@ export default function LeaderboardExplorer({
             )}
           </div>
 
-          {filteredHubPreviews.length > 0 ? (
-            <div className={styles.hubGrid} data-testid="leaderboard-hub-grid">
-              {filteredHubPreviews.map((preview, idx) => {
-                const tab = tabBySlug.get(preview.slug);
-                const catIconName = tab?.iconName ?? 'folder2Open';
-                const catLabel = tab?.label ?? preview.slug;
-                return (
-                  <article
-                    key={preview.slug}
-                    className={
-                      idx >= 4
-                        ? `${styles.hubCard} ${styles.hubCardDeferred}`
-                        : styles.hubCard
-                    }
-                    data-testid={`hub-card-${preview.slug}`}
-                  >
-                    <div className={styles.hubCardHead}>
-                      <h3 className={styles.hubCardTitle}>
-                        <LeaderboardIcon
-                          name={catIconName}
-                          aria-hidden="true"
-                          className="shrink-0"
-                        />
-                        <span>{catLabel}</span>
-                        <Badge variant="default" className="rate-tabular">
-                          {t('hubItemCount', { count: preview.totalCount })}
-                        </Badge>
-                      </h3>
-                      <span
-                        className={`${
-                          idx < 4
-                            ? styles.hubCardRankMeta
-                            : styles.hubCardRankMetaMuted
-                        } rate-tabular`}
-                      >
-                        #{idx + 1}
-                        {(preview.viewCount ?? 0) > 0
-                          ? ` · ${t('pickerViewsShort', {
-                              views: formatCompactViewCount(
-                                preview.viewCount ?? 0,
-                                locale
-                              ),
-                            })}`
-                          : ''}
-                      </span>
-                    </div>
+          {visibleHubPreviews.length > 0 ? (
+            <>
+              <div
+                className={styles.hubGrid}
+                data-testid="leaderboard-hub-grid"
+              >
+                {visibleHubPreviews.map((preview, idx) => {
+                  const tab = tabBySlug.get(preview.slug);
+                  const catIconName = tab?.iconName ?? 'folder2Open';
+                  const catLabel = tab?.label ?? preview.slug;
+                  return (
+                    <article
+                      key={preview.slug}
+                      className={
+                        idx >= 4
+                          ? `${styles.hubCard} ${styles.hubCardDeferred}`
+                          : styles.hubCard
+                      }
+                      data-testid={`hub-card-${preview.slug}`}
+                    >
+                      <div className={styles.hubCardHead}>
+                        <h3 className={styles.hubCardTitle}>
+                          <LeaderboardIcon
+                            name={catIconName}
+                            aria-hidden="true"
+                            className="shrink-0"
+                          />
+                          <span>{catLabel}</span>
+                          <Badge variant="default" className="rate-tabular">
+                            {t('hubItemCount', { count: preview.totalCount })}
+                          </Badge>
+                        </h3>
+                        <span
+                          className={`${
+                            idx < 4
+                              ? styles.hubCardRankMeta
+                              : styles.hubCardRankMetaMuted
+                          } rate-tabular`}
+                        >
+                          #{idx + 1}
+                          {(preview.viewCount ?? 0) > 0
+                            ? ` · ${t('pickerViewsShort', {
+                                views: formatCompactViewCount(
+                                  preview.viewCount ?? 0,
+                                  locale
+                                ),
+                              })}`
+                            : ''}
+                        </span>
+                      </div>
 
-                    <div className={styles.hubList}>
-                      {preview.items.map((item, itemIdx) => {
-                        const isPlaceCover =
-                          isPlaceCategorySlug(preview.slug) &&
-                          Boolean(item.thumbnail) &&
-                          !item.isLogoThumbnail &&
-                          !isLikelyLogoImageUrl(item.thumbnail);
-                        return (
-                          <div key={item.id} className={styles.hubRow}>
-                            <span
-                              className={`${styles.hubRank} ${
-                                itemIdx === 0 ? styles.hubRankTop : ''
-                              } rate-tabular`}
-                            >
-                              {itemIdx + 1}
-                            </span>
-                            <span
-                              className={
-                                isPlaceCover
-                                  ? `${styles.hubThumbLink} ${styles.hubThumbLinkCover} overflow-hidden`
-                                  : styles.hubThumbLink
-                              }
-                              aria-hidden="true"
-                            >
-                              {item.thumbnail ? (
-                                <ProductImage
-                                  loading="lazy"
-                                  decoding="async"
-                                  src={item.thumbnail}
-                                  resizeWidth={128}
-                                  alt=""
-                                  width={isPlaceCover ? 48 : 42}
-                                  height={isPlaceCover ? 48 : 42}
-                                  sizes="48px"
-                                  className={
-                                    isPlaceCover
-                                      ? 'h-full w-full object-cover'
-                                      : 'max-h-full max-w-full object-contain'
-                                  }
-                                  fallback={
-                                    <ImagePlaceholder
-                                      category={preview.slug}
-                                      size="fill"
-                                    />
-                                  }
-                                />
-                              ) : (
-                                <ImagePlaceholder
-                                  category={preview.slug}
-                                  size="fill"
-                                />
-                              )}
-                            </span>
-                            <div className={styles.hubItemMain}>
-                              <IntentLink
-                                href={resolveHubPreviewItemHref(
-                                  preview.slug,
-                                  item
-                                )}
-                                data-slot="link"
-                                className={styles.hubItemLink}
-                              >
-                                <span className={styles.hubItemName}>
-                                  {item.name}
-                                </span>
-                              </IntentLink>
-                              <div className={styles.hubItemMeta}>
-                                {hasAuthenticLeaderboardUserRating(
-                                  item.userScore5,
-                                  item.authenticCount
-                                ) ? (
-                                  <StarRating
-                                    value={item.userScore5}
-                                    count={item.authenticCount}
-                                    size="sm"
-                                    variant="single"
-                                    tone="auto"
-                                    emptyLabel={t('unratedShort')}
-                                  />
-                                ) : !hasFinitePositiveScore(
-                                    item.expertScore10
-                                  ) ? (
-                                  <span
-                                    className={styles.hubNoReviews}
-                                    data-testid="hub-no-authentic-reviews"
-                                  >
-                                    {resolveLeaderboardUserEmptyCopy(
-                                      item.authenticCount,
-                                      t('noAuthenticReviews'),
-                                      t('unratedShort')
-                                    )}
-                                  </span>
-                                ) : null}
-                                {hasFinitePositiveScore(item.expertScore10) && (
-                                  <ExpertStarRating
-                                    score10={item.expertScore10}
-                                    count={
-                                      item.expertReviewCount &&
-                                      item.expertReviewCount > 0
-                                        ? item.expertReviewCount
-                                        : undefined
-                                    }
-                                    size="sm"
-                                    variant="single"
-                                    compactLabel
-                                    isAutomatedBenchmark={
-                                      item.expertScoreOrigin ===
-                                      'automated_benchmark'
-                                    }
-                                  />
-                                )}
-                              </div>
-                            </div>
-                            {item.priceText && (
+                      <div className={styles.hubList}>
+                        {preview.items.map((item, itemIdx) => {
+                          const isPlaceCover =
+                            isPlaceCategorySlug(preview.slug) &&
+                            Boolean(item.thumbnail) &&
+                            !item.isLogoThumbnail &&
+                            !isLikelyLogoImageUrl(item.thumbnail);
+                          return (
+                            <div key={item.id} className={styles.hubRow}>
                               <span
-                                className={`${styles.hubPrice} rate-tabular whitespace-nowrap`}
+                                className={`${styles.hubRank} ${
+                                  itemIdx === 0 ? styles.hubRankTop : ''
+                                } rate-tabular`}
                               >
-                                {item.priceText}
+                                {itemIdx + 1}
                               </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className={styles.hubCardFoot}>
-                      <span>{t('hubTrustNote')}</span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="min-h-[44px] sm:min-h-9"
-                        onClick={() => handleSelectCategory(preview.slug)}
-                        onPointerEnter={() => loadCategory(preview.slug)}
-                        onFocus={() => loadCategory(preview.slug)}
-                        aria-label={t('hubViewFullAria', {
-                          category: catLabel,
+                              <span
+                                className={
+                                  isPlaceCover
+                                    ? `${styles.hubThumbLink} ${styles.hubThumbLinkCover} overflow-hidden`
+                                    : styles.hubThumbLink
+                                }
+                                aria-hidden="true"
+                              >
+                                {item.thumbnail ? (
+                                  <ProductImage
+                                    loading="lazy"
+                                    decoding="async"
+                                    src={item.thumbnail}
+                                    resizeWidth={128}
+                                    alt=""
+                                    width={isPlaceCover ? 48 : 42}
+                                    height={isPlaceCover ? 48 : 42}
+                                    sizes="48px"
+                                    className={
+                                      isPlaceCover
+                                        ? 'h-full w-full object-cover'
+                                        : 'max-h-full max-w-full object-contain'
+                                    }
+                                    fallback={
+                                      <ImagePlaceholder
+                                        category={preview.slug}
+                                        size="fill"
+                                      />
+                                    }
+                                  />
+                                ) : (
+                                  <ImagePlaceholder
+                                    category={preview.slug}
+                                    size="fill"
+                                  />
+                                )}
+                              </span>
+                              <div className={styles.hubItemMain}>
+                                <IntentLink
+                                  href={resolveHubPreviewItemHref(
+                                    preview.slug,
+                                    item
+                                  )}
+                                  data-slot="link"
+                                  className={styles.hubItemLink}
+                                >
+                                  <span className={styles.hubItemName}>
+                                    {item.name}
+                                  </span>
+                                </IntentLink>
+                                <div className={styles.hubItemMeta}>
+                                  {hasAuthenticLeaderboardUserRating(
+                                    item.userScore5,
+                                    item.authenticCount
+                                  ) ? (
+                                    <StarRating
+                                      value={item.userScore5}
+                                      count={item.authenticCount}
+                                      size="sm"
+                                      variant="single"
+                                      tone="auto"
+                                      emptyLabel={t('unratedShort')}
+                                    />
+                                  ) : !hasFinitePositiveScore(
+                                      item.expertScore10
+                                    ) ? (
+                                    <span
+                                      className={styles.hubNoReviews}
+                                      data-testid="hub-no-authentic-reviews"
+                                    >
+                                      {resolveLeaderboardUserEmptyCopy(
+                                        item.authenticCount,
+                                        t('noAuthenticReviews'),
+                                        t('unratedShort')
+                                      )}
+                                    </span>
+                                  ) : null}
+                                  {hasFinitePositiveScore(
+                                    item.expertScore10
+                                  ) && (
+                                    <ExpertStarRating
+                                      score10={item.expertScore10}
+                                      count={
+                                        item.expertReviewCount &&
+                                        item.expertReviewCount > 0
+                                          ? item.expertReviewCount
+                                          : undefined
+                                      }
+                                      size="sm"
+                                      variant="single"
+                                      compactLabel
+                                      isAutomatedBenchmark={
+                                        item.expertScoreOrigin ===
+                                        'automated_benchmark'
+                                      }
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                              {item.priceText && (
+                                <span
+                                  className={`${styles.hubPrice} rate-tabular whitespace-nowrap`}
+                                >
+                                  {item.priceText}
+                                </span>
+                              )}
+                            </div>
+                          );
                         })}
-                        data-testid={`hub-open-${preview.slug}`}
-                      >
-                        <span>{t('hubViewFullBtn')}</span>
-                        <span aria-hidden="true">-&gt;</span>
-                      </Button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                      </div>
+
+                      <div className={styles.hubCardFoot}>
+                        <span>{t('hubTrustNote')}</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-[44px] sm:min-h-9"
+                          onClick={() => handleSelectCategory(preview.slug)}
+                          onPointerEnter={() => loadCategory(preview.slug)}
+                          onFocus={() => loadCategory(preview.slug)}
+                          aria-label={t('hubViewFullAria', {
+                            category: catLabel,
+                          })}
+                          data-testid={`hub-open-${preview.slug}`}
+                        >
+                          <span>{t('hubViewFullBtn')}</span>
+                          <span aria-hidden="true">-&gt;</span>
+                        </Button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+              {canToggleHubAll && (
+                <div
+                  className="mt-[20px] flex justify-center"
+                  data-testid="leaderboard-hub-show-all-wrap"
+                >
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-[44px] min-w-[220px] px-[20px] text-[14px] font-semibold"
+                    aria-expanded={showAllHub}
+                    onClick={() => setShowAllHub((prev) => !prev)}
+                    data-testid="leaderboard-hub-show-all-btn"
+                  >
+                    {formatLeaderboardHubExpandLabel(
+                      filteredHubPreviews.length,
+                      showAllHub,
+                      locale
+                    )}
+                  </Button>
+                </div>
+              )}
+            </>
           ) : (
             <Card className="p-[24px] text-center text-[13px] text-fg-secondary">
               {t('hubEmptyFilter')}

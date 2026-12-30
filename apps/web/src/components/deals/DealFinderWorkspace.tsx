@@ -296,9 +296,6 @@ export default function DealFinderWorkspace({
 }: DealFinderWorkspaceProps) {
   const t = useTranslations('deals');
   const locale = useLocale();
-  const categoryLabelId = useId();
-  const personaLabelId = useId();
-  const campaignLabelId = useId();
   const intentStripLabelId = useId();
   const shoppingIntentPresets = useMemo(
     () => buildDealsShoppingIntentPresets(locale),
@@ -363,8 +360,27 @@ export default function DealFinderWorkspace({
   const [draftSort, setDraftSort] = useState<DealsSortOption>(
     resolvedInitialState.sort
   );
-  const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(false);
   const [selectedRadarStore, setSelectedRadarStore] = useState<string>('all');
+  const [radarStoreOpen, setRadarStoreOpen] = useState<boolean>(false);
+  const radarStoreDetailsRef = useRef<HTMLDetailsElement | null>(null);
+  const radarStoreSummaryRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!radarStoreOpen || typeof document === 'undefined') return;
+    const el = radarStoreDetailsRef.current;
+    if (!el) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setRadarStoreOpen(false);
+        radarStoreSummaryRef.current?.focus();
+      }
+    };
+    el.addEventListener('keydown', handleKeyDown);
+    return () => {
+      el.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [radarStoreOpen]);
 
   const safeDealRadar = useMemo(
     () => sanitizeDealRadarPayload(dealRadar),
@@ -513,6 +529,17 @@ export default function DealFinderWorkspace({
     setPage(1);
   };
 
+  const handleClearAllFilters = () => {
+    pendingUrlApplyKeyRef.current = null;
+    setCategoryFilter(DEFAULT_DEALS_URL_STATE.cat);
+    setPersona(DEFAULT_DEALS_URL_STATE.persona);
+    setCampaignFilter(DEFAULT_DEALS_URL_STATE.saleMode);
+    setSortBy(DEFAULT_DEALS_URL_STATE.sort);
+    setMaxBudgetVnd(DEFAULT_DEALS_MAX_BUDGET_VND);
+    setSelectedRadarStore('all');
+    setPage(1);
+  };
+
   const handleSearchChange = (nextQuery: string) => {
     pendingUrlApplyKeyRef.current = null;
     setSearchQuery(nextQuery);
@@ -599,33 +626,6 @@ export default function DealFinderWorkspace({
           )
       ),
     [categoryOptions, categoryProductCounts, categoryFilter]
-  );
-
-  const INITIAL_VISIBLE_CATEGORIES = 8;
-  const displayedCategoryOptions = useMemo(() => {
-    if (
-      categoriesExpanded ||
-      visibleCategoryOptions.length <= INITIAL_VISIBLE_CATEGORIES
-    ) {
-      return visibleCategoryOptions;
-    }
-    const base = visibleCategoryOptions.slice(0, INITIAL_VISIBLE_CATEGORIES);
-    if (
-      categoryFilter !== 'all' &&
-      !base.some((opt) => opt.slug === categoryFilter)
-    ) {
-      const activeOpt = visibleCategoryOptions.find(
-        (opt) => opt.slug === categoryFilter
-      );
-      if (activeOpt) {
-        return [...base, activeOpt];
-      }
-    }
-    return base;
-  }, [categoriesExpanded, visibleCategoryOptions, categoryFilter]);
-  const hiddenCategoryCount = Math.max(
-    0,
-    visibleCategoryOptions.length - displayedCategoryOptions.length
   );
 
   const personaOptions: Array<{
@@ -822,6 +822,87 @@ export default function DealFinderWorkspace({
     maxBudgetVnd,
     sortBy,
   });
+  const activeStoreOption =
+    activeRadarStore !== 'all'
+      ? radarStoreOptions.find((store) => store.key === activeRadarStore)
+      : undefined;
+  const totalActiveFilterCount =
+    activeFilterCount + (activeRadarStore !== 'all' ? 1 : 0);
+  const defaultPersona: PersonaKey = availablePersonas.includes('value_hunter')
+    ? 'value_hunter'
+    : 'default';
+  const sortLabels: Record<DealsSortOption, string> = {
+    best_value: t('sortBestValue'),
+    price_asc: t('sortPriceAsc'),
+    price_desc: t('sortPriceDesc'),
+    spread_desc: t('sortSpreadDesc'),
+    rating_desc: t('sortRatingDesc'),
+  };
+  const activeFilterChips: Array<{
+    readonly key: string;
+    readonly testId: string;
+    readonly label: string;
+    readonly onClear: () => void;
+  }> = [];
+  if (categoryFilter !== 'all') {
+    const catOpt = categoryOptions.find((opt) => opt.slug === categoryFilter);
+    activeFilterChips.push({
+      key: 'cat',
+      testId: 'deals-active-filter-cat',
+      label: catOpt ? catOpt.label : categoryFilter,
+      onClear: () => handleCategoryChange('all'),
+    });
+  }
+  if (availablePersonas.length > 1 && persona !== defaultPersona) {
+    const personaOpt = personaOptions.find((opt) => opt.key === persona);
+    activeFilterChips.push({
+      key: 'persona',
+      testId: 'deals-active-filter-persona',
+      label: personaOpt ? personaOpt.label : persona,
+      onClear: () => handlePersonaChange(defaultPersona),
+    });
+  }
+  if (campaignFilter !== 'all') {
+    activeFilterChips.push({
+      key: 'campaign',
+      testId: 'deals-active-filter-campaign',
+      label:
+        campaignFilter === 'genuine_sale_drops'
+          ? t('campaignGenuineDrops', {
+              count: seasonalCampaignCounts.genuineSaleCount,
+            })
+          : t('campaignInflatedTraps', {
+              count: seasonalCampaignCounts.inflatedWarningCount,
+            }),
+      onClear: () => handleCampaignChange('all'),
+    });
+  }
+  if (maxBudgetVnd < DEALS_MAX_BUDGET_VND) {
+    activeFilterChips.push({
+      key: 'budget',
+      testId: 'deals-active-filter-budget',
+      label: `<= ${formatPriceVnd(maxBudgetVnd, locale)}`,
+      onClear: () => handleBudgetChange(DEALS_MAX_BUDGET_VND),
+    });
+  }
+  if (sortBy !== 'best_value') {
+    activeFilterChips.push({
+      key: 'sort',
+      testId: 'deals-active-filter-sort',
+      label: sortLabels[sortBy],
+      onClear: () => handleSortChange('best_value'),
+    });
+  }
+  if (activeRadarStore !== 'all') {
+    activeFilterChips.push({
+      key: 'store',
+      testId: 'deals-active-filter-store',
+      label: activeStoreOption
+        ? activeStoreOption.brand.label
+        : activeRadarStore,
+      onClear: () => setSelectedRadarStore('all'),
+    });
+  }
   const filterSheetTriggerRef = useRef<HTMLButtonElement | null>(null);
   const filterSheetApplyBtnRef = useRef<HTMLButtonElement | null>(null);
   const filterSheetFocusRafRef = useRef<number | null>(null);
@@ -1049,11 +1130,13 @@ export default function DealFinderWorkspace({
       <Suspense fallback={null}>
         <FiltersFromUrl onSearchChange={handleUrlSearchChange} />
       </Suspense>
-      {/* Filter & Export Control Card */}
-      <Card className="rate-card mb-[20px] p-[16px] md:p-[20px]">
-        {/* Row 1: Search + Sort + Result Count + Collapsed Export Menu */}
-        <div className="mb-[16px] flex flex-wrap items-center gap-[10px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
-          <div className="min-w-[220px] flex-1">
+      {/* Compact Single-Row Filter Toolbar Card (secondary filters live in #dealsFilterSheet) */}
+      <Card
+        data-testid="deals-toolbar-card"
+        className="rate-card mb-[12px] p-[12px] sm:mb-[16px] md:px-[16px] md:py-[12px]"
+      >
+        <div className="flex flex-wrap items-center gap-[8px] sm:flex-nowrap">
+          <div className="min-w-[180px] flex-1">
             <Input
               type="search"
               value={searchQuery}
@@ -1064,14 +1147,14 @@ export default function DealFinderWorkspace({
               className="min-h-[44px] border-[var(--rate-input-border)] bg-surface text-[14px] text-fg-primary placeholder:text-fg-muted! sm:min-h-10"
             />
           </div>
-          <div className="flex flex-wrap items-center gap-[8px]">
+          <div className="flex w-full items-center gap-[8px] sm:w-auto sm:shrink-0">
             <select
               value={sortBy}
               onChange={(e) =>
                 handleSortChange(e.target.value as DealsSortOption)
               }
               aria-label={t('sortLabel')}
-              className="min-h-[44px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] font-medium text-fg-primary sm:min-h-9"
+              className="min-h-[44px] min-w-0 flex-1 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] font-medium text-fg-primary sm:min-h-10 sm:flex-none"
             >
               <option value="best_value">{t('sortBestValue')}</option>
               <option value="price_asc">{t('sortPriceAsc')}</option>
@@ -1079,7 +1162,7 @@ export default function DealFinderWorkspace({
               <option value="spread_desc">{t('sortSpreadDesc')}</option>
               <option value="rating_desc">{t('sortRatingDesc')}</option>
             </select>
-            <strong className="text-[13px] font-semibold text-fg-secondary">
+            <strong className="hidden text-[13px] font-semibold whitespace-nowrap text-fg-secondary lg:inline">
               {t('showingCount', {
                 visible: Math.min(visibleCount, rankedDeals.length),
                 count: rankedDeals.length,
@@ -1094,7 +1177,7 @@ export default function DealFinderWorkspace({
               aria-haspopup="dialog"
               aria-expanded={filterSheetOpen}
               aria-controls={filterSheetOpen ? 'dealsFilterSheet' : undefined}
-              className="min-h-[44px] whitespace-nowrap sm:min-h-9"
+              className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-10"
               onClick={openFilterSheet}
             >
               <svg
@@ -1110,323 +1193,168 @@ export default function DealFinderWorkspace({
                 <path d="M1.5 1.5A.5.5 0 0 1 2 1h12a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.128.334L10 8.692V13.5a.5.5 0 0 1-.342.474l-3 1A.5.5 0 0 1 6 14.5V8.692L1.628 3.834A.5.5 0 0 1 1.5 3.5zm1 .5v1.308l4.372 4.858A.5.5 0 0 1 7 8.5v5.306l2-.666V8.5a.5.5 0 0 1 .128-.334L13.5 3.308V2z" />
               </svg>
               <span>{t('filterSheetOpenBtn')}</span>
-              {activeFilterCount > 0 && (
+              {totalActiveFilterCount > 0 && (
                 <span
                   data-testid="deals-filter-active-count"
                   className="rate-tabular inline-flex min-w-[20px] items-center justify-center rounded-[999px] bg-brand px-[6px] py-[1px] text-[12px] leading-[1.3] font-bold text-brand-fg"
                 >
-                  {activeFilterCount}
+                  {totalActiveFilterCount}
                 </span>
               )}
             </Button>
           </div>
         </div>
 
-        {/* Category Pills: clean wrapped collapsible bar without scrollbar (DOS/Rate#1069, DOS/Rate#3433) */}
-        <div className="mb-[16px]">
-          <span
-            id={categoryLabelId}
-            className="mb-[8px] block text-[13px] font-semibold text-fg-secondary"
-          >
-            {t('categoryLabel')}
-          </span>
+        {activeFilterChips.length > 0 && (
           <div
-            className="flex flex-wrap items-center gap-[8px]"
-            role="group"
-            aria-labelledby={categoryLabelId}
-            data-testid="deals-category-group"
+            data-testid="deals-active-filters"
+            role="region"
+            aria-label={t('activeFiltersAria')}
+            className="mt-[10px] flex flex-wrap items-center gap-[6px] border-t-[1px] border-solid border-border-subtle pt-[10px]"
           >
-            {displayedCategoryOptions.map((opt) => (
+            {activeFilterChips.map((chip) => (
               <Button
-                key={opt.slug}
-                type="button"
-                variant={categoryFilter === opt.slug ? 'primary' : 'outline'}
-                size="sm"
-                className="min-h-[44px] whitespace-nowrap sm:min-h-9"
-                aria-pressed={categoryFilter === opt.slug}
-                onClick={() => handleCategoryChange(opt.slug)}
-              >
-                {opt.label}
-              </Button>
-            ))}
-            {(hiddenCategoryCount > 0 || categoriesExpanded) && (
-              <Button
+                key={chip.key}
                 type="button"
                 variant="outline"
                 size="sm"
-                className="min-h-[44px] whitespace-nowrap text-fg-secondary sm:min-h-9"
-                data-testid="deals-categories-toggle"
-                onClick={() => setCategoriesExpanded((prev) => !prev)}
+                data-testid={chip.testId}
+                aria-label={t('removeFilterAria', { label: chip.label })}
+                className="min-h-[44px] gap-[6px] text-[12px] whitespace-nowrap sm:min-h-8"
+                onClick={chip.onClear}
               >
-                {categoriesExpanded
-                  ? t('categoriesShowLess')
-                  : t('categoriesShowMore', { count: hiddenCategoryCount })}
+                <span>{chip.label}</span>
+                <span aria-hidden="true" className="text-fg-muted">
+                  x
+                </span>
               </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Persona Pills: only with a choice to make */}
-        {availablePersonas.length > 1 && (
-          <div
-            id="rate-deal-personas"
-            className="mb-[16px] flex flex-wrap items-center gap-[8px]"
-            role="group"
-            aria-labelledby={personaLabelId}
-          >
-            <span
-              id={personaLabelId}
-              className="mr-[4px] text-[13px] font-semibold text-fg-secondary"
-            >
-              {t('personaLabel')}
-            </span>
-            {personaOptions
-              .filter((p) => availablePersonas.includes(p.key))
-              .map((p) => (
-                <Button
-                  key={p.key}
-                  type="button"
-                  variant={persona === p.key ? 'primary' : 'outline'}
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  aria-pressed={persona === p.key}
-                  onClick={() => handlePersonaChange(p.key)}
-                >
-                  {p.label}
-                </Button>
-              ))}
-          </div>
-        )}
-
-        {/* Row 3: Seasonal Sale Signal Chips + Compact Budget Slider */}
-        <div className="grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
-          <div className="lg:col-span-8">
-            <span
-              id={campaignLabelId}
-              className="mb-[8px] block text-[13px] font-semibold text-fg-secondary"
-            >
-              {t('campaignFilterLabel')}
-            </span>
-            <div
-              data-testid="deals-seasonal-campaign-filter"
-              className="flex flex-wrap items-center gap-[8px]"
-              role="group"
-              aria-labelledby={campaignLabelId}
-            >
-              {(
-                [
-                  {
-                    key: 'all',
-                    label: t('campaignAll'),
-                  },
-                  {
-                    key: 'genuine_sale_drops',
-                    label: t('campaignGenuineDrops', {
-                      count: seasonalCampaignCounts.genuineSaleCount,
-                    }),
-                  },
-                  {
-                    key: 'inflated_presale_warnings',
-                    label: t('campaignInflatedTraps', {
-                      count: seasonalCampaignCounts.inflatedWarningCount,
-                    }),
-                  },
-                ] as const
-              ).map((chip) => (
-                <Button
-                  key={chip.key}
-                  type="button"
-                  variant={campaignFilter === chip.key ? 'primary' : 'outline'}
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  data-testid={`deals-campaign-chip-${chip.key}`}
-                  aria-pressed={campaignFilter === chip.key}
-                  onClick={() => handleCampaignChange(chip.key)}
-                >
-                  {chip.label}
-                </Button>
-              ))}
-            </div>
-          </div>
-          <div className="lg:col-span-4">
-            <div className="mb-[4px] flex items-center justify-between gap-[8px] text-[13px]">
-              <span className="font-semibold text-fg-secondary">
-                {t('maxBudgetLabel')}
-              </span>
-              <strong className="rate-tabular font-bold text-ink-danger">
-                ≤ {formatPriceVnd(maxBudgetVnd, locale)}
-              </strong>
-            </div>
-            <input
-              type="range"
-              min={DEALS_MIN_BUDGET_VND}
-              max={DEALS_MAX_BUDGET_VND}
-              step={DEALS_BUDGET_STEP_VND}
-              value={maxBudgetVnd}
-              onChange={(e) => handleBudgetChange(Number(e.target.value))}
-              className="min-h-[44px] w-full cursor-pointer accent-brand sm:h-9 sm:min-h-9"
-              aria-label={t('maxBudgetAria')}
-              data-testid="deals-budget-slider"
-            />
-          </div>
-        </div>
-
-        {/* Row 4: Shopping Intent quick-launch strip */}
-        <div
-          className="mt-[16px] border-t-[1px] border-solid border-border-subtle pt-[12px]"
-          role="region"
-          aria-labelledby={intentStripLabelId}
-          data-testid="deals-shopping-intent-strip"
-        >
-          <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-            <div className="flex flex-wrap items-center gap-[8px]">
-              <Badge variant="default" className="shrink-0">
-                {t('intentStripEyebrow')}
-              </Badge>
-              <span
-                id={intentStripLabelId}
-                className="text-[13px] font-semibold text-fg-primary"
-              >
-                {t('intentStripTitle')}
-              </span>
-              <span className="text-[12px] text-fg-secondary">
-                {t('intentStripSubtitle')}
-              </span>
-            </div>
+            ))}
             <Button
-              variant="outline-primary"
+              type="button"
+              variant="ghost"
               size="sm"
-              wrap
-              asChild
-              className="min-h-[44px] shrink-0 sm:min-h-9"
+              data-testid="deals-clear-filters-btn"
+              className="min-h-[44px] text-[12px] font-semibold whitespace-nowrap text-ink-danger sm:min-h-8"
+              onClick={handleClearAllFilters}
             >
-              <IntentLink
-                href={DEALS_SHOPPING_INTENT_ANCHOR_HREF}
-                data-testid="deals-shopping-intent-custom-cta"
-              >
-                {t('intentStripCustomCta')}
-              </IntentLink>
+              {t('clearFiltersBtn')}
             </Button>
           </div>
-          <div
-            className="flex flex-wrap items-center gap-[8px]"
-            data-testid="deals-shopping-intent-presets"
-          >
-            {shoppingIntentPresets.map((preset) => (
-              <Button
-                key={preset.key}
-                variant="outline"
-                size="sm"
-                wrap
-                asChild
-                className="min-h-[44px] sm:min-h-9"
-              >
-                <IntentLink
-                  href={preset.href}
-                  data-testid={`deals-shopping-intent-preset-${preset.key}`}
-                >
-                  {preset.label}
-                </IntentLink>
-              </Button>
-            ))}
-          </div>
-        </div>
+        )}
       </Card>
 
-      {/* Live Cross-Platform Deal & Fake-Sale Trap Radar */}
+      {/* Live Cross-Platform Deal & Fake-Sale Trap Radar (promoted above the fold) */}
       {safeDealRadar &&
         (categoryGenuineDeals.length > 0 ||
           categoryFakeSaleTraps.length > 0 ||
           categoryPriceSpreadLeaders.length > 0) && (
           <Card
-            className="rate-card mb-[24px] p-[16px] md:p-[24px]"
+            className="rate-card mb-[16px] p-[14px] sm:mb-[20px] md:px-[20px] md:py-[16px]"
             data-testid="cross-platform-deal-radar"
           >
-            <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
-              <h2 className="mt-[0px]! mb-[0px]! flex flex-wrap items-center gap-[8px] text-[16px]! leading-[1.5]! font-bold! text-fg-primary!">
-                <Badge
-                  variant="warning"
-                  className="max-w-full whitespace-normal"
-                >
-                  {t('radarTitle')}
-                </Badge>
-                <span className="text-[14px] font-medium text-fg-secondary">
-                  {t('radarSubtitle', {
-                    offers: safeDealRadar.totalOffersAnalyzed,
-                    clusters: safeDealRadar.totalClustersAnalyzed,
-                  })}
-                </span>
-              </h2>
-            </div>
-
-            {radarStoreOptions.length > 1 && (
-              <div className="mb-[16px]">
-                <span className="mb-[8px] block text-[12px] font-medium text-fg-muted">
-                  {t('radarStoreFilterLabel')}
-                </span>
-                <div
-                  className="grid grid-cols-2 gap-[8px] sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"
-                  role="group"
-                  aria-label={t('radarStoreFilterAria')}
-                  data-testid="radar-store-filter"
-                >
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={activeRadarStore === 'all' ? 'primary' : 'outline'}
-                    className="min-h-[44px] w-full min-w-0 justify-start whitespace-nowrap sm:min-h-9"
-                    aria-pressed={activeRadarStore === 'all'}
-                    onClick={() => setSelectedRadarStore('all')}
-                    data-testid="radar-store-chip-all"
+            <div className="mb-[12px] flex flex-col gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[10px]">
+              <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                <h2 className="mt-[0px]! mb-[0px]! flex flex-wrap items-center gap-[8px] text-[16px]! leading-[1.4]! font-bold! text-fg-primary!">
+                  <Badge
+                    variant="warning"
+                    className="max-w-full whitespace-normal"
                   >
-                    <span className="min-w-0 truncate">
-                      {t('radarAllStores')}
-                    </span>
-                  </Button>
-                  {radarStoreOptions.map((store) => {
-                    const isSelected = activeRadarStore === store.key;
-                    return (
-                      <Button
-                        key={store.key}
-                        type="button"
-                        size="sm"
-                        variant={isSelected ? 'primary' : 'outline'}
-                        className="min-h-[44px] w-full min-w-0 justify-start gap-[6px] whitespace-nowrap sm:min-h-9"
-                        aria-pressed={isSelected}
-                        title={`${store.brand.label} (${store.count})`}
-                        onClick={() => setSelectedRadarStore(store.key)}
-                        data-testid={`radar-store-chip-${store.key}`}
-                      >
-                        <StoreLogoIcon
-                          platform={store.key}
-                          brand={store.brand}
-                          size="2xs"
-                        />
-                        <span
-                          className="min-w-0 truncate"
-                          lang={contentLang(store.brand.label, locale)}
-                        >
-                          {store.brand.label}
-                        </span>
-                        <span className="shrink-0 tabular-nums">
-                          ({store.count})
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </div>
+                    {t('radarTitle')}
+                  </Badge>
+                  <span className="text-[13px] font-medium text-fg-secondary">
+                    {t('radarSubtitle', {
+                      offers: safeDealRadar.totalOffersAnalyzed,
+                      clusters: safeDealRadar.totalClustersAnalyzed,
+                    })}
+                  </span>
+                </h2>
               </div>
-            )}
 
-            {campaignFilter !== 'inflated_presale_warnings' &&
-              filteredGenuineDeals.length > 0 && (
-                <LazyDealsAiTriage
-                  genuineDeals={filteredGenuineDeals}
-                  locale={locale}
-                />
+              {radarStoreOptions.length > 1 && (
+                <details
+                  ref={radarStoreDetailsRef}
+                  open={radarStoreOpen}
+                  onToggle={(e) => setRadarStoreOpen(e.currentTarget.open)}
+                  data-testid="radar-store-filter-details"
+                  className="group"
+                >
+                  <summary
+                    ref={radarStoreSummaryRef}
+                    data-testid="radar-store-filter-summary"
+                    className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface px-[12px] text-[13px] font-medium text-fg-primary transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-9 [&::-webkit-details-marker]:hidden"
+                  >
+                    <span>
+                      {activeStoreOption
+                        ? t('radarStoreToggleSelected', {
+                            store: activeStoreOption.brand.label,
+                          })
+                        : t('radarStoreToggle', {
+                            count: radarStoreOptions.length,
+                          })}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="text-[12px] text-fg-muted transition-transform group-open:rotate-180 motion-reduce:transition-none"
+                    >
+                      v
+                    </span>
+                  </summary>
+                  <div
+                    className="mt-[10px] grid grid-cols-2 gap-[8px] sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"
+                    role="group"
+                    aria-label={t('radarStoreFilterAria')}
+                    data-testid="radar-store-filter"
+                  >
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={
+                        activeRadarStore === 'all' ? 'primary' : 'outline'
+                      }
+                      className="min-h-[44px] w-full min-w-0 justify-start whitespace-nowrap sm:min-h-9"
+                      aria-pressed={activeRadarStore === 'all'}
+                      onClick={() => setSelectedRadarStore('all')}
+                      data-testid="radar-store-chip-all"
+                    >
+                      <span className="min-w-0 truncate">
+                        {t('radarAllStores')}
+                      </span>
+                    </Button>
+                    {radarStoreOptions.map((store) => {
+                      const isSelected = activeRadarStore === store.key;
+                      return (
+                        <Button
+                          key={store.key}
+                          type="button"
+                          size="sm"
+                          variant={isSelected ? 'primary' : 'outline'}
+                          className="min-h-[44px] w-full min-w-0 justify-start gap-[6px] whitespace-nowrap sm:min-h-9"
+                          aria-pressed={isSelected}
+                          title={`${store.brand.label} (${store.count})`}
+                          onClick={() => setSelectedRadarStore(store.key)}
+                          data-testid={`radar-store-chip-${store.key}`}
+                        >
+                          <StoreLogoIcon
+                            platform={store.key}
+                            brand={store.brand}
+                            size="2xs"
+                          />
+                          <span
+                            className="min-w-0 truncate"
+                            lang={contentLang(store.brand.label, locale)}
+                          >
+                            {store.brand.label}
+                          </span>
+                          <span className="shrink-0 tabular-nums">
+                            ({store.count})
+                          </span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </details>
               )}
+            </div>
 
             <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-2">
               {campaignFilter !== 'inflated_presale_warnings' && (
@@ -1719,6 +1647,16 @@ export default function DealFinderWorkspace({
               )}
             </div>
 
+            {campaignFilter !== 'inflated_presale_warnings' &&
+              filteredGenuineDeals.length > 0 && (
+                <div className="mt-[20px]">
+                  <LazyDealsAiTriage
+                    genuineDeals={filteredGenuineDeals}
+                    locale={locale}
+                  />
+                </div>
+              )}
+
             {filteredPriceSpreadLeaders.length > 0 && (
               <div
                 data-testid="deals-price-spread-leaders"
@@ -1816,6 +1754,67 @@ export default function DealFinderWorkspace({
             )}
           </Card>
         )}
+
+      {/* Shopping Intent quick-launch strip (kept below Genuine Deals vs Fake Sales) */}
+      <Card
+        className="rate-card mb-[16px] p-[14px] sm:mb-[20px] sm:p-[16px]"
+        role="region"
+        aria-labelledby={intentStripLabelId}
+        data-testid="deals-shopping-intent-strip"
+      >
+        <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <Badge variant="default" className="shrink-0">
+              {t('intentStripEyebrow')}
+            </Badge>
+            <span
+              id={intentStripLabelId}
+              className="text-[13px] font-semibold text-fg-primary"
+            >
+              {t('intentStripTitle')}
+            </span>
+            <span className="text-[12px] text-fg-secondary">
+              {t('intentStripSubtitle')}
+            </span>
+          </div>
+          <Button
+            variant="outline-primary"
+            size="sm"
+            wrap
+            asChild
+            className="min-h-[44px] shrink-0 sm:min-h-9"
+          >
+            <IntentLink
+              href={DEALS_SHOPPING_INTENT_ANCHOR_HREF}
+              data-testid="deals-shopping-intent-custom-cta"
+            >
+              {t('intentStripCustomCta')}
+            </IntentLink>
+          </Button>
+        </div>
+        <div
+          className="flex flex-wrap items-center gap-[8px]"
+          data-testid="deals-shopping-intent-presets"
+        >
+          {shoppingIntentPresets.map((preset) => (
+            <Button
+              key={preset.key}
+              variant="outline"
+              size="sm"
+              wrap
+              asChild
+              className="min-h-[44px] sm:min-h-9"
+            >
+              <IntentLink
+                href={preset.href}
+                data-testid={`deals-shopping-intent-preset-${preset.key}`}
+              >
+                {preset.label}
+              </IntentLink>
+            </Button>
+          ))}
+        </div>
+      </Card>
 
       {/* Ranked Deals Grid */}
       {rankedDeals.length === 0 ? (
@@ -2187,9 +2186,9 @@ export default function DealFinderWorkspace({
                 step={DEALS_BUDGET_STEP_VND}
                 value={draftMaxBudget}
                 onChange={(e) => setDraftMaxBudget(Number(e.target.value))}
-                className="h-11 w-full cursor-pointer accent-brand"
+                className="min-h-[44px] w-full cursor-pointer accent-brand sm:h-9 sm:min-h-9"
                 aria-label={t('maxBudgetAria')}
-                data-testid="deals-sheet-budget-slider"
+                data-testid="deals-budget-slider"
               />
             </div>
 
@@ -2198,6 +2197,7 @@ export default function DealFinderWorkspace({
                 {t('campaignFilterLabel')}
               </span>
               <div
+                data-testid="deals-seasonal-campaign-filter"
                 className="flex flex-wrap items-center gap-[8px]"
                 role="group"
                 aria-label={t('campaignFilterLabel')}
@@ -2226,6 +2226,7 @@ export default function DealFinderWorkspace({
                     size="sm"
                     wrap
                     className="min-h-[44px]"
+                    data-testid={`deals-campaign-chip-${chip.key}`}
                     aria-pressed={draftCampaign === chip.key}
                     onClick={() => setDraftCampaign(chip.key)}
                   >
@@ -2240,6 +2241,7 @@ export default function DealFinderWorkspace({
                 {t('categoryLabel')}
               </span>
               <div
+                data-testid="deals-category-group"
                 className="flex flex-wrap items-center gap-[8px]"
                 role="group"
                 aria-label={t('categoryLabel')}
@@ -2261,7 +2263,7 @@ export default function DealFinderWorkspace({
             </div>
 
             {draftAvailablePersonas.length > 1 && (
-              <div>
+              <div id="rate-deal-personas">
                 <span className="mb-[8px] block text-[13px] font-semibold text-fg-secondary">
                   {t('personaLabel')}
                 </span>

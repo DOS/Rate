@@ -1,7 +1,7 @@
 # Chrome Web Store Listing & Compliance - Rate Browser Extension (MV3)
 
-- **Last Updated:** 2026-12-26
-- **Current Version:** 2.1.2
+- **Last Updated:** 2026-12-30
+- **Current Version:** 2.1.3
 - **Category:** Shopping
 
 ---
@@ -70,8 +70,45 @@ This table lists exactly what `manifest.json` requests; `test-extension-pipeline
 
 The release checklist and the store changelog for the next upload, in Vietnamese and English, are in [`RELEASE.md`](./RELEASE.md).
 
+- **2.1.3 (2026-12-30):** Overhauled extension UI to a crisp Light Theme by default with an optional persisted dark-mode toggle in the Side Panel, streamlined the floating Trust Pill to 2 compact frosted rows, collapsed the Privacy & Settings drawer (with server URL tucked inside an advanced disclosure), decluttered Merchant Trust Directory rows into compact 2-line entries omitting null risk sub-metrics, and switched Checkout Guard and 4-step onboarding to the matching Light Theme. Zero new permissions requested.
 - **2.1.2 (2026-12-26):** Preserved quick-query loading/error state and retry callbacks across live `VI / EN` switches, applied hydrated saved locale to empty/error Side Panel views and raced onboarding loads, moved keyboard focus to step headings on transitions, added `aria-live` step announcements, improved dark/light accent color contrast to WCAG AA, scoped content-script overlay locale replays to matching request generations, and clarified offer prioritization copy. Zero new permissions requested.
 - **2.1.1 (2026-12-26):** Redesigned the install onboarding into a friendly 4-step feature walkthrough (price history and 22-store comparison, fake-discount radar and AI review filter, 5-second quick start, and anonymous community contribution with technical details tucked inside a collapsible disclosure). Defaulted UI language to Vietnamese (`vi`) across onboarding, Side Panel, and floating Trust Pill, with a live `VI / EN` switcher persisted in `chrome.storage.local`. Zero new permissions requested.
 - **2.1.0 (2026-12-25):** Added TikTok Shop rehydration JSON and DOM product extractor (title, VND price, original price, shop ID, star rating, review count, stock, SKU, selected variant) and an instant On-Page Quick Snapshot in the Side Panel for products not yet indexed on Rate. Zero new permissions requested.
 - **2.0.1 (2026-12-11):** Added user-initiated community review link submission in the Side Panel, community bait-price reporting for suspicious out-of-stock listings, updated canonical privacy policy URL (`https://rate.vn/privacy`), and added deterministic Chrome Web Store ZIP packaging. Zero new permissions requested.
 - **2.0.0 (2026-10-14):** Complete Manifest V3 rewrite in TypeScript 7.0.2 featuring the Two-Speed Hybrid Lookup Pipeline, Shadow DOM Floating Trust Pill, Chrome Native Side Panel, Accessory Gatekeeper, Variant Disambiguation, Evidence-Based 5-Level Price Verdict, and Opt-In Quarantine Crowd Queue.
+
+---
+
+## 5. Automated Publishing (Chrome Web Store API v2)
+
+Legacy Chrome Web Store API v1.1 closed to new publisher registrations on December 10, 2026 (returns `403 Forbidden`) and sunsets on June 30, 2027. The workflow [`.github/workflows/publish-extension-cws.yml`](../../.github/workflows/publish-extension-cws.yml) and helper script [`scripts/publish-cws.mjs`](./scripts/publish-cws.mjs) use **Chrome Web Store API v2** (`chromewebstore.googleapis.com`).
+
+> Initial item creation, Store Listing text, screenshots, and Privacy declarations must be completed manually once in the Chrome Web Store Developer Dashboard before API uploads can update the item.
+
+### Required GitHub Repository Secrets
+
+| Secret name | Format | Where to get it |
+| :--- | :--- | :--- |
+| `CWS_PUBLISHER_ID` | UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) | Chrome Web Store Developer Dashboard -> **Publisher** -> **Settings** |
+| `CWS_EXTENSION_ID` | 32 lowercase `[a-p]` chars | Item URL or listing ID in the Chrome Web Store Developer Dashboard |
+| `CWS_CLIENT_ID` | Google OAuth 2.0 Client ID | Google Cloud Console -> **APIs & Services** -> **Credentials** |
+| `CWS_CLIENT_SECRET` | Google OAuth 2.0 Client Secret | Same OAuth 2.0 Client as above |
+| `CWS_REFRESH_TOKEN` | Google OAuth 2.0 Refresh Token | One-time OAuth authorization grant with scope `https://www.googleapis.com/auth/chromewebstore` |
+
+### One-Time OAuth 2.0 Setup
+
+1. Open Google Cloud Console and select (or create) the dedicated project for Chrome Web Store automation.
+2. Enable the **Chrome Web Store API** (`chromewebstore.googleapis.com`).
+3. Configure the **OAuth consent screen** and add the Chrome Web Store publisher Google account as an authorized user (if in testing mode). Publish the consent screen to production to avoid 7-day refresh-token expiry.
+4. Create an **OAuth 2.0 Client ID** (Application type: Desktop app or Web application with `http://127.0.0.1` / redirect URI) and note the Client ID and Client Secret.
+5. Complete a one-time OAuth authorization code flow requesting scope `https://www.googleapis.com/auth/chromewebstore` with `access_type=offline` and `prompt=consent`, then exchange the authorization code at `https://oauth2.googleapis.com/token` to obtain `refresh_token`.
+6. Store all 5 values above as GitHub Actions repository secrets in `DOS/Rate` (never commit them to git or print them in logs).
+
+### Running the Workflow
+
+1. Trigger **Publish Chrome Extension (Chrome Web Store API v2)** manually via `workflow_dispatch` on the `main` branch only (runs on non-`main` refs are blocked by the job guard).
+2. Defaults are safe and fail-closed:
+   - `dry_run: true`: builds, packages, uploads the ZIP + `SHA256SUMS.txt` artifact, and validates ZIP path/header without making any OAuth or CWS API calls.
+   - `mode: draft`: uploads the package and polls `:fetchStatus` if `uploadState` is `IN_PROGRESS`, without calling `:publish`.
+   - `mode: publish` (with `dry_run: false`): uploads, waits for `uploadState: SUCCEEDED`, and submits via `:publish` (`DEFAULT_PUBLISH`).
+3. Optional hardening: attach a GitHub Environment (with required reviewers) to the `publish-cws` job if you want an extra manual approval gate before live runs.

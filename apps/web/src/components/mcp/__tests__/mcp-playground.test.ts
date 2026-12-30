@@ -663,8 +663,8 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
     );
     assert.equal(
       dynamicCountMatches?.length,
-      2,
-      '/mcp page must interpolate MCP_TOOL_DEFINITIONS.length in both vi and en directory copy'
+      4,
+      '/mcp page must interpolate MCP_TOOL_DEFINITIONS.length in both vi and en directory copy and read-only notes'
     );
     assert.doesNotMatch(mcpPageSrc, /\(19 (?:công cụ|read-only tools)/);
   });

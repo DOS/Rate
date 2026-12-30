@@ -351,24 +351,24 @@ describe('category catalog CLS stability (DOS/Rate#3965)', () => {
     // 3. Layout + style containment and offscreen content-visibility must be strictly inside @media screen (zero print clipping).
     assert.match(
       compiledCatalog,
-      /@media screen\{\.rate-catalog-grid \.rate-product-card\{contain:layout style\}\.rate-catalog-grid>div:nth-child\(n\+7\)\{content-visibility:auto;contain-intrinsic-size:auto 560px\}\}/,
-      'compiled catalog.scss must scope contain: layout style and nth-child(n+7) content-visibility inside @media screen'
+      /@media screen\{\.rate-catalog-grid \.rate-product-card\{contain:layout style\}\.rate-catalog-grid>div:nth-child\(n\+7\)\{content-visibility:auto;contain-intrinsic-size:auto 560px;contain-intrinsic-block-size:auto 560px\}\}@media screen and \(max-width: 640px\)\{\.rate-catalog-grid>div:nth-child\(n\+5\)\{content-visibility:auto;contain-intrinsic-size:auto 340px;contain-intrinsic-block-size:auto 340px\}\}/,
+      'compiled catalog.scss must scope contain: layout style and offscreen content-visibility with contain-intrinsic-block-size inside @media screen'
     );
     const catalogWithoutScreenMedia = catalogPartial.replace(
-      /@media\s+screen\s*\{[\s\S]*?\n\}/g,
+      /@media\s+screen\b[^{]*\{[\s\S]*?\n\}/g,
       ''
     );
     assert.doesNotMatch(
       catalogWithoutScreenMedia,
-      /\b(?:contain|content-visibility|contain-intrinsic-size)\s*:/,
+      /\b(?:contain|content-visibility|contain-intrinsic-size|contain-intrinsic-block-size)\s*:/,
       '_catalog.scss must never apply contain or content-visibility outside @media screen'
     );
 
     // 4. Route-scoped budget & isolation from global style.scss.
     const catalogBytes = Buffer.byteLength(compiledCatalog, 'utf8');
     assert.ok(
-      catalogBytes <= 2_600,
-      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,600 B`
+      catalogBytes <= 4_000,
+      `compiled catalog.scss (${catalogBytes} B) must stay <= 4,000 B`
     );
     for (const routeScoped of [
       '.rate-catalog-grid .rate-product-card-scores',

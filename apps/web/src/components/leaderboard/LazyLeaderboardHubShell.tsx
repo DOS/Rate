@@ -407,6 +407,7 @@ export type LeaderboardHubFacadeControlDescriptor =
   | { readonly kind: 'search' }
   | { readonly kind: 'picker-trigger' }
   | { readonly kind: 'inline-hub' }
+  | { readonly kind: 'show-all' }
   | { readonly kind: 'category-quick'; readonly slug: string }
   | { readonly kind: 'hub-open'; readonly slug: string };
 
@@ -415,6 +416,7 @@ export interface PendingLeaderboardHubInteraction {
   selectionStart: number | null;
   selectionEnd: number | null;
   openPicker: boolean;
+  showAll: boolean;
   selectCategorySlug: string | null;
   selectCategorySource: 'quick' | 'card' | null;
   selectHub: boolean;
@@ -427,6 +429,7 @@ export function createEmptyPendingLeaderboardHubInteraction(): PendingLeaderboar
     selectionStart: null,
     selectionEnd: null,
     openPicker: false,
+    showAll: false,
     selectCategorySlug: null,
     selectCategorySource: null,
     selectHub: false,
@@ -514,6 +517,10 @@ export function detectLeaderboardHubFacadeControl(
 
   if (testId === 'category-picker-inline-hub') {
     return { kind: 'inline-hub' };
+  }
+
+  if (testId === 'leaderboard-hub-show-all-btn') {
+    return { kind: 'show-all' };
   }
 
   if (testId.startsWith('category-quick-')) {
@@ -675,6 +682,7 @@ export function observeLeaderboardHubFacadeInteraction(
     pending.selectCategorySlug = null;
     pending.selectCategorySource = null;
     pending.openPicker = false;
+    pending.showAll = false;
     pending.selectHub = false;
   };
 
@@ -820,6 +828,7 @@ export function observeLeaderboardHubFacadeInteraction(
         pending.selectCategorySource =
           control.kind === 'hub-open' ? 'card' : 'quick';
         pending.openPicker = false;
+        pending.showAll = false;
         pending.selectHub = false;
         pending.focusControl = null;
         shouldTriggerMount = true;
@@ -828,6 +837,7 @@ export function observeLeaderboardHubFacadeInteraction(
 
       if (control.kind === 'picker-trigger') {
         pending.openPicker = true;
+        pending.showAll = false;
         pending.selectCategorySlug = null;
         pending.selectCategorySource = null;
         pending.selectHub = false;
@@ -836,8 +846,23 @@ export function observeLeaderboardHubFacadeInteraction(
         return;
       }
 
+      if (control.kind === 'show-all') {
+        pending.showAll = true;
+        pending.openPicker = false;
+        pending.selectHub = false;
+        pending.selectCategorySlug = null;
+        pending.selectCategorySource = null;
+        pending.searchQuery = null;
+        pending.selectionStart = null;
+        pending.selectionEnd = null;
+        pending.focusControl = control;
+        shouldTriggerMount = true;
+        return;
+      }
+
       if (control.kind === 'inline-hub') {
         pending.selectHub = true;
+        pending.showAll = false;
         pending.searchQuery = null;
         pending.selectionStart = null;
         pending.selectionEnd = null;
@@ -1024,6 +1049,11 @@ function queryLiveControlElement(
       'button[data-testid="category-picker-inline-hub"]'
     );
   }
+  if (control.kind === 'show-all') {
+    return container.querySelector<HTMLElement>(
+      'button[data-testid="leaderboard-hub-show-all-btn"]'
+    );
+  }
   if (control.kind === 'category-quick') {
     const slug = parseSafeCategorySlug(control.slug);
     if (!slug) return null;
@@ -1088,6 +1118,15 @@ export function replayPendingLeaderboardHubInteraction(
         clickElement(
           container.querySelector(
             'button[data-testid="category-picker-inline-hub"]'
+          )
+        );
+      });
+    } else if (snapshot.showAll) {
+      actions.push(() => {
+        if (typeof container.querySelector !== 'function') return;
+        clickElement(
+          container.querySelector(
+            'button[data-testid="leaderboard-hub-show-all-btn"]'
           )
         );
       });

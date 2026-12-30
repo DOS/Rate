@@ -2033,6 +2033,7 @@ export default function McpPlaygroundClient({
                                   if (
                                     event.key === 'Enter' &&
                                     !event.nativeEvent.isComposing &&
+                                    event.nativeEvent.keyCode !== 229 &&
                                     !event.shiftKey
                                   ) {
                                     event.preventDefault();

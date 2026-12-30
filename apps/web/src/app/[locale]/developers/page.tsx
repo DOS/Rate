@@ -161,6 +161,166 @@ const MCP_TOOL_KEYS = [
   'advise_buy_or_wait',
 ] as const;
 
+type McpToolKey = (typeof MCP_TOOL_KEYS)[number];
+
+interface McpToolGroupSpec {
+  readonly id:
+    'catalog_price' | 'reviews_trust' | 'compare_deals' | 'business_places';
+  readonly defaultOpen?: boolean;
+  readonly tools: readonly McpToolKey[];
+}
+
+const MCP_TOOL_GROUPS: readonly McpToolGroupSpec[] = [
+  {
+    id: 'catalog_price',
+    defaultOpen: true,
+    tools: [
+      'search_verified_catalog',
+      'get_22_store_offers_and_price_truth',
+      'get_price_history_summary',
+      'calculate_effective_price',
+      'optimize_combo_cart',
+      'advise_buy_or_wait',
+    ],
+  },
+  {
+    id: 'reviews_trust',
+    tools: [
+      'get_item_review_highlights',
+      'get_merchant_trust_profile',
+      'get_reviewer_profile',
+      'audit_listing_url',
+      'verify_product_origin',
+    ],
+  },
+  {
+    id: 'compare_deals',
+    tools: [
+      'compare_devices_by_use_case',
+      'get_genuine_deals',
+      'get_category_leaderboard',
+      'get_item_relations',
+      'match_shopping_intent',
+    ],
+  },
+  {
+    id: 'business_places',
+    tools: [
+      'search_verified_businesses',
+      'get_business_profile',
+      'get_chain_branches',
+      'get_place_location_facets',
+      'get_bank_type_facets',
+    ],
+  },
+] as const;
+
+type EndpointGroupId =
+  'core_catalog' | 'lookup_compare' | 'merchants_reviews' | 'meta_mcp_write';
+
+const ENDPOINT_GROUP_PATHS: Readonly<
+  Record<EndpointGroupId, readonly string[]>
+> = {
+  core_catalog: [
+    'GET /api/v1/rate/products',
+    'GET /api/v1/rate/products/[slug]',
+    'GET /api/v1/rate/compare',
+    'GET /api/v1/rate/combo-cart',
+    'GET /api/v1/rate/deals',
+  ],
+  lookup_compare: [
+    'GET /api/v1/rate/item-size/[slug]',
+    'GET /api/v1/rate/chains/[slug]/branches',
+    'GET /api/v1/rate/versus',
+    'GET /api/v1/rate/watchlist',
+    'GET /api/v1/rate/lookup',
+    'GET /api/v1/rate/inspect',
+  ],
+  merchants_reviews: [
+    'GET /api/v1/rate/extension/lookup',
+    'POST /api/v1/rate/extension/ingest',
+    'GET /api/v1/rate/merchants',
+    'GET /api/v1/rate/merchants/[id]',
+    'GET /api/v1/rate/merchants/directory',
+    'GET /api/v1/rate/businesses',
+    'GET /api/v1/rate/businesses/[slug]',
+    'GET /api/v1/rate/reviews',
+    'GET /api/v1/rate/leaderboard',
+  ],
+  meta_mcp_write: [
+    'GET /api/v1/rate/og',
+    'GET /api/v1/rate/stats',
+    'GET /api/v1/rate/openapi.json',
+    'POST /api/mcp',
+    'GET /.well-known/mcp.json',
+    'GET /llms.txt',
+    'POST /api/v1/rate/reviews',
+    'POST /api/reviews/[id]/vote',
+  ],
+};
+
+interface DevelopersDeclutterCopy {
+  readonly mcpReadOnlySectionNote: string;
+  readonly mcpGroupLabels: Readonly<Record<McpToolGroupSpec['id'], string>>;
+  readonly endpointGroupLabels: Readonly<Record<EndpointGroupId, string>>;
+  readonly versioningDetailsSummary: string;
+  readonly schemaDetailsSummary: string;
+  readonly layersDetailsSummary: string;
+  readonly countSuffixTools: string;
+  readonly countSuffixEndpoints: string;
+  readonly countSuffixGroups: string;
+}
+
+const DEVELOPERS_DECLUTTER_COPY: Readonly<
+  Record<'vi' | 'en', DevelopersDeclutterCopy>
+> = {
+  vi: {
+    mcpReadOnlySectionNote:
+      'Tất cả 21 công cụ chỉ đọc (Read-only, readOnlyHint: true) và trả về nguồn trích dẫn rate.vn.',
+    mcpGroupLabels: {
+      catalog_price: 'Danh mục & Giá thật',
+      reviews_trust: 'Đánh giá & Độ tin cậy',
+      compare_deals: 'So sánh & Deal thật',
+      business_places: 'Doanh nghiệp & Địa điểm',
+    },
+    endpointGroupLabels: {
+      core_catalog: 'Cốt lõi: Sản phẩm, So sánh & Deal',
+      lookup_compare: 'Tra cứu URL, Biến thể & Theo dõi giá',
+      merchants_reviews: 'Cửa hàng, Doanh nghiệp, Đánh giá & Extension',
+      meta_mcp_write: 'Metadata, OpenAPI, MCP & Ghi dữ liệu có xác thực',
+    },
+    versioningDetailsSummary: 'Xem chi tiết cam kết tương thích & header RFC',
+    schemaDetailsSummary: 'Xem đầy đủ 10 nhóm trường JSONB chuẩn hóa',
+    layersDetailsSummary: 'Xem chi tiết kiến trúc 4 tầng của Rate Platform',
+    countSuffixTools: 'công cụ',
+    countSuffixEndpoints: 'endpoint',
+    countSuffixGroups: 'nhóm',
+  },
+  en: {
+    mcpReadOnlySectionNote:
+      'All 21 tools are read-only (readOnlyHint: true) and return canonical rate.vn citation URLs.',
+    mcpGroupLabels: {
+      catalog_price: 'Catalog & Price Truth',
+      reviews_trust: 'Reviews & Trust',
+      compare_deals: 'Compare & Genuine Deals',
+      business_places: 'Business & Places',
+    },
+    endpointGroupLabels: {
+      core_catalog: 'Core: Products, Compare & Deals',
+      lookup_compare: 'URL Lookup, Item Size & Watchlist',
+      merchants_reviews: 'Merchants, Businesses, Reviews & Extension',
+      meta_mcp_write: 'Metadata, OpenAPI, MCP & Authenticated Writes',
+    },
+    versioningDetailsSummary:
+      'Show compatibility guarantees & RFC header details',
+    schemaDetailsSummary: 'Show all 10 normalized JSONB field groups',
+    layersDetailsSummary: 'Show Rate Platform 4-layer architecture details',
+    countSuffixTools: 'tools',
+    countSuffixEndpoints: 'endpoints',
+    countSuffixGroups: 'groups',
+  },
+};
+
 const MCP_CLIENT_CONFIG_SNIPPET = [
   '// .mcp.json / .cursor/mcp.json / DOSClaw (native HTTP)',
   '// Compatible aliases: https://rate.vn/mcp, https://rate.vn/api/mcp',
@@ -534,6 +694,44 @@ export default async function DevelopersPage({
     .filter((cat) => cat.productCount > 0)
     .map((cat) => cat.slug);
   const policyCopy = VERSIONING_POLICY_COPY[lang];
+  const declutterCopy = DEVELOPERS_DECLUTTER_COPY[lang];
+
+  const groupedMcpKeys = new Set<McpToolKey>(
+    MCP_TOOL_GROUPS.flatMap((group) => group.tools)
+  );
+  const unmappedMcpKeys = MCP_TOOL_KEYS.filter(
+    (key) => !groupedMcpKeys.has(key)
+  );
+  const mcpToolGroups: readonly McpToolGroupSpec[] = MCP_TOOL_GROUPS.map(
+    (group) =>
+      group.id === 'catalog_price' && unmappedMcpKeys.length > 0
+        ? { ...group, tools: [...group.tools, ...unmappedMcpKeys] }
+        : group
+  );
+
+  const endpointByKey = new Map<string, ApiEndpointSpec>(
+    apiEndpointsSpec.map((ep) => [`${ep.method} ${ep.path}`, ep])
+  );
+  const endpointGroups: readonly {
+    readonly id: EndpointGroupId;
+    readonly defaultOpen: boolean;
+    readonly label: string;
+    readonly endpoints: readonly ApiEndpointSpec[];
+  }[] = (
+    [
+      'core_catalog',
+      'lookup_compare',
+      'merchants_reviews',
+      'meta_mcp_write',
+    ] as const
+  ).map((id) => ({
+    id,
+    defaultOpen: id === 'core_catalog',
+    label: declutterCopy.endpointGroupLabels[id],
+    endpoints: ENDPOINT_GROUP_PATHS[id]
+      .map((key) => endpointByKey.get(key))
+      .filter((ep): ep is ApiEndpointSpec => ep !== undefined),
+  }));
 
   return (
     <ClientMessages scope="developers">
@@ -598,7 +796,7 @@ export default async function DevelopersPage({
                 </h1>
                 <p
                   data-testid="developers-hero-subtitle"
-                  className="mb-[20px]! max-w-[740px] text-[17px] leading-[1.6]! text-fg-secondary!"
+                  className="mb-[20px]! max-w-[65ch] text-[17px] leading-[1.6]! text-fg-secondary!"
                 >
                   {t('heroDescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">rate.*</code>{' '}
@@ -615,19 +813,19 @@ export default async function DevelopersPage({
                     <a href="#playground">{t('btnPlayground')}</a>
                   </Button>
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     wrap
-                    className="min-h-[44px] sm:min-h-9"
+                    className="min-h-[44px] text-fg-primary underline-offset-4 hover:bg-surface hover:underline sm:min-h-9"
                     asChild
                   >
                     <a href="#mcp">{t('btnMcpDocs')}</a>
                   </Button>
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     wrap
-                    className="min-h-[44px] sm:min-h-9"
+                    className="min-h-[44px] text-fg-primary underline-offset-4 hover:bg-surface hover:underline sm:min-h-9"
                     asChild
                   >
                     <a
@@ -639,10 +837,10 @@ export default async function DevelopersPage({
                     </a>
                   </Button>
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     wrap
-                    className="min-h-[44px] sm:min-h-9"
+                    className="min-h-[44px] text-fg-primary underline-offset-4 hover:bg-surface hover:underline sm:min-h-9"
                     asChild
                   >
                     <a
@@ -664,32 +862,56 @@ export default async function DevelopersPage({
                   </div>
                   <div className="grid grid-cols-2 gap-[14px]">
                     <div>
-                      <div className="text-[13px] text-fg-secondary">
-                        {t('statMasterProducts')}
+                      <div className="flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                        <RouteUiIcon
+                          name="layers"
+                          size={14}
+                          aria-hidden="true"
+                          className="shrink-0 text-ink-warning"
+                        />
+                        <span>{t('statMasterProducts')}</span>
                       </div>
                       <div className="rate-tabular text-[22px] font-bold text-ink-warning">
                         {formatNumber(stats.masterProductsCount, locale)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[13px] text-fg-secondary">
-                        {t('statPriceObservations')}
+                      <div className="flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                        <RouteUiIcon
+                          name="lightningChargeFill"
+                          size={14}
+                          aria-hidden="true"
+                          className="shrink-0 text-ink-info"
+                        />
+                        <span>{t('statPriceObservations')}</span>
                       </div>
                       <div className="rate-tabular text-[22px] font-bold text-ink-info">
                         {formatNumber(stats.priceObservationsCount, locale)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[13px] text-fg-secondary">
-                        {t('statAiFilteredReviews')}
+                      <div className="flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                        <RouteUiIcon
+                          name="shieldCheck"
+                          size={14}
+                          aria-hidden="true"
+                          className="shrink-0 text-ink-success"
+                        />
+                        <span>{t('statAiFilteredReviews')}</span>
                       </div>
                       <div className="rate-tabular text-[22px] font-bold text-ink-success">
                         {formatNumber(stats.totalReviewsCount, locale)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-[13px] text-fg-secondary">
-                        {t('statEcommerceMerchants')}
+                      <div className="flex items-center gap-[6px] text-[13px] text-fg-secondary">
+                        <RouteUiIcon
+                          name="shop"
+                          size={14}
+                          aria-hidden="true"
+                          className="shrink-0 text-fg-primary"
+                        />
+                        <span>{t('statEcommerceMerchants')}</span>
                       </div>
                       <div className="rate-tabular text-[22px] font-bold text-fg-primary">
                         {formatNumber(stats.merchantsCount, locale)}
@@ -712,7 +934,7 @@ export default async function DevelopersPage({
               <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
                 {t('playgroundTitle')}
               </h2>
-              <p className="mb-[0px]! text-[15px] leading-[1.6]! text-fg-secondary!">
+              <p className="mb-[0px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
                 {t.rich('playgroundSubtitle', {
                   code: (chunks) => (
                     <code className="rounded-[4px] bg-elevated px-[5px] py-[1px] font-mono text-[13px] text-ink-primary">
@@ -741,10 +963,10 @@ export default async function DevelopersPage({
                 <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
                   {t('mcpTitle')}
                 </h2>
-                <p className="mb-[8px]! text-[15px] leading-[1.6]! text-fg-secondary!">
+                <p className="mb-[8px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
                   {t('mcpSubtitle')}
                 </p>
-                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                <p className="mb-[0px]! max-w-[65ch] text-[13px] leading-[1.5]! text-fg-secondary!">
                   {t('mcpGuardNote')}
                 </p>
                 <div className="mt-[10px] flex flex-wrap items-center gap-[12px] text-[13px]">
@@ -809,22 +1031,53 @@ export default async function DevelopersPage({
 
             <div className="grid grid-cols-1 gap-[24px] lg:grid-cols-12">
               <div className="lg:col-span-7">
-                <h3 className="mb-[12px]! text-[18px]! font-bold! text-fg-primary!">
-                  {t('mcpToolsHeading')}
-                </h3>
-                <div className="flex flex-col gap-[8px]">
-                  {MCP_TOOL_KEYS.map((toolKey) => (
-                    <Card key={toolKey} className="p-[14px]">
-                      <div className="mb-[4px] flex flex-wrap items-center justify-between gap-[8px]">
-                        <code className="font-mono text-[13px] font-bold break-all text-ink-primary">
-                          {toolKey}
-                        </code>
-                        <Badge variant="default">{t('mcpReadOnlyBadge')}</Badge>
+                <div className="mb-[12px]">
+                  <h3 className="mb-[4px]! text-[18px]! font-bold! text-fg-primary!">
+                    {t('mcpToolsHeading')}
+                  </h3>
+                  <p className="mb-[0px]! max-w-[65ch] text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {declutterCopy.mcpReadOnlySectionNote}
+                  </p>
+                </div>
+                <div className="flex flex-col gap-[10px]">
+                  {mcpToolGroups.map((group) => (
+                    <details
+                      key={group.id}
+                      open={group.defaultOpen}
+                      className="group rounded-[12px] border-[1px] border-solid border-border-subtle bg-elevated/40"
+                    >
+                      <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-[10px] px-[14px] py-[10px] text-[14px] font-semibold text-fg-primary select-none [&::-webkit-details-marker]:hidden">
+                        <span className="flex min-w-0 items-center gap-[8px]">
+                          <RouteUiIcon
+                            name="arrowRight"
+                            size={14}
+                            aria-hidden="true"
+                            className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                          />
+                          <span className="min-w-0 break-words">
+                            {declutterCopy.mcpGroupLabels[group.id]}
+                          </span>
+                        </span>
+                        <Badge variant="default" className="shrink-0">
+                          {group.tools.length} {declutterCopy.countSuffixTools}
+                        </Badge>
+                      </summary>
+                      <div className="flex flex-col gap-[8px] border-t-[1px] border-solid border-border-subtle p-[12px]">
+                        {group.tools.map((toolKey) => (
+                          <div
+                            key={toolKey}
+                            className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface px-[12px] py-[10px]"
+                          >
+                            <code className="block font-mono text-[13px] font-bold break-all text-ink-primary">
+                              {toolKey}
+                            </code>
+                            <p className="mt-[4px] mb-[0px]! max-w-[65ch] text-[13px] leading-[1.5]! text-fg-secondary!">
+                              {t(`mcpTools.${toolKey}`)}
+                            </p>
+                          </div>
+                        ))}
                       </div>
-                      <div className="text-[13px] text-fg-secondary">
-                        {t(`mcpTools.${toolKey}`)}
-                      </div>
-                    </Card>
+                    </details>
                   ))}
                 </div>
               </div>
@@ -835,18 +1088,36 @@ export default async function DevelopersPage({
                 </h3>
                 <div className="flex flex-col gap-[12px]">
                   <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
-                    <div className="mb-[8px] text-[13px] font-semibold text-fg-secondary">
+                    <div
+                      id="dev-snippet-mcp-client"
+                      className="mb-[8px] text-[13px] font-semibold text-fg-secondary"
+                    >
                       {t('mcpClientConfigLabel')}
                     </div>
-                    <pre className="mb-[0px] overflow-x-auto font-mono text-[13px] break-words whitespace-pre-wrap text-ink-info">
+                    <pre
+                      role="region"
+                      aria-labelledby="dev-snippet-mcp-client"
+                      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                      tabIndex={0}
+                      className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-info focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                    >
                       {MCP_CLIENT_CONFIG_SNIPPET}
                     </pre>
                   </div>
                   <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
-                    <div className="mb-[8px] text-[13px] font-semibold text-fg-secondary">
+                    <div
+                      id="dev-snippet-mcp-curl"
+                      className="mb-[8px] text-[13px] font-semibold text-fg-secondary"
+                    >
                       {t('mcpCurlConfigLabel')}
                     </div>
-                    <pre className="mb-[0px] overflow-x-auto font-mono text-[13px] break-all whitespace-pre-wrap text-ink-warning">
+                    <pre
+                      role="region"
+                      aria-labelledby="dev-snippet-mcp-curl"
+                      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                      tabIndex={0}
+                      className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                    >
                       {MCP_JSON_RPC_CURL_SNIPPET}
                     </pre>
                   </div>
@@ -860,7 +1131,7 @@ export default async function DevelopersPage({
         <section
           id="commercial-api"
           aria-labelledby="developers-commercial-heading"
-          className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!"
+          className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_560px]"
         >
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mb-[24px]">
@@ -873,7 +1144,7 @@ export default async function DevelopersPage({
               >
                 {t('commercialTitle')}
               </h2>
-              <p className="mb-[0px]! max-w-[820px] text-[15px] leading-[1.6]! text-fg-secondary!">
+              <p className="mb-[0px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
                 {t('commercialSubtitle')}
               </p>
             </div>
@@ -948,10 +1219,10 @@ export default async function DevelopersPage({
         {/* API Versioning, Deprecation & Sunset Policy */}
         <section
           id="versioning-policy"
-          className="border-t-[1px] border-solid border-border-subtle bg-canvas py-[48px]!"
+          className="border-t-[1px] border-solid border-border-subtle bg-canvas py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_320px]"
         >
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <div className="mb-[24px]">
+            <div className="mb-[18px]">
               <Badge variant="info" className="mb-[8px]">
                 {policyCopy.badge}
               </Badge>
@@ -961,7 +1232,7 @@ export default async function DevelopersPage({
               >
                 {policyCopy.heading}
               </h2>
-              <p className="mb-[10px]! max-w-[820px] text-[15px] leading-[1.6]! text-fg-secondary!">
+              <p className="mb-[10px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
                 {policyCopy.subtitle}
               </p>
               <div className="flex flex-wrap items-center gap-[14px] text-[13px]">
@@ -1019,37 +1290,48 @@ export default async function DevelopersPage({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-3">
-              <Card className="h-full p-[20px]">
-                <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
-                  {policyCopy.stabilityTitle}
-                </h3>
-                <p className="mb-[0px]! text-[13px] leading-[1.55]! text-fg-secondary!">
-                  {policyCopy.stabilityBody}
-                </p>
-              </Card>
-              <Card className="h-full p-[20px]">
-                <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
-                  {policyCopy.sunsetTitle}
-                </h3>
-                <p className="mb-[0px]! text-[13px] leading-[1.55]! text-fg-secondary!">
-                  {policyCopy.sunsetBody}
-                </p>
-              </Card>
-              <Card className="h-full p-[20px]">
-                <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
-                  {policyCopy.rateLimitTitle}
-                </h3>
-                <p className="mb-[0px]! text-[13px] leading-[1.55]! text-fg-secondary!">
-                  {policyCopy.rateLimitBody}
-                </p>
-              </Card>
-            </div>
+            <details className="group rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface">
+              <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-[8px] px-[16px] py-[10px] text-[14px] font-semibold text-fg-primary select-none [&::-webkit-details-marker]:hidden">
+                <RouteUiIcon
+                  name="arrowRight"
+                  size={14}
+                  aria-hidden="true"
+                  className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                />
+                <span>{declutterCopy.versioningDetailsSummary}</span>
+              </summary>
+              <div className="grid grid-cols-1 gap-[16px] border-t-[1px] border-solid border-border-subtle p-[16px] lg:grid-cols-3">
+                <Card className="h-full p-[20px]">
+                  <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
+                    {policyCopy.stabilityTitle}
+                  </h3>
+                  <p className="mb-[0px]! max-w-[65ch] text-[13px] leading-[1.55]! text-fg-secondary!">
+                    {policyCopy.stabilityBody}
+                  </p>
+                </Card>
+                <Card className="h-full p-[20px]">
+                  <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
+                    {policyCopy.sunsetTitle}
+                  </h3>
+                  <p className="mb-[0px]! max-w-[65ch] text-[13px] leading-[1.55]! text-fg-secondary!">
+                    {policyCopy.sunsetBody}
+                  </p>
+                </Card>
+                <Card className="h-full p-[20px]">
+                  <h3 className="mb-[6px]! text-[17px]! font-bold! text-fg-primary!">
+                    {policyCopy.rateLimitTitle}
+                  </h3>
+                  <p className="mb-[0px]! max-w-[65ch] text-[13px] leading-[1.55]! text-fg-secondary!">
+                    {policyCopy.rateLimitBody}
+                  </p>
+                </Card>
+              </div>
+            </details>
           </div>
         </section>
 
         {/* Endpoint Reference Table */}
-        <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
+        <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_760px]">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mb-[24px]">
               <Badge variant="success" className="mb-[8px]">
@@ -1061,7 +1343,7 @@ export default async function DevelopersPage({
               >
                 {t('endpointsTitle')}
               </h2>
-              <p className="mb-[6px]! text-[15px] leading-[1.6]! text-fg-secondary!">
+              <p className="mb-[6px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
                 {t('endpointsSubtitle')}
               </p>
               <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
@@ -1091,107 +1373,145 @@ export default async function DevelopersPage({
               </div>
             </div>
 
-            <TableContainer
-              aria-labelledby="developers-endpoints-heading"
-              stacked
-              className="rounded-[14px] border-[1px] border-solid border-border-subtle bg-surface"
-            >
-              <Table className="w-full text-left text-[13px] text-fg-primary max-[992px]:block min-[992px]:table-fixed">
-                <TableCaption className="sr-only">
-                  {t('endpointsTitle')}
-                </TableCaption>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead
-                      scope="col"
-                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[10%]"
-                    >
-                      {t('thMethod')}
-                    </TableHead>
-                    <TableHead
-                      scope="col"
-                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[25%]"
-                    >
-                      {t('thPath')}
-                    </TableHead>
-                    <TableHead
-                      scope="col"
-                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[21%]"
-                    >
-                      {t('thQueryParams')}
-                    </TableHead>
-                    <TableHead
-                      scope="col"
-                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[26%]"
-                    >
-                      {t('thDescription')}
-                    </TableHead>
-                    <TableHead
-                      scope="col"
-                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[18%]"
-                    >
-                      {t('thCacheSecurity')}
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody className="max-[992px]:block">
-                  {apiEndpointsSpec.map((ep) => (
-                    <TableRow
-                      key={`${ep.method} ${ep.path}`}
-                      className="border-b-[1px] border-solid border-border-subtle transition-colors hover:bg-elevated/60"
-                    >
-                      <TableCell
-                        data-label={t('thMethod')}
-                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top [overflow-wrap:anywhere] max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
-                      >
-                        <Badge
-                          variant={ep.method === 'GET' ? 'info' : 'danger'}
-                          className="font-mono whitespace-nowrap"
-                        >
-                          {ep.method}
-                        </Badge>
-                      </TableCell>
-                      <TableCell
-                        data-label={t('thPath')}
-                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] font-bold [overflow-wrap:anywhere] break-all text-fg-primary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
-                      >
-                        {ep.displayPath ?? ep.path}
-                      </TableCell>
-                      <TableCell
-                        data-label={t('thQueryParams')}
-                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] [overflow-wrap:anywhere] break-words text-fg-secondary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
-                      >
-                        {ep.queryParams}
-                      </TableCell>
-                      <TableCell
-                        data-label={t('thDescription')}
-                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top text-[13px] [overflow-wrap:anywhere] text-fg-secondary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
-                      >
-                        {ep.summary}
-                      </TableCell>
-                      <TableCell
-                        data-label={t('thCacheSecurity')}
-                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top [overflow-wrap:anywhere] max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
-                      >
-                        <div className="text-[13px] font-semibold text-fg-primary">
-                          {ep.auth}
-                        </div>
-                        <div className="font-mono text-[13px] [overflow-wrap:anywhere] break-words text-fg-muted">
-                          {ep.cache}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
+            <div className="flex flex-col gap-[12px]">
+              {endpointGroups.map((group) => (
+                <details
+                  key={group.id}
+                  open={group.defaultOpen}
+                  className="group rounded-[14px] border-[1px] border-solid border-border-subtle bg-surface"
+                >
+                  <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-[10px] px-[16px] py-[12px] text-[14px] font-semibold text-fg-primary select-none [&::-webkit-details-marker]:hidden">
+                    <span className="flex min-w-0 items-center gap-[8px]">
+                      <RouteUiIcon
+                        name="arrowRight"
+                        size={14}
+                        aria-hidden="true"
+                        className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                      />
+                      <span className="min-w-0 break-words">{group.label}</span>
+                    </span>
+                    <Badge variant="default" className="shrink-0">
+                      {group.endpoints.length}{' '}
+                      {declutterCopy.countSuffixEndpoints}
+                    </Badge>
+                  </summary>
+                  <TableContainer
+                    aria-labelledby={
+                      group.defaultOpen
+                        ? 'developers-endpoints-heading'
+                        : undefined
+                    }
+                    aria-label={group.defaultOpen ? undefined : group.label}
+                    stacked
+                    className="border-t-[1px] border-solid border-border-subtle bg-surface"
+                  >
+                    <Table className="w-full text-left text-[13px] text-fg-primary max-[992px]:block min-[992px]:table-fixed">
+                      {group.defaultOpen ? (
+                        <TableCaption className="sr-only">
+                          {t('endpointsTitle')}
+                        </TableCaption>
+                      ) : (
+                        <TableCaption className="sr-only">
+                          {group.label}
+                        </TableCaption>
+                      )}
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead
+                            scope="col"
+                            className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[10%]"
+                          >
+                            {t('thMethod')}
+                          </TableHead>
+                          <TableHead
+                            scope="col"
+                            className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[25%]"
+                          >
+                            {t('thPath')}
+                          </TableHead>
+                          <TableHead
+                            scope="col"
+                            className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[21%]"
+                          >
+                            {t('thQueryParams')}
+                          </TableHead>
+                          <TableHead
+                            scope="col"
+                            className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[26%]"
+                          >
+                            {t('thDescription')}
+                          </TableHead>
+                          <TableHead
+                            scope="col"
+                            className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[18%]"
+                          >
+                            {t('thCacheSecurity')}
+                          </TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody className="max-[992px]:block">
+                        {group.endpoints.map((ep) => (
+                          <TableRow
+                            key={`${ep.method} ${ep.path}`}
+                            className="border-b-[1px] border-solid border-border-subtle transition-colors last:border-b-0 hover:bg-elevated/60"
+                          >
+                            <TableCell
+                              data-label={t('thMethod')}
+                              className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top [overflow-wrap:anywhere] max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
+                            >
+                              <Badge
+                                variant={
+                                  ep.method === 'GET' ? 'info' : 'danger'
+                                }
+                                className="font-mono whitespace-nowrap"
+                              >
+                                {ep.method}
+                              </Badge>
+                            </TableCell>
+                            <TableCell
+                              data-label={t('thPath')}
+                              className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] font-bold [overflow-wrap:anywhere] break-all text-fg-primary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
+                            >
+                              {ep.displayPath ?? ep.path}
+                            </TableCell>
+                            <TableCell
+                              data-label={t('thQueryParams')}
+                              className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] [overflow-wrap:anywhere] break-words text-fg-secondary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
+                            >
+                              {ep.queryParams}
+                            </TableCell>
+                            <TableCell
+                              data-label={t('thDescription')}
+                              className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top text-[13px] [overflow-wrap:anywhere] text-fg-secondary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
+                            >
+                              {ep.summary}
+                            </TableCell>
+                            <TableCell
+                              data-label={t('thCacheSecurity')}
+                              className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top [overflow-wrap:anywhere] max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
+                            >
+                              <div className="text-[13px] font-semibold text-fg-primary">
+                                {ep.auth}
+                              </div>
+                              <div className="font-mono text-[13px] [overflow-wrap:anywhere] break-words text-fg-muted">
+                                {ep.cache}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                </details>
+              ))}
+            </div>
           </div>
         </section>
 
         {/* 10 Field Groups Zod Specification Reference */}
-        <section className="bg-canvas py-[48px]!">
+        <section className="bg-canvas py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_240px]">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <div className="mb-[24px] grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
+            <div className="mb-[18px] grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
               <div className="lg:col-span-8">
                 <Badge variant="info" className="mb-[8px]">
                   {t('schemaBadge')}
@@ -1199,7 +1519,7 @@ export default async function DevelopersPage({
                 <h2 className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!">
                   {t('schemaTitle')}
                 </h2>
-                <p className="mb-[0px]! text-[15px] leading-[1.6]! text-fg-secondary!">
+                <p className="mb-[0px]! max-w-[65ch] text-[15px] leading-[1.6]! text-fg-secondary!">
                   {t('schemaDescPrefix')}{' '}
                   <code className="font-mono text-ink-primary">
                     specifications
@@ -1220,35 +1540,51 @@ export default async function DevelopersPage({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-2">
-              {TEN_FIELD_GROUPS.map((group) => (
-                <Card key={group.key} className="h-full p-[16px]">
-                  <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-                    <div className="flex flex-wrap items-center gap-[8px]">
-                      <Badge variant="default">
-                        {t('groupOrderBadge', { order: group.order })}
-                      </Badge>
-                      <span className="font-bold text-fg-primary">
-                        {t(`groupTitles.${group.key}`)}
-                      </span>
+            <details className="group rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface">
+              <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-[10px] px-[16px] py-[10px] text-[14px] font-semibold text-fg-primary select-none [&::-webkit-details-marker]:hidden">
+                <span className="flex min-w-0 items-center gap-[8px]">
+                  <RouteUiIcon
+                    name="arrowRight"
+                    size={14}
+                    aria-hidden="true"
+                    className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                  />
+                  <span>{declutterCopy.schemaDetailsSummary}</span>
+                </span>
+                <Badge variant="default" className="shrink-0">
+                  {TEN_FIELD_GROUPS.length} {declutterCopy.countSuffixGroups}
+                </Badge>
+              </summary>
+              <div className="grid grid-cols-1 gap-[12px] border-t-[1px] border-solid border-border-subtle p-[16px] lg:grid-cols-2">
+                {TEN_FIELD_GROUPS.map((group) => (
+                  <Card key={group.key} className="h-full p-[16px]">
+                    <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+                      <div className="flex flex-wrap items-center gap-[8px]">
+                        <Badge variant="default">
+                          {t('groupOrderBadge', { order: group.order })}
+                        </Badge>
+                        <span className="font-bold text-fg-primary">
+                          {t(`groupTitles.${group.key}`)}
+                        </span>
+                      </div>
+                      <code className="font-mono text-[13px] font-semibold break-all text-ink-primary">
+                        specifications.{group.key}
+                      </code>
                     </div>
-                    <code className="font-mono text-[13px] font-semibold break-all text-ink-primary">
-                      specifications.{group.key}
-                    </code>
-                  </div>
-                  <div className="font-mono text-[13px] break-words text-fg-secondary">
-                    {t('standardFieldsPrefix')} {group.fields}
-                  </div>
-                </Card>
-              ))}
-            </div>
+                    <div className="font-mono text-[13px] break-words text-fg-secondary">
+                      {t('standardFieldsPrefix')} {group.fields}
+                    </div>
+                  </Card>
+                ))}
+              </div>
+            </details>
           </div>
         </section>
 
         {/* 4-Layer Architecture Overview */}
-        <section className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
+        <section className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_220px]">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <div className="mb-[24px] text-left sm:text-center">
+            <div className="mb-[18px] text-left sm:text-center">
               <Badge variant="brand" className="mb-[8px]">
                 {t('layersBadge')}
               </Badge>
@@ -1257,84 +1593,95 @@ export default async function DevelopersPage({
               </h2>
             </div>
 
-            <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-4">
-              <Card className="h-full p-[20px]">
+            <details className="group rounded-[12px] border-[1px] border-solid border-border-subtle bg-canvas">
+              <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-[8px] px-[16px] py-[10px] text-[14px] font-semibold text-fg-primary select-none [&::-webkit-details-marker]:hidden">
                 <RouteUiIcon
-                  name="layers"
+                  name="arrowRight"
+                  size={14}
                   aria-hidden="true"
-                  className="mb-[12px] text-[28px] text-ink-info"
+                  className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
                 />
-                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
-                  {t('layer1Title')}
-                </h3>
-                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
-                  {t('layer1DescPrefix')}{' '}
-                  <code className="font-mono text-ink-primary">
-                    React.cache()
-                  </code>{' '}
-                  {t('layer1DescSuffix')}
-                </p>
-              </Card>
-              <Card className="h-full p-[20px]">
-                <RouteUiIcon
-                  name="cpu"
-                  aria-hidden="true"
-                  className="mb-[12px] text-[28px] text-ink-success"
-                />
-                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
-                  {t('layer2Title')}
-                </h3>
-                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
-                  {t('layer2DescPrefix')}{' '}
-                  <code className="font-mono text-ink-primary">
-                    ProductNormalizer
-                  </code>
-                  , {t('layer2DescMiddle1')}{' '}
-                  <code className="font-mono text-ink-primary">
-                    EntityMatcher
-                  </code>
-                  ,{' '}
-                  <code className="font-mono text-ink-primary">
-                    AiSpecEnricher
-                  </code>{' '}
-                  {t('layer2DescMiddle2')}{' '}
-                  <code className="font-mono text-ink-primary">
-                    AiReviewAnalyzer
-                  </code>{' '}
-                  {t('layer2DescSuffix')}
-                </p>
-              </Card>
-              <Card className="h-full p-[20px]">
-                <RouteUiIcon
-                  name="shieldLock"
-                  aria-hidden="true"
-                  className="mb-[12px] text-[28px] text-ink-warning"
-                />
-                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
-                  {t('layer3Title')}
-                </h3>
-                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
-                  {t('layer3DescPrefix')}{' '}
-                  <code className="font-mono text-ink-primary">
-                    FOR UPDATE SKIP LOCKED
-                  </code>{' '}
-                  {t('layer3DescSuffix')}
-                </p>
-              </Card>
-              <Card className="h-full p-[20px]">
-                <RouteUiIcon
-                  name="databaseCheck"
-                  aria-hidden="true"
-                  className="mb-[12px] text-[28px] text-ink-primary"
-                />
-                <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
-                  {t('layer4Title')}
-                </h3>
-                <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
-                  {t('layer4Desc')}
-                </p>
-              </Card>
-            </div>
+                <span>{declutterCopy.layersDetailsSummary}</span>
+              </summary>
+              <div className="grid grid-cols-1 gap-[16px] border-t-[1px] border-solid border-border-subtle p-[16px] md:grid-cols-2 lg:grid-cols-4">
+                <Card className="h-full p-[20px]">
+                  <RouteUiIcon
+                    name="layers"
+                    aria-hidden="true"
+                    className="mb-[12px] text-[28px] text-ink-info"
+                  />
+                  <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                    {t('layer1Title')}
+                  </h3>
+                  <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {t('layer1DescPrefix')}{' '}
+                    <code className="font-mono text-ink-primary">
+                      React.cache()
+                    </code>{' '}
+                    {t('layer1DescSuffix')}
+                  </p>
+                </Card>
+                <Card className="h-full p-[20px]">
+                  <RouteUiIcon
+                    name="cpu"
+                    aria-hidden="true"
+                    className="mb-[12px] text-[28px] text-ink-success"
+                  />
+                  <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                    {t('layer2Title')}
+                  </h3>
+                  <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {t('layer2DescPrefix')}{' '}
+                    <code className="font-mono text-ink-primary">
+                      ProductNormalizer
+                    </code>
+                    , {t('layer2DescMiddle1')}{' '}
+                    <code className="font-mono text-ink-primary">
+                      EntityMatcher
+                    </code>
+                    ,{' '}
+                    <code className="font-mono text-ink-primary">
+                      AiSpecEnricher
+                    </code>{' '}
+                    {t('layer2DescMiddle2')}{' '}
+                    <code className="font-mono text-ink-primary">
+                      AiReviewAnalyzer
+                    </code>{' '}
+                    {t('layer2DescSuffix')}
+                  </p>
+                </Card>
+                <Card className="h-full p-[20px]">
+                  <RouteUiIcon
+                    name="shieldLock"
+                    aria-hidden="true"
+                    className="mb-[12px] text-[28px] text-ink-warning"
+                  />
+                  <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                    {t('layer3Title')}
+                  </h3>
+                  <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {t('layer3DescPrefix')}{' '}
+                    <code className="font-mono text-ink-primary">
+                      FOR UPDATE SKIP LOCKED
+                    </code>{' '}
+                    {t('layer3DescSuffix')}
+                  </p>
+                </Card>
+                <Card className="h-full p-[20px]">
+                  <RouteUiIcon
+                    name="databaseCheck"
+                    aria-hidden="true"
+                    className="mb-[12px] text-[28px] text-ink-primary"
+                  />
+                  <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                    {t('layer4Title')}
+                  </h3>
+                  <p className="mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {t('layer4Desc')}
+                  </p>
+                </Card>
+              </div>
+            </details>
           </div>
         </section>
       </PageShell>

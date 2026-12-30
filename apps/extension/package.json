@@ -1,6 +1,6 @@
 {
   "name": "@repo/extension",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "private": true,
   "description": "Rate.vn Browser Extension (Manifest V3) - Two-Speed Hybrid Price History, Fake Discount Detector & AI Review Trust Assistant",
   "type": "module",
@@ -9,7 +9,7 @@
     "lint": "eslint . --max-warnings 0",
     "build": "tsc --project tsconfig.json --noEmit && node scripts/build.mjs",
     "package:zip": "pnpm run build && node scripts/pack.mjs",
-    "test": "tsx --tsconfig ../web/tsconfig.test.json src/test-extension-pipeline.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-display-name.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-runtime-guards.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-security-guards.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/sidepanel/buy-or-wait-view.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/sidepanel/buy-or-wait-handoff.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/sidepanel/ai-deal-digest-view.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/sidepanel/ai-deal-digest-view-wave199.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/background/service-worker-locale-cleanup-wave198.test.ts && node --test scripts/build.test.mjs"
+    "test": "tsx --tsconfig ../web/tsconfig.test.json src/test-extension-pipeline.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-display-name.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-runtime-guards.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-security-guards.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/sidepanel/buy-or-wait-view.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/sidepanel/buy-or-wait-handoff.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/sidepanel/ai-deal-digest-view.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/sidepanel/ai-deal-digest-view-wave199.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/background/service-worker-locale-cleanup-wave198.test.ts && node --test scripts/build.test.mjs scripts/publish-cws.test.mjs"
   },
   "dependencies": {
     "@repo/shared-data": "workspace:*"

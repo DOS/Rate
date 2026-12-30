@@ -68,7 +68,7 @@ const categoryOf = (item: { cat: string }) => item.cat;
 {
   assert.match(workspaceSource, /buildCompareCategoryChips\(/);
   const switcher = workspaceSource.slice(
-    workspaceSource.indexOf("aria-label={t('categoryTabsAria')}"),
+    workspaceSource.indexOf("title={t('categoryTabsAria')}"),
     workspaceSource.indexOf('Top Interactive Autocomplete Search')
   );
   assert.ok(switcher.length > 0, 'found the category switcher');
