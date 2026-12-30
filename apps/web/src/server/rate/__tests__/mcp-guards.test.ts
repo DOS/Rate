@@ -16,6 +16,7 @@ import type { CrossPlatformDealRadarResponse } from '../deals';
 import {
   CANONICAL_RATE_ORIGIN,
   MCP_CORS_HEADERS,
+  MCP_DISCOVERY_LINK_HEADER,
   MCP_LATEST_PROTOCOL_VERSION,
   MCP_RATE_LIMIT_POLICY,
   buildMcpCorsPreflightResponse,
@@ -1679,5 +1680,96 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
         false
       );
     });
+  }
+});
+
+test('MCP transport responses emit RFC discovery Link header and handleMcpHttpPost rejects lone-surrogate MCP-Protocol-Version', async () => {
+  const assertDiscoveryLinkHeader = (res: Response, label: string) => {
+    const link = res.headers.get('link');
+    assert.equal(
+      link,
+      MCP_DISCOVERY_LINK_HEADER,
+      `${label} must emit MCP_DISCOVERY_LINK_HEADER`
+    );
+    assert.match(link!, /rel="mcp-server-card"/);
+    assert.match(link!, /rel="service-desc"/);
+    for (const target of [
+      '/.well-known/mcp/server-card.json',
+      '/.well-known/api-catalog',
+      'https://api.rate.vn/v1/openapi.json',
+      '/.well-known/mcp.json',
+      '/.well-known/agent-card.json',
+      '/llms.txt',
+      '/llms-full.txt',
+    ]) {
+      assert.ok(
+        link!.includes(target),
+        `${label} Link header must include ${target}`
+      );
+    }
+    const expose = res.headers.get('access-control-expose-headers') ?? '';
+    assert.match(
+      expose,
+      /(?:^|,\s*)Link(?:\s*,|$)/,
+      `${label} must expose Link in Access-Control-Expose-Headers`
+    );
+  };
+
+  const preflight = buildMcpCorsPreflightResponse();
+  assert.equal(preflight.status, 204);
+  assertDiscoveryLinkHeader(preflight, 'OPTIONS preflight');
+
+  const methodNotAllowed = buildMcpMethodNotAllowedResponse();
+  assert.equal(methodNotAllowed.status, 405);
+  assertDiscoveryLinkHeader(methodNotAllowed, '405 method not allowed');
+
+  const okRes = await handleMcpHttpPost(
+    makeMcpPostRequest({ jsonrpc: '2.0', id: 'link-ping', method: 'ping' }),
+    { rateLimiter: makeFreshLimiter() }
+  );
+  assert.equal(okRes.status, 200);
+  assertDiscoveryLinkHeader(okRes, 'POST 200 ping');
+
+  const notifRes = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    }),
+    { rateLimiter: makeFreshLimiter() }
+  );
+  assert.equal(notifRes.status, 202);
+  assertDiscoveryLinkHeader(notifRes, 'POST 202 notification');
+
+  for (const badVersion of ['2025-\uD800-06-18', '2025-\uDC00-06-18']) {
+    const req = {
+      headers: {
+        get: (name: string) => {
+          const lower = name.toLowerCase();
+          if (lower === 'mcp-protocol-version') return badVersion;
+          if (lower === 'content-type') return 'application/json';
+          return null;
+        },
+      },
+      text: async () =>
+        JSON.stringify({ jsonrpc: '2.0', id: 'surrogate-1', method: 'ping' }),
+    } as unknown as NextRequest;
+
+    const res = await handleMcpHttpPost(req, {
+      rateLimiter: makeFreshLimiter(),
+    });
+    assert.equal(res.status, 400);
+    assertDiscoveryLinkHeader(res, 'POST 400 lone-surrogate header');
+    const body = (await res.json()) as {
+      jsonrpc: string;
+      id: unknown;
+      error?: { code?: number; message?: string };
+    };
+    assert.equal(body.jsonrpc, '2.0');
+    assert.equal(body.id, null);
+    assert.equal(body.error?.code, -32600);
+    assert.equal(
+      body.error?.message,
+      'Invalid Request: malformed MCP-Protocol-Version header'
+    );
   }
 });
