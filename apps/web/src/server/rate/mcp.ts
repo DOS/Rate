@@ -10554,7 +10554,15 @@ async function executeGetGenuineDeals(
       const jreviewsScore10 = toSafeFiniteNumberOrNull(
         safeGetOwn(deal, 'jreviewsScore10')
       );
-      const rating5 = expertScore10ToStars5(jreviewsScore10);
+      const rawRating5 = toSafeFiniteNumberOrNull(
+        safeGetOwn(deal, 'rawRating5')
+      );
+      const rating5 =
+        rawRating5 !== null
+          ? rawRating5 > 0
+            ? displayedScore5(Math.min(5, rawRating5)) || null
+            : null
+          : expertScore10ToStars5(jreviewsScore10);
       const rawRatingSource = safeGetOwn(deal, 'ratingSource');
       const ratingSource =
         rawRatingSource === 'expert' ||

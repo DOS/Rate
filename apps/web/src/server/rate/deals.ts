@@ -118,6 +118,8 @@ export interface CrossPlatformDealRadarItem {
   claimedDiscountPct: number;
   fakeMarkupPct: number;
   jreviewsScore10: number | null;
+  /** Unrounded 0-5 score backing `jreviewsScore10` so consumers round once for 5-star display (DOS/Rate#6884). */
+  rawRating5?: number | null;
   /** True provenance of `jreviewsScore10` so consumers never label buyer/marketplace fallbacks as expert ratings. */
   ratingSource?: DealRadarRatingSource;
   explanationVi: string;
@@ -2041,11 +2043,17 @@ export function computeCrossPlatformDealRadarFromData(
       resolveMarketplaceAverageRating5(master)
     );
     const rawExpert = expertRatingVal || buyerRatingVal || marketplaceRatingVal;
+    const hasValidRawScore =
+      Number.isFinite(rawExpert) && rawExpert > 0 && rawExpert <= 10;
+    const rawRating5 = hasValidRawScore
+      ? rawExpert <= 5
+        ? rawExpert
+        : rawExpert / 2
+      : null;
     // No expert or user rating yet: leave the score empty instead of inventing one.
-    const jreviewsScore10 =
-      Number.isFinite(rawExpert) && rawExpert > 0 && rawExpert <= 10
-        ? roundScore(rawExpert <= 5 ? rawExpert * 2 : rawExpert, 1)
-        : null;
+    const jreviewsScore10 = hasValidRawScore
+      ? roundScore(rawExpert <= 5 ? rawExpert * 2 : rawExpert, 1)
+      : null;
     const ratingSource: DealRadarRatingSource =
       jreviewsScore10 === null
         ? 'none'
@@ -2243,6 +2251,7 @@ export function computeCrossPlatformDealRadarFromData(
         claimedDiscountPct,
         fakeMarkupPct: 0,
         jreviewsScore10,
+        rawRating5,
         ratingSource,
         explanationVi: `Rẻ hơn giá trung vị của ${validOffers.length} tin bán ${fmtOfferPrice(savingsVsMedianVnd)} (-${formatPlainPercent(savingsVsMedianPct, 'vi')}%) tại ${bestOffer.merchant.name} (${bestOffer.platform.toUpperCase()}).`,
         ...(bestOfferObservedAt ? { observed_at: bestOfferObservedAt } : {}),
@@ -2335,6 +2344,7 @@ export function computeCrossPlatformDealRadarFromData(
           claimedDiscountPct,
           fakeMarkupPct,
           jreviewsScore10,
+          rawRating5,
           ratingSource,
           explanationVi: `Gian hàng treo giá gốc gạch ngang ${fmtOfferPrice(validOrig)} (cao hơn trung vị thị trường +${formatPlainPercent(fakeMarkupPct, 'vi')}%) để tạo cảm giác giảm ${formatPlainPercent(claimedDiscountPct, 'vi')}%, nhưng giá thực bán cao hơn đáy thị trường ${fmtOfferPrice(trapOverFloor)}.`,
           ...(trapOfferObservedAt ? { observed_at: trapOfferObservedAt } : {}),
