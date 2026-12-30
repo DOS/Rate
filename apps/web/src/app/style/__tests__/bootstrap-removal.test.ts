@@ -113,7 +113,7 @@ function main() {
     relative(webRoot, f).split('\\').join('/')
   );
   const migratedModuleFiles = [
-    'src/components/elementary/NavigationProgress.module.css',
+    'src/app/style/tailwind.css',
     'src/app/[locale]/merchants/[id]/merchant-profile.module.css',
   ] as const;
   for (const expected of migratedModuleFiles) {

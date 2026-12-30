@@ -22,8 +22,7 @@ const elementaryDir = join(here, '..');
 const webSrcDir = join(here, '../../..');
 
 const progressTsxPath = join(elementaryDir, 'ScrollReadingProgress.tsx');
-const progressCssPath = join(elementaryDir, 'ScrollReadingProgress.module.css');
-const navProgressCssPath = join(elementaryDir, 'NavigationProgress.module.css');
+const tailwindCssPath = join(webSrcDir, 'app/style/tailwind.css');
 const scrollAffordanceCssPath = join(
   elementaryDir,
   'scroll-affordance.module.css'
@@ -82,43 +81,70 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
     assert.match(html, /\baria-hidden="true"/);
     assert.match(html, /\bdata-slot="scroll-reading-progress"/);
     assert.match(html, /\bdata-testid="scroll-reading-progress"/);
-    assert.match(html, /\bclass="bar"/);
+    assert.match(html, /\bclass="rate-scroll-progress"/);
   });
 
-  it('gates ScrollReadingProgress.module.css on @supports(animation-timeline: scroll()) and prefers-reduced-motion: no-preference with compositor-only scaleX and non-colliding z-index', () => {
-    const rawCss = readFileSync(progressCssPath, 'utf8');
-    const navCss = readFileSync(navProgressCssPath, 'utf8');
-    const compiled = sass.compileString(rawCss, { style: 'compressed' }).css;
-    const bytes = Buffer.byteLength(compiled, 'utf8');
+  it('gates .rate-scroll-progress in tailwind.css on @supports(animation-timeline: scroll()) and prefers-reduced-motion: no-preference with compositor-only scaleX and non-colliding z-index', () => {
+    const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
+    const cleanTailwind = stripComments(tailwindCss);
 
+    const navRuleMatch = tailwindCss.match(/\.rate-nav-progress\s*\{([^}]*)\}/);
+    const readingRuleMatch = tailwindCss.match(
+      /\.rate-scroll-progress\s*\{([^}]*)\}/
+    );
     assert.ok(
-      bytes > 150 && bytes <= 1_000,
-      `compiled ScrollReadingProgress.module.css (${bytes} B) must stay within (150..1000 B)`
+      navRuleMatch && navRuleMatch[1],
+      'tailwind.css must define .rate-nav-progress inside @layer components (DOS/Rate#6841)'
+    );
+    assert.ok(
+      readingRuleMatch && readingRuleMatch[1],
+      'tailwind.css must define .rate-scroll-progress inside @layer components (DOS/Rate#6841)'
+    );
+    const navBody = navRuleMatch[1];
+    const readingBody = readingRuleMatch[1];
+
+    const sliceStart = tailwindCss.indexOf('.rate-nav-progress');
+    const sliceEnd = tailwindCss.length;
+    const progressSlice = tailwindCss.slice(sliceStart, sliceEnd);
+    const bytes = Buffer.byteLength(readingBody, 'utf8');
+    assert.ok(
+      bytes > 100 && bytes <= 1_000,
+      `.rate-scroll-progress base rule (${bytes} B) must stay compact`
     );
 
-    assert.match(rawCss, /@layer\s+components\s*\{/);
+    assert.match(tailwindCss, /@layer\s+components\s*\{/);
     assert.match(
-      rawCss,
+      progressSlice,
       /@supports\s*\(\s*animation-timeline:\s*scroll\(\)\s*\)/
     );
     assert.match(
-      rawCss,
+      progressSlice,
       /@media\s+screen\s+and\s*\(\s*prefers-reduced-motion:\s*no-preference\s*\)/
     );
-    assert.match(rawCss, /pointer-events:\s*none\s*;/);
-    assert.match(rawCss, /height:\s*2\.5px\s*;/);
-    assert.match(rawCss, /background:\s*var\(--rate-brand\)\s*;/);
-    assert.match(rawCss, /right:\s*var\(--rate-assistant-width,\s*0px\)\s*;/);
-    assert.match(rawCss, /transform-origin:\s*0\s+50%\s*;/);
-    assert.match(rawCss, /transform:\s*scaleX\(0\)\s*;/);
+    assert.match(readingBody, /pointer-events:\s*none\s*;/);
+    assert.match(readingBody, /height:\s*2\.5px\s*;/);
+    assert.match(readingBody, /background:\s*var\(--rate-brand\)\s*;/);
     assert.match(
-      rawCss,
+      readingBody,
+      /right:\s*var\(--rate-assistant-width,\s*0px\)\s*;/
+    );
+    assert.match(readingBody, /transform-origin:\s*0\s+50%\s*;/);
+    assert.match(readingBody, /transform:\s*scaleX\(0\)\s*;/);
+    assert.match(
+      progressSlice,
       /animation-name:\s*scrollReadingGrow\s*;[\s\S]*?animation-duration:\s*1ms\s*;[\s\S]*?animation-timing-function:\s*linear\s*;[\s\S]*?animation-fill-mode:\s*both\s*;[\s\S]*?animation-timeline:\s*scroll\(root\)\s*;/,
       'explicit animation longhands with 1ms duration must precede animation-timeline: scroll(root)'
     );
-    assert.match(rawCss, /@media\s+print\s*\{[\s\S]*?display:\s*none\s*;/);
+    assert.match(
+      progressSlice,
+      /@media\s+print\s*\{[\s\S]*?\.rate-scroll-progress\s*\{[\s\S]*?display:\s*none\s*;/
+    );
+    assert.match(
+      progressSlice,
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.rate-nav-progress\s*\{[\s\S]*?animation:\s*none\s*;/
+    );
 
-    const keyframeMatch = rawCss.match(
+    const keyframeMatch = progressSlice.match(
       /@keyframes\s+scrollReadingGrow\s*\{([\s\S]*?\})\s*\}/
     );
     assert.ok(keyframeMatch, 'must declare @keyframes scrollReadingGrow');
@@ -131,8 +157,14 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
       '@keyframes scrollReadingGrow must animate compositor-only transform'
     );
 
-    const readingZMatch = rawCss.match(/z-index:\s*(\d+)\s*;/);
-    const navZMatch = navCss.match(/z-index:\s*(\d+)\s*;/);
+    assert.match(
+      progressSlice,
+      /@keyframes\s+rateNavProgressGrow\s*\{/,
+      'must declare @keyframes rateNavProgressGrow'
+    );
+
+    const readingZMatch = readingBody.match(/z-index:\s*(\d+)\s*;/);
+    const navZMatch = navBody.match(/z-index:\s*(\d+)\s*;/);
     assert.ok(
       readingZMatch && navZMatch,
       'both progress bars must declare numeric z-index'
@@ -141,18 +173,18 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
     const navZ = Number(navZMatch[1]);
     assert.ok(
       readingZ > 1030 && readingZ < navZ,
-      `ScrollReadingProgress z-index (${readingZ}) must sit above sticky header (1030) and strictly below NavigationProgress (${navZ})`
+      `.rate-scroll-progress z-index (${readingZ}) must sit above sticky header (1030) and strictly below .rate-nav-progress (${navZ})`
     );
 
     assert.equal(
-      /#[0-9a-f]{3,8}/i.test(stripComments(rawCss)),
+      /#[0-9a-f]{3,8}/i.test(stripComments(progressSlice)),
       false,
-      'ScrollReadingProgress.module.css must contain zero hardcoded hex colors'
+      'progress bar rules in tailwind.css must contain zero hardcoded hex colors'
     );
     assert.doesNotMatch(
-      stripComments(rawCss),
+      cleanTailwind.slice(sliceStart),
       /:global\(/,
-      'ScrollReadingProgress.module.css must stay pure local CSS Module'
+      'progress bar rules in tailwind.css must not use :global('
     );
   });
 
@@ -346,7 +378,7 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
 
     for (const absPath of [
       progressTsxPath,
-      progressCssPath,
+      tailwindCssPath,
       scrollAffordanceCssPath,
       productScssPartialPath,
       fileURLToPath(import.meta.url),
