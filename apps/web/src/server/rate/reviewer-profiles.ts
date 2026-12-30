@@ -1246,11 +1246,15 @@ export function resetReviewerProfilesRateLimitersForTests(): void {
 
 export function checkExpertClaimRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & {
+  retryAfterSeconds: number;
+  windowSeconds: number;
+} {
   const result = expertClaimRateLimiter.check(`expert-claim:${userId}`);
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: EXPERT_CLAIM_WINDOW_SECONDS,
   };
 }
 

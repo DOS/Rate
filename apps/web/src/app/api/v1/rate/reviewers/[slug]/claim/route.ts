@@ -827,7 +827,7 @@ export async function POST(
           'Too many expert claim attempts. Please wait before submitting again.',
           { ...responseHeaders },
           limit.retryAfterSeconds,
-          limit
+          { ...limit, windowSeconds: EXPERT_CLAIM_WINDOW_SECONDS }
         ),
         responseHeaders,
         limit.retryAfterSeconds
