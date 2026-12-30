@@ -4634,8 +4634,50 @@ async function main() {
     }
   }
 
+  {
+    // DOS/Rate#6690: POST /api/v1/rate/onboarding/welcome 429 declares 20/min quota and RateLimit-Policy: 20;w=60.
+    const welcomePost = spec.paths['/api/v1/rate/onboarding/welcome']?.post;
+    assert.match(
+      String(welcomePost?.description ?? ''),
+      /20 req\/min per-IP/i,
+      'POST /api/v1/rate/onboarding/welcome description must document 20 req/min per-IP rate limit'
+    );
+    const welcome429 = welcomePost?.responses['429'];
+    assert.match(
+      String(welcome429?.description ?? ''),
+      /20 requests per minute/i,
+      'POST /api/v1/rate/onboarding/welcome 429 description must document 20 requests per minute'
+    );
+    const welcome429Headers = welcome429?.headers ?? {};
+    assert.equal(
+      welcome429Headers['Retry-After']?.schema?.example,
+      60,
+      'POST /api/v1/rate/onboarding/welcome 429 Retry-After must be 60'
+    );
+    assert.equal(
+      welcome429Headers['RateLimit-Limit']?.schema?.example,
+      20,
+      'POST /api/v1/rate/onboarding/welcome 429 RateLimit-Limit must be 20'
+    );
+    assert.equal(
+      welcome429Headers['RateLimit-Remaining']?.schema?.example,
+      0,
+      'POST /api/v1/rate/onboarding/welcome 429 RateLimit-Remaining must be 0'
+    );
+    assert.equal(
+      welcome429Headers['RateLimit-Reset']?.schema?.example,
+      60,
+      'POST /api/v1/rate/onboarding/welcome 429 RateLimit-Reset must be 60'
+    );
+    assert.equal(
+      welcome429Headers['RateLimit-Policy']?.schema?.example,
+      '20;w=60',
+      'POST /api/v1/rate/onboarding/welcome 429 RateLimit-Policy must be 20;w=60'
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690)`
   );
 }
 

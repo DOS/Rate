@@ -138,7 +138,7 @@ async function runTests() {
     assert.equal(res.headers.get('cache-control'), 'private, no-store');
   }
 
-  // 2. Rate limited returns 429
+  // 2. Rate limited returns 429 with exact 20;w=60 RateLimit headers
   {
     const res = await handleOnboardingWelcomePost(makeRequest(), {
       env: makeEnv(),
@@ -146,6 +146,26 @@ async function runTests() {
     });
     assert.equal(res.status, 429);
     assert.equal(res.headers.get('cache-control'), 'private, no-store');
+    assert.equal(res.headers.get('retry-after'), '60');
+    assert.equal(res.headers.get('ratelimit-limit'), '20');
+    assert.equal(res.headers.get('ratelimit-remaining'), '0');
+    assert.equal(res.headers.get('ratelimit-reset'), '60');
+    assert.equal(res.headers.get('ratelimit-policy'), '20;w=60');
+    const exposed = (res.headers.get('access-control-expose-headers') ?? '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase());
+    for (const requiredHeader of [
+      'retry-after',
+      'ratelimit-limit',
+      'ratelimit-remaining',
+      'ratelimit-reset',
+      'ratelimit-policy',
+    ]) {
+      assert.ok(
+        exposed.includes(requiredHeader),
+        `429 must expose ${requiredHeader} in Access-Control-Expose-Headers`
+      );
+    }
   }
 
   // 3. Kill-switch off -> 200 skipped/disabled without calling RPC or Brevo
