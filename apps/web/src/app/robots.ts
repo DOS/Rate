@@ -67,7 +67,7 @@ const PRIVATE_DISALLOW_PATHS = [
   '/api/v1/rate/assistant',
   '/api/v1/rate/extension',
   '/api/v1/rate/telemetry',
-  '/api/v1/rate/combo-cart',
+  '/api/v1/rate/combo-cart$',
   '/api/v1/rate/requests/',
   '/api/v1/rate/reviewers/',
   '/api/v1/rate/reviews/',
