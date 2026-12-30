@@ -1154,7 +1154,7 @@ async function runTests() {
   const devMd = renderDevelopersMarkdown({
     locale: 'en',
     observedAt: FIXED_OBSERVED_AT,
-    title: 'Developer portal & REST API v1',
+    title: 'Developer portal - REST API v1',
     subtitle:
       'Open access to category-scoped standardized specs, price history and filtered reviews.',
   });
@@ -1610,7 +1610,11 @@ async function runTests() {
           'https://rate.vn/llms.txt',
           'https://rate.vn/llms-full.txt',
         ],
-        ['Accept: text/markdown', '?locale=vi|en'],
+        [
+          '# Developer portal - REST API v1',
+          'Accept: text/markdown',
+          '?locale=vi|en',
+        ],
       ],
       [
         '/compare',

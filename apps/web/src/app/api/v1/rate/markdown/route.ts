@@ -1608,7 +1608,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         renderDevelopersMarkdown({
           locale,
           observedAt,
-          title: `${devMessages.heroTitlePrefix} ${devMessages.heroTitleHighlight}`,
+          title: `${devMessages.heroTitlePrefix} - ${devMessages.heroTitleHighlight}`,
           subtitle: devMessages.seoDesc,
         }),
         {
