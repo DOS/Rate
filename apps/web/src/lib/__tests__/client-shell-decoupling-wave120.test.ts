@@ -473,10 +473,6 @@ const REPOINTED_TARGETS = [
     rel: 'components/deals/DealFinderSsrFacade.tsx',
     expectedLeaves: [
       {
-        target: 'lib/canonical-category-slugs.ts',
-        symbols: ['isCategoryVisibleInDirectory'],
-      },
-      {
         target: 'lib/listing-price-currency.ts',
         symbols: ['resolveListingPriceCurrency'],
       },

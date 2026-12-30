@@ -231,12 +231,12 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
   });
 
   test('DealFinderWorkspace prevents font-swap row wraps in radar store filter, campaign filter, and radar item meta', () => {
-    // 1. Radar store filter must use a fixed-column CSS grid rather than flex-wrap
-    // so font metric deltas between Linux fallback fonts and Inter cannot jump
-    // chips > 1000px across flex rows.
+    // 1. Radar store filter must use a fixed-column CSS grid inside its
+    // closed-by-default <details> disclosure (DOS/Rate#6936) rather than
+    // flex-wrap so font metric deltas cannot jump chips across flex rows.
     assert.match(
       workspaceSrc,
-      /className="grid grid-cols-2 gap-\[8px\] sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"[\s\S]{0,160}data-testid="radar-store-filter"/,
+      /className="mt-\[10px\] grid grid-cols-2 gap-\[8px\] sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"[\s\S]{0,160}data-testid="radar-store-filter"/,
       'radar-store-filter must use a responsive fixed-column CSS grid'
     );
     assert.doesNotMatch(
@@ -245,12 +245,12 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
       'radar-store-filter must not use flex-wrap across multi-row store chips'
     );
 
-    // 2. Campaign filter label sits on its own block row inside lg:col-span-8
-    // so the 3 signal chips never wrap onto row 2 under wider fallback fonts.
+    // 2. Seasonal campaign filter lives inside #dealsFilterSheet drawer with
+    // block label above the chip group.
     assert.match(
       workspaceSrc,
-      /<div className="lg:col-span-8">\s*<span\s+id=\{campaignLabelId\}\s+className="mb-\[8px\] block/,
-      'campaign filter must stack its label above the chip row inside lg:col-span-8'
+      /<span className="mb-\[8px\] block text-\[13px\] font-semibold text-fg-secondary">\s*\{t\('campaignFilterLabel'\)\}\s*<\/span>\s*<div\s+data-testid="deals-seasonal-campaign-filter"/,
+      'campaign filter must stack its label above the chip row inside filter sheet'
     );
 
     // 3. Genuine-deal and fake-sale radar item meta rows stack StoreBadge and
@@ -309,10 +309,15 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
           html.includes('aria-pressed="true"'),
         `${locale}: SSR radar store filter chips must preserve grid sizing, count stability, and pressed state`
       );
-      assert.match(
-        html,
-        /data-testid="deals-seasonal-campaign-filter"[^>]*role="group"[^>]*aria-labelledby="[^"]+"/,
-        `${locale}: SSR seasonal campaign filter must preserve group role and aria-labelledby`
+      assert.ok(
+        html.includes('data-testid="radar-store-filter-details"') &&
+          !html.includes('data-testid="radar-store-filter-details" open'),
+        `${locale}: SSR radar store filter details must be collapsed by default`
+      );
+      assert.ok(
+        html.includes('data-testid="deals-toolbar-card"') &&
+          !html.includes('data-testid="deals-active-filters"'),
+        `${locale}: SSR default toolbar must omit active-filter chip row`
       );
       assert.ok(
         html.includes(
@@ -505,5 +510,62 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
       extraHtml.includes('IPBAD') && extraHtml.includes('LONGBAD'),
       'coupon codes remain visible for private-IP and oversized hostile outboundUrl coupons'
     );
+  });
+
+  test('renders active filter chips and clear-filters control only when non-default filters are active (#6936)', () => {
+    for (const [locale, fullMessages] of Object.entries(localeCatalogs)) {
+      const messages = pickClientMessages(fullMessages, 'deals');
+      const filteredHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(DealFinderWorkspace, {
+            products: [],
+            dealRadar: sampleDealRadar,
+            initialUrlState: {
+              cat: 'smartphones',
+              saleMode: 'genuine_sale_drops',
+              budget: 25_000_000,
+              sort: 'price_asc',
+            },
+          })
+        )
+      );
+
+      assert.ok(
+        filteredHtml.includes('data-testid="deals-active-filters"'),
+        `${locale}: active filter chip row must render when non-default filters are active`
+      );
+      for (const chipTestId of [
+        'deals-active-filter-cat',
+        'deals-active-filter-campaign',
+        'deals-active-filter-budget',
+        'deals-active-filter-sort',
+        'deals-clear-filters-btn',
+      ] as const) {
+        assert.ok(
+          filteredHtml.includes(`data-testid="${chipTestId}"`),
+          `${locale}: missing ${chipTestId}`
+        );
+      }
+      assert.match(
+        filteredHtml,
+        /data-testid="deals-filter-active-count"[^>]*>4</,
+        `${locale}: active filter count badge must equal 4`
+      );
+
+      // Genuine Deals heading precedes AI triage and Shopping Intent strip
+      const genuineIdx = filteredHtml.indexOf('rate-radar-list-title is-good');
+      const triageIdx = filteredHtml.indexOf(
+        'data-testid="deals-ai-triage-trigger"'
+      );
+      const intentIdx = filteredHtml.indexOf(
+        'data-testid="deals-shopping-intent-strip"'
+      );
+      assert.ok(
+        genuineIdx > 0 && triageIdx > genuineIdx && intentIdx > triageIdx,
+        `${locale}: genuine deals must render before AI triage and shopping intent strip`
+      );
+    }
   });
 });

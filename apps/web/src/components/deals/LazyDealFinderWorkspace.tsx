@@ -65,6 +65,8 @@ const VALID_SORT_OPTIONS: ReadonlySet<string> = new Set([
 const CAMPAIGN_CHIP_TESTID_RE =
   /^deals-campaign-chip-(?:all|genuine_sale_drops|inflated_presale_warnings)$/;
 const RADAR_STORE_CHIP_TESTID_RE = /^radar-store-chip-[a-z0-9_-]{1,64}$/;
+const ACTIVE_FILTER_CHIP_TESTID_RE =
+  /^deals-active-filter-(?:cat|persona|campaign|budget|sort|store)$/;
 const MAX_PENDING_CARD_ACTIONS = 12;
 
 const DEFAULT_DEALS_FALLBACK = (
@@ -360,6 +362,9 @@ export interface PendingDealsInteraction {
   personaIndex: number | null;
   campaignChipTestId: string | null;
   radarStoreChipTestId: string | null;
+  openRadarStoreFilter: boolean | null;
+  activeFilterChipTestId: string | null;
+  clearAllFilters: boolean;
   openFilterSheet: boolean;
   cardActions: PendingDealCardAction[];
   emptyReset: boolean;
@@ -373,6 +378,9 @@ export interface PendingDealsInteraction {
     | 'persona'
     | 'campaign'
     | 'radar-store'
+    | 'radar-store-summary'
+    | 'active-filter-chip'
+    | 'clear-filters'
     | 'filter-sheet'
     | 'show-more'
     | 'card-action'
@@ -393,6 +401,9 @@ export function createEmptyPendingDealsInteraction(): PendingDealsInteraction {
     personaIndex: null,
     campaignChipTestId: null,
     radarStoreChipTestId: null,
+    openRadarStoreFilter: null,
+    activeFilterChipTestId: null,
+    clearAllFilters: false,
     openFilterSheet: false,
     cardActions: [],
     emptyReset: false,
@@ -618,6 +629,30 @@ export function observeDealsFacadeInteraction(
         pending.focusKind = 'radar-store';
         pending.focusKey = tid;
       }
+      return;
+    }
+
+    if (el.closest('[data-testid="radar-store-filter-summary"]')) {
+      pending.focusKind = 'radar-store-summary';
+      pending.focusKey = null;
+      return;
+    }
+
+    const activeFilterChipBtn = el.closest(
+      '[data-testid^="deals-active-filter-"]'
+    );
+    if (activeFilterChipBtn) {
+      const tid = activeFilterChipBtn.getAttribute('data-testid');
+      if (tid && ACTIVE_FILTER_CHIP_TESTID_RE.test(tid)) {
+        pending.focusKind = 'active-filter-chip';
+        pending.focusKey = tid;
+      }
+      return;
+    }
+
+    if (el.closest('[data-testid="deals-clear-filters-btn"]')) {
+      pending.focusKind = 'clear-filters';
+      pending.focusKey = null;
       return;
     }
 
@@ -848,15 +883,59 @@ export function observeDealsFacadeInteraction(
         return;
       }
 
-      // 6. Radar store filter chips
+      // 6. Radar store filter summary & chips
+      const radarStoreSummary = el.closest(
+        '[data-testid="radar-store-filter-summary"]'
+      );
+      if (radarStoreSummary) {
+        const detailsEl = radarStoreSummary.closest(
+          '[data-testid="radar-store-filter-details"]'
+        ) as HTMLDetailsElement | null;
+        if (!(event as MouseEvent).defaultPrevented) {
+          const currentlyOpen = Boolean(
+            detailsEl &&
+            (detailsEl.open === true || detailsEl.getAttribute('open') !== null)
+          );
+          pending.openRadarStoreFilter = !currentlyOpen;
+        }
+        pending.focusKind = 'radar-store-summary';
+        pending.focusKey = null;
+        shouldTriggerMount = true;
+        return;
+      }
+
       const radarStoreBtn = el.closest('[data-testid^="radar-store-chip-"]');
       if (radarStoreBtn) {
         const tid = radarStoreBtn.getAttribute('data-testid');
         if (tid && RADAR_STORE_CHIP_TESTID_RE.test(tid)) {
           pending.radarStoreChipTestId = tid;
+          pending.openRadarStoreFilter = true;
           pending.focusKind = 'radar-store';
           pending.focusKey = tid;
         }
+        shouldTriggerMount = true;
+        return;
+      }
+
+      // 6b. Active filter summary chips & clear-filters button
+      const activeFilterChipBtn = el.closest(
+        '[data-testid^="deals-active-filter-"]'
+      );
+      if (activeFilterChipBtn) {
+        const tid = activeFilterChipBtn.getAttribute('data-testid');
+        if (tid && ACTIVE_FILTER_CHIP_TESTID_RE.test(tid)) {
+          pending.activeFilterChipTestId = tid;
+          pending.focusKind = null;
+          pending.focusKey = null;
+        }
+        shouldTriggerMount = true;
+        return;
+      }
+
+      if (el.closest('[data-testid="deals-clear-filters-btn"]')) {
+        pending.clearAllFilters = true;
+        pending.focusKind = null;
+        pending.focusKey = null;
         shouldTriggerMount = true;
         return;
       }
@@ -1198,11 +1277,46 @@ export function replayPendingDealsInteraction(
     });
   }
 
+  if (snapshot.openRadarStoreFilter !== null) {
+    const desiredOpen = snapshot.openRadarStoreFilter;
+    actions.push(() => {
+      const detailsEl = container.querySelector(
+        '[data-testid="radar-store-filter-details"]'
+      ) as HTMLDetailsElement | null;
+      const summaryEl = container.querySelector(
+        '[data-testid="radar-store-filter-summary"]'
+      );
+      const liveOpen = Boolean(
+        detailsEl &&
+        (detailsEl.open === true || detailsEl.getAttribute('open') !== null)
+      );
+      if (liveOpen !== desiredOpen) {
+        clickElement(summaryEl);
+      }
+    });
+  }
+
   if (
     snapshot.radarStoreChipTestId &&
     RADAR_STORE_CHIP_TESTID_RE.test(snapshot.radarStoreChipTestId)
   ) {
     const tid = snapshot.radarStoreChipTestId;
+    actions.push(() => {
+      clickElement(container.querySelector(`[data-testid="${tid}"]`));
+    });
+  }
+
+  if (snapshot.clearAllFilters) {
+    actions.push(() => {
+      clickElement(
+        container.querySelector('[data-testid="deals-clear-filters-btn"]')
+      );
+    });
+  } else if (
+    snapshot.activeFilterChipTestId &&
+    ACTIVE_FILTER_CHIP_TESTID_RE.test(snapshot.activeFilterChipTestId)
+  ) {
+    const tid = snapshot.activeFilterChipTestId;
     actions.push(() => {
       clickElement(container.querySelector(`[data-testid="${tid}"]`));
     });
@@ -1314,6 +1428,22 @@ export function replayPendingDealsInteraction(
       ) {
         targetEl = container.querySelector<HTMLElement>(
           `[data-testid="${snapshot.focusKey}"]`
+        );
+      } else if (snapshot.focusKind === 'radar-store-summary') {
+        targetEl = container.querySelector<HTMLElement>(
+          '[data-testid="radar-store-filter-summary"]'
+        );
+      } else if (
+        snapshot.focusKind === 'active-filter-chip' &&
+        snapshot.focusKey &&
+        ACTIVE_FILTER_CHIP_TESTID_RE.test(snapshot.focusKey)
+      ) {
+        targetEl = container.querySelector<HTMLElement>(
+          `[data-testid="${snapshot.focusKey}"]`
+        );
+      } else if (snapshot.focusKind === 'clear-filters') {
+        targetEl = container.querySelector<HTMLElement>(
+          '[data-testid="deals-clear-filters-btn"]'
         );
       } else if (snapshot.focusKind === 'filter-sheet') {
         targetEl = container.querySelector<HTMLElement>(

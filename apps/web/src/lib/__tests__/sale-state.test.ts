@@ -783,8 +783,53 @@ async function main() {
       )
     );
     assert.ok(
-      dealsHtml.includes('data-testid="deals-seasonal-campaign-filter"'),
-      `${locale}: DealFinderWorkspace renders seasonal campaign filter`
+      dealsHtml.includes('data-testid="deals-filter-sheet-trigger"'),
+      `${locale}: DealFinderWorkspace renders filter drawer trigger for seasonal campaign filter`
+    );
+    const filteredDealsHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        {
+          locale,
+          messages: pickClientMessages(rawCatalog, 'deals'),
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(DealFinderWorkspace, {
+          products: [
+            {
+              id: 'p-1',
+              slug: 'phone-a',
+              name: 'Phone A',
+              brand: 'Apple',
+              model: 'Phone A',
+              model_key: 'apple_phone_a',
+              min_price: 24_000_000,
+              max_price: 28_000_000,
+              merchant_count: 3,
+              user_rating_weighted: 4.7,
+              authentic_review_count: 10,
+              total_reviews: 10,
+              status: 'published',
+              metadata: { category_slug: 'smartphones' },
+            } as never,
+          ],
+          dealRadar: {
+            generatedAt: isoDaysAgo(0),
+            categoryFilter: 'all',
+            totalClustersAnalyzed: 1,
+            totalOffersAnalyzed: 3,
+            totalMerchantsAnalyzed: 3,
+            genuineDeals: [mockGenuineSig.genuineDeal],
+            fakeSaleTraps: [mockTrapSig.fakeSaleTrap],
+            priceSpreadLeaders: [],
+          },
+          initialUrlState: { saleMode: 'genuine_sale_drops' },
+        })
+      )
+    );
+    assert.ok(
+      filteredDealsHtml.includes('data-testid="deals-active-filter-campaign"'),
+      `${locale}: DealFinderWorkspace renders active seasonal campaign filter chip`
     );
 
     const mockRouter: AppRouterInstance = {

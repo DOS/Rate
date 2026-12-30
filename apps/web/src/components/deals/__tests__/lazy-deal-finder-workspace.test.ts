@@ -477,24 +477,35 @@ describe('DealFinderSsrFacade SSR DOM & geometry parity across vi, en, cs', () =
         `facade (${locale}) must render show-more button with data-slot="button"`
       );
 
-      // Filter control card inputs parity
+      // Compact single-row toolbar & collapsed secondary filters parity (DOS/Rate#6936)
       assert.equal(facadeHtml.includes('type="search"'), true);
       assert.equal(
-        facadeHtml.includes('data-testid="deals-budget-slider"'),
+        facadeHtml.includes('data-testid="deals-toolbar-card"'),
         true
       );
-      assert.equal(facadeHtml.includes('type="range"'), true);
+      assert.equal(
+        facadeHtml.includes('data-testid="deals-filter-sheet-trigger"'),
+        true
+      );
+      assert.equal(
+        facadeHtml.includes('data-testid="deals-active-filters"'),
+        false
+      );
+      assert.equal(
+        facadeHtml.includes('data-testid="deals-budget-slider"'),
+        false
+      );
       assert.equal(
         facadeHtml.includes('data-testid="deals-category-group"'),
-        true
+        false
       );
-      assert.equal(
-        facadeHtml.includes('data-testid="deals-categories-toggle"'),
-        true
-      );
-      assert.equal(facadeHtml.includes('id="rate-deal-personas"'), true);
       assert.equal(
         facadeHtml.includes('data-testid="deals-seasonal-campaign-filter"'),
+        false
+      );
+      assert.equal(facadeHtml.includes('id="rate-deal-personas"'), false);
+      assert.equal(
+        facadeHtml.includes('data-testid="radar-store-filter-details"'),
         true
       );
       assert.equal(
@@ -505,6 +516,16 @@ describe('DealFinderSsrFacade SSR DOM & geometry parity across vi, en, cs', () =
         facadeHtml.includes('data-testid="radar-export-menu"'),
         false
       );
+
+      // Genuine deals vs fake sales appear immediately before AI triage and shopping intent strip
+      const facadeGenuineIdx = facadeHtml.indexOf(
+        'rate-radar-list-title is-good'
+      );
+      const facadeIntentIdx = facadeHtml.indexOf(
+        'data-testid="deals-shopping-intent-strip"'
+      );
+      assert.equal(facadeGenuineIdx > 0, true);
+      assert.equal(facadeIntentIdx > facadeGenuineIdx, true);
 
       // Deal Radar fixed-column store filter grid + stacked meta parity
       assert.equal(
@@ -1433,6 +1454,166 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
       );
       assert.equal(liveResetBtn.focused, true);
       cancel3();
+    } finally {
+      (globalThis as Record<string, unknown>).document = origDocument;
+      stop();
+    }
+  });
+
+  it('captures and replays radar-store-filter summary toggle/focus, clear-filters, and active-filter chips (#6936)', async () => {
+    const facadeSrc = readFileSync(facadePath, 'utf8');
+    const clearBtnMatch = facadeSrc.match(
+      /<Button[\s\S]*?data-testid="deals-clear-filters-btn"[\s\S]*?>/
+    );
+    assert.ok(clearBtnMatch, 'facade must render deals-clear-filters-btn');
+    assert.equal(
+      clearBtnMatch[0].includes('data-facade-empty-reset'),
+      false,
+      'deals-clear-filters-btn must not reuse data-facade-empty-reset'
+    );
+
+    const facadeRoot = makeMockElement('div', {
+      attrs: { 'data-deals-facade': 'true' },
+    });
+    const detailsEl = makeMockElement('details', {
+      attrs: { 'data-testid': 'radar-store-filter-details' },
+      parentElement: facadeRoot,
+    });
+    const summaryEl = makeMockElement('summary', {
+      attrs: { 'data-testid': 'radar-store-filter-summary' },
+      parentElement: detailsEl,
+    });
+    const clearBtn = makeMockElement('button', {
+      attrs: { 'data-testid': 'deals-clear-filters-btn' },
+      parentElement: facadeRoot,
+    });
+    const catChip = makeMockElement('button', {
+      attrs: { 'data-testid': 'deals-active-filter-cat' },
+      parentElement: facadeRoot,
+    });
+
+    const listeners = new Map<string, EventListener>();
+    const container = makeMockElement('div');
+    Object.assign(container, {
+      addEventListener(type: string, fn: EventListener) {
+        listeners.set(type, fn);
+      },
+      removeEventListener(type: string) {
+        listeners.delete(type);
+      },
+      querySelector(sel: string) {
+        if (sel === '[data-deals-facade="true"]') return facadeRoot;
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    });
+
+    const pending = createEmptyPendingDealsInteraction();
+    let mounts = 0;
+    const stop = observeDealsFacadeInteraction(
+      container as unknown as HTMLElement,
+      {
+        pending,
+        onPreload: () => {},
+        onMount: () => {
+          mounts += 1;
+        },
+      }
+    );
+
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = {
+      body: { isConnected: true },
+      documentElement: { isConnected: true },
+      activeElement: null,
+    };
+
+    try {
+      // 1. Clicking closed summary captures openRadarStoreFilter=true & restores focus
+      listeners.get('click')?.({
+        target: summaryEl,
+        defaultPrevented: false,
+      } as unknown as Event);
+      assert.equal(mounts, 1);
+      assert.equal(pending.openRadarStoreFilter, true);
+      assert.equal(pending.focusKind, 'radar-store-summary');
+
+      const liveDetails = makeMockElement('details', {
+        attrs: { 'data-testid': 'radar-store-filter-details' },
+      });
+      const liveSummary = makeMockElement('summary', {
+        attrs: { 'data-testid': 'radar-store-filter-summary' },
+      });
+      const cancelSummary = replayPendingDealsInteraction(
+        {
+          isConnected: true,
+          querySelector(sel: string) {
+            if (sel === '[data-testid="radar-store-filter-details"]') {
+              return liveDetails;
+            }
+            if (sel === '[data-testid="radar-store-filter-summary"]') {
+              return liveSummary;
+            }
+            return null;
+          },
+          querySelectorAll: () => [],
+        } as unknown as HTMLElement,
+        pending
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(liveSummary.clicks, 1);
+      assert.equal(liveSummary.focused, true);
+      cancelSummary();
+
+      // 2. Clear filters works even when #rate-ranked-deals is present
+      Object.assign(pending, createEmptyPendingDealsInteraction());
+      listeners.get('click')?.({ target: clearBtn } as unknown as Event);
+      assert.equal(pending.clearAllFilters, true);
+      assert.equal(pending.emptyReset, false);
+
+      const liveClearBtn = makeMockElement('button');
+      const cancelClear = replayPendingDealsInteraction(
+        {
+          isConnected: true,
+          querySelector(sel: string) {
+            if (sel === '#rate-ranked-deals') return makeMockElement('div');
+            if (sel === '[data-testid="deals-clear-filters-btn"]') {
+              return liveClearBtn;
+            }
+            return null;
+          },
+          querySelectorAll: () => [],
+        } as unknown as HTMLElement,
+        pending
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(liveClearBtn.clicks, 1);
+      cancelClear();
+
+      // 3. Active filter chip click replays onto the matching live chip
+      Object.assign(pending, createEmptyPendingDealsInteraction());
+      listeners.get('click')?.({ target: catChip } as unknown as Event);
+      assert.equal(pending.activeFilterChipTestId, 'deals-active-filter-cat');
+
+      const liveCatChip = makeMockElement('button');
+      const cancelChip = replayPendingDealsInteraction(
+        {
+          isConnected: true,
+          querySelector(sel: string) {
+            if (sel === '[data-testid="deals-active-filter-cat"]') {
+              return liveCatChip;
+            }
+            return null;
+          },
+          querySelectorAll: () => [],
+        } as unknown as HTMLElement,
+        pending
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(liveCatChip.clicks, 1);
+      cancelChip();
     } finally {
       (globalThis as Record<string, unknown>).document = origDocument;
       stop();
