@@ -935,27 +935,31 @@ export async function POST(request: NextRequest) {
   try {
     response = await handleIntentCheckPost(request);
   } catch (error) {
+    const isUnavailable = safeIsRateDataUnavailableError(error);
     const fallbackHeaders: Record<string, string> = {
       ...FALLBACK_NO_STORE_HEADERS,
+      ...buildPublicPolicyRateLimitHeaders(
+        INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+        60
+      ),
       [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+      ...(isUnavailable
+        ? { 'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS) }
+        : {}),
     };
     response = ensureFreshnessHeader(
-      safeIsRateDataUnavailableError(error)
-        ? jsonApiError(
-            503,
-            'Catalog or live offer data temporarily unavailable',
-            undefined,
-            {
-              ...fallbackHeaders,
-              'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
-            }
-          )
-        : jsonApiError(
-            500,
-            'Failed to check shopping intents against catalog',
-            undefined,
-            fallbackHeaders
-          )
+      NextResponse.json(
+        {
+          ok: false,
+          error: isUnavailable
+            ? 'Catalog or live offer data temporarily unavailable'
+            : 'Failed to check shopping intents against catalog',
+        },
+        {
+          status: isUnavailable ? 503 : 500,
+          headers: Object.entries(fallbackHeaders),
+        }
+      )
     );
   }
 
