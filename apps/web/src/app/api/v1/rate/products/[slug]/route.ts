@@ -578,7 +578,9 @@ function safeFilterCurrentOffers(
 export async function OPTIONS() {
   const response = new NextResponse(null, {
     status: 204,
-    headers: buildCorsHeaders(),
+    headers: buildCorsHeaders({
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    }),
   });
   try {
     const existing = response.headers.get('X-Content-Type-Options');

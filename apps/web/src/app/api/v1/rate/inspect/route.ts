@@ -360,6 +360,7 @@ export async function OPTIONS() {
         DEFAULT_INSPECT_RATE_LIMIT,
         DEFAULT_INSPECT_WINDOW_SECONDS
       ),
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     },
   });
   try {

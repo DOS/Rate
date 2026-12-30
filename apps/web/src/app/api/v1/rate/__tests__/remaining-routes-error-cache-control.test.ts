@@ -466,7 +466,9 @@ function testStaticErrorHeaderCoverage() {
     );
     assert.ok(
       nextResponses[0]!.includes('status: 204') &&
-        nextResponses[0]!.includes('headers: PUBLIC_API_CORS_HEADERS'),
+        /headers:\s*(?:\{\s*\.\.\.)?PUBLIC_API_CORS_HEADERS\b/.test(
+          nextResponses[0]!
+        ),
       `${target.label} OPTIONS must preserve 204 + PUBLIC_API_CORS_HEADERS`
     );
   }

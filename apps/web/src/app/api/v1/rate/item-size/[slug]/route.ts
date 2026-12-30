@@ -581,6 +581,7 @@ export async function OPTIONS() {
     headers: {
       ...PUBLIC_API_CORS_HEADERS,
       'X-Content-Type-Options': 'nosniff',
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     },
   });
   try {

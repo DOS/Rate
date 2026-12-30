@@ -623,7 +623,10 @@ const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_NOSNIFF_HEADERS,
+    headers: {
+      ...PUBLIC_API_NOSNIFF_HEADERS,
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    },
   });
 }
 

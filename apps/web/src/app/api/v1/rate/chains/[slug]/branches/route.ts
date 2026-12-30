@@ -398,7 +398,10 @@ type RouteContext = {
 export async function OPTIONS() {
   const response = new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_NOSNIFF_HEADERS,
+    headers: {
+      ...PUBLIC_API_NOSNIFF_HEADERS,
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    },
   });
   try {
     const existing = response.headers.get('X-Content-Type-Options');

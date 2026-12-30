@@ -876,7 +876,9 @@ export async function OPTIONS() {
   try {
     return new NextResponse(null, {
       status: 204,
-      headers: buildCorsHeaders(),
+      headers: buildCorsHeaders({
+        [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+      }),
     });
   } catch {
     return safeJsonApiError(500, 'Failed to handle compare preflight');

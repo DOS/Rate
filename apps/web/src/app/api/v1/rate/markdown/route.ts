@@ -1269,7 +1269,9 @@ export async function OPTIONS() {
     null,
     buildNullProtoResponseInit(
       204,
-      buildNullProtoHeaders(MARKDOWN_OPTIONS_HEADERS)
+      buildNullProtoHeaders(MARKDOWN_OPTIONS_HEADERS, {
+        [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+      })
     )
   );
   try {
