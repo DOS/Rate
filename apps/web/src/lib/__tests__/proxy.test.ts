@@ -1444,6 +1444,7 @@ async function main() {
       '/api/v1/rate/markdown$',
       '/api/v1/rate/origin-lookup$',
       '/api/v1/rate/reviews$',
+      '/api/v1/rate/buy-or-wait$',
     ];
     const expectedAiCrawlers = [
       'GoogleOther',
