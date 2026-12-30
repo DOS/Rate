@@ -1043,7 +1043,9 @@ async function merchantPagesRiskPriceAndA11ySuite() {
       `profile formatted invalid price ${JSON.stringify(bad)} must return '-'`
     );
   }
-  assert.equal(sanitizeMerchantDirectoryPriceVnd(1), 1);
+  assert.equal(sanitizeMerchantDirectoryPriceVnd(1), null);
+  assert.equal(sanitizeMerchantDirectoryPriceVnd(999), null);
+  assert.equal(sanitizeMerchantDirectoryPriceVnd(1_000), 1_000);
   assert.equal(sanitizeMerchantPagePriceVnd(1), 1);
   assert.equal(sanitizeMerchantDirectoryPriceVnd('  15990000  '), 15_990_000);
   assert.equal(sanitizeMerchantPagePriceVnd('  15990000  '), 15_990_000);

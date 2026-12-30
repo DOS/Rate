@@ -520,12 +520,21 @@ export function sanitizeMerchantDirectoryItem(
   const productCount = sanitizeMerchantDirectoryCount(
     readSafeOwnProp(raw, 'product_count')
   );
-  const minPrice = sanitizeMerchantDirectoryPriceVnd(
-    readSafeOwnProp(raw, 'min_price')
-  );
-  const maxPrice = sanitizeMerchantDirectoryPriceVnd(
-    readSafeOwnProp(raw, 'max_price')
-  );
+  const rawMinPrice = parseSafeDecimalNumber(readSafeOwnProp(raw, 'min_price'));
+  const rawMaxPrice = parseSafeDecimalNumber(readSafeOwnProp(raw, 'max_price'));
+  const hasBogusTinyVndPrice =
+    (rawMinPrice != null &&
+      rawMinPrice > 0 &&
+      rawMinPrice < MIN_VALID_RETAIL_PRICE_VND) ||
+    (rawMaxPrice != null &&
+      rawMaxPrice > 0 &&
+      rawMaxPrice < MIN_VALID_RETAIL_PRICE_VND);
+  const minPrice = hasBogusTinyVndPrice
+    ? null
+    : sanitizeMerchantDirectoryPriceVnd(readSafeOwnProp(raw, 'min_price'));
+  const maxPrice = hasBogusTinyVndPrice
+    ? null
+    : sanitizeMerchantDirectoryPriceVnd(readSafeOwnProp(raw, 'max_price'));
   const breakdown = sanitizeMerchantDirectoryBreakdown(
     readSafeOwnProp(raw, 'review_risk_breakdown')
   );
@@ -949,6 +958,37 @@ export function merchantDirectoryTrustDisplay(trustScore: unknown): {
   };
 }
 
+export const MIN_VALID_RETAIL_PRICE_VND = 1_000;
+
+function isNonVndCurrencyCode(currency?: string | null): boolean {
+  if (typeof currency !== 'string') return false;
+  const normalized = currency.trim().toUpperCase();
+  return Boolean(normalized && normalized !== 'VND');
+}
+
+function isNonRetailMerchantEntity(
+  merchant: Record<string, unknown>
+): boolean {
+  const entityType = readSafeOwnProp(merchant, 'entity_type');
+  if (entityType === 'organization' || entityType === 'place') return true;
+  if (readSafeOwnProp(merchant, 'is_non_retail') === true) return true;
+  const platform = readSafeOwnProp(merchant, 'platform');
+  if (typeof platform === 'string') {
+    const p = platform.trim().toLowerCase();
+    if (
+      p === 'bank' ||
+      p === 'banks' ||
+      p === 'bank-savings' ||
+      p === 'credit-cards' ||
+      p === 'utility' ||
+      p === 'telecom'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function sanitizeMerchantDirectoryPriceVnd(
   value: unknown,
   currency?: string | null
@@ -957,9 +997,14 @@ export function sanitizeMerchantDirectoryPriceVnd(
   if (raw == null || raw <= 0 || raw > MAX_VALID_VND_PRICE) return null;
   const safeCurrency = typeof currency === 'string' ? currency : null;
   const sanitized = sanitizeCurrencyPriceValue(raw, safeCurrency);
-  return sanitized > 0 && sanitized <= MAX_VALID_VND_PRICE
-    ? normalizeZero(sanitized)
-    : null;
+  if (sanitized <= 0 || sanitized > MAX_VALID_VND_PRICE) return null;
+  if (
+    !isNonVndCurrencyCode(safeCurrency) &&
+    sanitized < MIN_VALID_RETAIL_PRICE_VND
+  ) {
+    return null;
+  }
+  return normalizeZero(sanitized);
 }
 
 export function formatMerchantDirectoryPriceRange(
@@ -968,14 +1013,27 @@ export function formatMerchantDirectoryPriceRange(
         min_price?: unknown;
         max_price?: unknown;
         currency?: string | null;
+        entity_type?: unknown;
+        platform?: unknown;
       }
     | null
     | undefined,
   locale?: string | null
 ): string | null {
   if (!isPlainRecord(merchant)) return null;
+  if (isNonRetailMerchantEntity(merchant)) return null;
   const rawCurrency = readSafeOwnProp(merchant, 'currency');
   const currency = typeof rawCurrency === 'string' ? rawCurrency : null;
+  const isVnd = !isNonVndCurrencyCode(currency);
+  const rawMin = parseSafeDecimalNumber(readSafeOwnProp(merchant, 'min_price'));
+  const rawMax = parseSafeDecimalNumber(readSafeOwnProp(merchant, 'max_price'));
+  if (
+    isVnd &&
+    ((rawMin != null && rawMin > 0 && rawMin < MIN_VALID_RETAIL_PRICE_VND) ||
+      (rawMax != null && rawMax > 0 && rawMax < MIN_VALID_RETAIL_PRICE_VND))
+  ) {
+    return null;
+  }
   const safeMin = sanitizeMerchantDirectoryPriceVnd(
     readSafeOwnProp(merchant, 'min_price'),
     currency
@@ -2543,6 +2601,8 @@ export default function MerchantDirectoryExplorer({
       collapsePreviewBtn: t('lookupCollapsePreviewBtn'),
       urlDetectedHint: t('lookupUrlDetectedHint'),
       inspectPastedUrlCta: t('lookupInspectPastedUrlCta'),
+      filtersToggle: t('lookupFiltersToggle'),
+      cardRiskDetailsToggle: t('cardRiskDetailsToggle'),
     }),
     [t]
   );
@@ -2668,6 +2728,11 @@ export default function MerchantDirectoryExplorer({
   }, [urlStateKey, urlState]);
 
   const hasActiveFilters = !isDefaultMerchantDirectoryUrlState(urlState);
+  const activeSecondaryFilterCount =
+    (officialOnly ? 1 : 0) +
+    (verifiedSafeOnly ? 1 : 0) +
+    (riskTier !== 'all' ? 1 : 0) +
+    (seedingTier !== 'all' ? 1 : 0);
   const pastedShopUrl = useMemo(
     () => extractInspectableShopUrl(query),
     [query]
@@ -2751,7 +2816,7 @@ export default function MerchantDirectoryExplorer({
         <FiltersFromUrl onSearchChange={handleUrlSearchChange} />
       </Suspense>
 
-      {/* Search-First Lookup & Marketplace Controls */}
+      {/* Search-First Lookup & Compact Marketplace Controls */}
       <Card className="mb-[20px] p-[16px] shadow-xs sm:p-[20px]">
         <div className="grid grid-cols-1 items-center gap-[12px] md:grid-cols-2 lg:grid-cols-12">
           {/* Search Input */}
@@ -2771,33 +2836,6 @@ export default function MerchantDirectoryExplorer({
                 }
                 aria-label={labels.searchPlaceholder}
               />
-            </div>
-          </div>
-
-          {/* Risk Tier Filter */}
-          <div className="lg:col-span-3">
-            <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
-              <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
-                <MerchantDirectoryIcon name="funnel" />
-                <span>{labels.riskFilterLabel}</span>
-              </span>
-              <Select
-                size="sm"
-                className="min-h-[44px] rounded-none border-0 py-[6px] focus:outline-none focus-visible:outline-none sm:min-h-9"
-                value={riskTier}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (ALLOWED_RISK_TIERS.has(val)) {
-                    setRiskTier(val as MerchantRiskTier);
-                  }
-                }}
-                aria-label={labels.riskFilterLabel}
-              >
-                <option value="all">{labels.riskAll}</option>
-                <option value="safe">{labels.riskSafe}</option>
-                <option value="moderate">{labels.riskModerate}</option>
-                <option value="warning">{labels.riskWarning}</option>
-              </Select>
             </div>
           </div>
 
@@ -2827,6 +2865,36 @@ export default function MerchantDirectoryExplorer({
               </Select>
             </div>
           </div>
+
+          {/* Live Status Count & Reset */}
+          <div className="flex flex-wrap items-center gap-[8px] lg:col-span-3 lg:justify-end">
+            <span
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className="text-[13px] text-fg-secondary"
+            >
+              {labels.showingCount}{' '}
+              <strong className="text-fg-primary">
+                {statusCounts.renderedCount}
+              </strong>{' '}
+              {labels.ofCount} {statusCounts.totalCount} {labels.merchantsUnit}
+            </span>
+            {hasActiveFilters && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                onClick={handleReset}
+                data-testid="merchant-directory-reset-filters"
+              >
+                <MerchantDirectoryIcon name="arrowCounterclockwise" />
+                {labels.resetFilters}
+              </Button>
+            )}
+          </div>
         </div>
 
         {/* Direct Inspect CTA when a URL is pasted into Lookup */}
@@ -2855,52 +2923,93 @@ export default function MerchantDirectoryExplorer({
           </div>
         )}
 
-        {/* Real Marketplaces Only + Compact Trust Filters */}
-        <div className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
-          {/* Each filter exposes its pressed choice, not only its colour
-              (DOS/Rate#1069). */}
-          <div
-            className={cn(
-              scrollStyles.scrollFadeX,
-              scrollStyles.scrollFadeRail,
-              'flex w-full flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]'
-            )}
-            role="group"
-            aria-label={labels.platformFilterAria}
-          >
-            <Button
-              type="button"
-              variant={platform === 'all' ? 'primary' : 'outline'}
-              size="sm"
-              className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
-              aria-pressed={platform === 'all'}
-              onClick={() => setPlatform('all')}
+        {/* Real Marketplaces Only + Collapsible Secondary Risk/Mall Filters */}
+        <div className="mt-[10px] border-t-[1px] border-solid border-border-subtle pt-[10px]">
+          <div className="flex flex-wrap items-center justify-between gap-[8px]">
+            {/* Each filter exposes its pressed choice, not only its colour
+                (DOS/Rate#1069). */}
+            <div
+              className={cn(
+                scrollStyles.scrollFadeX,
+                scrollStyles.scrollFadeRail,
+                'flex w-full min-w-0 flex-1 flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:thin]'
+              )}
+              role="group"
+              aria-label={labels.platformFilterAria}
             >
-              {labels.allPlatforms} ({summaryStats.total})
-            </Button>
-            {marketplacePlatforms.map((p) => {
-              const count = platformCounts.get(p) ?? 0;
-              return (
-                <Button
-                  key={p}
-                  type="button"
-                  variant={platform === p ? 'primary' : 'outline'}
-                  size="sm"
-                  className="min-h-[44px] shrink-0 gap-[6px] whitespace-nowrap sm:min-h-9"
-                  aria-pressed={platform === p}
-                  onClick={() => setPlatform(p)}
-                >
-                  <StoreLogoIcon platform={p} size="2xs" />
-                  <span>
-                    {MARKETPLACE_DISPLAY_LABELS[p]} ({count})
-                  </span>
-                </Button>
-              );
-            })}
+              <Button
+                type="button"
+                variant={platform === 'all' ? 'primary' : 'outline'}
+                size="sm"
+                className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+                aria-pressed={platform === 'all'}
+                onClick={() => setPlatform('all')}
+              >
+                {labels.allPlatforms} ({summaryStats.total})
+              </Button>
+              {marketplacePlatforms.map((p) => {
+                const count = platformCounts.get(p) ?? 0;
+                return (
+                  <Button
+                    key={p}
+                    type="button"
+                    variant={platform === p ? 'primary' : 'outline'}
+                    size="sm"
+                    className="min-h-[44px] shrink-0 gap-[6px] whitespace-nowrap sm:min-h-9"
+                    aria-pressed={platform === p}
+                    onClick={() => setPlatform(p)}
+                  >
+                    <StoreLogoIcon platform={p} size="2xs" />
+                    <span>
+                      {MARKETPLACE_DISPLAY_LABELS[p]} ({count})
+                    </span>
+                  </Button>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="mt-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-            <div className="flex flex-wrap items-center gap-[8px]">
+          <details
+            open={activeSecondaryFilterCount > 0 ? true : undefined}
+            className="mt-[8px]"
+            data-testid="merchant-secondary-filters"
+          >
+            <summary className="inline-flex min-h-[44px] cursor-pointer list-none items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-elevated px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary select-none hover:border-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9">
+              <MerchantDirectoryIcon name="funnel" />
+              <span>{labels.filtersToggle}</span>
+              {activeSecondaryFilterCount > 0 && (
+                <Badge variant="brand" className="rate-tabular">
+                  {activeSecondaryFilterCount}
+                </Badge>
+              )}
+            </summary>
+
+            <div className="mt-[10px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px]">
+              {/* Risk Tier Filter */}
+              <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
+                <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
+                  <MerchantDirectoryIcon name="funnel" />
+                  <span>{labels.riskFilterLabel}</span>
+                </span>
+                <Select
+                  size="sm"
+                  className="min-h-[44px] rounded-none border-0 py-[6px] focus:outline-none focus-visible:outline-none sm:min-h-9"
+                  value={riskTier}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (ALLOWED_RISK_TIERS.has(val)) {
+                      setRiskTier(val as MerchantRiskTier);
+                    }
+                  }}
+                  aria-label={labels.riskFilterLabel}
+                >
+                  <option value="all">{labels.riskAll}</option>
+                  <option value="safe">{labels.riskSafe}</option>
+                  <option value="moderate">{labels.riskModerate}</option>
+                  <option value="warning">{labels.riskWarning}</option>
+                </Select>
+              </div>
+
               <Button
                 type="button"
                 variant={officialOnly ? 'success' : 'outline-success'}
@@ -2957,37 +3066,7 @@ export default function MerchantDirectoryExplorer({
                 ))}
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-[8px]">
-              <span
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
-                className="text-[13px] text-fg-secondary"
-              >
-                {labels.showingCount}{' '}
-                <strong className="text-fg-primary">
-                  {statusCounts.renderedCount}
-                </strong>{' '}
-                {labels.ofCount} {statusCounts.totalCount}{' '}
-                {labels.merchantsUnit}
-              </span>
-              {hasActiveFilters && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  wrap
-                  className="min-h-[44px] sm:min-h-9"
-                  onClick={handleReset}
-                  data-testid="merchant-directory-reset-filters"
-                >
-                  <MerchantDirectoryIcon name="arrowCounterclockwise" />
-                  {labels.resetFilters}
-                </Button>
-              )}
-            </div>
-          </div>
+          </details>
         </div>
       </Card>
 
@@ -3305,159 +3384,125 @@ export default function MerchantDirectoryExplorer({
                   </ul>
 
                   <div className="mt-auto flex flex-col">
-                    {/* Dual Risk Score Breakdown */}
-                    <div className="mb-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[12px]">
-                      <div className="grid grid-cols-1 divide-y divide-border-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-                        <div className="py-[8px] first:pt-0 last:pb-0 sm:px-[12px] sm:py-0 first:sm:pl-0 last:sm:pr-0">
-                          <div className="mb-[4px] flex items-center justify-between gap-[8px]">
-                            <span className="flex items-center gap-[4px] text-[13px] font-medium text-fg-secondary">
-                              <MerchantDirectoryIcon
-                                name="shield"
-                                className="shrink-0"
-                              />
-                              <span>{labels.riskScamLabel}</span>
-                            </span>
-                            {dosafeDisplay == null ? (
-                              // No DOSafe score: no number, and no alert (#1465).
-                              <Badge
-                                variant="secondary"
-                                data-testid="merchant-directory-scam-badge"
-                                data-tone="unknown"
-                              >
-                                {labels.reviewRiskNoData}
-                              </Badge>
-                            ) : (
-                              <Badge
-                                variant={
-                                  dosafeDisplay.tone === 'good'
-                                    ? 'success'
-                                    : dosafeDisplay.tone === 'warn'
-                                      ? 'warning'
-                                      : 'danger'
-                                }
-                                className="rate-tabular"
-                                data-testid="merchant-directory-scam-badge"
-                                data-tone={dosafeDisplay.tone}
-                              >
-                                {dosafeDisplay.score}/100
-                              </Badge>
-                            )}
-                          </div>
-                          {dosafeDisplay != null && (
-                            <div className="hidden text-[13px] text-fg-secondary sm:block">
-                              {labels[dosafeDisplay.statusKey]}
-                            </div>
-                          )}
-                          {(() => {
-                            const pricingRisk =
-                              resolveMerchantPricingRisk(merchant);
-                            if (pricingRisk == null) return null;
-                            const pricingTone = merchantRiskTone(
-                              pricingRisk.score
-                            );
-                            const pricingReason =
-                              formatMerchantPricingRiskSummaryText(
-                                pricingRisk,
-                                locale
-                              );
-                            return (
-                              <div
-                                className="mt-[6px] border-t border-border-subtle pt-[6px]"
-                                data-testid="merchant-directory-pricing-block"
-                              >
-                                <div className="flex items-center justify-between gap-[8px]">
-                                  <span className="text-[12px] font-medium text-fg-secondary">
-                                    {labels.riskPricingLabel}
-                                  </span>
-                                  <Badge
-                                    variant={
-                                      pricingTone === 'good'
-                                        ? 'success'
-                                        : pricingTone === 'warn'
-                                          ? 'warning'
-                                          : 'danger'
-                                    }
-                                    className="rate-tabular"
-                                    data-testid="merchant-directory-pricing-badge"
-                                    data-tone={pricingTone}
-                                  >
-                                    {pricingRisk.score}/100
-                                  </Badge>
-                                </div>
-                                {pricingReason && (
-                                  <div
-                                    className="mt-[2px] text-[12px] text-fg-secondary"
-                                    data-testid="merchant-directory-pricing-reason"
-                                  >
-                                    {pricingReason}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })()}
+                    {/* Secondary risk signals tucked behind compact disclosure so
+                        Trust Score remains the single prominent card index (#6939). */}
+                    <details
+                      className="mb-[12px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[10px] py-[6px]"
+                      data-testid="merchant-secondary-risk-details"
+                    >
+                      <summary className="inline-flex min-h-[44px] w-full cursor-pointer list-none items-center justify-between gap-[8px] text-[12px] font-medium text-fg-secondary select-none hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[28px]">
+                        <span>{labels.cardRiskDetailsToggle}</span>
+                        <span className="rate-tabular text-fg-muted">
+                          {totalReviews > 0
+                            ? `${sanitizeMerchantCount(brk?.authentic_count)}/${totalReviews}`
+                            : ''}
+                        </span>
+                      </summary>
+                      <div className="mt-[8px] flex flex-col gap-[6px] border-t border-border-subtle pt-[8px] text-[12px] text-fg-secondary">
+                        <div className="flex flex-wrap items-center justify-between gap-[6px]">
+                          <span className="flex items-center gap-[4px] font-medium">
+                            <MerchantDirectoryIcon
+                              name="shield"
+                              className="shrink-0"
+                            />
+                            <span>{labels.riskScamLabel}</span>
+                          </span>
+                          <span
+                            className="rate-tabular font-semibold text-fg-primary"
+                            data-testid="merchant-directory-scam-badge"
+                            data-tone={dosafeDisplay?.tone ?? 'unknown'}
+                          >
+                            {dosafeDisplay == null
+                              ? labels.reviewRiskNoData
+                              : `${dosafeDisplay.score}/100`}
+                          </span>
                         </div>
-
-                        <div className="py-[8px] first:pt-0 last:pb-0 sm:px-[12px] sm:py-0 first:sm:pl-0 last:sm:pr-0">
-                          <div className="mb-[4px] flex items-center justify-between gap-[8px]">
-                            <span className="flex items-center gap-[4px] text-[13px] font-medium text-fg-secondary">
-                              <MerchantDirectoryIcon
-                                name="robot"
-                                className="shrink-0"
-                              />
-                              <span>{labels.riskReviewLabel}</span>
-                            </span>
-                            {reviewDisplay == null ? (
-                              // No analysed reviews: no number (#1249).
-                              <Badge
-                                variant="secondary"
-                                data-testid="merchant-directory-review-badge"
-                                data-tone="unknown"
-                              >
-                                {labels.reviewRiskNoData}
-                              </Badge>
-                            ) : (
-                              <Badge
-                                variant={
-                                  reviewDisplay.tone === 'good'
-                                    ? 'success'
-                                    : reviewDisplay.tone === 'warn'
-                                      ? 'warning'
-                                      : 'danger'
-                                }
-                                className="rate-tabular"
-                                data-testid="merchant-directory-review-badge"
-                                data-tone={reviewDisplay.tone}
-                              >
-                                {reviewDisplay.score}/100
-                              </Badge>
-                            )}
+                        {dosafeDisplay != null && (
+                          <div className="text-[12px] text-fg-secondary">
+                            {labels[dosafeDisplay.statusKey]}
                           </div>
-                          <div className="hidden text-[13px] text-fg-secondary sm:block">
-                            {totalReviews > 0 ? (
-                              <>
-                                {labels.authenticLabel}{' '}
-                                <strong className="text-fg-primary">
-                                  {sanitizeMerchantCount(brk?.authentic_count)}
-                                </strong>
-                                /{totalReviews} (
-                                {t('filteredSpamCount', {
-                                  count:
-                                    sanitizeMerchantCount(
-                                      brk?.coin_spam_count
-                                    ) +
-                                    sanitizeMerchantCount(
-                                      brk?.seeding_fake_count
-                                    ),
-                                })}
-                                )
-                              </>
-                            ) : (
-                              labels.noReviewsToAnalyse
-                            )}
-                          </div>
+                        )}
+                        {(() => {
+                          const pricingRisk =
+                            resolveMerchantPricingRisk(merchant);
+                          if (pricingRisk == null) return null;
+                          const pricingTone = merchantRiskTone(
+                            pricingRisk.score
+                          );
+                          const pricingReason =
+                            formatMerchantPricingRiskSummaryText(
+                              pricingRisk,
+                              locale
+                            );
+                          return (
+                            <div
+                              className="flex flex-col gap-[2px] border-t border-border-subtle pt-[6px]"
+                              data-testid="merchant-directory-pricing-block"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-[6px]">
+                                <span className="font-medium">
+                                  {labels.riskPricingLabel}
+                                </span>
+                                <span
+                                  className="rate-tabular font-semibold text-fg-primary"
+                                  data-testid="merchant-directory-pricing-badge"
+                                  data-tone={pricingTone}
+                                >
+                                  {pricingRisk.score}/100
+                                </span>
+                              </div>
+                              {pricingReason && (
+                                <div
+                                  className="text-[12px] text-fg-secondary"
+                                  data-testid="merchant-directory-pricing-reason"
+                                >
+                                  {pricingReason}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        <div className="flex flex-wrap items-center justify-between gap-[6px] border-t border-border-subtle pt-[6px]">
+                          <span className="flex items-center gap-[4px] font-medium">
+                            <MerchantDirectoryIcon
+                              name="robot"
+                              className="shrink-0"
+                            />
+                            <span>{labels.riskReviewLabel}</span>
+                          </span>
+                          <span
+                            className="rate-tabular font-semibold text-fg-primary"
+                            data-testid="merchant-directory-review-badge"
+                            data-tone={reviewDisplay?.tone ?? 'unknown'}
+                          >
+                            {reviewDisplay == null
+                              ? labels.reviewRiskNoData
+                              : `${reviewDisplay.score}/100`}
+                          </span>
+                        </div>
+                        <div className="text-[12px] text-fg-secondary">
+                          {totalReviews > 0 ? (
+                            <>
+                              {labels.authenticLabel}{' '}
+                              <strong className="text-fg-primary">
+                                {sanitizeMerchantCount(brk?.authentic_count)}
+                              </strong>
+                              /{totalReviews} (
+                              {t('filteredSpamCount', {
+                                count:
+                                  sanitizeMerchantCount(brk?.coin_spam_count) +
+                                  sanitizeMerchantCount(
+                                    brk?.seeding_fake_count
+                                  ),
+                              })}
+                              )
+                            </>
+                          ) : (
+                            labels.noReviewsToAnalyse
+                          )}
                         </div>
                       </div>
-                    </div>
+                    </details>
 
                     {priceRangeText && (
                       <div className="mb-[8px] text-[13px] text-fg-secondary">

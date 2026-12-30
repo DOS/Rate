@@ -738,6 +738,7 @@ export const DEVELOPERS_CLIENT_KEYS: ReadonlySet<string> = new Set([
 export const MERCHANTS_DIRECTORY_CLIENT_KEYS: ReadonlySet<string> = new Set([
   'allPlatforms',
   'authenticLabel',
+  'cardRiskDetailsToggle',
   'dirMdColAuthenticReviews',
   'dirMdColFakeTraps',
   'dirMdColGenuineDeals',
@@ -759,6 +760,7 @@ export const MERCHANTS_DIRECTORY_CLIENT_KEYS: ReadonlySet<string> = new Set([
   'layer2NoReviews',
   'lookupBrowseAllBtn',
   'lookupCollapsePreviewBtn',
+  'lookupFiltersToggle',
   'lookupHighlightsSubtitle',
   'lookupHighlightsTitle',
   'lookupInspectPastedUrlCta',

@@ -2137,6 +2137,8 @@
     "verifiedSafeSignalTrust": "Xác thực / tin cậy:",
     "verifiedSafeSignalFakeZero": "0 cảnh báo giảm giá ảo đang hoạt động",
     "verifiedSafeMorePagesHint": "Chưa có gian hàng nào đạt chuẩn an toàn trong {shown} cửa hàng đầu tiên. Tải thêm từ {total} kết quả bên dưới.",
+    "lookupFiltersToggle": "Bộ lọc",
+    "cardRiskDetailsToggle": "Chi tiết rủi ro & xác thực",
     "breadcrumbAriaLabel": "Đường dẫn",
     "verifiedBusinessBadge": "Doanh nghiệp đã xác minh",
     "unclaimedBusinessBadge": "Chưa xác minh chủ sở hữu",

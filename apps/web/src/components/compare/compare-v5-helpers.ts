@@ -215,3 +215,34 @@ export function computeSyncedScrollLeft(
   }
   return Math.round((clampedSource / sourceMaxScroll) * targetMaxScroll);
 }
+
+/**
+ * Counts populated summary verdict tiles so /compare adapts the grid column
+ * count instead of leaving ~70% blank void when fewer than 4 winners exist
+ * (DOS/Rate#6939).
+ */
+export function countCompareSummaryTiles(summary: {
+  readonly bestRated?: unknown;
+  readonly highestMemory?: unknown;
+  readonly bestBattery?: unknown;
+  readonly lowestPrice?: unknown;
+} | null | undefined): number {
+  if (!summary) return 0;
+  let count = 0;
+  if (summary.bestRated) count += 1;
+  if (summary.highestMemory) count += 1;
+  if (summary.bestBattery) count += 1;
+  if (summary.lowestPrice) count += 1;
+  return count;
+}
+
+/**
+ * Returns a balanced Tailwind grid class matching the actual number of summary
+ * verdict tiles (1 -> full width, 2 -> 2 cols, 3 -> 3 cols, 4 -> 4 cols).
+ */
+export function resolveCompareSummaryGridClass(tileCount: number): string {
+  if (tileCount <= 1) return 'grid grid-cols-1 gap-[12px]';
+  if (tileCount === 2) return 'grid grid-cols-1 gap-[16px] md:grid-cols-2';
+  if (tileCount === 3) return 'grid grid-cols-1 gap-[16px] md:grid-cols-3';
+  return 'grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-4';
+}
