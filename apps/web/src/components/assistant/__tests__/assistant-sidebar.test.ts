@@ -26,6 +26,7 @@ import {
   sanitizeAssistantLinkUrl,
 } from '../assistant-markdown';
 import LazyAssistantHost, {
+  ASSISTANT_DESKTOP_MIN_WIDTH_PX,
   ASSISTANT_DESKTOP_WIDTH_PX,
   ASSISTANT_SIDEBAR_ID,
   ASSISTANT_WIDTH_CSS_VAR,
@@ -41,6 +42,7 @@ import LazyAssistantHost, {
   toggleAssistant,
 } from '../LazyAssistantHost';
 import AssistantSidebar, {
+  ASSISTANT_DESKTOP_PUSH_QUERY,
   ASSISTANT_OPEN_DATA_ATTR,
   abortAssistantStreamAndInterrupt,
   applyAssistantViewportOffset,
@@ -55,6 +57,7 @@ import AssistantSidebar, {
   parseAssistantSseChunk,
   reduceAssistantSseEvent,
   resolveAssistantCitedVersusHref,
+  resolveAssistantLayoutMode,
   saveAssistantCustomWatchlistTarget,
   sendAssistantChatMessage,
   toggleAssistantCitedCompareItem,
@@ -1074,6 +1077,19 @@ function testSidebarSsrAndStaticGuards(): void {
     'AssistantSidebar.module.css must use --rate-* tokens, not hardcoded hex colors'
   );
   assert.match(cssSrc, /var\(--rate-assistant-width/);
+  // Overlay drawer (< 1680px) must keep fixed panel width and high z-index; push layout starts at 1680px (DOS/Rate#6925).
+  assert.match(
+    cssSrc,
+    /@media \(min-width: 1680px\)\s*\{\s*\.panel\s*\{[^}]*z-index:\s*1040;[^}]*width:\s*var\(--rate-assistant-width,\s*380px\);/
+  );
+  assert.match(
+    cssSrc,
+    /@media \(min-width: 1024px\)\s*\{\s*\.backdrop\s*\{[^}]*background-color:\s*rgba\(0,\s*0,\s*0,\s*0\.22\);/
+  );
+  assert.doesNotMatch(
+    cssSrc,
+    /@media \(min-width: 1024px\)\s*\{\s*\.panel\s*\{/
+  );
   // Mobile overlay z-index sits above .ft-top (999999) and .rate-skip-link (1000000).
   assert.match(cssSrc, /z-index:\s*1000001/);
   assert.match(cssSrc, /z-index:\s*1000002/);
@@ -1119,6 +1135,25 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(sidebarSrc, /data-testid="assistant-global-quota"/);
   assert.match(sidebarSrc, /data-testid="assistant-guest-global-quota"/);
   assert.match(sidebarSrc, /data-testid="assistant-quota-unavailable"/);
+  // Both guest-quota Sign in links and inline markdown links must close the
+  // overlay drawer on soft nav so destination pages are not trapped behind inertOutside (DOS/Rate#6925).
+  assert.match(
+    sidebarSrc,
+    /data-testid="assistant-guest-quota"[\s\S]*?<IntentLink[^>]*href=\{loginHref\}[^>]*onClick=\{closeSidebarOnMobileNav\}/
+  );
+  assert.match(
+    sidebarSrc,
+    /data-testid="assistant-guest-global-quota"[\s\S]*?<IntentLink[^>]*href=\{loginHref\}[^>]*onClick=\{closeSidebarOnMobileNav\}/
+  );
+  assert.match(
+    sidebarSrc,
+    /<AssistantMarkdown[\s\S]*?onNavigate=\{closeSidebarOnMobileNav\}/
+  );
+  const markdownSrc = readFileSync(
+    join(assistantDir, 'assistant-markdown.tsx'),
+    'utf8'
+  );
+  assert.match(markdownSrc, /<IntentLink[\s\S]*?onClick=\{onNavigate\}/);
   // Mobile backdrop stays live inside inertOutside so tapping outside closes the drawer.
   assert.match(sidebarSrc, /inertOutside\(keepLive\)/);
   assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);
@@ -1167,14 +1202,18 @@ function testSidebarSsrAndStaticGuards(): void {
     /const handleNewChat = useCallback\(\(\) => \{\s*abortActiveStreamAndInterrupt\(\);[\s\S]*?persistSessionId\(null\);/
   );
 
-  // Open-sidebar PDV push layout coordination (DOS/Rate#4109).
+  // Because push layout starts at 1680px (DOS/Rate#6925), neither _product.scss
+  // nor _custom.scss should retain dead < 1600px assistant-open compaction rules.
   const productScssSrc = readFileSync(
     join(webSrcDir, 'app/style/scss/_product.scss'),
     'utf8'
   );
-  assert.match(productScssSrc, /:root\[data-rate-assistant-open='true'\]/);
-  assert.match(productScssSrc, /\.rate-pdv-shell/);
-  assert.match(productScssSrc, /\.rate-pdv-hero-grid/);
+  const customScssSrc = readFileSync(
+    join(webSrcDir, 'app/style/scss/_custom.scss'),
+    'utf8'
+  );
+  assert.doesNotMatch(productScssSrc, /data-rate-assistant-open/);
+  assert.doesNotMatch(customScssSrc, /data-rate-assistant-open/);
 
   const pdvPageSrc = readFileSync(
     join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx'),
@@ -1765,6 +1804,7 @@ async function testStreamInterruptOnStopNewChatCloseAndUnmount(): Promise<void> 
 async function main(): Promise<void> {
   testFeatureFlagAndLazyBoundary();
   testKeyboardShortcutAndViewportOffset();
+  testOverlayVsPushBreakpoint6925();
   testPageContextExtractionAndQuickPrompts();
   testSafeMarkdownAndLinkSanitizer();
   testSseParserAndErrorClassifier();
@@ -2791,6 +2831,66 @@ async function testCitationInlineActionChips(): Promise<void> {
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+}
+
+function testOverlayVsPushBreakpoint6925(): void {
+  // Desktop 1440px (and anything < 1680px) must use overlay mode so the PDP
+  // rating/cheapest-offers column and header search pill are never squeezed.
+  assert.equal(ASSISTANT_DESKTOP_MIN_WIDTH_PX, 1680);
+  assert.equal(ASSISTANT_DESKTOP_PUSH_QUERY, '(min-width: 1680px)');
+
+  assert.equal(resolveAssistantLayoutMode(375), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(1024), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(1280), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(1440), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(1599), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(1679), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(1680), 'push');
+  assert.equal(resolveAssistantLayoutMode(1920), 'push');
+  assert.equal(resolveAssistantLayoutMode(2560), 'push');
+  assert.equal(resolveAssistantLayoutMode(null), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(undefined), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(Number.NaN), 'overlay');
+  assert.equal(resolveAssistantLayoutMode(Number.POSITIVE_INFINITY), 'overlay');
+
+  // Verify applyAssistantViewportOffset leaves 1440px (overlay) unshifted and
+  // only applies push padding + open attribute on ultra-wide (>= 1680px).
+  const props = new Map<string, string>();
+  const attrs = new Map<string, string>();
+  const fakeRoot = {
+    style: {
+      setProperty(name: string, value: string) {
+        props.set(name, value);
+      },
+      removeProperty(name: string) {
+        props.delete(name);
+      },
+    },
+    setAttribute(name: string, value: string) {
+      attrs.set(name, value);
+    },
+    removeAttribute(name: string) {
+      attrs.delete(name);
+    },
+  } as unknown as HTMLElement;
+
+  const mode1440 = resolveAssistantLayoutMode(1440);
+  applyAssistantViewportOffset(mode1440 === 'push', fakeRoot);
+  assert.equal(props.get(ASSISTANT_WIDTH_CSS_VAR), '0px');
+  assert.equal(attrs.has(ASSISTANT_OPEN_DATA_ATTR), false);
+
+  const mode1920 = resolveAssistantLayoutMode(1920);
+  applyAssistantViewportOffset(mode1920 === 'push', fakeRoot);
+  assert.equal(
+    props.get(ASSISTANT_WIDTH_CSS_VAR),
+    `${ASSISTANT_DESKTOP_WIDTH_PX}px`
+  );
+  assert.equal(attrs.get(ASSISTANT_OPEN_DATA_ATTR), 'true');
+
+  // Transitioning back from ultra-wide to 1440px clears push width and open attr.
+  applyAssistantViewportOffset(mode1440 === 'push', fakeRoot);
+  assert.equal(props.get(ASSISTANT_WIDTH_CSS_VAR), '0px');
+  assert.equal(attrs.has(ASSISTANT_OPEN_DATA_ATTR), false);
 }
 
 void main().catch((err) => {

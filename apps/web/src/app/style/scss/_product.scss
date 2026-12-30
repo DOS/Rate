@@ -647,8 +647,14 @@
   top: var(--rate-pdv-jump-top, 74px);
 }
 
-.rt-jnav::-webkit-scrollbar {
-  display: none;
+.rt-jnav {
+  scrollbar-width: none;
+}
+
+@supports not (scrollbar-width: none) {
+  .rt-jnav::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @supports (container-type: scroll-state) {
@@ -751,20 +757,5 @@
   .rate-rv-hist-row[aria-pressed='true'],
   .rate-rv-crit-btn[aria-pressed='true'] {
     outline: 2px solid Highlight;
-  }
-}
-
-// Keep PDV title column readable when the 380px desktop assistant push sidebar
-// is open on 1024px-1599px viewports (DOS/Rate#4109). Zero effect when closed.
-@media (min-width: 1024px) and (max-width: 1599.98px) {
-  :root[data-rate-assistant-open='true']
-    :is(.rate-pdv-shell, .rate-pdv-hero-grid) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (min-width: 1200px) and (max-width: 1599.98px) {
-  :root[data-rate-assistant-open='true'] .rate-pdv-hero-grid {
-    grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
   }
 }

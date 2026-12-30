@@ -17,6 +17,7 @@ import ProductDetailJumpBar, {
   scrollActiveJumpTabIntoView,
   setupActiveSectionTracking,
   setupJumpBarClearanceSync,
+  setupScrollFadeFallback,
   setupStickyTopSync,
   setupStuckStateObserver,
   supportsScrollStateContainerQuery,
@@ -1102,5 +1103,93 @@ describe('ProductDetailJumpBar Wave 166 hardening (DOS/Rate#5610)', () => {
       false,
       'ProductDetailJumpBar.tsx must obey 5-star UI rule'
     );
+  });
+});
+
+describe('ProductDetailJumpBar edge fade without scroll-driven animations (DOS/Rate#6924)', () => {
+  function setup(supportsScrollTimeline: boolean, IOThrows = false) {
+    const props = new Map<string, string>();
+    const first = { id: 'first' };
+    const last = { id: 'last' };
+    const observed: unknown[] = [];
+    let disconnected = 0;
+    let emit: (entries: JumpBarIntersectionEntryLike[]) => void = () => {};
+    let init: IntersectionObserverInit | undefined;
+    class FakeIO {
+      constructor(
+        cb: (entries: Iterable<JumpBarIntersectionEntryLike>) => void,
+        options?: IntersectionObserverInit
+      ) {
+        if (IOThrows) throw new Error('blocked');
+        emit = cb;
+        init = options;
+      }
+      observe(target: unknown) {
+        observed.push(target);
+      }
+      disconnect() {
+        disconnected += 1;
+      }
+    }
+    const nav: JumpBarElementLike = {
+      firstElementChild: first,
+      lastElementChild: last,
+      style: {
+        setProperty: (name, value) => void props.set(name, value),
+        removeProperty: (name) => void props.delete(name),
+      },
+    };
+    const cleanup = setupScrollFadeFallback({
+      nav,
+      css: { supports: () => supportsScrollTimeline },
+      IntersectionObserverCtor:
+        FakeIO as unknown as JumpBarIntersectionObserverConstructor,
+    });
+    return {
+      props,
+      nav,
+      first,
+      last,
+      observed,
+      cleanup,
+      emit: (entries: JumpBarIntersectionEntryLike[]) => emit(entries),
+      init: () => init,
+      disconnected: () => disconnected,
+    };
+  }
+
+  it('fades only the edges that hide a tab, and clears on cleanup', () => {
+    const h = setup(false);
+    assert.deepEqual(h.observed, [h.first, h.last]);
+    assert.equal(h.init()?.root, h.nav);
+
+    h.emit([
+      { target: h.first, intersectionRatio: 1 },
+      { target: h.last, intersectionRatio: 0.4 },
+    ]);
+    assert.deepEqual([...h.props], [['--rate-scroll-fade-r', '24px']]);
+
+    h.emit([{ target: h.first, intersectionRatio: 0 }]);
+    assert.equal(h.props.get('--rate-scroll-fade-l'), '24px');
+
+    h.emit([{ target: h.last, intersectionRatio: 1 }]);
+    assert.deepEqual([...h.props], [['--rate-scroll-fade-l', '24px']]);
+
+    h.cleanup();
+    assert.equal(h.props.size, 0);
+    assert.equal(h.disconnected(), 1);
+  });
+
+  it('is wired into the component', () => {
+    assert.match(
+      readFileSync(COMPONENT_PATH, 'utf8'),
+      /return setupScrollFadeFallback\(\{ nav: navRef\.current \}\);/
+    );
+  });
+
+  it('leaves the fade to CSS when supported and never throws', () => {
+    assert.equal(setup(true).observed.length, 0);
+    assert.doesNotThrow(() => setup(false, true).cleanup());
+    assert.doesNotThrow(() => setupScrollFadeFallback({ nav: null })());
   });
 });

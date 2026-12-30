@@ -5128,7 +5128,7 @@ export default function PlaceModerationConsole({
                           <strong className="font-semibold">
                             {failure.label}
                           </strong>{' '}
-                          <code className="rate-mono text-[11px] opacity-85">
+                          <code className="rate-mono text-[12px] opacity-85">
                             [{failure.id}]
                           </code>
                           {': '}

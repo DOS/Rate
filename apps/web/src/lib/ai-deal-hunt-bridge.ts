@@ -19,7 +19,7 @@ import { isPlaceCategorySlug } from '@/lib/place-category-slugs';
  * compatible with `parseWatchlistIntentHandoffParams`.
  *
  * Strictly zero `server/*`, `rate-domain-shell`, or storage imports so PDP,
- * MobileQuickDock, and Compare stay lightweight.
+ * its lazy size panels, and Compare stay lightweight.
  */
 
 export type AiDealHuntLocale = 'vi' | 'en';

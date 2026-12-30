@@ -1,4 +1,4 @@
-/* Scoped styles for the lazy-loaded DOS Claw push right-sidebar (DOS/Rate#4090). */
+/* Scoped styles for the lazy-loaded DOS Claw right-sidebar (overlay < 1680px, push >= 1680px; DOS/Rate#4090, DOS/Rate#6925). */
 
 .backdrop {
   position: fixed;
@@ -26,7 +26,15 @@
   box-shadow: -8px 0 32px rgba(0, 0, 0, 0.28);
 }
 
+/* Subtle backdrop on desktop overlay viewports (1024px-1679px) so PDP content stays readable. */
 @media (min-width: 1024px) {
+  .backdrop {
+    background-color: rgba(0, 0, 0, 0.22);
+  }
+}
+
+/* Reserve push layout strictly for ultra-wide viewports (>= 1680px) so 1440px PDP and header stay intact. */
+@media (min-width: 1680px) {
   .panel {
     z-index: 1040;
     width: var(--rate-assistant-width, 380px);
@@ -387,7 +395,7 @@
   border: 1px solid var(--rate-border-subtle);
   background-color: var(--rate-bg-elevated);
   color: var(--rate-fg-secondary);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
@@ -735,7 +743,7 @@
 
 .disclaimer {
   margin: 0;
-  font-size: 0.72rem;
+  font-size: var(--rate-text-min);
   line-height: 1.35;
   color: var(--rate-fg-secondary);
 }
@@ -957,7 +965,7 @@
   background-color: transparent;
   color: inherit;
   font-family: inherit;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   cursor: pointer;
   transition:
     background-color 150ms ease,
@@ -1166,7 +1174,7 @@
   padding: 0.125rem 0.4375rem;
   border-radius: 999px;
   border: 1px solid var(--rate-border-subtle);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
   line-height: 1.3;
   white-space: nowrap;

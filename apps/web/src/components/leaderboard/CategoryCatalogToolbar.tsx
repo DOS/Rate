@@ -1589,7 +1589,7 @@ export default function CategoryCatalogToolbar({
           </span>
           <Select
             size="sm"
-            className="w-auto max-w-[190px] text-[14px]"
+            className="w-full max-w-full min-w-0 text-[14px] sm:w-auto sm:max-w-[360px]"
             value={effectiveSlugA}
             onChange={(e) => setSlugA(e.target.value)}
             aria-label={t('toolbar.selectDeviceAAria')}
@@ -1612,7 +1612,7 @@ export default function CategoryCatalogToolbar({
           </span>
           <Select
             size="sm"
-            className="w-auto max-w-[190px] text-[14px]"
+            className="w-full max-w-full min-w-0 text-[14px] sm:w-auto sm:max-w-[360px]"
             value={effectiveSlugB}
             onChange={(e) => setSlugB(e.target.value)}
             aria-label={t('toolbar.selectDeviceBAria')}

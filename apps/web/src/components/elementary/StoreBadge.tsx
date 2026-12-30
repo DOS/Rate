@@ -24,6 +24,9 @@ export interface StoreLogoIconProps {
   readonly withBrandAttr?: boolean;
 }
 
+// Intentional micro-text exception (DOS/Rate#6922): 2xs/xs/sm render aria-hidden
+// 1-2 char decorative brand monograms inside 16px-20px square icon tiles where
+// 12px glyphs would overflow (e.g. TG, DM, MM). Paired store labels are >= 12px.
 const STORE_LOGO_ICON_SIZE_CLASSES: Readonly<
   Record<StoreLogoIconSize, string>
 > = Object.freeze(

@@ -5844,7 +5844,7 @@ export default function JReviewsSection({
                       </span>
                       {!effectiveAutomatedBenchmarkOnly &&
                         isCitationAutomated && (
-                          <span className="text-[11px] font-medium text-fg-secondary">
+                          <span className="text-[12px] font-medium text-fg-secondary">
                             ({t('automatedBenchmarkBadge')})
                           </span>
                         )}
@@ -6073,26 +6073,16 @@ export default function JReviewsSection({
                       {createdAtDate && (
                         <span className={styles.cdt}>{createdAtDate}</span>
                       )}
-                      {sponsorshipKey && (
-                        <Badge variant="warning">
-                          <ProductUiIcon name="megaphone" aria-hidden="true" />
-                          {t(sponsorshipKey)}
-                        </Badge>
-                      )}
-                      {assessment.routesTo === 'merchant' && (
-                        <Badge variant="info">
-                          {t('routedToMerchantBadge')}
-                        </Badge>
-                      )}
                     </div>
                     <StarRating
                       value={Math.max(1, Math.min(5, rev.rating_star))}
                       tone={rev.reviewer_type === 'expert' ? 'expert' : 'auto'}
                       size="sm"
+                      className="shrink-0"
                     />
                   </div>
 
-                  {/* Second Row: Flag Category Badge & Value Tier */}
+                  {/* Second Row: Flag Category Badge, Provenance Pills & Value Tier */}
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
                       variant={flagMeta.variant}
@@ -6100,6 +6090,15 @@ export default function JReviewsSection({
                     >
                       {flagMeta.label}
                     </Badge>
+                    {sponsorshipKey && (
+                      <Badge variant="warning">
+                        <ProductUiIcon name="megaphone" aria-hidden="true" />
+                        {t(sponsorshipKey)}
+                      </Badge>
+                    )}
+                    {assessment.routesTo === 'merchant' && (
+                      <Badge variant="info">{t('routedToMerchantBadge')}</Badge>
+                    )}
                     {tierKey && (
                       <Badge
                         variant={tier === 'excellent' ? 'brand' : 'default'}

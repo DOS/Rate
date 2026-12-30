@@ -149,7 +149,7 @@ export default function CatalogSortDropdown({
           <SpriteIcon
             name="chevronDown"
             aria-hidden="true"
-            className="shrink-0 text-[10px] opacity-80 transition-transform duration-150 group-aria-expanded:rotate-180 motion-reduce:transition-none"
+            className="shrink-0 text-[12px] opacity-80 transition-transform duration-150 group-aria-expanded:rotate-180 motion-reduce:transition-none"
           />
         </Button>
       </DropdownMenuTrigger>

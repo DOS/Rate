@@ -224,6 +224,7 @@
   }
 
   .chd {
+    flex-wrap: nowrap;
     align-items: flex-start;
   }
 
@@ -231,6 +232,11 @@
   .lc,
   .rc {
     min-width: 0;
+  }
+
+  .cau {
+    flex: 1 1 0%;
+    overflow-wrap: anywhere;
   }
 
   .cdt {
@@ -250,7 +256,7 @@
 
   .cpct {
     margin-bottom: 5px;
-    font-size: 11px;
+    font-size: 0.75rem;
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;

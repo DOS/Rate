@@ -550,13 +550,16 @@ for (const route of [
       140
     );
 
-    const searchInput = page.locator('#catalog-search-q');
-    await expect(searchInput, `${route} search input`).toBeVisible();
-    const searchBox = await searchInput.boundingBox();
-    expect(searchBox, `${route} search input box`).not.toBeNull();
+    // Redundant top search/brand bar is removed; sidebar + mobile drawer own filters (#6920).
+    await expect(page.locator('#catalog-search-q')).toHaveCount(0);
+    await expect(page.locator('#catalog-search-brands')).toHaveCount(0);
+    const catalogSection = page.locator('section.rate-catalog-section');
+    await expect(catalogSection, `${route} catalog section`).toBeVisible();
+    const sectionBox = await catalogSection.boundingBox();
+    expect(sectionBox, `${route} catalog section box`).not.toBeNull();
     expect(
-      searchBox!.y,
-      `${route} search input stays above the fold`
+      sectionBox!.y,
+      `${route} catalog section starts above the fold`
     ).toBeLessThan(320);
 
     // JSON-LD keeps BreadcrumbList + CollectionPage with non-empty description.

@@ -479,7 +479,7 @@ export default function ProductOriginRegulatorySection({
         >
           <div className="w-full min-w-0 sm:w-auto sm:flex-1">
             <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
-              <span className="rate-eyebrow w-fit max-w-full text-[11px] font-semibold tracking-wider text-fg-secondary uppercase">
+              <span className="rate-eyebrow w-fit max-w-full text-[12px] font-semibold tracking-wider text-fg-secondary uppercase">
                 {t('checklistEyebrow')}
               </span>
               <Badge variant="secondary">{t(guide.badgeKey)}</Badge>
@@ -546,7 +546,7 @@ export default function ProductOriginRegulatorySection({
         data-testid="pdv-origin-header"
       >
         <div className="w-full min-w-0 sm:w-auto sm:flex-1">
-          <span className="rate-eyebrow mb-[4px] w-fit max-w-full text-[11px] font-semibold tracking-wider text-fg-secondary uppercase">
+          <span className="rate-eyebrow mb-[4px] w-fit max-w-full text-[12px] font-semibold tracking-wider text-fg-secondary uppercase">
             {t('eyebrow')}
           </span>
           <h2

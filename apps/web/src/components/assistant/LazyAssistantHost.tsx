@@ -6,7 +6,7 @@ import { SpriteIcon } from '@/components/elementary/IconSprite';
 
 export const ASSISTANT_SIDEBAR_ID = 'rate-assistant-sidebar';
 export const ASSISTANT_DESKTOP_WIDTH_PX = 380;
-export const ASSISTANT_DESKTOP_MIN_WIDTH_PX = 1024;
+export const ASSISTANT_DESKTOP_MIN_WIDTH_PX = 1680;
 export const ASSISTANT_WIDTH_CSS_VAR = '--rate-assistant-width';
 export const MAX_ASSISTANT_PREFILL_PROMPT_LEN = 2_000;
 

@@ -1473,12 +1473,12 @@ export default function McpPlaygroundClient({
                               {preset.label[locale]}
                             </span>
                             {preset.previewOnly ? (
-                              <span className="shrink-0 rounded-[4px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg px-[6px] py-[1px] text-[11px] font-semibold text-status-warn-fg">
+                              <span className="shrink-0 rounded-[4px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg px-[6px] py-[1px] text-[12px] font-semibold text-status-warn-fg">
                                 {copy.previewTag}
                               </span>
                             ) : null}
                           </span>
-                          <code className="mt-[2px] break-all font-mono text-[11px] text-ink-primary">
+                          <code className="mt-[2px] break-all font-mono text-[12px] text-ink-primary">
                             {preset.name}
                           </code>
                         </button>
@@ -1564,7 +1564,7 @@ export default function McpPlaygroundClient({
                               </span>
                               <code
                                 className={cn(
-                                  'break-all font-mono text-[10px]',
+                                  'break-all font-mono text-[12px]',
                                   isStepActive
                                     ? 'text-surface/90'
                                     : 'text-ink-primary'
@@ -1914,7 +1914,7 @@ export default function McpPlaygroundClient({
                       <span className="text-[13px] font-semibold text-fg-primary">
                         {prompt.title}
                       </span>
-                      <code className="mt-[2px] break-all font-mono text-[11px] text-ink-primary">
+                      <code className="mt-[2px] break-all font-mono text-[12px] text-ink-primary">
                         {prompt.name}
                       </code>
                     </button>
@@ -1934,7 +1934,7 @@ export default function McpPlaygroundClient({
                           key={arg.name}
                           variant={arg.required ? 'brand' : 'default'}
                         >
-                          <code className="font-mono text-[11px]">
+                          <code className="font-mono text-[12px]">
                             {arg.name}
                           </code>
                           <span>
@@ -1963,19 +1963,19 @@ export default function McpPlaygroundClient({
                           className="flex flex-wrap items-center gap-[6px]"
                           data-testid="mcp-prompt-completion-context"
                         >
-                          <span className="text-[11px] font-medium text-fg-secondary">
+                          <span className="text-[12px] font-medium text-fg-secondary">
                             {copy.completionContextLabel}:
                           </span>
                           {promptCompletionContextEntries.length > 0 ? (
                             promptCompletionContextEntries.map(([key, val]) => (
                               <Badge key={key} variant="default">
-                                <code className="break-all font-mono text-[11px]">
+                                <code className="break-all font-mono text-[12px]">
                                   {key}={val}
                                 </code>
                               </Badge>
                             ))
                           ) : (
-                            <span className="text-[11px] text-fg-secondary">
+                            <span className="text-[12px] text-fg-secondary">
                               {copy.completionContextEmpty}
                             </span>
                           )}
@@ -2162,7 +2162,7 @@ export default function McpPlaygroundClient({
                                             )
                                           }
                                           aria-label={`${copy.completionApplyAndRunAriaPrefix}: ${activePromptCompleteArgName}=${val}`}
-                                          className="inline-flex min-h-[44px] shrink-0 items-center gap-[4px] rounded-[8px] border-[1px] border-solid border-ink-primary/40 bg-brand-bg/40 px-[10px] py-[6px] text-[11px] font-semibold text-ink-primary transition-colors hover:bg-ink-primary hover:text-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary disabled:opacity-50"
+                                          className="inline-flex min-h-[44px] shrink-0 items-center gap-[4px] rounded-[8px] border-[1px] border-solid border-ink-primary/40 bg-brand-bg/40 px-[10px] py-[6px] text-[12px] font-semibold text-ink-primary transition-colors hover:bg-ink-primary hover:text-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary disabled:opacity-50"
                                         >
                                           <RouteUiIcon
                                             name="playFill"
@@ -2176,7 +2176,7 @@ export default function McpPlaygroundClient({
                                     ))}
                                   </div>
                                   {promptCompleteResult.hasMore ? (
-                                    <p className="mt-[6px] mb-[0px]! text-[11px] text-fg-secondary">
+                                    <p className="mt-[6px] mb-[0px]! text-[13px] text-fg-secondary">
                                       {copy.completionHasMoreHint}
                                     </p>
                                   ) : null}
@@ -2195,7 +2195,7 @@ export default function McpPlaygroundClient({
                             aria-label={copy.completionCopyCurlAriaLabel}
                             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
                             tabIndex={0}
-                            className="m-0 max-h-[120px] w-full overflow-auto rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] font-mono text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                            className="m-0 max-h-[120px] w-full overflow-auto rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] font-mono text-[12px] leading-[1.45] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                           >
                             <code>{promptCompleteCurlSnippet}</code>
                           </pre>
@@ -2552,7 +2552,7 @@ export default function McpPlaygroundClient({
                       </span>
                       <Badge variant="default">{resource.mimeType}</Badge>
                     </span>
-                    <code className="mt-[2px] break-all font-mono text-[11px] text-ink-primary">
+                    <code className="mt-[2px] break-all font-mono text-[12px] text-ink-primary">
                       {resource.uri}
                     </code>
                   </button>
@@ -2599,7 +2599,7 @@ export default function McpPlaygroundClient({
                       <span className="text-[12px] font-semibold text-fg-primary">
                         {tpl.title}
                       </span>
-                      <code className="break-all font-mono text-[10px] text-ink-primary">
+                      <code className="break-all font-mono text-[12px] text-ink-primary">
                         {tpl.uriTemplate}
                       </code>
                     </button>
@@ -2672,6 +2672,12 @@ export default function McpPlaygroundClient({
                               setResourceCompleteQuery(event.target.value);
                             }}
                             onKeyDown={(event) => {
+                              if (
+                                event.nativeEvent.isComposing ||
+                                event.keyCode === 229
+                              ) {
+                                return;
+                              }
                               if (event.key === 'Enter') {
                                 event.preventDefault();
                                 void handleRequestResourceCompletion();
@@ -2785,7 +2791,7 @@ export default function McpPlaygroundClient({
                                 )}
                               </div>
                               {activeResourceCompleteResult.hasMore ? (
-                                <p className="mt-[6px] mb-[0px]! text-[11px] text-fg-secondary">
+                                <p className="mt-[6px] mb-[0px]! text-[13px] text-fg-secondary">
                                   {copy.completionHasMoreHint}
                                 </p>
                               ) : null}
@@ -2804,7 +2810,7 @@ export default function McpPlaygroundClient({
                         aria-label={copy.completionCopyCurlAriaLabel}
                         // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable code region requires keyboard focusability
                         tabIndex={0}
-                        className="m-0 max-h-[120px] w-full overflow-auto rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] font-mono text-[11px] leading-[1.45] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                        className="m-0 max-h-[120px] w-full overflow-auto rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[10px] font-mono text-[12px] leading-[1.45] whitespace-pre-wrap break-all text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                       >
                         <code>{resourceCompleteCurlSnippet}</code>
                       </pre>
