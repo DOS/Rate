@@ -3826,7 +3826,7 @@ function buildBaseRateOpenApiSpec(
               60
             ),
             '500': intentErrorResponse(
-              'Internal error while parsing shopping intent (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` via `jsonApiError`).',
+              'Internal error while parsing shopping intent (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500 and both inner and outer-catch `POST` 500 responses).',
               false,
               {
                 rateLimit: {
@@ -3989,7 +3989,7 @@ function buildBaseRateOpenApiSpec(
               { deploymentScopedOmission: true }
             ),
             '500': intentErrorResponse(
-              'Internal error while matching shopping intent against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` on both inner (`jsonApiError`) and outer (`NextResponse.json`) paths).',
+              'Internal error while matching shopping intent against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500 and both inner (`jsonApiError`) and outer (`NextResponse.json`) `POST` 500 paths).',
               true,
               {
                 rateLimit: {
@@ -4181,7 +4181,7 @@ function buildBaseRateOpenApiSpec(
               { deploymentScopedOmission: true, includesIngressScope: true }
             ),
             '500': intentErrorResponse(
-              'Internal error while batch-checking shopping intents against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` on both inner (`jsonApiError`) and outer (`NextResponse.json`) paths).',
+              'Internal error while batch-checking shopping intents against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500 and both inner (`jsonApiError`) and outer (`NextResponse.json`) `POST` 500 paths).',
               true,
               {
                 rateLimit: {
@@ -8723,7 +8723,7 @@ function buildBaseRateOpenApiSpec(
               { includePublicErrorHeaders: true }
             ),
             '500': publicActiveLimitErrorResponse(
-              'Unexpected server error while computing buy-or-wait advice (omits `code` via `jsonApiError`).',
+              'Unexpected server error while computing buy-or-wait advice (`code: "INTERNAL_ERROR"`).',
               60,
               60,
               {
@@ -8934,7 +8934,7 @@ function buildBaseRateOpenApiSpec(
               { includePublicErrorHeaders: true }
             ),
             '500': publicActiveLimitErrorResponse(
-              'Unexpected server error while building the AI deal digest (omits `code` via `jsonApiError`).',
+              'Unexpected server error while building the AI deal digest (`code: "INTERNAL_ERROR"`).',
               60,
               60,
               {

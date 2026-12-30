@@ -1498,6 +1498,7 @@ describe('Outer POST catch 500/503 RateLimit headers (DOS/Rate#6764)', () => {
       readonly label: string;
       readonly expectedStatus: number;
       readonly expectedError: string;
+      readonly expectedCode: string;
       readonly expectedRetryAfter: string | null;
       readonly makeOuterError: () => unknown;
     }> = [
@@ -1505,6 +1506,7 @@ describe('Outer POST catch 500/503 RateLimit headers (DOS/Rate#6764)', () => {
         label: 'outer catch 500',
         expectedStatus: 500,
         expectedError: 'Failed to check shopping intents against catalog',
+        expectedCode: 'INTERNAL_ERROR',
         expectedRetryAfter: null,
         makeOuterError: () => new Error('inner catch failure'),
       },
@@ -1512,6 +1514,7 @@ describe('Outer POST catch 500/503 RateLimit headers (DOS/Rate#6764)', () => {
         label: 'outer catch 503',
         expectedStatus: 503,
         expectedError: 'Catalog or live offer data temporarily unavailable',
+        expectedCode: 'SERVICE_UNAVAILABLE',
         expectedRetryAfter: '5',
         makeOuterError: () =>
           new RateDataUnavailableError('catalog', { message: 'outage' }),
@@ -1551,7 +1554,11 @@ describe('Outer POST catch 500/503 RateLimit headers (DOS/Rate#6764)', () => {
         error: string;
         code?: string;
       };
-      assert.deepEqual(body, { ok: false, error: tc.expectedError });
+      assert.deepEqual(body, {
+        ok: false,
+        error: tc.expectedError,
+        code: tc.expectedCode,
+      });
     }
   });
 });

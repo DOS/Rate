@@ -51,7 +51,8 @@ interface MockIntentParseDeps {
     status: number,
     fallbackMessage: string,
     err?: unknown,
-    extraHeaders?: Record<string, string>
+    extraHeaders?: Record<string, string>,
+    code?: string
   ) => unknown;
   readBoundedJsonBody: (
     request: NextRequest,
@@ -110,8 +111,14 @@ function defaultDeps(): MockIntentParseDeps {
       ),
     payloadTooLargeResponse: (headers) =>
       realApiHandler.payloadTooLargeResponse(headers),
-    jsonApiError: (status, fallbackMessage, err, extraHeaders) =>
-      realApiHandler.jsonApiError(status, fallbackMessage, err, extraHeaders),
+    jsonApiError: (status, fallbackMessage, err, extraHeaders, code) =>
+      realApiHandler.jsonApiError(
+        status,
+        fallbackMessage,
+        err,
+        extraHeaders,
+        code
+      ),
     readBoundedJsonBody: (request, maxBytes) =>
       realApiHandler.readBoundedJsonBody(request, maxBytes),
     validateIntentParseRequest: (raw) =>
@@ -177,13 +184,15 @@ function loadMockedRouteModule(): RouteHandlers {
       status: number,
       fallbackMessage: string,
       err?: unknown,
-      extraHeaders?: Record<string, string>
+      extraHeaders?: Record<string, string>,
+      code?: string
     ) {
       return activeDeps.jsonApiError(
         status,
         fallbackMessage,
         err,
-        extraHeaders
+        extraHeaders,
+        code
       );
     },
     readBoundedJsonBody(request: NextRequest, maxBytes: number) {
@@ -1461,6 +1470,11 @@ describe('Wave 163 shielding for PublicApiError, buildRateLimitHeaders, jsonApiE
       resCatch500,
       'POST 500 throwing policy headers'
     );
+    assert.deepEqual(await resCatch500.json(), {
+      ok: false,
+      error: 'Failed to parse shopping intent',
+      code: 'INTERNAL_ERROR',
+    });
     assert.equal(resCatch500.headers.get('ratelimit-limit'), '60');
     assert.equal(resCatch500.headers.get('ratelimit-policy'), '60;w=60');
   });
@@ -1481,16 +1495,23 @@ describe('Wave 163 shielding for PublicApiError, buildRateLimitHeaders, jsonApiE
     const body400 = (await resFallback400.json()) as {
       ok: boolean;
       error: string;
+      code?: string;
     };
     assert.deepEqual(body400, {
       ok: false,
       error: 'Invalid shopping intent parse request',
+      code: 'INVALID_QUERY',
     });
 
     activeDeps.jsonApiError = () => null;
     const resNull400 = await mockedRoute.POST(makeValidPostRequest());
     assert.equal(resNull400.status, 400);
     assertStandardHardenedHeaders(resNull400, 'POST 400 jsonApiError null');
+    assert.deepEqual(await resNull400.json(), {
+      ok: false,
+      error: 'Invalid shopping intent parse request',
+      code: 'INVALID_QUERY',
+    });
 
     // Throwing request.headers is handled safely without crashing
     activeDeps = defaultDeps();
