@@ -3,6 +3,7 @@ import Module from 'node:module';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import {
+  checkBusinessMutationRateLimit,
   resetBusinessesRateLimitersForTests,
   resetBusinessesTestOverrides,
   type BusinessesClient,
@@ -386,6 +387,7 @@ describe('Wave 161: /api/v1/rate/business hardening (DOS/Rate#5545)', () => {
               remaining: 0,
               resetSeconds: 42,
               retryAfterSeconds: 42,
+              windowSeconds: 600,
             }),
           },
         },
@@ -402,6 +404,10 @@ describe('Wave 161: /api/v1/rate/business hardening (DOS/Rate#5545)', () => {
               })
             );
             assert.equal(res429.status, 429);
+            assert.equal(res429.headers.get('ratelimit-limit'), '15');
+            assert.equal(res429.headers.get('ratelimit-remaining'), '0');
+            assert.equal(res429.headers.get('ratelimit-reset'), '42');
+            assert.equal(res429.headers.get('ratelimit-policy'), '15;w=600');
             assert.equal(res429.headers.get('retry-after'), '42');
             assertSecurityHeaders(res429, `${method} 429`, {
               expectMutationExpose: true,
@@ -409,6 +415,11 @@ describe('Wave 161: /api/v1/rate/business hardening (DOS/Rate#5545)', () => {
           }
         }
       );
+
+      // Real helper returns windowSeconds matching the 15;w=600 policy
+      const helperResult = checkBusinessMutationRateLimit(USER_ID);
+      assert.equal(helperResult.limit, 15);
+      assert.equal(helperResult.windowSeconds, 600);
     });
 
     it('sanitizes control chars, lone surrogates, wildcard origin, and disallowed origin echoes from CORS headers', async () => {
@@ -920,6 +931,12 @@ describe('Wave 161: /api/v1/rate/business hardening (DOS/Rate#5545)', () => {
             throw new Error('limit getter boom');
           },
         }),
+        Object.defineProperty({ allowed: true }, 'windowSeconds', {
+          enumerable: true,
+          get() {
+            throw new Error('windowSeconds getter boom');
+          },
+        }),
       ];
 
       for (const badLimit of badLimits) {
@@ -951,7 +968,7 @@ describe('Wave 161: /api/v1/rate/business hardening (DOS/Rate#5545)', () => {
         );
       }
 
-      // Clamps extreme/NaN retryAfterSeconds on 429
+      // Clamps extreme/NaN retryAfterSeconds and windowSeconds on 429
       await withStubbedRouteDeps(
         {
           businesses: {
@@ -962,6 +979,7 @@ describe('Wave 161: /api/v1/rate/business hardening (DOS/Rate#5545)', () => {
               remaining: -5,
               resetSeconds: 999_999,
               retryAfterSeconds: Number.POSITIVE_INFINITY,
+              windowSeconds: 999_999,
             }),
           },
         },
@@ -977,10 +995,51 @@ describe('Wave 161: /api/v1/rate/business hardening (DOS/Rate#5545)', () => {
             })
           );
           assert.equal(res.status, 429);
+          assert.equal(res.headers.get('ratelimit-limit'), '15');
+          assert.equal(res.headers.get('ratelimit-policy'), '15;w=86400');
           assert.equal(res.headers.get('retry-after'), '86400');
           assertSecurityHeaders(res, 'POST clamped 429', {
             expectMutationExpose: true,
           });
+        }
+      );
+
+      // Ignores prototype-polluted windowSeconds and falls back to 600
+      const proto = Object.prototype as Record<string, unknown>;
+      await withStubbedRouteDeps(
+        {
+          businesses: {
+            authenticateBusinessUser: async () => makeAuthOk(),
+            checkBusinessMutationRateLimit: () => ({
+              allowed: false,
+              limit: 15,
+              remaining: 0,
+              resetSeconds: 30,
+              retryAfterSeconds: 30,
+            }),
+          },
+        },
+        async (route) => {
+          proto.windowSeconds = 123;
+          try {
+            const res = await route.POST(
+              new NextRequest('https://rate.vn/api/v1/rate/business', {
+                method: 'POST',
+                headers: {
+                  origin: ALLOWED_ORIGIN,
+                  'content-type': 'application/json',
+                },
+                body: '{}',
+              })
+            );
+            assert.equal(res.status, 429);
+            assert.equal(res.headers.get('ratelimit-policy'), '15;w=600');
+            assertSecurityHeaders(res, 'POST polluted windowSeconds 429', {
+              expectMutationExpose: true,
+            });
+          } finally {
+            delete proto.windowSeconds;
+          }
         }
       );
     });
