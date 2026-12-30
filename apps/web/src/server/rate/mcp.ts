@@ -372,6 +372,7 @@ import {
 } from './mcp-completions';
 import {
   INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+  MAX_SHOPPING_INTENT_MATCH_LIMIT,
   checkIntentMatchDeploymentQuota,
   type IntentMatchQuotaCheckResult,
 } from './shopping-intent';
@@ -407,7 +408,7 @@ const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
 export const MAX_MCP_BODY_BYTES = 16_384;
 export const MAX_MCP_RESULT_ITEMS = 10;
 const DEFAULT_MCP_CHAIN_BRANCH_LIMIT = 20;
-const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
+export const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
 const MAX_MCP_CHAIN_BRANCH_OFFSET = 500;
 const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
 const MCP_RATE_LIMIT_MAX_REQUESTS = 60;
@@ -17013,7 +17014,7 @@ export function buildRateLlmsTxt(): string {
       '',
       `- Server Version: \`${MCP_SERVER_INFO.version}\` | Canonical Endpoint (\`POST\` JSON-RPC 2.0): ${CANONICAL_MCP_ORIGIN} (alias: ${CANONICAL_RATE_ORIGIN}/api/mcp) | MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
       `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json | Legacy Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
-      '- Protocol Versions: `2025-06-18`, `2025-03-26`, `2024-11-05` | Public read-only, no API key, body `<= 16384` bytes, `limit <= 10`, rate-limited (`429` + `Retry-After`).',
+      `- Protocol Versions: \`2025-06-18\`, \`2025-03-26\`, \`2024-11-05\` | Public read-only, no API key, body \`<= ${MAX_MCP_BODY_BYTES}\` bytes, \`limit <= ${MAX_MCP_RESULT_ITEMS}\` default (\`<= ${MAX_SHOPPING_INTENT_MATCH_LIMIT}\` for \`match_shopping_intent\`, \`<= ${MAX_MCP_CHAIN_BRANCH_LIMIT}\` for \`get_chain_branches\`), rate-limited (\`429\` + \`Retry-After\`).`,
       '',
       '### Read-Only MCP Tools (`POST https://mcp.rate.vn` / `POST /api/mcp`)',
       '',
@@ -17159,7 +17160,7 @@ export function buildRateLlmsFullTxt(): string {
       `- MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
       `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
-      `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
+      `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call default (${MAX_SHOPPING_INTENT_MATCH_LIMIT} for \`match_shopping_intent\`, ${MAX_MCP_CHAIN_BRANCH_LIMIT} for \`get_chain_branches\`), ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
       `- Surface Counts: ${MCP_TOOL_DEFINITIONS.length} tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} dynamic templates, ${MCP_PROMPT_DEFINITIONS.length} workflow prompts. Interactive autocomplete is available via \`completion/complete\`.`,
       '- Localization: The 16 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`); catalog/item tools add localized `display_name` while preserving raw `name`, while `advise_buy_or_wait` localizes `reasons` and `summary_markdown`.',
       '',
