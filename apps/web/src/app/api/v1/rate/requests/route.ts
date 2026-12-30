@@ -12,6 +12,7 @@ import {
 import { createLogger, serializeError } from '@/lib/logger';
 import {
   DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
   safeExtractCreatedRecordsFreshness,
   withPublicApiTelemetry,
 } from '@/server/rate/agent-telemetry';
@@ -1337,6 +1338,7 @@ function validateCreateReviewRequestResult(
 export function OPTIONS(_request?: Request) {
   try {
     const headers = buildRuntimeOptionsHeaders();
+    setSafeOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
     return new NextResponse(null, {
       status: 204,
       headers,
