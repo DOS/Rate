@@ -1093,9 +1093,10 @@ export default async function DevelopersPage({
 
             <TableContainer
               aria-labelledby="developers-endpoints-heading"
+              stacked
               className="rounded-[14px] border-[1px] border-solid border-border-subtle bg-surface"
             >
-              <Table className="w-full text-left text-[13px] text-fg-primary">
+              <Table className="w-full text-left text-[13px] text-fg-primary max-[992px]:block min-[992px]:table-fixed">
                 <TableCaption className="sr-only">
                   {t('endpointsTitle')}
                 </TableCaption>
@@ -1103,37 +1104,37 @@ export default async function DevelopersPage({
                   <TableRow>
                     <TableHead
                       scope="col"
-                      className="w-[90px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[10%]"
                     >
                       {t('thMethod')}
                     </TableHead>
                     <TableHead
                       scope="col"
-                      className="min-w-[250px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[25%]"
                     >
                       {t('thPath')}
                     </TableHead>
                     <TableHead
                       scope="col"
-                      className="min-w-[210px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[21%]"
                     >
                       {t('thQueryParams')}
                     </TableHead>
                     <TableHead
                       scope="col"
-                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[26%]"
                     >
                       {t('thDescription')}
                     </TableHead>
                     <TableHead
                       scope="col"
-                      className="min-w-[180px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary"
+                      className="border-b-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[12px] text-[13px] font-semibold text-fg-primary min-[992px]:w-[18%]"
                     >
                       {t('thCacheSecurity')}
                     </TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
+                <TableBody className="max-[992px]:block">
                   {apiEndpointsSpec.map((ep) => (
                     <TableRow
                       key={`${ep.method} ${ep.path}`}
@@ -1141,41 +1142,41 @@ export default async function DevelopersPage({
                     >
                       <TableCell
                         data-label={t('thMethod')}
-                        className="overflow-hidden px-[14px] py-[12px] align-top lg:overflow-visible"
+                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top [overflow-wrap:anywhere] max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
                       >
                         <Badge
                           variant={ep.method === 'GET' ? 'info' : 'danger'}
-                          className="font-mono"
+                          className="font-mono whitespace-nowrap"
                         >
                           {ep.method}
                         </Badge>
                       </TableCell>
                       <TableCell
                         data-label={t('thPath')}
-                        className="overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] font-bold break-all text-fg-primary lg:overflow-visible"
+                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] font-bold [overflow-wrap:anywhere] break-all text-fg-primary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
                       >
                         {ep.displayPath ?? ep.path}
                       </TableCell>
                       <TableCell
                         data-label={t('thQueryParams')}
-                        className="overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] break-words text-fg-secondary lg:overflow-visible"
+                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top font-mono text-[13px] [overflow-wrap:anywhere] break-words text-fg-secondary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
                       >
                         {ep.queryParams}
                       </TableCell>
                       <TableCell
                         data-label={t('thDescription')}
-                        className="overflow-hidden px-[14px] py-[12px] align-top text-[13px] text-fg-secondary lg:overflow-visible"
+                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top text-[13px] [overflow-wrap:anywhere] text-fg-secondary max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
                       >
                         {ep.summary}
                       </TableCell>
                       <TableCell
                         data-label={t('thCacheSecurity')}
-                        className="overflow-hidden px-[14px] py-[12px] align-top lg:overflow-visible"
+                        className="min-w-0 overflow-hidden px-[14px] py-[12px] align-top [overflow-wrap:anywhere] max-[992px]:text-left! max-[992px]:before:float-none! max-[992px]:before:mb-[4px]! max-[992px]:before:block! max-[992px]:before:text-fg-secondary! min-[992px]:overflow-visible"
                       >
                         <div className="text-[13px] font-semibold text-fg-primary">
                           {ep.auth}
                         </div>
-                        <div className="font-mono text-[13px] break-words text-fg-muted">
+                        <div className="font-mono text-[13px] [overflow-wrap:anywhere] break-words text-fg-muted">
                           {ep.cache}
                         </div>
                       </TableCell>
