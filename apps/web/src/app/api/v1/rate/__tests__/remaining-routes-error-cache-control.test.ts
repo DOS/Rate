@@ -229,6 +229,7 @@ async function testBehavioralErrorCacheControl() {
   assert.deepEqual(await dealsInvalidUrl400.json(), {
     ok: false,
     error: 'Invalid request URL',
+    code: 'INVALID_QUERY',
   });
 
   const dealsThrowingUrl500 = await dealsRoute.GET({
@@ -245,6 +246,7 @@ async function testBehavioralErrorCacheControl() {
   assert.deepEqual(await dealsThrowingUrl500.json(), {
     ok: false,
     error: 'Failed to load Cross-Platform Deal Radar',
+    code: 'INTERNAL_ERROR',
   });
 
   failDatabaseReads = true;
@@ -258,6 +260,7 @@ async function testBehavioralErrorCacheControl() {
     assert.deepEqual(await dealsDb503.json(), {
       ok: false,
       error: 'Deal radar is temporarily unavailable',
+      code: 'SERVICE_UNAVAILABLE',
     });
   } finally {
     failDatabaseReads = false;
