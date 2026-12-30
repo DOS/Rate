@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Opens, updates or closes the CI incident issue for one completed push run
-// of the Verify workflow or scheduled run of Agent Contract Probe
-// (DOS/Rate#1057, #1134, #6358). Run by .github/workflows/incident-report.yml
-// with the run in environment variables:
+// of the Verify workflow, scheduled run of Agent Contract Probe, or scheduled
+// / dispatched run of Production perf budget (DOS/Rate#1057, #1134, #6358,
+// #6830). Run by .github/workflows/incident-report.yml with the run in
+// environment variables:
 //
 //   REPO WORKFLOW BRANCH [EVENT] CONCLUSION RUN_ID RUN_ATTEMPT RUN_URL SHA COMMIT_TITLE
 //
@@ -216,13 +217,28 @@ export const isCurrentHead = (sha, headSha) =>
   sha.length > 0 &&
   sha === headSha;
 
+const PRODUCTION_PERF_WORKFLOW = 'Production perf budget';
+const LIVE_PROBE_WORKFLOWS = new Set([
+  'Agent Contract Probe',
+  PRODUCTION_PERF_WORKFLOW,
+]);
+
+const isLiveProbeRun = (event, workflow) => {
+  const cleanEvent = sanitizeInline(event, 40);
+  if (cleanEvent === 'schedule') return true;
+  return (
+    cleanEvent === 'workflow_dispatch' &&
+    LIVE_PROBE_WORKFLOWS.has(sanitizeInline(workflow, 120))
+  );
+};
+
 /**
- * Scheduled workflows probe live targets on a timer (e.g. https://rate.vn),
- * so a commit landing on the default branch during the run must not discard
- * the failure or recovery alert.
+ * Scheduled workflows and dispatched live-probe workflows test live targets
+ * (e.g. https://rate.vn), so a commit landing on the branch during the run
+ * must not discard the failure or recovery alert.
  */
-export const requiresCurrentHead = (event) =>
-  sanitizeInline(event, 40) !== 'schedule';
+export const requiresCurrentHead = (event, workflow) =>
+  !isLiveProbeRun(event, workflow);
 
 const describe = (jobs, names) => {
   const safeJobs = normalizeJobs(jobs);
@@ -310,31 +326,38 @@ export function failureBody(run, failing) {
     'unknown';
   const commitTitle = safeOwnGet(run, 'commitTitle');
   const safeFailing = normalizeStringList(failing, MAX_PENDING_JOBS);
-  const isScheduled = event === 'schedule';
+  const isLiveProbe = isLiveProbeRun(event, workflow);
+  const isProductionPerf = workflow === PRODUCTION_PERF_WORKFLOW;
+  const target = isProductionPerf ? 'https://rate.vn' : branch;
+  const refLine = isProductionPerf
+    ? `- Workflow ref commit (not the probed code, \`${branch}\`): \`${sha}\` ${codeSpan(commitTitle)}`
+    : `- Workflow ref commit (not the probed code): \`${sha}\` ${codeSpan(commitTitle)}`;
+  const closeHint = isProductionPerf
+    ? 'Agents: this is the first priority (AGENTS.md). Claim it, inspect the probe report, fix forward. The issue closes itself when every failing job passes on the next scheduled or dispatched run.'
+    : 'Agents: this is the first priority (AGENTS.md). Claim it, inspect the probe report, fix forward. The issue closes itself when every failing job passes on the next scheduled run.';
 
   return [
-    `**${workflow}** ${conclusion} on \`${branch}\`.`,
+    `**${workflow}** ${conclusion} on \`${target}\`.`,
     '',
     `- Run: ${url}`,
-    ...(isScheduled
-      ? [
-          '- Trigger: `schedule`',
-          `- Workflow ref commit (not the probed code): \`${sha}\` ${codeSpan(commitTitle)}`,
-        ]
+    ...(isLiveProbe
+      ? [`- Trigger: \`${event}\``, refLine]
       : [`- Commit: \`${sha}\` ${codeSpan(commitTitle)}`]),
     `- Failing jobs: ${safeFailing.join(', ') || 'unknown'}`,
     '',
-    isScheduled
-      ? 'Agents: this is the first priority (AGENTS.md). Claim it, inspect the probe report, fix forward. The issue closes itself when every failing job passes on the next scheduled run.'
+    isLiveProbe
+      ? closeHint
       : `Agents: this is the first priority (AGENTS.md). Claim it, find the breaking change, fix forward. The issue closes itself when every failing job passes on \`${branch}\` again.`,
   ].join('\n');
 }
 
 export function recoveredBody(run) {
+  const workflow = sanitizeInline(safeOwnGet(run, 'workflow'), 120);
   const event = sanitizeInline(safeOwnGet(run, 'event'), 40);
   const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
-  if (event === 'schedule') {
-    return `Recovered: ${url} passed (scheduled run).`;
+  if (isLiveProbeRun(event, workflow)) {
+    const triggerLabel = event === 'schedule' ? 'scheduled run' : `${event} run`;
+    return `Recovered: ${url} passed (${triggerLabel}).`;
   }
   const sha =
     sanitizeInline(safeOwnGet(run, 'sha'), 40).replaceAll('`', '').slice(0, 8) ||
@@ -344,6 +367,7 @@ export function recoveredBody(run) {
 }
 
 export function unverifiedBody(run, jobs, decision) {
+  const workflow = sanitizeInline(safeOwnGet(run, 'workflow'), 120);
   const event = sanitizeInline(safeOwnGet(run, 'event'), 40);
   const url = sanitizeRunUrl(safeOwnGet(run, 'url'));
   const sha =
@@ -355,10 +379,10 @@ export function unverifiedBody(run, jobs, decision) {
     safeOwnGet(decision, 'unverified'),
     MAX_PENDING_JOBS
   );
-  const head =
-    event === 'schedule'
-      ? `${url} passed (scheduled run), but it does not prove recovery`
-      : `${url} passed on \`${sha}\` (${codeSpan(commitTitle)}), but it does not prove recovery`;
+  const triggerLabel = event === 'schedule' ? 'scheduled run' : `${event} run`;
+  const head = isLiveProbeRun(event, workflow)
+    ? `${url} passed (${triggerLabel}), but it does not prove recovery`
+    : `${url} passed on \`${sha}\` (${codeSpan(commitTitle)}), but it does not prove recovery`;
   if (pending === null) {
     const which = unverified.length
       ? `: ${describe(jobs, unverified)} did not succeed`
@@ -370,6 +394,9 @@ export function unverifiedBody(run, jobs, decision) {
 
 export const incidentTitle = (run) => {
   const workflow = sanitizeInline(safeOwnGet(run, 'workflow'), 120) || 'unknown';
+  if (workflow === PRODUCTION_PERF_WORKFLOW) {
+    return `incident: ${workflow} failing on https://rate.vn`;
+  }
   const branch = sanitizeInline(safeOwnGet(run, 'branch'), 120) || 'unknown';
   return `incident: ${workflow} failing on ${branch}`;
 };
@@ -392,7 +419,7 @@ function main() {
     if (!run[key]) fail(`incident-report: ${key} is missing`);
   }
 
-  if (requiresCurrentHead(run.event)) {
+  if (requiresCurrentHead(run.event, run.workflow)) {
     const head = ghJson([
       'api',
       `repos/${repo}/commits/${encodeRef(run.branch)}`,

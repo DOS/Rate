@@ -32,6 +32,9 @@ test.skip(
 );
 const { defaultBrowserType: _, ...phone } = devices['Pixel 7'];
 test.use(phone);
+// Leave headroom above the bounded networkidle (10s), settle (1.5s) and
+// tracked inFlight poll (10s) waits for cold US->VN navigation.
+test.setTimeout(60_000);
 
 // The HTML of a category grows with its cards. Fitted on /smartphones (46
 // cards, 61.1 KB) and /laptops (11 cards, 39.6 KB): about 33 KB plus 0.61 KB a
@@ -83,11 +86,41 @@ async function countLeaderboardHubItems(
 
 async function load(page: import('@playwright/test').Page, path: string) {
   const { transfers, inFlight } = await recordTransfers(page);
-  expect((await page.goto(path))?.status()).toBe(200);
-  await page.waitForLoadState('networkidle');
-  await page.waitForTimeout(1500);
-  await expect.poll(inFlight, { timeout: 10_000 }).toBe(0);
-  return transfers;
+  const pendingRequests = new Set<import('@playwright/test').Request>();
+  const onRequest = (req: import('@playwright/test').Request) => {
+    pendingRequests.add(req);
+  };
+  const onDone = (req: import('@playwright/test').Request) => {
+    pendingRequests.delete(req);
+  };
+  page.on('request', onRequest);
+  page.on('requestfinished', onDone);
+  page.on('requestfailed', onDone);
+  try {
+    expect((await page.goto(path, { waitUntil: 'domcontentloaded' }))?.status()).toBe(200);
+    // Untracked third-party assets (e.g. external images or analytics) can stall
+    // networkidle from US CI runners even after all budgeted resources finish.
+    // Still fail via expect.poll(inFlight) if any tracked html/js/css/prefetch
+    // request remains open, and surface stalled URLs as a warning annotation.
+    try {
+      await page.waitForLoadState('networkidle', { timeout: 10_000 });
+    } catch (err) {
+      if (!(err instanceof Error) || err.name !== 'TimeoutError') throw err;
+      const stuck = [...pendingRequests]
+        .map((req) => `${req.resourceType()} ${req.url()}`)
+        .slice(0, 10);
+      const description = `${path}: networkidle timed out after 10s (inFlight tracked=${inFlight()}); pending=${JSON.stringify(stuck)}`;
+      console.warn(description);
+      test.info().annotations.push({ type: 'warning', description });
+    }
+    await page.waitForTimeout(1500);
+    await expect.poll(inFlight, { timeout: 10_000 }).toBe(0);
+    return transfers;
+  } finally {
+    page.off('request', onRequest);
+    page.off('requestfinished', onDone);
+    page.off('requestfailed', onDone);
+  }
 }
 
 function check(
