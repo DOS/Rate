@@ -1965,6 +1965,34 @@ async function main() {
       'text/markdown; charset=utf-8'
     );
     assert.equal(mcpNotFoundMdRes.headers.get('vary'), 'Accept');
+    assert.equal(
+      mcpNotFoundMdRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(mcpNotFoundMdRes.headers.get('link'), expectedMcpLinkHeader);
+
+    const mcpNotFoundJsonRes = localeProxy(
+      new NextRequest('https://mcp.rate.vn/does-not-exist', {
+        method: 'GET',
+        headers: {
+          host: 'mcp.rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'application/json',
+        },
+      })
+    );
+    assert.equal(mcpNotFoundJsonRes.status, 404);
+    assert.equal(
+      mcpNotFoundJsonRes.headers.get('content-type'),
+      'application/json; charset=utf-8'
+    );
+    assert.equal(mcpNotFoundJsonRes.headers.get('vary'), 'Accept');
+    assert.equal(
+      mcpNotFoundJsonRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(mcpNotFoundJsonRes.headers.get('link'), expectedMcpLinkHeader);
+    assert.equal(mcpNotFoundJsonRes.headers.get('cache-control'), 'no-store');
   }
 
   // api.rate.vn/ root Content-Signal, discovery Link, and CORS expose parity (#6646)
@@ -2038,9 +2066,38 @@ async function main() {
     assert.equal(postRes.status, 405);
     assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(postRes.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(postRes.headers.get('content-signal'), null);
-    assert.equal(postRes.headers.get('link'), null);
+    assert.equal(postRes.headers.get('content-signal'), expectedContentSignal);
+    assert.equal(postRes.headers.get('link'), expectedApiLinkHeader);
     assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+
+    const apiNotFoundRes = localeProxy(
+      new NextRequest('https://api.rate.vn/does-not-exist', {
+        method: 'GET',
+        headers: {
+          host: 'api.rate.vn',
+          'x-forwarded-proto': 'https',
+        },
+      })
+    );
+    assert.equal(apiNotFoundRes.status, 404);
+    assert.equal(
+      apiNotFoundRes.headers.get('content-type'),
+      'application/json; charset=utf-8'
+    );
+    assert.equal(apiNotFoundRes.headers.get('cache-control'), 'no-store');
+    assert.equal(
+      apiNotFoundRes.headers.get('x-robots-tag'),
+      'noindex, nofollow'
+    );
+    assert.equal(
+      apiNotFoundRes.headers.get('x-content-type-options'),
+      'nosniff'
+    );
+    assert.equal(
+      apiNotFoundRes.headers.get('content-signal'),
+      expectedContentSignal
+    );
+    assert.equal(apiNotFoundRes.headers.get('link'), expectedApiLinkHeader);
   }
 
   // rate.vn/mcp and /mcp/ protocol rewrites carry Content-Signal and Link parity (#6739)

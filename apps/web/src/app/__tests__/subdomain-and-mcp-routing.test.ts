@@ -996,8 +996,14 @@ async function main() {
     assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(postRes.headers.get('access-control-allow-origin'), '*');
     assert.equal(postRes.headers.get('access-control-expose-headers'), null);
-    assert.equal(postRes.headers.get('content-signal'), null);
-    assert.equal(postRes.headers.get('link'), null);
+    assert.equal(
+      postRes.headers.get('content-signal'),
+      expectedApiSubdomainContentSignal
+    );
+    assert.equal(
+      postRes.headers.get('link'),
+      expectedApiSubdomainDiscoveryLink
+    );
     assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(postRes.headers.get('cache-control'), 'no-store');
     assert.equal(postRes.headers.get('x-content-type-options'), 'nosniff');
