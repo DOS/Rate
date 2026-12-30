@@ -830,7 +830,9 @@ export default async function McpServerPage({
             <pre
               role="region"
               aria-labelledby="mcp-snippet-cursor"
-              className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
+              // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+              tabIndex={0}
+              className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-info focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
             >
               <code>{CURSOR_CLAUDE_CODE_SNIPPET}</code>
             </pre>
@@ -858,7 +860,9 @@ export default async function McpServerPage({
                   <pre
                     role="region"
                     aria-labelledby="mcp-snippet-claude-desktop"
-                    className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
+                    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                    tabIndex={0}
+                    className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-info focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                   >
                     <code>{CLAUDE_DESKTOP_SNIPPET}</code>
                   </pre>
@@ -874,7 +878,9 @@ export default async function McpServerPage({
                   <pre
                     role="region"
                     aria-labelledby="mcp-snippet-codex"
-                    className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-warning"
+                    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                    tabIndex={0}
+                    className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                   >
                     <code>{CHATGPT_CODEX_SNIPPET}</code>
                   </pre>
@@ -890,7 +896,9 @@ export default async function McpServerPage({
                   <pre
                     role="region"
                     aria-labelledby="mcp-snippet-gemini"
-                    className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info"
+                    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                    tabIndex={0}
+                    className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-info focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                   >
                     <code>{GEMINI_CLI_SNIPPET}</code>
                   </pre>
@@ -907,7 +915,9 @@ export default async function McpServerPage({
                 <pre
                   role="region"
                   aria-labelledby="mcp-snippet-curl"
-                  className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-warning"
+                  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                  tabIndex={0}
+                  className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                 >
                   <code>{CURL_PROBE_SNIPPET}</code>
                 </pre>
@@ -973,7 +983,7 @@ export default async function McpServerPage({
                       aria-hidden="true"
                       className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
                     />
-                    <span className="truncate">
+                    <span className="min-w-0 break-words">
                       {declutterCopy.toolGroupLabels[group.id]}
                     </span>
                   </span>

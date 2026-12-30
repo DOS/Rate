@@ -1054,7 +1054,7 @@ export default async function DevelopersPage({
                             aria-hidden="true"
                             className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
                           />
-                          <span className="truncate">
+                          <span className="min-w-0 break-words">
                             {declutterCopy.mcpGroupLabels[group.id]}
                           </span>
                         </span>
@@ -1088,18 +1088,36 @@ export default async function DevelopersPage({
                 </h3>
                 <div className="flex flex-col gap-[12px]">
                   <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
-                    <div className="mb-[8px] text-[13px] font-semibold text-fg-secondary">
+                    <div
+                      id="dev-snippet-mcp-client"
+                      className="mb-[8px] text-[13px] font-semibold text-fg-secondary"
+                    >
                       {t('mcpClientConfigLabel')}
                     </div>
-                    <pre className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-info">
+                    <pre
+                      role="region"
+                      aria-labelledby="dev-snippet-mcp-client"
+                      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                      tabIndex={0}
+                      className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-info focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                    >
                       {MCP_CLIENT_CONFIG_SNIPPET}
                     </pre>
                   </div>
                   <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]">
-                    <div className="mb-[8px] text-[13px] font-semibold text-fg-secondary">
+                    <div
+                      id="dev-snippet-mcp-curl"
+                      className="mb-[8px] text-[13px] font-semibold text-fg-secondary"
+                    >
                       {t('mcpCurlConfigLabel')}
                     </div>
-                    <pre className="mb-[0px] overflow-x-auto font-mono text-[13px] whitespace-pre text-ink-warning">
+                    <pre
+                      role="region"
+                      aria-labelledby="dev-snippet-mcp-curl"
+                      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                      tabIndex={0}
+                      className="mb-[0px] overflow-x-auto rounded-[4px] font-mono text-[13px] whitespace-pre text-ink-warning focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                    >
                       {MCP_JSON_RPC_CURL_SNIPPET}
                     </pre>
                   </div>
@@ -1370,7 +1388,7 @@ export default async function DevelopersPage({
                         aria-hidden="true"
                         className="shrink-0 text-fg-muted transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
                       />
-                      <span className="truncate">{group.label}</span>
+                      <span className="min-w-0 break-words">{group.label}</span>
                     </span>
                     <Badge variant="default" className="shrink-0">
                       {group.endpoints.length}{' '}

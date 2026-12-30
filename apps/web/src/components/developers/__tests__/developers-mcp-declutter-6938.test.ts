@@ -160,16 +160,22 @@ describe('DOS/Rate#6938 /developers and /mcp declutter + Safari IME safety', () 
       );
     }
 
-    // Code blocks never wrap rate.vn mid-word
-    assert.match(
-      src,
-      /<pre className="mb-\[0px\] overflow-x-auto font-mono text-\[13px\] whitespace-pre text-ink-info">/
-    );
-    assert.match(
-      src,
-      /<pre className="mb-\[0px\] overflow-x-auto font-mono text-\[13px\] whitespace-pre text-ink-warning">/
-    );
-    assert.doesNotMatch(src, /<pre[^>]*break-(?:all|words)/);
+    // Code blocks never wrap rate.vn mid-word and remain keyboard-focusable (WCAG 2.1.1 / scrollable-region-focusable)
+    const devPreTags = [...src.matchAll(/<pre\b[\s\S]*?>/g)].map((m) => m[0]);
+    assert.equal(devPreTags.length, 2);
+    for (const pre of devPreTags) {
+      assert.match(pre, /\brole="region"/);
+      assert.match(pre, /\baria-labelledby="dev-snippet-/);
+      assert.match(pre, /\btabIndex=\{0\}/);
+      assert.match(pre, /\boverflow-x-auto\b/);
+      assert.match(pre, /\bwhitespace-pre\b/);
+      assert.match(pre, /\bfocus-visible:outline-2\b/);
+      assert.doesNotMatch(
+        pre,
+        /\bwhitespace-pre-wrap\b|\bbreak-(?:all|words)\b/
+      );
+    }
+    assert.doesNotMatch(src, /<summary[\s\S]*?\btruncate\b[\s\S]*?<\/summary>/);
 
     // Prose width cap + @media screen content-visibility + accessible <summary>
     assert.match(
@@ -217,12 +223,22 @@ describe('DOS/Rate#6938 /developers and /mcp declutter + Safari IME safety', () 
     assert.match(dlMatch[0], /\btext-\[16px\]/);
     assert.match(dlMatch[0], /\bjustify-between\b/);
 
-    // Curl code block uses whitespace-pre without break-all
-    assert.match(
-      src,
-      /aria-labelledby="mcp-snippet-curl"[\s\S]*?overflow-x-auto font-mono text-\[13px\] whitespace-pre text-ink-warning/
-    );
-    assert.doesNotMatch(src, /<pre[^>]*break-all/);
+    // All 5 code blocks use whitespace-pre without break-all and remain keyboard-focusable (WCAG 2.1.1)
+    const mcpPreTags = [...src.matchAll(/<pre\b[\s\S]*?>/g)].map((m) => m[0]);
+    assert.equal(mcpPreTags.length, 5);
+    for (const pre of mcpPreTags) {
+      assert.match(pre, /\brole="region"/);
+      assert.match(pre, /\baria-labelledby="mcp-snippet-/);
+      assert.match(pre, /\btabIndex=\{0\}/);
+      assert.match(pre, /\boverflow-x-auto\b/);
+      assert.match(pre, /\bwhitespace-pre\b/);
+      assert.match(pre, /\bfocus-visible:outline-2\b/);
+      assert.doesNotMatch(
+        pre,
+        /\bwhitespace-pre-wrap\b|\bbreak-(?:all|words)\b/
+      );
+    }
+    assert.doesNotMatch(src, /<summary[\s\S]*?\btruncate\b[\s\S]*?<\/summary>/);
 
     // Accessible <summary>, prose cap, below-fold content-visibility
     assert.match(src, /data-testid="mcp-hero-subtitle"[\s\S]*?max-w-\[65ch\]/);
