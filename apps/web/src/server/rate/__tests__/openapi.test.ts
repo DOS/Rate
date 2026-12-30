@@ -5154,8 +5154,163 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6728: POST/PATCH /api/v1/rate/business/listings and
+  // POST /api/v1/rate/business/reviews/{reviewId}/reply 429 headers match
+  // exact runtime headers (EXPOSED_MUTATION_HEADERS excludes X-Rate-Data-Freshness).
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+    const {
+      BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+      BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
+      BUSINESS_REVIEW_REPLY_RATE_LIMIT,
+      BUSINESS_REVIEW_REPLY_WINDOW_SECONDS,
+    } = await import('@/server/rate/businesses');
+    const expectedExpose =
+      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After';
+    const webSrcDir = fileURLToPath(new URL('../../..', import.meta.url));
+    const cases: Array<{
+      label: string;
+      apiPath: string;
+      method: 'post' | 'patch';
+      routeFile: string;
+      limit: number;
+      windowSeconds: number;
+    }> = [
+      {
+        label: 'POST /api/v1/rate/business/listings',
+        apiPath: '/api/v1/rate/business/listings',
+        method: 'post',
+        routeFile: path.join(
+          webSrcDir,
+          'app/api/v1/rate/business/listings/route.ts'
+        ),
+        limit: BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+        windowSeconds: BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
+      },
+      {
+        label: 'PATCH /api/v1/rate/business/listings',
+        apiPath: '/api/v1/rate/business/listings',
+        method: 'patch',
+        routeFile: path.join(
+          webSrcDir,
+          'app/api/v1/rate/business/listings/route.ts'
+        ),
+        limit: BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+        windowSeconds: BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
+      },
+      {
+        label: 'POST /api/v1/rate/business/reviews/{reviewId}/reply',
+        apiPath: '/api/v1/rate/business/reviews/{reviewId}/reply',
+        method: 'post',
+        routeFile: path.join(
+          webSrcDir,
+          'app/api/v1/rate/business/reviews/[reviewId]/reply/route.ts'
+        ),
+        limit: BUSINESS_REVIEW_REPLY_RATE_LIMIT,
+        windowSeconds: BUSINESS_REVIEW_REPLY_WINDOW_SECONDS,
+      },
+    ];
+    for (const c of cases) {
+      const routeSource = fs.readFileSync(c.routeFile, 'utf8');
+      assert.ok(
+        routeSource.includes(
+          `const EXPOSED_MUTATION_HEADERS =\n  '${expectedExpose}';`
+        ),
+        `${c.label} route EXPOSED_MUTATION_HEADERS must match expected list`
+      );
+      const runtime429 = rateLimitExceededResponse(
+        'Too many requests. Please wait before trying again.',
+        {
+          'Cache-Control': 'private, no-store',
+          Vary: 'Origin',
+        },
+        c.windowSeconds,
+        {
+          limit: c.limit,
+          resetSeconds: c.windowSeconds,
+          windowSeconds: c.windowSeconds,
+        }
+      );
+      runtime429.headers.set('X-Content-Type-Options', 'nosniff');
+      runtime429.headers.set('Access-Control-Expose-Headers', expectedExpose);
+
+      const response429 = spec.paths[c.apiPath]?.[c.method]?.responses['429'];
+      assert.ok(response429, `${c.label} 429 must be documented`);
+      const desc = String(response429.description ?? '');
+      assert.match(desc, /RATE_LIMIT_EXCEEDED/);
+      assert.doesNotMatch(
+        desc,
+        /[\u2013\u2014]/,
+        `${c.label} 429 description must use ASCII hyphens only`
+      );
+      const headers429 = response429.headers;
+      assert.ok(headers429, `${c.label} 429 must document headers`);
+      assert.equal(
+        headers429['Cache-Control']?.schema?.example,
+        runtime429.headers.get('cache-control'),
+        `${c.label} Cache-Control mismatch`
+      );
+      assert.equal(
+        headers429.Vary?.schema?.example,
+        runtime429.headers.get('vary'),
+        `${c.label} Vary mismatch`
+      );
+      assert.equal(
+        headers429['X-Content-Type-Options']?.schema?.example,
+        runtime429.headers.get('x-content-type-options'),
+        `${c.label} X-Content-Type-Options mismatch`
+      );
+      assert.equal(
+        String(headers429['Retry-After']?.schema?.example),
+        runtime429.headers.get('retry-after'),
+        `${c.label} Retry-After mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Limit']?.schema?.example),
+        runtime429.headers.get('ratelimit-limit'),
+        `${c.label} RateLimit-Limit mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Remaining']?.schema?.example),
+        runtime429.headers.get('ratelimit-remaining'),
+        `${c.label} RateLimit-Remaining mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Reset']?.schema?.example),
+        runtime429.headers.get('ratelimit-reset'),
+        `${c.label} RateLimit-Reset mismatch`
+      );
+      assert.equal(
+        headers429['RateLimit-Policy']?.schema?.example,
+        runtime429.headers.get('ratelimit-policy'),
+        `${c.label} RateLimit-Policy mismatch`
+      );
+      const exposeHeader = headers429['Access-Control-Expose-Headers'];
+      assert.equal(
+        exposeHeader?.schema?.example,
+        expectedExpose,
+        `${c.label} Access-Control-Expose-Headers mismatch`
+      );
+      assert.ok(
+        !String(exposeHeader?.schema?.example ?? '').includes(
+          'X-Rate-Data-Freshness'
+        ),
+        `${c.label} Access-Control-Expose-Headers must exclude X-Rate-Data-Freshness`
+      );
+      const exposeDesc = String(exposeHeader?.description ?? '');
+      assert.match(exposeDesc, /X-Rate-Data-Freshness/);
+      assert.match(exposeDesc, /NOT included/i);
+      assert.doesNotMatch(
+        exposeDesc,
+        /[\u2013\u2014]/,
+        `${c.label} Access-Control-Expose-Headers description must use ASCII hyphens only`
+      );
+    }
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6729)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6728, #6729)`
   );
 }
 

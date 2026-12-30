@@ -9987,7 +9987,21 @@ function buildBaseRateOpenApiSpec(
             '429': rateLimitedResponse(
               'Listing mutation rate limit exceeded (30 requests per 10 minutes per user across POST and PATCH).',
               600,
-              30
+              30,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. `X-Rate-Data-Freshness` is NOT included.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+                  },
+                },
+              }
             ),
             '503': errorResponse('Business listings schema unavailable.'),
           },
@@ -10055,7 +10069,21 @@ function buildBaseRateOpenApiSpec(
             '429': rateLimitedResponse(
               'Listing mutation rate limit exceeded (30 requests per 10 minutes per user across POST and PATCH).',
               600,
-              30
+              30,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. `X-Rate-Data-Freshness` is NOT included.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+                  },
+                },
+              }
             ),
             '503': errorResponse('Business listings schema unavailable.'),
           },
@@ -10132,7 +10160,21 @@ function buildBaseRateOpenApiSpec(
             '429': rateLimitedResponse(
               'Review reply rate limit exceeded (30 requests per 10 minutes per user).',
               600,
-              30
+              30,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. `X-Rate-Data-Freshness` is NOT included.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+                  },
+                },
+              }
             ),
             '503': errorResponse('Reviews schema unavailable.'),
           },
