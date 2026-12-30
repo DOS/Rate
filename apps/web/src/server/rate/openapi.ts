@@ -555,6 +555,19 @@ function publicRateLimitedResponse(
   };
 }
 
+const ASSISTANT_PRIVATE_RESPONSE_HEADERS: Record<
+  string,
+  { description: string; schema: { type: string; example?: string | number } }
+> = {
+  'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+  Vary: ASSISTANT_VARY_HEADER,
+  'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+};
+
+function assistantErrorResponse(description: string): OpenApiResponse {
+  return errorResponse(description, { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS });
+}
+
 /**
  * 429 response for DOS Claw assistant endpoints: emits `Cache-Control: private, no-store`,
  * `Vary`, `X-Content-Type-Options: nosniff`, `Retry-After`, and
@@ -11257,6 +11270,7 @@ function buildBaseRateOpenApiSpec(
             '201': {
               description:
                 'Session created and bound to the caller with HMAC ownership token.',
+              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -11288,9 +11302,11 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Malformed JSON or invalid session options.'),
-            '403': errorResponse('Cross-origin request rejected.'),
-            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '400': assistantErrorResponse(
+              'Malformed JSON or invalid session options.'
+            ),
+            '403': assistantErrorResponse('Cross-origin request rejected.'),
+            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
               'Best-effort per-instance session creation burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP, 60/min per guest IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy` (`30;w=60` per caller+IP or `60;w=60` per guest IP).',
               30,
@@ -11302,9 +11318,16 @@ function buildBaseRateOpenApiSpec(
                   'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP, or `60;w=60` per guest IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
-            '502': errorResponse('Sanitized upstream assistant error.'),
-            '503': errorResponse('DOS Claw assistant is unavailable.'),
-            '504': errorResponse('Upstream assistant request timed out.'),
+            '500': assistantErrorResponse(
+              'Unexpected internal error while creating an assistant session (`code: "INTERNAL_ERROR"`).'
+            ),
+            '502': assistantErrorResponse(
+              'Sanitized upstream assistant error.'
+            ),
+            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '504': assistantErrorResponse(
+              'Upstream assistant request timed out.'
+            ),
           },
         },
         get: {
@@ -11348,6 +11371,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Sanitized session event history.',
+              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -11371,11 +11395,13 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Invalid sessionId or pagination parameter.'),
-            '403': errorResponse(
+            '400': assistantErrorResponse(
+              'Invalid sessionId or pagination parameter.'
+            ),
+            '403': assistantErrorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': errorResponse('Assistant session not found.'),
+            '404': assistantErrorResponse('Assistant session not found.'),
             '429': assistantRateLimitedResponse(
               'Best-effort per-instance session event burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy: 30;w=60`.',
               30,
@@ -11387,9 +11413,16 @@ function buildBaseRateOpenApiSpec(
                   'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
-            '502': errorResponse('Sanitized upstream assistant error.'),
-            '503': errorResponse('DOS Claw assistant is unavailable.'),
-            '504': errorResponse('Upstream assistant request timed out.'),
+            '500': assistantErrorResponse(
+              'Unexpected internal error while listing assistant session events (`code: "INTERNAL_ERROR"`).'
+            ),
+            '502': assistantErrorResponse(
+              'Sanitized upstream assistant error.'
+            ),
+            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '504': assistantErrorResponse(
+              'Upstream assistant request timed out.'
+            ),
           },
         },
       },
@@ -11459,6 +11492,7 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Server-Sent Events (`text/event-stream`) stream from DOS Claw or sanitized JSON fallback.',
+              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
               content: {
                 'text/event-stream': {
                   schema: { type: 'string' },
@@ -11477,14 +11511,14 @@ function buildBaseRateOpenApiSpec(
                 }),
               },
             },
-            '400': errorResponse(
+            '400': assistantErrorResponse(
               'Invalid JSON, empty message, or invalid pageContext.'
             ),
-            '403': errorResponse(
+            '403': assistantErrorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': errorResponse('Assistant session not found.'),
-            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '404': assistantErrorResponse('Assistant session not found.'),
+            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
               'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), shared guest daily sub-cap reached while member capacity remains (`GUEST_GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier: "guest", quotaScope: "guest_global_daily", limitPerDay, loginUnlocksDailyLimit: 50, retryAfterSeconds } }`), site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`), or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy` (`w=60` for minute burst buckets, `w=86400` for daily quota buckets).',
               10,
@@ -11498,11 +11532,18 @@ function buildBaseRateOpenApiSpec(
                   'Structured RFC RateLimit-Policy header for the triggered local bucket (`5;w=60` guest burst, `15;w=60` signed-in burst, `10;w=86400` guest session, `50;w=86400` guest network or signed-in daily, or `<limitPerDay>;w=86400` on `GUEST_GLOBAL_QUOTA_EXCEEDED` / `GLOBAL_QUOTA_EXCEEDED`; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
-            '502': errorResponse('Sanitized upstream assistant error.'),
-            '503': errorResponse(
+            '500': assistantErrorResponse(
+              'Unexpected internal error while handling the assistant message (`code: "INTERNAL_ERROR"`).'
+            ),
+            '502': assistantErrorResponse(
+              'Sanitized upstream assistant error.'
+            ),
+            '503': assistantErrorResponse(
               'Assistant unavailable, durable quota verification unavailable (`QUOTA_STORE_UNAVAILABLE`), or waking up (`AGENT_STARTING`).'
             ),
-            '504': errorResponse('Upstream assistant request timed out.'),
+            '504': assistantErrorResponse(
+              'Upstream assistant request timed out.'
+            ),
           },
         },
       },
@@ -11555,6 +11596,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Active assistant run interrupted.',
+              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -11572,14 +11614,14 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': assistantErrorResponse(
               'Invalid JSON or malformed sessionId or runId.'
             ),
-            '403': errorResponse(
+            '403': assistantErrorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': errorResponse('Assistant session not found.'),
-            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '404': assistantErrorResponse('Assistant session not found.'),
+            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
               'Best-effort per-instance interrupt burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy: 30;w=60`.',
               30,
@@ -11591,9 +11633,16 @@ function buildBaseRateOpenApiSpec(
                   'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
-            '502': errorResponse('Sanitized upstream assistant error.'),
-            '503': errorResponse('DOS Claw assistant is unavailable.'),
-            '504': errorResponse('Upstream assistant request timed out.'),
+            '500': assistantErrorResponse(
+              'Unexpected internal error while interrupting the assistant run (`code: "INTERNAL_ERROR"`).'
+            ),
+            '502': assistantErrorResponse(
+              'Sanitized upstream assistant error.'
+            ),
+            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '504': assistantErrorResponse(
+              'Upstream assistant request timed out.'
+            ),
           },
         },
       },
