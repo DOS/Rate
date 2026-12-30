@@ -2113,24 +2113,7 @@ export default function PriceHistorySection({
     validPoints,
   ]);
 
-  const omnibusAudit = useMemo<OmnibusPriceAuditResult>(() => {
-    if (selectedProductId !== 'ALL') {
-      const cached = omnibusByOffer.get(selectedProductId);
-      if (cached) return cached;
-      const selectedOa = offerAnalyses.find(
-        (oa) => oa.product_id === selectedProductId
-      );
-      return evaluateOmnibusPriceAudit({
-        ...omnibusSharedOpts,
-        points: validPoints.filter((pt) => pt.product_id === selectedProductId),
-        currentPriceVnd: selectedOa?.price_current ?? null,
-        claimedOriginalPriceVnd: selectedOa?.price_original ?? null,
-        currentInStockPriceVnd: null,
-        currentOfferUnavailable: true,
-        mode: 'offer',
-      });
-    }
-
+  const marketOmnibusAudit = useMemo<OmnibusPriceAuditResult>(() => {
     let bestClaimedOrig: number | null = null;
     if (safeCurrentMinPrice != null) {
       const atMin = offerAnalyses.filter(
@@ -2175,20 +2158,61 @@ export default function PriceHistorySection({
     allKnownOffersUnavailable,
     isUnavailId,
     offerAnalyses,
-    omnibusByOffer,
     omnibusSharedOpts,
     safeCurrentMinPrice,
     sectionCurrency,
+    validPoints,
+  ]);
+
+  const omnibusAudit = useMemo<OmnibusPriceAuditResult>(() => {
+    if (selectedProductId !== 'ALL') {
+      const cached = omnibusByOffer.get(selectedProductId);
+      if (cached) return cached;
+      const selectedOa = offerAnalyses.find(
+        (oa) => oa.product_id === selectedProductId
+      );
+      return evaluateOmnibusPriceAudit({
+        ...omnibusSharedOpts,
+        points: validPoints.filter((pt) => pt.product_id === selectedProductId),
+        currentPriceVnd: selectedOa?.price_current ?? null,
+        claimedOriginalPriceVnd: selectedOa?.price_original ?? null,
+        currentInStockPriceVnd: null,
+        currentOfferUnavailable: true,
+        mode: 'offer',
+      });
+    }
+    return marketOmnibusAudit;
+  }, [
+    marketOmnibusAudit,
+    offerAnalyses,
+    omnibusByOffer,
+    omnibusSharedOpts,
     selectedProductId,
     validPoints,
   ]);
 
   const tOmnibus: OmnibusVerdictTranslator = (key, values) =>
     tVerdict(key, values);
-  const omnibusCopy =
-    validPoints.length > 0 && omnibusAudit.currentPriceVnd != null
-      ? formatOmnibusAuditCopy(omnibusAudit, tOmnibus, locale, sectionCurrency)
+  const marketOmnibusCopy =
+    validPoints.length > 0 && marketOmnibusAudit.currentPriceVnd != null
+      ? formatOmnibusAuditCopy(
+          marketOmnibusAudit,
+          tOmnibus,
+          locale,
+          sectionCurrency
+        )
       : null;
+  const omnibusCopy =
+    selectedProductId === 'ALL'
+      ? marketOmnibusCopy
+      : validPoints.length > 0 && omnibusAudit.currentPriceVnd != null
+        ? formatOmnibusAuditCopy(
+            omnibusAudit,
+            tOmnibus,
+            locale,
+            sectionCurrency
+          )
+        : null;
 
   const activeNode =
     chartGeometry && activePointIndex != null
@@ -2268,17 +2292,17 @@ export default function PriceHistorySection({
             <span className="rate-tabular text-[1.125rem] leading-tight font-bold text-ink-danger">
               {formatVnd(history.currentMinPrice, locale)}
             </span>
-            {omnibusCopy && (
+            {marketOmnibusCopy && (
               <Badge
                 variant={
-                  omnibusCopy.cycleValueTone === 'good'
+                  marketOmnibusCopy.cycleValueTone === 'good'
                     ? 'success'
-                    : omnibusCopy.cycleValueTone === 'bad'
+                    : marketOmnibusCopy.cycleValueTone === 'bad'
                       ? 'danger'
                       : 'secondary'
                 }
               >
-                {omnibusCopy.cycleValueText}
+                {marketOmnibusCopy.cycleValueText}
               </Badge>
             )}
           </div>
