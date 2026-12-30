@@ -3989,13 +3989,13 @@ function buildBaseRateOpenApiSpec(
               { deploymentScopedOmission: true }
             ),
             '500': intentErrorResponse(
-              'Internal error while matching shopping intent against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` via `jsonApiError`).',
+              'Internal error while matching shopping intent against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` on both inner (`jsonApiError`) and outer (`NextResponse.json`) paths).',
               true,
               {
                 rateLimit: {
                   limit: 20,
                   remaining: 19,
-                  note: 'Omitted on `OPTIONS` 500.',
+                  note: 'Pre-charge errors and outer `POST` catch emit static policy headers (`20/20/60/20;w=60`, never `120;w=60`). Omitted on `OPTIONS` 500.',
                 },
               }
             ),
@@ -4006,11 +4006,12 @@ function buildBaseRateOpenApiSpec(
                 rateLimit: {
                   limit: 20,
                   remaining: 19,
+                  note: 'Pre-charge errors and outer `POST` catch emit static policy headers (`20/20/60/20;w=60`, never `120;w=60`).',
                 },
                 extraHeaders: {
                   'Retry-After': {
                     description:
-                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`).',
+                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`; outer `POST` catch 503 and data-unavailable 503 always emit `Retry-After: 5`).',
                     schema: { type: 'integer', example: 5 },
                   },
                 },
@@ -4180,13 +4181,13 @@ function buildBaseRateOpenApiSpec(
               { deploymentScopedOmission: true, includesIngressScope: true }
             ),
             '500': intentErrorResponse(
-              'Internal error while batch-checking shopping intents against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` via `jsonApiError`).',
+              'Internal error while batch-checking shopping intents against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` on both inner (`jsonApiError`) and outer (`NextResponse.json`) paths).',
               true,
               {
                 rateLimit: {
                   limit: 20,
                   remaining: 20,
-                  note: 'Pre-charge errors emit static policy headers (`20/20/60/20;w=60`). Omitted on `OPTIONS` 500.',
+                  note: 'Pre-charge errors and outer `POST` catch emit static policy headers (`20/20/60/20;w=60`, never `120;w=60`). Omitted on `OPTIONS` 500.',
                 },
               }
             ),
@@ -4197,12 +4198,12 @@ function buildBaseRateOpenApiSpec(
                 rateLimit: {
                   limit: 20,
                   remaining: 20,
-                  note: 'Pre-charge errors emit static policy headers (`20/20/60/20;w=60`).',
+                  note: 'Pre-charge errors and outer `POST` catch emit static policy headers (`20/20/60/20;w=60`, never `120;w=60`).',
                 },
                 extraHeaders: {
                   'Retry-After': {
                     description:
-                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`).',
+                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`; outer `POST` catch 503 and data-unavailable 503 always emit `Retry-After: 5`).',
                     schema: { type: 'integer', example: 5 },
                   },
                 },
