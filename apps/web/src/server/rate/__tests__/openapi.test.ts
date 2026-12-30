@@ -5612,8 +5612,191 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6731: POST /api/v1/rate/reviews and
+  // POST /api/v1/rate/products/{slug}/social-link 429 specs document exact
+  // runtime headers, shared-helper X-Rate-Data-Freshness note, and SQLSTATE
+  // 54000 provenance; ApiError.properties.code.description reflects current
+  // 429 RATE_LIMIT_EXCEEDED routes.
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+
+    const reviewsRuntime429 = rateLimitExceededResponse(
+      'Too many reviews',
+      {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+      86_400,
+      {
+        limit: 5,
+        resetSeconds: 86_400,
+        windowSeconds: 86_400,
+      }
+    );
+    const reviewsPost429 =
+      spec.paths['/api/v1/rate/reviews']?.post?.responses['429'];
+    assert.ok(
+      reviewsPost429,
+      'POST /api/v1/rate/reviews 429 must be documented'
+    );
+    const reviewsPost429Desc = String(reviewsPost429.description ?? '');
+    assert.match(reviewsPost429Desc, /RATE_LIMIT_EXCEEDED/);
+    assert.match(reviewsPost429Desc, /54000/);
+    assert.match(reviewsPost429Desc, /REVIEW_RPC_REJECTIONS/);
+    assert.match(reviewsPost429Desc, /5;w=86400/);
+    assert.doesNotMatch(
+      reviewsPost429Desc,
+      /[\u2013\u2014]/,
+      'POST /api/v1/rate/reviews 429 description must use ASCII hyphens only'
+    );
+    const reviewsPost429Headers = reviewsPost429.headers ?? {};
+    assert.equal(
+      reviewsPost429Headers['Cache-Control']?.schema?.example,
+      reviewsRuntime429.headers.get('cache-control')
+    );
+    assert.equal(
+      reviewsPost429Headers['X-Content-Type-Options']?.schema?.example,
+      reviewsRuntime429.headers.get('x-content-type-options')
+    );
+    assert.equal(
+      reviewsPost429Headers.Vary,
+      undefined,
+      'POST /api/v1/rate/reviews 429 does not emit Vary: Origin'
+    );
+    assert.equal(
+      String(reviewsPost429Headers['Retry-After']?.schema?.example),
+      reviewsRuntime429.headers.get('retry-after')
+    );
+    assert.equal(
+      String(reviewsPost429Headers['RateLimit-Limit']?.schema?.example),
+      reviewsRuntime429.headers.get('ratelimit-limit')
+    );
+    assert.equal(
+      String(reviewsPost429Headers['RateLimit-Remaining']?.schema?.example),
+      reviewsRuntime429.headers.get('ratelimit-remaining')
+    );
+    assert.equal(
+      String(reviewsPost429Headers['RateLimit-Reset']?.schema?.example),
+      reviewsRuntime429.headers.get('ratelimit-reset')
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Policy']?.schema?.example,
+      reviewsRuntime429.headers.get('ratelimit-policy')
+    );
+    assert.equal(
+      reviewsPost429Headers['Access-Control-Expose-Headers']?.schema?.example,
+      reviewsRuntime429.headers.get('access-control-expose-headers')
+    );
+    assert.match(
+      String(
+        reviewsPost429Headers['Access-Control-Expose-Headers']?.description ??
+          ''
+      ),
+      /X-Rate-Data-Freshness/
+    );
+
+    const socialRuntime429 = rateLimitExceededResponse(
+      'Daily submission limit reached (10 per 24h)',
+      {
+        'Cache-Control': 'private, no-store',
+        Vary: 'Origin',
+      },
+      86_400,
+      {
+        limit: 10,
+        resetSeconds: 86_400,
+        windowSeconds: 86_400,
+      }
+    );
+    const socialPost429 =
+      spec.paths['/api/v1/rate/products/{slug}/social-link']?.post?.responses[
+        '429'
+      ];
+    assert.ok(
+      socialPost429,
+      'POST /api/v1/rate/products/{slug}/social-link 429 must be documented'
+    );
+    const socialPost429Desc = String(socialPost429.description ?? '');
+    assert.match(socialPost429Desc, /RATE_LIMIT_EXCEEDED/);
+    assert.match(socialPost429Desc, /54000/);
+    assert.match(socialPost429Desc, /program_limit_exceeded/);
+    assert.match(socialPost429Desc, /10;w=86400/);
+    assert.doesNotMatch(
+      socialPost429Desc,
+      /[\u2013\u2014]/,
+      'POST /api/v1/rate/products/{slug}/social-link 429 description must use ASCII hyphens only'
+    );
+    const socialPost429Headers = socialPost429.headers ?? {};
+    assert.equal(
+      socialPost429Headers['Cache-Control']?.schema?.example,
+      socialRuntime429.headers.get('cache-control')
+    );
+    assert.equal(
+      socialPost429Headers.Vary?.schema?.example,
+      socialRuntime429.headers.get('vary')
+    );
+    assert.equal(
+      socialPost429Headers['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(
+      String(socialPost429Headers['Retry-After']?.schema?.example),
+      socialRuntime429.headers.get('retry-after')
+    );
+    assert.equal(
+      String(socialPost429Headers['RateLimit-Limit']?.schema?.example),
+      socialRuntime429.headers.get('ratelimit-limit')
+    );
+    assert.equal(
+      String(socialPost429Headers['RateLimit-Remaining']?.schema?.example),
+      socialRuntime429.headers.get('ratelimit-remaining')
+    );
+    assert.equal(
+      String(socialPost429Headers['RateLimit-Reset']?.schema?.example),
+      socialRuntime429.headers.get('ratelimit-reset')
+    );
+    assert.equal(
+      socialPost429Headers['RateLimit-Policy']?.schema?.example,
+      socialRuntime429.headers.get('ratelimit-policy')
+    );
+    assert.equal(
+      socialPost429Headers['Access-Control-Expose-Headers']?.schema?.example,
+      socialRuntime429.headers.get('access-control-expose-headers')
+    );
+    assert.match(
+      String(
+        socialPost429Headers['Access-Control-Expose-Headers']?.description ?? ''
+      ),
+      /X-Rate-Data-Freshness/
+    );
+
+    const apiErrorSchema = spec.components.schemas.ApiError as {
+      properties?: { code?: { description?: unknown } };
+    };
+    const apiErrorCodeDesc = String(
+      apiErrorSchema.properties?.code?.description ?? ''
+    );
+    assert.match(apiErrorCodeDesc, /RATE_LIMIT_EXCEEDED/);
+    assert.match(apiErrorCodeDesc, /\/reviews/);
+    assert.match(apiErrorCodeDesc, /\/api\/reviews\/\{id\}\/vote/);
+    assert.match(apiErrorCodeDesc, /\/products\/\{slug\}\/social-link/);
+    assert.match(apiErrorCodeDesc, /\/merchants\/\{id\}\/bait-report/);
+    assert.match(apiErrorCodeDesc, /\/business/);
+    assert.match(apiErrorCodeDesc, /\/watchlist\/unsubscribe/);
+    assert.match(apiErrorCodeDesc, /RATE_LIMITED/);
+    assert.match(apiErrorCodeDesc, /UPSTREAM_RATE_LIMITED/);
+    assert.match(apiErrorCodeDesc, /GUEST_GLOBAL_QUOTA_EXCEEDED/);
+    assert.match(apiErrorCodeDesc, /GLOBAL_QUOTA_EXCEEDED/);
+    assert.doesNotMatch(
+      apiErrorCodeDesc,
+      /[\u2013\u2014]/,
+      'ApiError.properties.code.description must use ASCII hyphens only'
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6726, #6728, #6729, #6730)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6726, #6728, #6729, #6730, #6731)`
   );
 }
 
