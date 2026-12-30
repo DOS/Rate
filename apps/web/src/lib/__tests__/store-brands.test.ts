@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatStoreDisplayLabel, resolveStoreBrand } from '../store-brands';
+import {
+  formatStoreDisplayLabel,
+  resolveOfferMerchantDisplay,
+  resolveStoreBrand,
+} from '../store-brands';
 
 test('resolveStoreBrand resolves Vietnamese platforms and domains with crisp monograms', () => {
   assert.equal(resolveStoreBrand('shopee').label, 'Shopee');
@@ -99,4 +103,48 @@ test('resolveStoreBrand emits pure ASCII monograms and WCAG AA badge contrast', 
   assert.equal(resolveStoreBrand('dienmayxanh').monogram, 'DM');
   assert.equal(resolveStoreBrand('didongviet').monogram, 'DD');
   assert.equal(resolveStoreBrand('Đức Huy Mobile').monogram, 'DH');
+});
+
+test('resolveOfferMerchantDisplay deduplicates identical merchant and store labels case-insensitively (#6921)', () => {
+  const dmxSame = resolveOfferMerchantDisplay('dienmayxanh', 'Điện Máy Xanh');
+  assert.equal(dmxSame.primaryLabel, 'Điện Máy Xanh');
+  assert.equal(dmxSame.showStoreBadgeOnSecondLine, false);
+  assert.equal(dmxSame.brand.monogram, 'DM');
+
+  const dmxCaseWs = resolveOfferMerchantDisplay(
+    'dienmayxanh',
+    '  điện   máy  xanh  '
+  );
+  assert.equal(dmxCaseWs.primaryLabel, 'Điện Máy Xanh');
+  assert.equal(dmxCaseWs.showStoreBadgeOnSecondLine, false);
+
+  const dmxPlatformFallback = resolveOfferMerchantDisplay(
+    'dienmayxanh',
+    'dienmayxanh'
+  );
+  assert.equal(dmxPlatformFallback.primaryLabel, 'Điện Máy Xanh');
+  assert.equal(dmxPlatformFallback.showStoreBadgeOnSecondLine, false);
+
+  const dmxEmpty = resolveOfferMerchantDisplay('dienmayxanh', null);
+  assert.equal(dmxEmpty.primaryLabel, 'Điện Máy Xanh');
+  assert.equal(dmxEmpty.showStoreBadgeOnSecondLine, false);
+
+  const shopeeSame = resolveOfferMerchantDisplay('shopee', 'shopee');
+  assert.equal(shopeeSame.primaryLabel, 'Shopee');
+  assert.equal(shopeeSame.showStoreBadgeOnSecondLine, false);
+
+  const shopeeDistinct = resolveOfferMerchantDisplay(
+    'shopee',
+    'Apple Flagship Store'
+  );
+  assert.equal(shopeeDistinct.primaryLabel, 'Apple Flagship Store');
+  assert.equal(shopeeDistinct.showStoreBadgeOnSecondLine, true);
+  assert.equal(shopeeDistinct.brand.label, 'Shopee');
+
+  const dmxBranch = resolveOfferMerchantDisplay(
+    'dienmayxanh',
+    'Điện Máy Xanh Quận 1'
+  );
+  assert.equal(dmxBranch.primaryLabel, 'Điện Máy Xanh Quận 1');
+  assert.equal(dmxBranch.showStoreBadgeOnSecondLine, true);
 });

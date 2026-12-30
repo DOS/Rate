@@ -224,6 +224,7 @@
   }
 
   .chd {
+    flex-wrap: nowrap;
     align-items: flex-start;
   }
 
@@ -231,6 +232,10 @@
   .lc,
   .rc {
     min-width: 0;
+  }
+
+  .cau {
+    flex: 1 1 0%;
   }
 
   .cdt {
