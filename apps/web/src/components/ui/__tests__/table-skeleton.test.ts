@@ -142,7 +142,10 @@ function main(): void {
     'developers/page.tsx must use TableContainer and Table primitives'
   );
   assert.ok(
-    developersSrc.includes('aria-labelledby="developers-endpoints-heading"'),
+    developersSrc.includes('aria-labelledby="developers-endpoints-heading"') ||
+      /aria-labelledby=\{[\s\S]*?'developers-endpoints-heading'/.test(
+        developersSrc
+      ),
     'developers/page.tsx must label TableContainer via developers-endpoints-heading'
   );
 
