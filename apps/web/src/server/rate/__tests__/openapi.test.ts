@@ -4460,13 +4460,32 @@ async function main() {
     );
     assert.match(
       String(reviews200Headers['RateLimit-Limit']?.description ?? ''),
-      /429 responses emit `RateLimit-Limit: 60` and `RateLimit-Policy: 60;w=60`/,
-      '/api/v1/rate/reviews GET 200 RateLimit-Limit must match 429 RateLimit-Policy'
+      /429 responses emit the tripped quota \(`RateLimit-Limit: 60`.*`20`.*`300`/,
+      '/api/v1/rate/reviews GET 200 RateLimit-Limit must document tripped 60/20/300 quotas on 429'
     );
     assert.match(
       String(reviews200Headers['RateLimit-Policy']?.description ?? ''),
-      /429 responses emit `RateLimit-Policy: 60;w=60`/i,
-      '/api/v1/rate/reviews GET 200 RateLimit-Policy must match 429 emission'
+      /429 responses emit `RateLimit-Policy: 60;w=60`.*`20;w=60`.*`300;w=60`/i,
+      '/api/v1/rate/reviews GET 200 RateLimit-Policy must document 60/20/300 policies on 429'
+    );
+    const reviews429Desc = String(
+      spec.paths['/api/v1/rate/reviews']?.get?.responses['429']?.description ??
+        ''
+    );
+    assert.match(
+      reviews429Desc,
+      /60;w=60/,
+      '/api/v1/rate/reviews GET 429 description must document 60;w=60'
+    );
+    assert.match(
+      reviews429Desc,
+      /20;w=60/,
+      '/api/v1/rate/reviews GET 429 description must document 20;w=60'
+    );
+    assert.match(
+      reviews429Desc,
+      /300;w=60/,
+      '/api/v1/rate/reviews GET 429 description must document 300;w=60'
     );
   }
   {
@@ -4614,9 +4633,197 @@ async function main() {
       );
     }
   }
+  {
+    const unsub429 =
+      spec.paths['/api/v1/rate/email/unsubscribe']?.post?.responses['429'];
+    assert.ok(
+      unsub429,
+      'POST /api/v1/rate/email/unsubscribe must define a 429 response'
+    );
+    const unsub429Headers = unsub429.headers ?? {};
+    assert.equal(unsub429Headers['Retry-After']?.schema?.example, 60);
+    assert.equal(unsub429Headers['RateLimit-Limit']?.schema?.example, 20);
+    assert.equal(unsub429Headers['RateLimit-Remaining']?.schema?.example, 0);
+    assert.equal(unsub429Headers['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(
+      unsub429Headers['RateLimit-Policy']?.schema?.example,
+      '20;w=60'
+    );
+    const unsub429Desc = String(unsub429.description ?? '');
+    assert.match(
+      unsub429Desc,
+      /`RateLimit-Policy: 120;w=60`/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must document `RateLimit-Policy: 120;w=60`'
+    );
+    assert.match(
+      unsub429Desc,
+      /`RateLimit-Policy: 20;w=60`/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must document `RateLimit-Policy: 20;w=60`'
+    );
+    assert.doesNotMatch(
+      unsub429Desc,
+      /[\u2013\u2014]/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must use ASCII hyphens only'
+    );
+  }
+
+  {
+    // DOS/Rate#6690: POST /api/v1/rate/onboarding/welcome 429 declares 20/min quota and RateLimit-Policy: 20;w=60.
+    const welcomePost = spec.paths['/api/v1/rate/onboarding/welcome']?.post;
+    assert.match(
+      String(welcomePost?.description ?? ''),
+      /20 req\/min per-IP/i,
+      'POST /api/v1/rate/onboarding/welcome description must document 20 req/min per-IP rate limit'
+    );
+    const welcome429 = welcomePost?.responses['429'];
+    assert.match(
+      String(welcome429?.description ?? ''),
+      /20 requests per minute/i,
+      'POST /api/v1/rate/onboarding/welcome 429 description must document 20 requests per minute'
+    );
+    const welcome429Headers = welcome429?.headers ?? {};
+    assert.equal(
+      welcome429Headers['Retry-After']?.schema?.example,
+      60,
+      'POST /api/v1/rate/onboarding/welcome 429 Retry-After must be 60'
+    );
+    assert.equal(
+      welcome429Headers['RateLimit-Limit']?.schema?.example,
+      20,
+      'POST /api/v1/rate/onboarding/welcome 429 RateLimit-Limit must be 20'
+    );
+    assert.equal(
+      welcome429Headers['RateLimit-Remaining']?.schema?.example,
+      0,
+      'POST /api/v1/rate/onboarding/welcome 429 RateLimit-Remaining must be 0'
+    );
+    assert.equal(
+      welcome429Headers['RateLimit-Reset']?.schema?.example,
+      60,
+      'POST /api/v1/rate/onboarding/welcome 429 RateLimit-Reset must be 60'
+    );
+    assert.equal(
+      welcome429Headers['RateLimit-Policy']?.schema?.example,
+      '20;w=60',
+      'POST /api/v1/rate/onboarding/welcome 429 RateLimit-Policy must be 20;w=60'
+    );
+  }
+
+  // DOS/Rate#6692: 429 Retry-After, RateLimit-Limit, RateLimit-Reset, and
+  // RateLimit-Policy examples match enforced runtime constants across 9 calls.
+  {
+    const { EXPERT_CLAIM_RATE_LIMIT, EXPERT_CLAIM_WINDOW_SECONDS } =
+      await import('@/server/rate/reviewer-profiles');
+    const {
+      ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      ITEM_VIEW_RATE_LIMIT_WINDOW_MS,
+    } = await import('@/server/rate/item-view-telemetry');
+    const {
+      REVIEW_REQUEST_CREATE_RATE_LIMIT,
+      REVIEW_REQUEST_CREATE_WINDOW_SECONDS,
+      REVIEW_REQUEST_WATCH_RATE_LIMIT,
+      REVIEW_REQUEST_WATCH_WINDOW_SECONDS,
+    } = await import('@/server/rate/review-requests');
+    const { BUSINESS_MUTATION_RATE_LIMIT, BUSINESS_MUTATION_WINDOW_SECONDS } =
+      await import('@/server/rate/businesses');
+
+    const expected429Headers: ReadonlyArray<{
+      apiPath: string;
+      method: 'post' | 'patch' | 'delete';
+      windowSeconds: number;
+      maxRequests: number;
+    }> = [
+      {
+        apiPath: '/api/v1/rate/products/{slug}/social-link',
+        method: 'post',
+        windowSeconds: 86_400,
+        maxRequests: 10,
+      },
+      {
+        apiPath: '/api/v1/rate/reviewers/{slug}/claim',
+        method: 'post',
+        windowSeconds: EXPERT_CLAIM_WINDOW_SECONDS,
+        maxRequests: EXPERT_CLAIM_RATE_LIMIT,
+      },
+      {
+        apiPath: '/api/v1/rate/reviews/{id}',
+        method: 'patch',
+        windowSeconds: 60,
+        maxRequests: 15,
+      },
+      {
+        apiPath: '/api/v1/rate/reviews/{id}',
+        method: 'delete',
+        windowSeconds: 60,
+        maxRequests: 15,
+      },
+      {
+        apiPath: '/api/v1/rate/telemetry/item-view',
+        method: 'post',
+        windowSeconds: ITEM_VIEW_RATE_LIMIT_WINDOW_MS / 1_000,
+        maxRequests: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      },
+      {
+        apiPath: '/api/v1/rate/requests',
+        method: 'post',
+        windowSeconds: REVIEW_REQUEST_CREATE_WINDOW_SECONDS,
+        maxRequests: REVIEW_REQUEST_CREATE_RATE_LIMIT,
+      },
+      {
+        apiPath: '/api/v1/rate/requests/{id}/watch',
+        method: 'post',
+        windowSeconds: REVIEW_REQUEST_WATCH_WINDOW_SECONDS,
+        maxRequests: REVIEW_REQUEST_WATCH_RATE_LIMIT,
+      },
+      {
+        apiPath: '/api/v1/rate/business',
+        method: 'post',
+        windowSeconds: BUSINESS_MUTATION_WINDOW_SECONDS,
+        maxRequests: BUSINESS_MUTATION_RATE_LIMIT,
+      },
+      {
+        apiPath: '/api/v1/rate/business',
+        method: 'patch',
+        windowSeconds: BUSINESS_MUTATION_WINDOW_SECONDS,
+        maxRequests: BUSINESS_MUTATION_RATE_LIMIT,
+      },
+    ];
+
+    for (const {
+      apiPath,
+      method,
+      windowSeconds,
+      maxRequests,
+    } of expected429Headers) {
+      const headers429 =
+        spec.paths[apiPath]?.[method]?.responses['429']?.headers;
+      const label = `${method.toUpperCase()} ${apiPath} 429`;
+      assert.ok(headers429, `${label} must document headers`);
+      assert.equal(
+        headers429['Retry-After']?.schema?.example,
+        windowSeconds,
+        `${label} Retry-After example mismatch`
+      );
+      assert.equal(
+        headers429['RateLimit-Limit']?.schema?.example,
+        maxRequests,
+        `${label} RateLimit-Limit example mismatch`
+      );
+      assert.equal(
+        headers429['RateLimit-Reset']?.schema?.example,
+        windowSeconds,
+        `${label} RateLimit-Reset example mismatch`
+      );
+      assert.equal(
+        headers429['RateLimit-Policy']?.schema?.example,
+        `${maxRequests};w=${windowSeconds}`,
+        `${label} RateLimit-Policy example mismatch`
+      );
+    }
+  }
 
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692)`
   );
 }
 

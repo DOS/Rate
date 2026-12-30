@@ -293,6 +293,12 @@ async function runTests() {
       rateLimiter: { allow: () => false },
     });
     assert.equal(res.status, 429);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('retry-after'), '60');
+    assert.equal(res.headers.get('ratelimit-limit'), '120');
+    assert.equal(res.headers.get('ratelimit-remaining'), '0');
+    assert.equal(res.headers.get('ratelimit-reset'), '60');
+    assert.equal(res.headers.get('ratelimit-policy'), '120;w=60');
 
     const uidReq = new Request(
       `https://rate.vn/api/v1/rate/email/unsubscribe?token=${encodeURIComponent(token)}`,
@@ -308,6 +314,12 @@ async function runTests() {
       uidRateLimiter: { allow: () => false },
     });
     assert.equal(uidRes.status, 429);
+    assert.equal(uidRes.headers.get('cache-control'), 'no-store');
+    assert.equal(uidRes.headers.get('retry-after'), '60');
+    assert.equal(uidRes.headers.get('ratelimit-limit'), '20');
+    assert.equal(uidRes.headers.get('ratelimit-remaining'), '0');
+    assert.equal(uidRes.headers.get('ratelimit-reset'), '60');
+    assert.equal(uidRes.headers.get('ratelimit-policy'), '20;w=60');
   }
 
   // 9. Burst valid RFC 8058 One-Click POSTs from a shared mail-provider egress IP across >120 distinct verified users succeed without IP throttling
@@ -444,6 +456,13 @@ async function runTests() {
     assert.equal(throttledInvalidRes.status, 429);
     assert.equal(throttledInvalidRes.headers.get('cache-control'), 'no-store');
     assert.equal(throttledInvalidRes.headers.get('retry-after'), '60');
+    assert.equal(throttledInvalidRes.headers.get('ratelimit-limit'), '120');
+    assert.equal(throttledInvalidRes.headers.get('ratelimit-remaining'), '0');
+    assert.equal(throttledInvalidRes.headers.get('ratelimit-reset'), '60');
+    assert.equal(
+      throttledInvalidRes.headers.get('ratelimit-policy'),
+      '120;w=60'
+    );
 
     // Malformed body attempts from a second IP are also throttled after maxRequests
     const malformedIp = '198.51.100.43';
@@ -548,6 +567,12 @@ async function runTests() {
       }
     );
     assert.equal(throttledUidRes.status, 429);
+    assert.equal(throttledUidRes.headers.get('cache-control'), 'no-store');
+    assert.equal(throttledUidRes.headers.get('retry-after'), '60');
+    assert.equal(throttledUidRes.headers.get('ratelimit-limit'), '20');
+    assert.equal(throttledUidRes.headers.get('ratelimit-remaining'), '0');
+    assert.equal(throttledUidRes.headers.get('ratelimit-reset'), '60');
+    assert.equal(throttledUidRes.headers.get('ratelimit-policy'), '20;w=60');
     assert.equal(webhookCalls, 20);
 
     // A distinct verified user on the same shared IP still succeeds
@@ -776,6 +801,12 @@ async function runTests() {
         uidRateLimiter: exhaustedUidLimiter,
       });
       assert.equal(res.status, 429);
+      assert.equal(res.headers.get('cache-control'), 'no-store');
+      assert.equal(res.headers.get('retry-after'), '60');
+      assert.equal(res.headers.get('ratelimit-limit'), '20');
+      assert.equal(res.headers.get('ratelimit-remaining'), '0');
+      assert.equal(res.headers.get('ratelimit-reset'), '60');
+      assert.equal(res.headers.get('ratelimit-policy'), '20;w=60');
       assert.equal(bodyReadAttempted, false);
       assert.equal(req.bodyUsed, false);
     }
@@ -862,6 +893,10 @@ async function runTests() {
       assert.equal(res.status, 429);
       assert.equal(res.headers.get('cache-control'), 'no-store');
       assert.equal(res.headers.get('retry-after'), '60');
+      assert.equal(res.headers.get('ratelimit-limit'), '120');
+      assert.equal(res.headers.get('ratelimit-remaining'), '0');
+      assert.equal(res.headers.get('ratelimit-reset'), '60');
+      assert.equal(res.headers.get('ratelimit-policy'), '120;w=60');
       assert.equal(bodyReadAttempted, false);
       assert.equal(req.bodyUsed, false);
       assert.equal(uidLimiterCalled, false);
@@ -1033,6 +1068,22 @@ async function runTests() {
     assert.equal(
       throttledMalformedWithValidToken.headers.get('retry-after'),
       '60'
+    );
+    assert.equal(
+      throttledMalformedWithValidToken.headers.get('ratelimit-limit'),
+      '120'
+    );
+    assert.equal(
+      throttledMalformedWithValidToken.headers.get('ratelimit-remaining'),
+      '0'
+    );
+    assert.equal(
+      throttledMalformedWithValidToken.headers.get('ratelimit-reset'),
+      '60'
+    );
+    assert.equal(
+      throttledMalformedWithValidToken.headers.get('ratelimit-policy'),
+      '120;w=60'
     );
     assert.equal(uidAllowCalls, 0);
     assert.equal(uidLimiter.peek(victimUid).remaining, 20);

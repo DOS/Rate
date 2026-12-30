@@ -1350,7 +1350,8 @@ export async function POST(
           return rateLimitExceededResponse(
             'Rate limit exceeded (maximum 60 vote actions per hour)',
             REVIEW_VOTE_CORS_HEADERS,
-            3600
+            3600,
+            { limit: 60, windowSeconds: 3600 }
           );
         }
         if (upsertCheck.kind !== 'rejected') {

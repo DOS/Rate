@@ -719,7 +719,11 @@ function enforceRateLimit(
         message,
         EMAIL_PREFERENCES_HEADERS,
         result.resetSeconds,
-        result
+        {
+          limit: result.limit,
+          resetSeconds: result.resetSeconds,
+          windowSeconds: 60,
+        }
       );
     }
     return null;
@@ -728,6 +732,7 @@ function enforceRateLimit(
     return rateLimitExceededResponse(message, EMAIL_PREFERENCES_HEADERS, 60, {
       limit: defaultLimit,
       resetSeconds: 60,
+      windowSeconds: 60,
     });
   }
   return null;

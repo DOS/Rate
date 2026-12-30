@@ -658,6 +658,8 @@ describe('bait-report Wave 152 hardening (DOS/Rate#5426)', () => {
       const quotaRes = await POST(makePostReq(VALID_REPORT_BODY), routeCtx());
       assert.equal(quotaRes.status, 429);
       assert.equal(quotaRes.headers.get('retry-after'), '86400');
+      assert.equal(quotaRes.headers.get('ratelimit-limit'), '10');
+      assert.equal(quotaRes.headers.get('ratelimit-policy'), '10;w=86400');
 
       // Nested 409 + 23505 -> triggers retry update and returns 200
       stubPostgrestEnvelopeSequence([

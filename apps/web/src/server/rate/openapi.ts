@@ -3025,7 +3025,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Trigger at-most-once Rate standalone onboarding welcome email',
           description:
-            'Authenticated endpoint invoked non-blockingly on a user first login to Rate (`DOS/Rate#4427`). Enforces the `RATE_ONBOARDING_EMAIL_ENABLED` kill-switch, claims delivery atomically via `rate.claim_onboarding_email`, sends a localized (`vi`, `en`, `cs`) welcome email through Brevo with RFC 8058 one-click unsubscribe headers, and records the final status (`sent`, `failed`, or `unknown`) via `rate.complete_onboarding_email`. Fails open when onboarding RPCs are not yet deployed and never leaks email PII in logs or responses. Always responds with `Cache-Control: private, no-store`.',
+            'Authenticated endpoint invoked non-blockingly on a user first login to Rate (`DOS/Rate#4427`). Enforces the `RATE_ONBOARDING_EMAIL_ENABLED` kill-switch, claims delivery atomically via `rate.claim_onboarding_email`, sends a localized (`vi`, `en`, `cs`) welcome email through Brevo with RFC 8058 one-click unsubscribe headers, and records the final status (`sent`, `failed`, or `unknown`) via `rate.complete_onboarding_email`. Fails open when onboarding RPCs are not yet deployed and never leaks email PII in logs or responses. Enforces a per-instance 20 req/min per-IP rate limit and always responds with `Cache-Control: private, no-store`.',
           tags: ['Platform Telemetry'],
           security: [{ SupabaseBearerAuth: [] }, { SupabaseCookieAuth: [] }],
           requestBody: {
@@ -3083,7 +3083,9 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Authentication required.'),
             '413': errorResponse('Request body exceeds 4,096 bytes.'),
             '429': rateLimitedResponse(
-              'Too many onboarding welcome requests from this client IP.'
+              'Too many onboarding welcome requests from this client IP (20 requests per minute per instance).',
+              60,
+              20
             ),
           },
         },
@@ -3258,7 +3260,9 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 2,048 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': rateLimitedResponse(
-              'More than 20 email preferences update requests per minute per user and client IP.'
+              'More than 20 email preferences update requests per minute per user and client IP.',
+              60,
+              20
             ),
             '500': errorResponse('Failed to update email preferences.'),
             '502': errorResponse(
@@ -3404,7 +3408,9 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 4,096 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': rateLimitedResponse(
-              'More than 120 unsubscribe requests per minute from this client IP or 20 per minute per account.'
+              'More than 120 unsubscribe requests per minute from this client IP (`RateLimit-Limit: 120`, `RateLimit-Policy: 120;w=60`) or 20 per minute per account (`RateLimit-Limit: 20`, `RateLimit-Policy: 20;w=60`).',
+              60,
+              20
             ),
             '502': errorResponse(
               'Unsubscribe persistence webhook failed (`code: "PERSIST_FAILED"`).'
@@ -6406,17 +6412,17 @@ function buildBaseRateOpenApiSpec(
                 ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
                 'RateLimit-Limit': {
                   description:
-                    'Static policy limit (120) emitted on 200 responses from shared public API CORS headers. Enforced per-instance limits are 60 req/min per client (plus 20 req/min per client and 300 req/min globally when `?cursor=` is present); 429 responses emit `RateLimit-Limit: 60` and `RateLimit-Policy: 60;w=60`.',
+                    'Static policy limit (120) emitted on 200 responses from shared public API CORS headers. Enforced per-instance limits are 60 req/min per client (plus 20 req/min per client and 300 req/min globally when `?cursor=` is present); 429 responses emit the tripped quota (`RateLimit-Limit: 60` for general reads, `20` for per-client `?cursor=`, or `300` for the global `?cursor=` ceiling).',
                   schema: { type: 'integer', example: 120 },
                 },
                 'RateLimit-Remaining': {
                   description:
-                    'Static policy limit (120) emitted on 200 responses (the request still consumes the enforced 60 req/min quota, plus 20 req/min per client and 300 req/min global quotas when `?cursor=` is present, but the live remaining count is not reported on 200; 429 responses emit `RateLimit-Remaining: 0`).',
+                    'Static policy limit (120) emitted on 200 responses (the request still consumes the enforced 60 req/min quota, plus 20 req/min per client and 300 req/min global quotas when `?cursor=` is present, but the live remaining count is not reported on 200; 429 responses emit `RateLimit-Remaining: 0` for the tripped quota).',
                   schema: { type: 'integer', example: 120 },
                 },
                 'RateLimit-Policy': {
                   description:
-                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on 200 responses (429 responses emit `RateLimit-Policy: 60;w=60`).',
+                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on 200 responses (429 responses emit `RateLimit-Policy: 60;w=60` for general reads, `20;w=60` for per-client `?cursor=`, or `300;w=60` for the global `?cursor=` ceiling).',
                   schema: { type: 'string', example: '120;w=60' },
                 },
               },
@@ -6465,7 +6471,7 @@ function buildBaseRateOpenApiSpec(
               'Product not found, or not published (`code: "NOT_FOUND"`).'
             ),
             '429': publicRateLimitedResponse(
-              'More than 60 requests per minute from this client IP, or more than 20 cursor-paginated requests per minute per client / 300 per minute globally when `?cursor=` is used (counted on each server instance).',
+              'More than 60 requests per minute from this client IP (`RateLimit-Limit: 60`, `RateLimit-Policy: 60;w=60`), or more than 20 cursor-paginated requests per minute per client (`RateLimit-Limit: 20`, `RateLimit-Policy: 20;w=60`) / 300 per minute globally (`RateLimit-Limit: 300`, `RateLimit-Policy: 300;w=60`) when `?cursor=` is used (counted on each server instance).',
               60,
               60
             ),
@@ -6784,7 +6790,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'Daily submission limit reached (10 per 24h).'
+              'Daily submission limit reached (10 per 24h).',
+              86_400,
+              10
             ),
           },
         },
@@ -6947,7 +6955,9 @@ function buildBaseRateOpenApiSpec(
             '409': errorResponse('Expert profile has already been claimed.'),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'More than 5 expert claim attempts per 10 minutes for this user.'
+              'More than 5 expert claim attempts per 10 minutes for this user.',
+              600,
+              5
             ),
             '503': errorResponse(
               'Expert claim service schema is not yet live.'
@@ -7069,7 +7079,7 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
             '404': errorResponse('Review not found.'),
-            '429': rateLimitedResponse('Too many review mutations.', 60),
+            '429': rateLimitedResponse('Too many review mutations.', 60, 15),
           },
         },
         delete: {
@@ -7106,7 +7116,7 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
             '404': errorResponse('Review not found.'),
-            '429': rateLimitedResponse('Too many review mutations.', 60),
+            '429': rateLimitedResponse('Too many review mutations.', 60, 15),
           },
         },
       },
@@ -7675,22 +7685,11 @@ function buildBaseRateOpenApiSpec(
             '415': errorResponse(
               'Request `Content-Type` is not `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
-            '429': (() => {
-              const base429 = rateLimitedResponse(
-                'Atomic cross-instance or L1 per-instance quota exceeded (more than 20 requests/min per client network, 60 requests/min for a single item, or deployment rate budget).'
-              );
-              return {
-                ...base429,
-                headers: {
-                  ...base429.headers,
-                  'RateLimit-Limit': {
-                    description:
-                      'Maximum requests permitted in the active 60-second rate-limit window.',
-                    schema: { type: 'integer', example: 20 },
-                  },
-                },
-              };
-            })(),
+            '429': rateLimitedResponse(
+              'Atomic cross-instance or L1 per-instance quota exceeded (more than 20 requests/min per client network, 60 requests/min for a single item, or deployment rate budget).',
+              60,
+              20
+            ),
             '500': errorResponse(
               'Unexpected internal error while handling the item view beacon (`code: "INTERNAL_ERROR"`).'
             ),
@@ -8533,7 +8532,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'More than 10 review requests per 10 minutes for this user.'
+              'More than 10 review requests per 10 minutes for this user.',
+              600,
+              10
             ),
             '503': errorResponse(
               'Review requests temporarily unavailable during rollout.'
@@ -8664,7 +8665,9 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse('Review request not found.'),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'More than 30 watch updates per minute for this user.'
+              'More than 30 watch updates per minute for this user.',
+              60,
+              30
             ),
             '503': errorResponse(
               'Review request watching temporarily unavailable during rollout.'
@@ -9612,8 +9615,8 @@ function buildBaseRateOpenApiSpec(
             ),
             '429': rateLimitedResponse(
               'Business mutation rate limit exceeded (15 requests per 10 minutes per user across POST and PATCH).',
-              60,
-              60
+              600,
+              15
             ),
             '503': errorResponse(
               'Business profiles schema unavailable or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504).'
@@ -9694,8 +9697,8 @@ function buildBaseRateOpenApiSpec(
             ),
             '429': rateLimitedResponse(
               'Business mutation rate limit exceeded (15 requests per 10 minutes per user across POST and PATCH).',
-              60,
-              60
+              600,
+              15
             ),
             '503': errorResponse(
               'Business profiles schema unavailable or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504).'

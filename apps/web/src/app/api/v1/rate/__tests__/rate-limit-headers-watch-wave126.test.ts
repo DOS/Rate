@@ -155,7 +155,8 @@ function assertThrottledRateLimitHeaders(
   res: Response,
   expectedLimit: number,
   expectedResetSeconds: number,
-  label: string
+  label: string,
+  expectedPolicy: string | null = null
 ): void {
   assert.equal(res.status, 429, `${label}: expected HTTP 429`);
   assertPrivateNoStore(res, label);
@@ -181,8 +182,10 @@ function assertThrottledRateLimitHeaders(
   );
   assert.equal(
     res.headers.get('ratelimit-policy'),
-    null,
-    `${label}: 429 must not leak default RateLimit-Policy`
+    expectedPolicy,
+    expectedPolicy === null
+      ? `${label}: 429 must not leak default RateLimit-Policy`
+      : `${label}: 429 RateLimit-Policy mismatch`
   );
   const exposed = (
     res.headers.get('access-control-expose-headers') ?? ''
@@ -191,6 +194,12 @@ function assertThrottledRateLimitHeaders(
     exposed.includes('retry-after') && exposed.includes('ratelimit-limit'),
     `${label}: 429 Access-Control-Expose-Headers must expose Retry-After and RateLimit-Limit`
   );
+  if (expectedPolicy !== null) {
+    assert.ok(
+      exposed.includes('ratelimit-policy'),
+      `${label}: 429 Access-Control-Expose-Headers must expose RateLimit-Policy`
+    );
+  }
 }
 
 function makeSimpleReviewRequestsClient(): ReviewRequestsSchemaClient {
@@ -1344,7 +1353,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledRes,
         10,
         86_400,
-        'bait-report POST 429'
+        'bait-report POST 429',
+        '10;w=86400'
       );
     } finally {
       globalThis.fetch = originalFetch;

@@ -1512,6 +1512,7 @@ async function handlePost(
             {
               limit: BAIT_REPORT_RATE_LIMIT,
               resetSeconds: BAIT_REPORT_WINDOW_SECONDS,
+              windowSeconds: BAIT_REPORT_WINDOW_SECONDS,
             }
           )
         );
