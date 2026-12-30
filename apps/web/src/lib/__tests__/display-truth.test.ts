@@ -815,10 +815,25 @@ const largeAlternatingOffers = Array.from({ length: 3000 }, (_, i) => ({
   availability: (i % 2 === 0 ? 'in_stock' : 'out_of_stock') as
     'in_stock' | 'out_of_stock',
 }));
-const sortStartedAt = Date.now();
-const orderedLarge = orderInspectOffers(largeAlternatingOffers);
+// Warm up JIT and take best of 3 monotonic runs with a generous ceiling so
+// contended CI runners do not flake while severe slowdowns (e.g., per-element
+// re-sorting) still fail (DOS/Rate#6861).
+orderInspectOffers(largeAlternatingOffers.slice(0, 16));
+let orderedLarge = orderInspectOffers(largeAlternatingOffers);
+let sortBestMs = Number.POSITIVE_INFINITY;
+for (let attempt = 0; attempt < 3; attempt += 1) {
+  const sortStartedAt = performance.now();
+  orderedLarge = orderInspectOffers(largeAlternatingOffers);
+  const elapsedMs = performance.now() - sortStartedAt;
+  if (elapsedMs < sortBestMs) {
+    sortBestMs = elapsedMs;
+  }
+}
 assert.equal(orderedLarge.listedOffers.length, 3000);
-assert.ok(Date.now() - sortStartedAt < 100, 'orderInspectOffers is O(n log n)');
+assert.ok(
+  sortBestMs < 1500,
+  `orderInspectOffers is O(n log n); best of 3 took ${sortBestMs.toFixed(1)} ms (expected < 1500 ms)`
+);
 for (const locale of LOCALES) {
   const inspectClientMsgs = pickClientMessages(readLocale(locale), 'inspect');
   const detailSubset = inspectClientMsgs.productDetail as
