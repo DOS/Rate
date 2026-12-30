@@ -10,13 +10,7 @@ import {
   useTransition,
   type CSSProperties,
 } from 'react';
-import AiDealHuntButton from '@/components/ai/AiDealHuntButton';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
-import {
-  isAiDealHuntCategorySupported,
-  isAiDealHuntCurrencySupported,
-  type AiDealHuntLocale,
-} from '@/lib/ai-deal-hunt-bridge';
 import {
   extractVariantItemKeys,
   resolveActiveVariantItem,
@@ -420,28 +414,12 @@ export interface MobileQuickDockLabels {
   readonly askAi: string;
 }
 
-function inferDockLocaleFromLabels(
-  labels: MobileQuickDockLabels
-): AiDealHuntLocale {
-  const sample =
-    `${labels.askAi} ${labels.compare} ${labels.watchPrice}`.toLowerCase();
-  if (
-    sample.includes('ask rate ai') ||
-    sample.includes('compare') ||
-    sample.includes('watch price')
-  ) {
-    return 'en';
-  }
-  return 'vi';
-}
-
 export interface MobileQuickDockProps {
   readonly item: MobileQuickDockItem;
   readonly variantItems?: Readonly<Record<string, MobileQuickDockItem>>;
   readonly defaultVariantKey?: string;
   readonly showWatchPrice: boolean;
   readonly labels: MobileQuickDockLabels;
-  readonly locale?: AiDealHuntLocale;
   readonly testId?: string;
 }
 
@@ -451,7 +429,6 @@ export default function MobileQuickDock({
   defaultVariantKey = '',
   showWatchPrice,
   labels,
-  locale,
   testId = 'pdv-mobile-quick-dock',
 }: MobileQuickDockProps) {
   const variantKeys = useMemo(
@@ -468,18 +445,6 @@ export default function MobileQuickDock({
   const safeSlug = safeItem.slug;
   const safeWatchSlug = sanitizeWatchlistPresenceSlug(safeSlug);
   const showAskAi = isRateAssistantEnabled();
-  const dockCategorySlug =
-    safeItem.categorySlug ??
-    (typeof safeItem.categoryPath === 'string'
-      ? safeItem.categoryPath.replace(/^\/+/, '').split('/')[0]
-      : undefined);
-  const showDealHunt = Boolean(
-    showWatchPrice &&
-    safeWatchSlug &&
-    isAiDealHuntCurrencySupported(safeItem.currency) &&
-    isAiDealHuntCategorySupported(dockCategorySlug)
-  );
-  const dockLocale = locale ?? inferDockLocaleFromLabels(labels);
   const colCount = resolveMobileDockColumns({
     showWatchPrice: Boolean(showWatchPrice && safeWatchSlug),
     showAskAi,
@@ -828,88 +793,76 @@ export default function MobileQuickDock({
         WebkitBackdropFilter: 'blur(12px)',
       }}
     >
-      <div className="mx-auto flex max-w-[560px] flex-col gap-[6px]">
-        {showDealHunt && (
-          <AiDealHuntButton
-            productName={safeItem.name}
-            brand={safeItem.brand}
-            categorySlug={dockCategorySlug}
-            lowestVerifiedPrice={safeItem.min_price}
-            currency={safeItem.currency}
-            locale={dockLocale}
-            className="w-full min-h-[44px]"
-            testId="mobile-dock-ai-deal-hunt"
-          />
-        )}
-        <div
-          className="grid gap-[6px] min-[400px]:gap-[8px]"
-          style={
-            {
-              '--rate-dock-cols': String(colCount),
-              gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))`,
-            } as CSSProperties
-          }
+      {/* One row only, so the dock stays under 10% of a phone viewport. The AI
+          deal-hunt action lives in the price strip (pdv-ai-deal-hunt-btn). */}
+      <div
+        className="mx-auto grid max-w-[560px] gap-[6px] min-[400px]:gap-[8px]"
+        style={
+          {
+            '--rate-dock-cols': String(colCount),
+            gridTemplateColumns: `repeat(${colCount}, minmax(0, 1fr))`,
+          } as CSSProperties
+        }
+      >
+        <button
+          type="button"
+          data-testid="mobile-dock-compare"
+          aria-pressed={optimisticCompared}
+          aria-label={formatMobileDockAriaLabel(compareLabel, safeItem.name)}
+          onClick={handleCompareToggle}
+          className={cn(
+            dockActionBase,
+            optimisticCompared && dockActionActive,
+            limitAlert && dockActionWarn
+          )}
         >
+          <SpriteIcon
+            name={optimisticCompared ? 'checkLg' : 'arrowLeftRight'}
+            className="shrink-0 text-[14px]"
+            aria-hidden="true"
+          />
+          <span className="truncate">{compareLabel}</span>
+        </button>
+
+        {showWatchPrice && safeWatchSlug && (
           <button
             type="button"
-            data-testid="mobile-dock-compare"
-            aria-pressed={optimisticCompared}
-            aria-label={formatMobileDockAriaLabel(compareLabel, safeItem.name)}
-            onClick={handleCompareToggle}
+            data-testid="mobile-dock-watch"
+            aria-pressed={optimisticWatched}
+            aria-label={formatMobileDockAriaLabel(watchLabel, safeItem.name)}
+            onClick={handleWatchToggle}
             className={cn(
               dockActionBase,
-              optimisticCompared && dockActionActive,
-              limitAlert && dockActionWarn
+              optimisticWatched && dockActionActive
             )}
           >
             <SpriteIcon
-              name={optimisticCompared ? 'checkLg' : 'arrowLeftRight'}
+              name={optimisticWatched ? 'bellFill' : 'bell'}
               className="shrink-0 text-[14px]"
               aria-hidden="true"
             />
-            <span className="truncate">{compareLabel}</span>
+            <span className="truncate">{watchLabel}</span>
           </button>
+        )}
 
-          {showWatchPrice && safeWatchSlug && (
-            <button
-              type="button"
-              data-testid="mobile-dock-watch"
-              aria-pressed={optimisticWatched}
-              aria-label={formatMobileDockAriaLabel(watchLabel, safeItem.name)}
-              onClick={handleWatchToggle}
-              className={cn(
-                dockActionBase,
-                optimisticWatched && dockActionActive
-              )}
-            >
-              <SpriteIcon
-                name={optimisticWatched ? 'bellFill' : 'bell'}
-                className="shrink-0 text-[14px]"
-                aria-hidden="true"
-              />
-              <span className="truncate">{watchLabel}</span>
-            </button>
-          )}
-
-          {showAskAi && (
-            <button
-              type="button"
-              data-testid="mobile-dock-ask-ai"
-              aria-controls={ASSISTANT_SIDEBAR_ID}
-              aria-expanded={assistantOpen}
-              aria-label={formatMobileDockAriaLabel(askAiLabel, safeItem.name)}
-              onClick={handleAskAi}
-              className={cn(dockActionBase, dockActionPrimary)}
-            >
-              <SpriteIcon
-                name="starFill"
-                className="shrink-0 text-[14px]"
-                aria-hidden="true"
-              />
-              <span className="truncate">{askAiLabel}</span>
-            </button>
-          )}
-        </div>
+        {showAskAi && (
+          <button
+            type="button"
+            data-testid="mobile-dock-ask-ai"
+            aria-controls={ASSISTANT_SIDEBAR_ID}
+            aria-expanded={assistantOpen}
+            aria-label={formatMobileDockAriaLabel(askAiLabel, safeItem.name)}
+            onClick={handleAskAi}
+            className={cn(dockActionBase, dockActionPrimary)}
+          >
+            <SpriteIcon
+              name="starFill"
+              className="shrink-0 text-[14px]"
+              aria-hidden="true"
+            />
+            <span className="truncate">{askAiLabel}</span>
+          </button>
+        )}
       </div>
     </div>
   );

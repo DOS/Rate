@@ -1,10 +1,10 @@
 /* Pure-CSS horizontal scrollability fade hints (DOS/Rate#4148).
-   Base rule provides touch momentum, scroll chaining containment, and keyboard
-   focus clearance as a clean graceful fallback in browsers without CSS
-   Scroll-Driven Animations. Supporting browsers progressively enhance with a
-   scroll(self inline) mask-image that stays 100% opaque when content fits,
-   fades the right edge at scroll start, fades both edges mid-scroll, and clears
-   the right fade at scroll end so trailing items remain completely legible. */
+   Base rule provides touch momentum, scroll chaining containment, keyboard
+   focus clearance, and a mask-image that stays 100% opaque while both fade
+   lengths are 0px. Browsers with CSS Scroll-Driven Animations drive the lengths
+   from scroll(self inline): right edge at scroll start, both edges mid-scroll,
+   no right fade at scroll end so trailing items remain completely legible.
+   Without them a component may set the lengths itself (ProductDetailJumpBar). */
 
 @property --rate-scroll-fade-l {
   syntax: '<length>';
@@ -23,6 +23,20 @@
     overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
     scroll-padding-inline: 28px;
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0px,
+      rgb(0 0 0) var(--rate-scroll-fade-l, 0px),
+      rgb(0 0 0) calc(100% - var(--rate-scroll-fade-r, 0px)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent 0px,
+      rgb(0 0 0) var(--rate-scroll-fade-l, 0px),
+      rgb(0 0 0) calc(100% - var(--rate-scroll-fade-r, 0px)),
+      transparent 100%
+    );
   }
 
   .scrollFadeRail {
@@ -32,20 +46,6 @@
 
   @supports (animation-timeline: scroll()) {
     .scrollFadeX {
-      -webkit-mask-image: linear-gradient(
-        to right,
-        transparent 0px,
-        rgb(0 0 0) var(--rate-scroll-fade-l, 0px),
-        rgb(0 0 0) calc(100% - var(--rate-scroll-fade-r, 0px)),
-        transparent 100%
-      );
-      mask-image: linear-gradient(
-        to right,
-        transparent 0px,
-        rgb(0 0 0) var(--rate-scroll-fade-l, 0px),
-        rgb(0 0 0) calc(100% - var(--rate-scroll-fade-r, 0px)),
-        transparent 100%
-      );
       animation-name: scrollFadeInline;
       animation-duration: 1ms;
       animation-timing-function: linear;

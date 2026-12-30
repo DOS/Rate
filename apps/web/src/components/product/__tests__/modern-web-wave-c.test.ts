@@ -299,6 +299,9 @@ describe('Wave C: Mobile Thumb-Zone Quick Dock (DOS/Rate#4225)', () => {
         false,
         'mobile-dock-ask-ai must not use boxed rate-icon-star tile'
       );
+      // One row only (DOS/Rate#6924): AI deal hunt lives in the price strip.
+      assert.equal(fullHtml.includes('ai-deal-hunt'), false);
+      assert.equal(fullHtml.match(/min-h-\[44px\]/g)?.length, 3);
       // Never collides with hero .rate-chip-btn selector counts.
       assert.equal(fullHtml.includes('rate-chip-btn'), false);
 
@@ -370,6 +373,8 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
 
     const pdvSrc = readFileSync(pdvPagePath, 'utf8');
     for (const marker of [
+      // Renders pdv-ai-deal-hunt-btn, the only AI deal-hunt entry on phones.
+      '<ProductShareAuditButton',
       'ProductDetailJumpBar',
       'MobileQuickDock',
       'testId="pdv-bayesian-info"',
