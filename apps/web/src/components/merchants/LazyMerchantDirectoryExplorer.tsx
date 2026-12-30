@@ -710,8 +710,19 @@ export function observeMerchantDirectoryFacadeInteraction(
     const details = container.querySelector<HTMLDetailsElement>(
       '[data-testid="merchant-secondary-filters"]'
     );
-    if (details && details.open === true) {
-      pending.secondaryFiltersOpen = true;
+    if (details) {
+      pending.secondaryFiltersOpen = details.open === true;
+    }
+  };
+
+  const handleToggle = (event: Event) => {
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      readAttr(target, 'data-testid') === 'merchant-secondary-filters'
+    ) {
+      pending.secondaryFiltersOpen =
+        (target as HTMLDetailsElement).open === true;
     }
   };
 
@@ -888,6 +899,14 @@ export function observeMerchantDirectoryFacadeInteraction(
     }
   }
 
+  let toggleAttached = false;
+  try {
+    container.addEventListener('toggle', handleToggle, true);
+    toggleAttached = true;
+  } catch {
+    // Ignore attachment errors in non-standard environments.
+  }
+
   let controlsPointerEnterAttached = false;
   if (controlsEl && typeof controlsEl.addEventListener === 'function') {
     try {
@@ -927,6 +946,13 @@ export function observeMerchantDirectoryFacadeInteraction(
       for (const [type, handler] of attachedContainer) {
         try {
           container.removeEventListener(type, handler);
+        } catch {
+          // Ignore cleanup errors in non-standard environments.
+        }
+      }
+      if (toggleAttached) {
+        try {
+          container.removeEventListener('toggle', handleToggle, true);
         } catch {
           // Ignore cleanup errors in non-standard environments.
         }

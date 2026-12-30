@@ -1141,11 +1141,6 @@ export default async function MerchantsDirectoryPage({
                               >
                                 <summary className="inline-flex min-h-[44px] w-full cursor-pointer list-none items-center justify-between gap-[8px] text-[12px] font-medium text-fg-secondary select-none hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[28px]">
                                   <span>{t('cardRiskDetailsToggle')}</span>
-                                  <span className="rate-tabular text-fg-muted">
-                                    {totalReviews > 0
-                                      ? `${sanitizeFacadeCount(brk?.authentic_count)}/${totalReviews}`
-                                      : ''}
-                                  </span>
                                 </summary>
                                 <div className="mt-[8px] flex flex-col gap-[6px] border-t border-border-subtle pt-[8px] text-[12px] text-fg-secondary">
                                   <div className="flex flex-wrap items-center justify-between gap-[6px]">

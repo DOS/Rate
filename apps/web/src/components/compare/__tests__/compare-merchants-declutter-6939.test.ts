@@ -23,6 +23,7 @@ import MerchantDirectoryExplorer, {
 } from '../../merchants/MerchantDirectoryExplorer';
 import {
   createEmptyPendingMerchantDirectoryInteraction,
+  observeMerchantDirectoryFacadeInteraction,
   replayPendingMerchantDirectoryInteraction,
 } from '../../merchants/LazyMerchantDirectoryExplorer';
 
@@ -367,6 +368,12 @@ describe('DOS/Rate#6939: /compare & /merchants declutter guards', () => {
       bankCard,
       /<details[^>]*data-testid="merchant-secondary-risk-details"[^>]*\bopen(?:=|\s|>)/
     );
+    // Collapsed risk summary must never show bare authentic/total fraction like 92/100 or 9/10.
+    const riskSummaryMatch = bankCard.match(
+      /<details[^>]*data-testid="merchant-secondary-risk-details"[^>]*>\s*<summary[^>]*>([\s\S]*?)<\/summary>/
+    );
+    assert.ok(riskSummaryMatch);
+    assert.doesNotMatch(riskSummaryMatch[1]!, /\d+\s*\/\s*\d+/);
     assert.ok(
       bankCard.includes('data-testid="merchant-directory-trust-badge"')
     );
@@ -419,5 +426,71 @@ describe('DOS/Rate#6939: /compare & /merchants declutter guards', () => {
     } finally {
       (globalThis as { document?: unknown }).document = prevDoc;
     }
+  });
+
+  it('tracks capture-phase toggle open/close transitions via observeMerchantDirectoryFacadeInteraction and cleans up', () => {
+    const added: Array<{
+      type: string;
+      fn: EventListener;
+      capture: boolean;
+    }> = [];
+    const removed: Array<{
+      type: string;
+      fn: EventListener;
+      capture: boolean;
+    }> = [];
+    const container = {
+      isConnected: true,
+      addEventListener: (
+        type: string,
+        fn: EventListener,
+        capture?: boolean
+      ) => {
+        added.push({ type, fn, capture: Boolean(capture) });
+      },
+      removeEventListener: (
+        type: string,
+        fn: EventListener,
+        capture?: boolean
+      ) => {
+        removed.push({ type, fn, capture: Boolean(capture) });
+      },
+      querySelector: () => null,
+      contains: () => true,
+    };
+    const pending = createEmptyPendingMerchantDirectoryInteraction();
+    const cleanup = observeMerchantDirectoryFacadeInteraction(
+      container as unknown as HTMLElement,
+      {
+        pending,
+        onPreload: () => {},
+        onMount: () => {},
+      }
+    );
+    const toggleEntry = added.find((e) => e.type === 'toggle');
+    assert.ok(toggleEntry, 'expected toggle listener');
+    assert.equal(toggleEntry.capture, true, 'toggle must use capture phase');
+
+    const detailsOpen = {
+      open: true,
+      getAttribute: (name: string) =>
+        name === 'data-testid' ? 'merchant-secondary-filters' : null,
+    };
+    toggleEntry.fn({ target: detailsOpen } as unknown as Event);
+    assert.equal(pending.secondaryFiltersOpen, true);
+
+    const detailsClosed = {
+      open: false,
+      getAttribute: (name: string) =>
+        name === 'data-testid' ? 'merchant-secondary-filters' : null,
+    };
+    toggleEntry.fn({ target: detailsClosed } as unknown as Event);
+    assert.equal(pending.secondaryFiltersOpen, false);
+
+    cleanup();
+    assert.ok(
+      removed.some((e) => e.type === 'toggle' && e.capture === true),
+      'cleanup must remove capture-phase toggle listener'
+    );
   });
 });
