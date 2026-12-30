@@ -11876,6 +11876,14 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Service is healthy: `status: "ok"`, `checks.database: "ok"`.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Disables browser and CDN caching (`no-store, max-age=0`) so responses are never served from a browser or CDN cache; the database check itself may be reused for up to 15 s per instance.',
+                  schema: { type: 'string', example: 'no-store, max-age=0' },
+                },
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+              },
               content: jsonBody({
                 type: 'object',
                 required: [
@@ -11904,6 +11912,14 @@ function buildBaseRateOpenApiSpec(
             '503': {
               description:
                 'The database cannot be read: `status: "degraded"`, `checks.database: "error"`. The cause is logged server-side, not returned.',
+              headers: {
+                'Cache-Control': {
+                  description:
+                    'Disables browser and CDN caching (`no-store, max-age=0`) so responses are never served from a browser or CDN cache; the database check itself may be reused for up to 15 s per instance.',
+                  schema: { type: 'string', example: 'no-store, max-age=0' },
+                },
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+              },
               content: jsonBody({
                 type: 'object',
                 required: [
