@@ -240,7 +240,7 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
     );
     assert.match(
       rawCss,
-      /\.scrollFadeX:focus-visible,\s*\.scrollFadeX:has\(:focus-visible\)\s*\{[\s\S]*?mask-image:\s*none\s*;/,
+      /\.scrollFadeX:focus-visible\s*\{[^}]*mask-image:\s*none\s*;[^}]*\}[\s\S]*?\.scrollFadeX:has\(:focus-visible\)\s*\{[^}]*mask-image:\s*none\s*;/,
       'scroll containers and descendant controls must clear mask-image on :focus-visible so focus outlines never clip'
     );
     assert.match(rawCss, /@media\s+print\s*\{[\s\S]*?mask-image:\s*none\s*;/);

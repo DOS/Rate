@@ -1180,6 +1180,13 @@ describe('ProductDetailJumpBar edge fade without scroll-driven animations (DOS/R
     assert.equal(h.disconnected(), 1);
   });
 
+  it('is wired into the component', () => {
+    assert.match(
+      readFileSync(COMPONENT_PATH, 'utf8'),
+      /return setupScrollFadeFallback\(\{ nav: navRef\.current \}\);/
+    );
+  });
+
   it('leaves the fade to CSS when supported and never throws', () => {
     assert.equal(setup(true).observed.length, 0);
     assert.doesNotThrow(() => setup(false, true).cleanup());

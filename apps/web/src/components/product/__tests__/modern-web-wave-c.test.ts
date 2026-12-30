@@ -373,7 +373,7 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
 
     const pdvSrc = readFileSync(pdvPagePath, 'utf8');
     for (const marker of [
-      // Renders pdv-ai-deal-hunt-btn, the only AI deal-hunt entry on phones.
+      // Renders pdv-ai-deal-hunt-btn (ItemSizePriceStrip does for lazy sizes).
       '<ProductShareAuditButton',
       'ProductDetailJumpBar',
       'MobileQuickDock',

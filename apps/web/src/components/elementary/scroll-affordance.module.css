@@ -54,7 +54,12 @@
     }
   }
 
-  .scrollFadeX:focus-visible,
+  .scrollFadeX:focus-visible {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  /* Own rule: browsers without :has() would drop the one above with it. */
   .scrollFadeX:has(:focus-visible) {
     -webkit-mask-image: none;
     mask-image: none;
