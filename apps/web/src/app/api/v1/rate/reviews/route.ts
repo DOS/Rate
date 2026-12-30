@@ -15,6 +15,7 @@ import {
 } from '@/server/rate';
 import {
   DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
   safeExtractCreatedRecordsFreshness,
   withPublicApiTelemetry,
 } from '@/server/rate/agent-telemetry';
@@ -707,6 +708,7 @@ const REVIEWS_POST_DAILY_WINDOW_SECONDS = 86_400;
 
 const REVIEWS_GET_ERROR_HEADERS: Record<string, string> = {
   ...REVIEWS_CORS_HEADERS,
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
   'Cache-Control': 'no-store',
 };
 
@@ -751,7 +753,10 @@ function reviewServiceUnavailableResponse(): NextResponse {
 export async function OPTIONS() {
   const response = new NextResponse(null, {
     status: 204,
-    headers: REVIEWS_CORS_HEADERS,
+    headers: {
+      ...REVIEWS_CORS_HEADERS,
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    },
   });
   try {
     const existing = response.headers.get('X-Content-Type-Options');
