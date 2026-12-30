@@ -890,6 +890,29 @@ async function defaultResolveProductTruthCardWithStatus(
   } | null = null;
   let product = null;
   let resolvedViaItemModel = false;
+  const variantFreshnessCandidates: string[] = [];
+  const readItemSizeWithFreshness = async (variant: RateItemVariant) => {
+    const size = await readItemSize(variant);
+    if (!size) return null;
+    const newestVariantFreshness = resolveNewestFreshnessIso([
+      safeExtractRecordsFreshness(size.product),
+      safeExtractRecordsFreshness(size.offers, undefined, { chunked: true }),
+    ]);
+    if (newestVariantFreshness !== DATA_FRESHNESS_UNKNOWN) {
+      if (variantFreshnessCandidates.length === 0) {
+        appendItem(variantFreshnessCandidates, newestVariantFreshness);
+      } else {
+        const merged = resolveNewestFreshnessIso([
+          variantFreshnessCandidates[0],
+          newestVariantFreshness,
+        ]);
+        if (merged !== DATA_FRESHNESS_UNKNOWN) {
+          variantFreshnessCandidates[0] = merged;
+        }
+      }
+    }
+    return size;
+  };
 
   try {
     const exactRes = await getCachedCatalogSlugResolution(cleanSlug);
@@ -934,7 +957,7 @@ async function defaultResolveProductTruthCardWithStatus(
             if (variants.length > 1) {
               itemGroupStats = await freshItemGroupStats(
                 variants,
-                readItemSize
+                readItemSizeWithFreshness
               );
             }
           }
@@ -965,7 +988,7 @@ async function defaultResolveProductTruthCardWithStatus(
             if (variants.length > 1) {
               itemGroupStats = await freshItemGroupStats(
                 variants,
-                readItemSize
+                readItemSizeWithFreshness
               );
             }
           }
@@ -1086,6 +1109,7 @@ async function defaultResolveProductTruthCardWithStatus(
   const dataFreshness = resolveNewestFreshnessIso([
     safeExtractRecordsFreshness(product),
     safeExtractRecordsFreshness(offers, undefined, { chunked: true }),
+    ...variantFreshnessCandidates,
   ]);
 
   return {
