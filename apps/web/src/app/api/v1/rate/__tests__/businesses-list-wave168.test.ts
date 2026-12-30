@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
+import { DATA_FRESHNESS_HEADER } from '@/server/rate/agent-telemetry';
+import { PUBLIC_API_BASE_EXPOSE_HEADERS } from '@/server/rate/api-handler';
 import {
   MAX_PUBLIC_BUSINESS_OFFSET,
+  buildBusinessApiResponseHeaders,
   resetBusinessesTestOverrides,
   setBusinessesTestOverrides,
   type BusinessesClient,
@@ -560,6 +563,10 @@ describe('GET / OPTIONS /api/v1/rate/businesses hardening (DOS/Rate#5634)', () =
           'https://rate.vn'
         );
         assert.equal(res.headers.get('ratelimit-limit'), '120');
+        assert.equal(
+          res.headers.get('access-control-expose-headers'),
+          PUBLIC_API_BASE_EXPOSE_HEADERS
+        );
 
         const body = (await res.json()) as {
           ok: boolean;
@@ -629,6 +636,10 @@ describe('GET / OPTIONS /api/v1/rate/businesses hardening (DOS/Rate#5634)', () =
         assert.equal(res.status, 200);
         assertNoStoreSecurityHeaders(res, 'degraded 200');
         assert.equal(res.headers.get('ratelimit-limit'), null);
+        assert.equal(
+          res.headers.get('access-control-expose-headers'),
+          DATA_FRESHNESS_HEADER
+        );
         assert.equal(publicCacheCalledForDegraded, false);
         const body = (await res.json()) as {
           ok: boolean;
@@ -637,6 +648,92 @@ describe('GET / OPTIONS /api/v1/rate/businesses hardening (DOS/Rate#5634)', () =
         assert.equal(body.ok, true);
         assert.equal(body.data.degraded, true);
         assert.equal(body.data.businesses.length, 1);
+      }
+    );
+  });
+
+  it('exposes X-Rate-Data-Freshness on buildBusinessApiResponseHeaders, GET, and OPTIONS responses (DOS/Rate#6821)', async () => {
+    const publicBuilt = buildBusinessApiResponseHeaders(
+      makeGetRequest('', { Origin: 'https://rate.vn' }),
+      'GET, OPTIONS',
+      { publicCache: true }
+    );
+    assert.equal(
+      publicBuilt.headers['Access-Control-Expose-Headers'],
+      PUBLIC_API_BASE_EXPOSE_HEADERS
+    );
+    assert.equal(publicBuilt.headers['RateLimit-Limit'], '120');
+    assert.equal(publicBuilt.headers['Cache-Control'], PUBLIC_CACHE_CONTROL);
+
+    const noStoreBuilt = buildBusinessApiResponseHeaders(
+      makeOptionsRequest({ Origin: 'https://rate.vn' }),
+      'GET, OPTIONS',
+      { publicCache: false }
+    );
+    assert.equal(
+      noStoreBuilt.headers['Access-Control-Expose-Headers'],
+      DATA_FRESHNESS_HEADER
+    );
+    assert.equal(noStoreBuilt.headers['RateLimit-Limit'], undefined);
+    assert.equal(noStoreBuilt.headers['Cache-Control'], 'no-store');
+
+    const privateBuilt = buildBusinessApiResponseHeaders(
+      makeGetRequest('', { Origin: 'https://rate.vn' }),
+      'GET, PATCH, OPTIONS'
+    );
+    assert.equal(
+      privateBuilt.headers['Access-Control-Expose-Headers'],
+      undefined
+    );
+    assert.equal(privateBuilt.headers['Cache-Control'], 'private, no-store');
+
+    const allowedOpt = await businessesListRoute.OPTIONS(
+      makeOptionsRequest({ Origin: 'https://rate.vn' })
+    );
+    assert.equal(allowedOpt.status, 204);
+    assert.equal(
+      allowedOpt.headers.get('access-control-expose-headers'),
+      DATA_FRESHNESS_HEADER
+    );
+    assert.equal(allowedOpt.headers.get('ratelimit-limit'), null);
+
+    const disallowedOpt = await businessesListRoute.OPTIONS(
+      makeOptionsRequest({ Origin: 'https://evil.example' })
+    );
+    assert.equal(disallowedOpt.status, 403);
+    assert.equal(
+      disallowedOpt.headers.get('access-control-expose-headers'),
+      DATA_FRESHNESS_HEADER
+    );
+    assert.equal(disallowedOpt.headers.get('ratelimit-limit'), null);
+
+    // Spoofed tokens alongside X-Rate-Data-Freshness on OPTIONS/no-store are stripped down to X-Rate-Data-Freshness only.
+    await withStubbedRouteDeps(
+      {
+        businesses: {
+          buildBusinessApiResponseHeaders: () => ({
+            origin: 'https://rate.vn',
+            originAllowed: true,
+            headers: {
+              'Access-Control-Allow-Origin': 'https://rate.vn',
+              'Access-Control-Allow-Credentials': 'true',
+              'access-control-expose-headers':
+                'RateLimit-Limit, X-Evil, x-rate-data-freshness',
+              'RateLimit-Limit': '120',
+            },
+          }),
+        },
+      },
+      async (route) => {
+        const optRes = await route.OPTIONS(
+          makeOptionsRequest({ Origin: 'https://rate.vn' })
+        );
+        assert.equal(optRes.status, 204);
+        assert.equal(
+          optRes.headers.get('access-control-expose-headers'),
+          DATA_FRESHNESS_HEADER
+        );
+        assert.equal(optRes.headers.get('ratelimit-limit'), null);
       }
     );
   });
