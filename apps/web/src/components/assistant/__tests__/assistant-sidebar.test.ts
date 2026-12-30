@@ -1135,8 +1135,8 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(sidebarSrc, /data-testid="assistant-global-quota"/);
   assert.match(sidebarSrc, /data-testid="assistant-guest-global-quota"/);
   assert.match(sidebarSrc, /data-testid="assistant-quota-unavailable"/);
-  // Both guest-quota Sign in links must close the overlay drawer on soft nav
-  // so /login is not trapped behind inertOutside (DOS/Rate#6925).
+  // Both guest-quota Sign in links and inline markdown links must close the
+  // overlay drawer on soft nav so destination pages are not trapped behind inertOutside (DOS/Rate#6925).
   assert.match(
     sidebarSrc,
     /data-testid="assistant-guest-quota"[\s\S]*?<IntentLink[^>]*href=\{loginHref\}[^>]*onClick=\{closeSidebarOnMobileNav\}/
@@ -1145,6 +1145,15 @@ function testSidebarSsrAndStaticGuards(): void {
     sidebarSrc,
     /data-testid="assistant-guest-global-quota"[\s\S]*?<IntentLink[^>]*href=\{loginHref\}[^>]*onClick=\{closeSidebarOnMobileNav\}/
   );
+  assert.match(
+    sidebarSrc,
+    /<AssistantMarkdown[\s\S]*?onNavigate=\{closeSidebarOnMobileNav\}/
+  );
+  const markdownSrc = readFileSync(
+    join(assistantDir, 'assistant-markdown.tsx'),
+    'utf8'
+  );
+  assert.match(markdownSrc, /<IntentLink[\s\S]*?onClick=\{onNavigate\}/);
   // Mobile backdrop stays live inside inertOutside so tapping outside closes the drawer.
   assert.match(sidebarSrc, /inertOutside\(keepLive\)/);
   assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);

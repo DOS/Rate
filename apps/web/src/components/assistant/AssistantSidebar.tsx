@@ -5740,6 +5740,7 @@ export default function AssistantSidebar({
                             content={msg.content}
                             className={styles.markdown}
                             linkClassName={styles.markdownLink}
+                            onNavigate={closeSidebarOnMobileNav}
                           />
                           {citedItems.length > 0 ? (
                             <div

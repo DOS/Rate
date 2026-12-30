@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   HAS_CONTROL_CHAR_RE,
@@ -95,7 +95,8 @@ function renderSafeLink(
   label: string,
   rawHref: string,
   key: string,
-  linkClassName?: string
+  linkClassName?: string,
+  onNavigate?: (event: ReactMouseEvent<HTMLAnchorElement>) => void
 ): ReactNode {
   const sanitized = sanitizeAssistantLinkUrl(rawHref);
   if (!sanitized) {
@@ -108,6 +109,7 @@ function renderSafeLink(
         href={sanitized.href}
         data-slot="link"
         className={linkClassName}
+        onClick={onNavigate}
       >
         {label}
       </IntentLink>
@@ -133,7 +135,8 @@ const INLINE_TOKEN_RE =
 function renderInlineMarkdown(
   text: string,
   keyPrefix: string,
-  linkClassName?: string
+  linkClassName?: string,
+  onNavigate?: (event: ReactMouseEvent<HTMLAnchorElement>) => void
 ): ReactNode[] {
   const nodes: ReactNode[] = [];
   let remaining = text;
@@ -154,7 +157,9 @@ function renderInlineMarkdown(
     if (match[1]) {
       nodes.push(<code key={key}>{match[1].slice(1, -1)}</code>);
     } else if (match[2] && match[3] && match[4]) {
-      nodes.push(renderSafeLink(match[3], match[4], key, linkClassName));
+      nodes.push(
+        renderSafeLink(match[3], match[4], key, linkClassName, onNavigate)
+      );
     } else if (match[5] && match[6]) {
       nodes.push(<strong key={key}>{match[6]}</strong>);
     } else if (match[7] && match[8]) {
@@ -166,7 +171,9 @@ function renderInlineMarkdown(
         trailing = bareUrl.slice(-1) + trailing;
         bareUrl = bareUrl.slice(0, -1);
       }
-      nodes.push(renderSafeLink(bareUrl, bareUrl, key, linkClassName));
+      nodes.push(
+        renderSafeLink(bareUrl, bareUrl, key, linkClassName, onNavigate)
+      );
       if (trailing) {
         nodes.push(trailing);
       }
@@ -283,6 +290,7 @@ export interface AssistantMarkdownProps {
   readonly content: string;
   readonly className?: string;
   readonly linkClassName?: string;
+  readonly onNavigate?: (event: ReactMouseEvent<HTMLAnchorElement>) => void;
 }
 
 /**
@@ -293,6 +301,7 @@ export function AssistantMarkdown({
   content,
   className,
   linkClassName,
+  onNavigate,
 }: AssistantMarkdownProps) {
   const safeContent = typeof content === 'string' ? content : '';
   const blocks = parseMarkdownBlocks(safeContent);
@@ -309,7 +318,12 @@ export function AssistantMarkdown({
           );
         }
         if (block.type === 'heading') {
-          const children = renderInlineMarkdown(block.text, key, linkClassName);
+          const children = renderInlineMarkdown(
+            block.text,
+            key,
+            linkClassName,
+            onNavigate
+          );
           return block.level <= 2 ? (
             <h3 key={key}>{children}</h3>
           ) : (
@@ -325,7 +339,8 @@ export function AssistantMarkdown({
                   {renderInlineMarkdown(
                     item,
                     `${key}-i-${itemIdx}`,
-                    linkClassName
+                    linkClassName,
+                    onNavigate
                   )}
                 </li>
               ))}
@@ -340,7 +355,8 @@ export function AssistantMarkdown({
                 {renderInlineMarkdown(
                   line,
                   `${key}-l-${lineIdx}`,
-                  linkClassName
+                  linkClassName,
+                  onNavigate
                 )}
               </span>
             ))}
