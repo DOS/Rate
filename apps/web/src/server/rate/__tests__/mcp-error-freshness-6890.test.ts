@@ -1,20 +1,25 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
-import type {
-  MasterProduct,
-  MasterProductPriceHistorySummary,
-  MerchantOffer,
-  ReviewAnalysisSummary,
+import {
+  RateDataUnavailableError,
+  type MasterProduct,
+  type MasterProductPriceHistorySummary,
+  type MerchantOffer,
+  type ReviewAnalysisSummary,
 } from '@/lib/rate-api';
 import { extractMcpPayloadFreshness } from '../agent-telemetry';
-import { BoundedSlidingWindowRateLimiter } from '../api-handler';
+import {
+  BoundedSlidingWindowRateLimiter,
+  PublicApiError,
+} from '../api-handler';
 import {
   handleMcpHttpPost,
   MCP_TOOL_DEFINITIONS,
   type HandleMcpRequestOptions,
   type McpDataReaders,
 } from '../mcp';
+import { executeMatchShoppingIntent } from '../mcp-shopping-intent';
 
 const NOW_ISO = '2026-12-30T13:00:00.000Z';
 
@@ -93,6 +98,7 @@ function makeBaseOpts(
     readers: baseReaders,
     rateLimiter: limiter,
     auditUrlRateLimiter: limiter,
+    priceHistoryRateLimiter: limiter,
   };
 }
 
@@ -425,5 +431,320 @@ describe('DOS/Rate#6890 MCP error and catch-all freshness_source + code', () => 
     assert.equal(res.data.observed_at, NOW_ISO);
     assert.equal(res.headerFreshness, 'unknown');
     assert.equal(extractMcpPayloadFreshness(res.data, res.isError), 'unknown');
+  });
+
+  it('calculate_effective_price marks missing slug, mmPin mismatch, and specPin mismatch as cache_snapshot + NOT_FOUND', async () => {
+    const missing = await callTool(
+      'calculate_effective_price',
+      { slug: 'missing-effective-6890' },
+      {}
+    );
+    assert.equal(missing.status, 200);
+    assert.equal(missing.isError, true);
+    assert.equal(missing.data.ok, false);
+    assert.equal(missing.data.tool, 'calculate_effective_price');
+    assert.equal(missing.data.code, 'NOT_FOUND');
+    assert.equal(missing.data.freshness_source, 'cache_snapshot');
+    assert.equal(missing.data.observed_at, NOW_ISO);
+    assert.equal(missing.headerFreshness, 'unknown');
+    assert.equal(
+      extractMcpPayloadFreshness(missing.data, missing.isError),
+      'unknown'
+    );
+
+    const watch45 = makeMasterProduct({
+      id: 'mp-eff-watch-45',
+      item_id: 'item-eff-watch-45',
+      slug: 'apple-watch-s10-45mm',
+      name: 'Apple Watch Series 10 45mm',
+      category_slug: 'smartwatches',
+    });
+    const watch45Offer = {
+      id: 'offer-eff-watch-45',
+      product_id: watch45.id,
+      master_product_id: watch45.id,
+      merchant_name: 'CellphoneS',
+      merchant_url: 'https://cellphones.com.vn/apple-watch-s10-45mm',
+      offer_url: 'https://cellphones.com.vn/apple-watch-s10-45mm',
+      title: 'Apple Watch Series 10 45mm GPS',
+      price_current: 10_990_000,
+      in_stock: true,
+      availability: 'in_stock',
+      observed_at: '2026-12-20T00:00:00.000Z',
+    } as unknown as MerchantOffer;
+
+    const mmMismatch = await callTool(
+      'calculate_effective_price',
+      { slug: 'apple-watch-s10-45mm@41mm' },
+      {
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: 'apple-watch-s10-45mm',
+          itemId: 'item-eff-watch-45',
+        }),
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'apple-watch-s10-45mm' ? watch45 : null,
+        getCachedMasterProductOffers: async () => [watch45Offer],
+      }
+    );
+    assert.equal(mmMismatch.isError, true);
+    assert.equal(mmMismatch.data.code, 'NOT_FOUND');
+    assert.equal(mmMismatch.data.freshness_source, 'cache_snapshot');
+    assert.equal(mmMismatch.data.observed_at, NOW_ISO);
+
+    const phone256 = makeMasterProduct({
+      id: 'mp-eff-phone-256',
+      item_id: 'item-eff-phone-256',
+      slug: 'iphone-16-pro-max-256gb',
+      name: 'Apple iPhone 16 Pro Max 256GB',
+      category_slug: 'smartphones',
+      metadata: { storage_gb: 256 },
+    });
+    const phone256Offer = {
+      id: 'offer-eff-phone-256',
+      product_id: phone256.id,
+      master_product_id: phone256.id,
+      merchant_name: 'FPT Shop',
+      merchant_url: 'https://fptshop.com.vn/iphone-16-pro-max-256gb',
+      offer_url: 'https://fptshop.com.vn/iphone-16-pro-max-256gb',
+      title: 'Apple iPhone 16 Pro Max 256GB VN/A',
+      price_current: 32_990_000,
+      in_stock: true,
+      availability: 'in_stock',
+      observed_at: '2026-12-20T00:00:00.000Z',
+    } as unknown as MerchantOffer;
+
+    const specMismatch = await callTool(
+      'calculate_effective_price',
+      { slug: 'iphone-16-pro-max-256gb@rom512gb' },
+      {
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: 'iphone-16-pro-max-256gb',
+          itemId: 'item-eff-phone-256',
+        }),
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'iphone-16-pro-max-256gb' ? phone256 : null,
+        getCachedMasterProductOffers: async () => [phone256Offer],
+      }
+    );
+    assert.equal(specMismatch.isError, true);
+    assert.equal(specMismatch.data.code, 'NOT_FOUND');
+    assert.equal(specMismatch.data.freshness_source, 'cache_snapshot');
+    assert.equal(specMismatch.data.observed_at, NOW_ISO);
+  });
+
+  it('calculate_effective_price no-price error emits cache_snapshot only when product lacks updated_at', async () => {
+    const updatedAt = '2026-12-21T09:15:00.000Z';
+    const noPriceWithTs = makeMasterProduct({
+      id: 'mp-noprice-ts',
+      item_id: 'item-noprice-ts',
+      slug: 'no-price-with-ts-6890',
+      name: 'No Price With Timestamp',
+      category_slug: 'smartphones',
+      min_price: 0,
+      updated_at: updatedAt,
+    });
+    const noPriceWithoutTs = makeMasterProduct({
+      id: 'mp-noprice-no-ts',
+      item_id: 'item-noprice-no-ts',
+      slug: 'no-price-no-ts-6890',
+      name: 'No Price Without Timestamp',
+      category_slug: 'smartphones',
+      min_price: 0,
+      updated_at: undefined as unknown as string,
+    });
+
+    const withTsRes = await callTool(
+      'calculate_effective_price',
+      { slug: 'no-price-with-ts-6890' },
+      {
+        getCachedMasterProductBySlug: async () => noPriceWithTs,
+        getCachedMasterProductOffers: async () => [],
+      }
+    );
+    assert.equal(withTsRes.isError, true);
+    assert.equal(withTsRes.data.ok, false);
+    assert.equal(withTsRes.data.code, 'NOT_FOUND');
+    assert.equal(withTsRes.data.observed_at, updatedAt);
+    assert.equal(withTsRes.data.price_observed_at, updatedAt);
+    assert.equal('freshness_source' in withTsRes.data, false);
+    assert.equal(withTsRes.headerFreshness, 'unknown');
+
+    const withoutTsRes = await callTool(
+      'calculate_effective_price',
+      { slug: 'no-price-no-ts-6890' },
+      {
+        getCachedMasterProductBySlug: async () => noPriceWithoutTs,
+        getCachedMasterProductOffers: async () => [],
+      }
+    );
+    assert.equal(withoutTsRes.isError, true);
+    assert.equal(withoutTsRes.data.ok, false);
+    assert.equal(withoutTsRes.data.code, 'NOT_FOUND');
+    assert.equal(withoutTsRes.data.observed_at, NOW_ISO);
+    assert.equal(withoutTsRes.data.price_observed_at, null);
+    assert.equal(withoutTsRes.data.freshness_source, 'cache_snapshot');
+    assert.equal(withoutTsRes.headerFreshness, 'unknown');
+  });
+
+  it('get_price_history_summary and get_item_review_highlights mark missing slug and pin mismatches as cache_snapshot + NOT_FOUND', async () => {
+    const watch45 = makeMasterProduct({
+      id: 'mp-ins-watch-45',
+      item_id: 'item-ins-watch-45',
+      slug: 'apple-watch-s10-45mm',
+      name: 'Apple Watch Series 10 45mm',
+      category_slug: 'smartwatches',
+    });
+    const watch45Offer = {
+      id: 'offer-ins-watch-45',
+      product_id: watch45.id,
+      master_product_id: watch45.id,
+      merchant_name: 'CellphoneS',
+      merchant_url: 'https://cellphones.com.vn/apple-watch-s10-45mm',
+      offer_url: 'https://cellphones.com.vn/apple-watch-s10-45mm',
+      title: 'Apple Watch Series 10 45mm GPS',
+      price_current: 10_990_000,
+      in_stock: true,
+      availability: 'in_stock',
+      observed_at: '2026-12-20T00:00:00.000Z',
+    } as unknown as MerchantOffer;
+
+    const phone256 = makeMasterProduct({
+      id: 'mp-ins-phone-256',
+      item_id: 'item-ins-phone-256',
+      slug: 'iphone-16-pro-max-256gb',
+      name: 'Apple iPhone 16 Pro Max 256GB',
+      category_slug: 'smartphones',
+      metadata: { storage_gb: 256 },
+    });
+    const phone256Offer = {
+      id: 'offer-ins-phone-256',
+      product_id: phone256.id,
+      master_product_id: phone256.id,
+      merchant_name: 'FPT Shop',
+      merchant_url: 'https://fptshop.com.vn/iphone-16-pro-max-256gb',
+      offer_url: 'https://fptshop.com.vn/iphone-16-pro-max-256gb',
+      title: 'Apple iPhone 16 Pro Max 256GB VN/A',
+      price_current: 32_990_000,
+      in_stock: true,
+      availability: 'in_stock',
+      observed_at: '2026-12-20T00:00:00.000Z',
+    } as unknown as MerchantOffer;
+
+    for (const toolName of [
+      'get_price_history_summary',
+      'get_item_review_highlights',
+    ] as const) {
+      const missing = await callTool(toolName, { slug: 'missing-6890' }, {});
+      assert.equal(missing.isError, true);
+      assert.equal(missing.data.tool, toolName);
+      assert.equal(missing.data.code, 'NOT_FOUND');
+      assert.equal(missing.data.freshness_source, 'cache_snapshot');
+      assert.equal(missing.data.observed_at, NOW_ISO);
+      assert.equal(missing.headerFreshness, 'unknown');
+
+      const mmMismatch = await callTool(
+        toolName,
+        { slug: 'apple-watch-s10-45mm@41mm' },
+        {
+          resolveCompareTokenTarget: async () => ({
+            variantSlug: 'apple-watch-s10-45mm',
+            itemId: 'item-ins-watch-45',
+          }),
+          getCachedMasterProductBySlug: async (slug) =>
+            slug === 'apple-watch-s10-45mm' ? watch45 : null,
+          getCachedMasterProductOffers: async () => [watch45Offer],
+        }
+      );
+      assert.equal(mmMismatch.isError, true);
+      assert.equal(mmMismatch.data.tool, toolName);
+      assert.equal(mmMismatch.data.code, 'NOT_FOUND');
+      assert.equal(mmMismatch.data.freshness_source, 'cache_snapshot');
+      assert.equal(mmMismatch.data.observed_at, NOW_ISO);
+
+      const specMismatch = await callTool(
+        toolName,
+        { slug: 'iphone-16-pro-max-256gb@rom512gb' },
+        {
+          resolveCompareTokenTarget: async () => ({
+            variantSlug: 'iphone-16-pro-max-256gb',
+            itemId: 'item-ins-phone-256',
+          }),
+          getCachedMasterProductBySlug: async (slug) =>
+            slug === 'iphone-16-pro-max-256gb' ? phone256 : null,
+          getCachedMasterProductOffers: async () => [phone256Offer],
+        }
+      );
+      assert.equal(specMismatch.isError, true);
+      assert.equal(specMismatch.data.tool, toolName);
+      assert.equal(specMismatch.data.code, 'NOT_FOUND');
+      assert.equal(specMismatch.data.freshness_source, 'cache_snapshot');
+      assert.equal(specMismatch.data.observed_at, NOW_ISO);
+    }
+  });
+
+  it('match_shopping_intent and advise_buy_or_wait include code on error payloads', async () => {
+    const intentOutage = await callTool(
+      'match_shopping_intent',
+      { query: 'smartphone under 20 million' },
+      {
+        getCachedMasterProducts: async () => {
+          throw new RateDataUnavailableError('catalog', { message: 'db down' });
+        },
+      }
+    );
+    assert.equal(intentOutage.isError, true);
+    assert.equal(intentOutage.data.tool, 'match_shopping_intent');
+    assert.equal(intentOutage.data.code, 'INTERNAL_ERROR');
+    assert.equal(intentOutage.data.freshness_source, 'cache_snapshot');
+    assert.equal(intentOutage.data.observed_at, NOW_ISO);
+    assert.equal(intentOutage.headerFreshness, 'unknown');
+
+    const intentInvalid = await executeMatchShoppingIntent(
+      {
+        query: '',
+        locale: 'en',
+        limit: 5,
+      },
+      { nowIso: () => NOW_ISO }
+    );
+    assert.equal(intentInvalid.isError, true);
+    assert.equal(intentInvalid.structuredContent.tool, 'match_shopping_intent');
+    assert.equal(intentInvalid.structuredContent.code, 'INVALID_ARGUMENT');
+    assert.equal(
+      intentInvalid.structuredContent.freshness_source,
+      'cache_snapshot'
+    );
+    assert.equal(intentInvalid.structuredContent.observed_at, NOW_ISO);
+
+    const intentPublicErr = await callTool(
+      'match_shopping_intent',
+      { query: 'smartphone under 20 million' },
+      {
+        getCachedMasterProducts: async () => {
+          throw new PublicApiError('Invalid filter override');
+        },
+      }
+    );
+    assert.equal(intentPublicErr.isError, true);
+    assert.equal(intentPublicErr.data.tool, 'match_shopping_intent');
+    assert.equal(intentPublicErr.data.code, 'INVALID_ARGUMENT');
+    assert.equal(intentPublicErr.data.freshness_source, 'cache_snapshot');
+    assert.equal(intentPublicErr.data.observed_at, NOW_ISO);
+
+    const buyOrWaitOutage = await callTool(
+      'advise_buy_or_wait',
+      { slug: 'sample-phone-6890' },
+      {
+        getCachedMasterProductBySlug: async () => {
+          throw new RateDataUnavailableError('advisor', { message: 'db down' });
+        },
+      }
+    );
+    assert.equal(buyOrWaitOutage.isError, true);
+    assert.equal(buyOrWaitOutage.data.tool, 'advise_buy_or_wait');
+    assert.equal(buyOrWaitOutage.data.code, 'INTERNAL_ERROR');
+    assert.equal(buyOrWaitOutage.data.freshness_source, 'cache_snapshot');
+    assert.equal(buyOrWaitOutage.data.observed_at, NOW_ISO);
+    assert.equal(buyOrWaitOutage.headerFreshness, 'unknown');
   });
 });

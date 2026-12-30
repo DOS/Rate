@@ -11329,12 +11329,14 @@ async function executeCalculateEffectivePrice(
       {
         ok: false,
         tool: 'calculate_effective_price',
+        code: 'NOT_FOUND',
         error: 'Product not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         is_reference_estimate: true,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
         price_observed_at: null,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -11359,12 +11361,14 @@ async function executeCalculateEffectivePrice(
         {
           ok: false,
           tool: 'calculate_effective_price',
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           is_reference_estimate: true,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
           price_observed_at: null,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -11381,12 +11385,14 @@ async function executeCalculateEffectivePrice(
         {
           ok: false,
           tool: 'calculate_effective_price',
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           is_reference_estimate: true,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
           price_observed_at: null,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -11425,6 +11431,7 @@ async function executeCalculateEffectivePrice(
       {
         ok: false,
         tool: 'calculate_effective_price',
+        code: 'NOT_FOUND',
         error:
           'No verified in-stock offers or valid catalog base price available for this product.',
         requested_slug: rawArgs.slug,
@@ -11433,6 +11440,9 @@ async function executeCalculateEffectivePrice(
         observed_at: productObservedAt,
         price_observed_at:
           freshnessSource === 'product_updated_at' ? productObservedAt : null,
+        ...(freshnessSource === 'product_updated_at'
+          ? {}
+          : { freshness_source: 'cache_snapshot' }),
       },
       true
     );
