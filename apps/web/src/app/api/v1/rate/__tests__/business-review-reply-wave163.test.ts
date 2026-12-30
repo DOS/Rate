@@ -3,6 +3,7 @@ import Module from 'node:module';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import {
+  checkBusinessReviewReplyRateLimit,
   resetBusinessesRateLimitersForTests,
   resetBusinessesTestOverrides,
   type BusinessesClient,
@@ -311,6 +312,7 @@ describe('Wave 163: /api/v1/rate/business/reviews/[reviewId]/reply hardening (DO
               remaining: 0,
               resetSeconds: 42,
               retryAfterSeconds: 42,
+              windowSeconds: 600,
             }),
           },
         },
@@ -321,11 +323,17 @@ describe('Wave 163: /api/v1/rate/business/reviews/[reviewId]/reply hardening (DO
           assert.equal(res429.headers.get('ratelimit-limit'), '30');
           assert.equal(res429.headers.get('ratelimit-remaining'), '0');
           assert.equal(res429.headers.get('ratelimit-reset'), '42');
+          assert.equal(res429.headers.get('ratelimit-policy'), '30;w=600');
           assertSecurityHeaders(res429, 'POST 429', {
             expectMutationExpose: true,
           });
         }
       );
+
+      // Real helper returns windowSeconds matching the 30;w=600 policy
+      const helperResult = checkBusinessReviewReplyRateLimit(USER_ID);
+      assert.equal(helperResult.limit, 30);
+      assert.equal(helperResult.windowSeconds, 600);
 
       // 503 schema unavailable
       await withStubbedRouteDeps(
@@ -858,6 +866,12 @@ describe('Wave 163: /api/v1/rate/business/reviews/[reviewId]/reply hardening (DO
             throw new Error('resetAt getter boom');
           },
         }),
+        Object.defineProperty({ allowed: true }, 'windowSeconds', {
+          enumerable: true,
+          get() {
+            throw new Error('windowSeconds getter boom');
+          },
+        }),
       ];
 
       for (const badLimit of badLimits) {
@@ -889,6 +903,7 @@ describe('Wave 163: /api/v1/rate/business/reviews/[reviewId]/reply hardening (DO
               remaining: -12,
               resetSeconds: 999_999,
               retryAfterSeconds: Number.POSITIVE_INFINITY,
+              windowSeconds: 999_999,
             }),
           },
         },
@@ -897,6 +912,7 @@ describe('Wave 163: /api/v1/rate/business/reviews/[reviewId]/reply hardening (DO
           assert.equal(res.status, 429);
           assert.equal(res.headers.get('ratelimit-limit'), '30');
           assert.equal(res.headers.get('ratelimit-remaining'), '0');
+          assert.equal(res.headers.get('ratelimit-policy'), '30;w=86400');
           assert.equal(res.headers.get('retry-after'), '86400');
           assertSecurityHeaders(res, 'POST clamped upper 429', {
             expectMutationExpose: true,
@@ -927,6 +943,7 @@ describe('Wave 163: /api/v1/rate/business/reviews/[reviewId]/reply hardening (DO
               retryAfter <= 95,
             `expected retry-after near 90s from resetAt, got ${retryAfter}`
           );
+          assert.equal(res.headers.get('ratelimit-policy'), '30;w=600');
           assertSecurityHeaders(res, 'POST resetAt-derived 429', {
             expectMutationExpose: true,
           });
@@ -944,6 +961,7 @@ describe('Wave 163: /api/v1/rate/business/reviews/[reviewId]/reply hardening (DO
               remaining: 0,
               resetSeconds: 0.25,
               retryAfterSeconds: -5,
+              windowSeconds: -5,
             }),
           },
         },
@@ -952,9 +970,40 @@ describe('Wave 163: /api/v1/rate/business/reviews/[reviewId]/reply hardening (DO
           assert.equal(res.status, 429);
           assert.equal(res.headers.get('retry-after'), '1');
           assert.equal(res.headers.get('ratelimit-reset'), '1');
+          assert.equal(res.headers.get('ratelimit-policy'), '30;w=600');
           assertSecurityHeaders(res, 'POST clamped lower 429', {
             expectMutationExpose: true,
           });
+        }
+      );
+
+      // Ignores prototype-polluted windowSeconds and falls back to 600
+      const proto = Object.prototype as Record<string, unknown>;
+      await withStubbedRouteDeps(
+        {
+          businesses: {
+            authenticateBusinessUser: async () => makeAuthOk(),
+            checkBusinessReviewReplyRateLimit: () => ({
+              allowed: false,
+              limit: 30,
+              remaining: 0,
+              resetSeconds: 30,
+              retryAfterSeconds: 30,
+            }),
+          },
+        },
+        async (route) => {
+          proto.windowSeconds = 123;
+          try {
+            const res = await route.POST(makePostRequest(), makeContext());
+            assert.equal(res.status, 429);
+            assert.equal(res.headers.get('ratelimit-policy'), '30;w=600');
+            assertSecurityHeaders(res, 'POST polluted windowSeconds 429', {
+              expectMutationExpose: true,
+            });
+          } finally {
+            delete proto.windowSeconds;
+          }
         }
       );
     });
