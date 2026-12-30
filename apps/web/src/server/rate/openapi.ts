@@ -564,8 +564,31 @@ const ASSISTANT_PRIVATE_RESPONSE_HEADERS: Record<
   'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
 };
 
-function assistantErrorResponse(description: string): OpenApiResponse {
-  return errorResponse(description, { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS });
+function assistantErrorResponse(
+  description: string,
+  options?: {
+    retryAfterDescription?: string;
+    retryAfterExample?: number;
+  }
+): OpenApiResponse {
+  const headers: NonNullable<OpenApiResponse['headers']> = {
+    ...ASSISTANT_PRIVATE_RESPONSE_HEADERS,
+    ...(options?.retryAfterDescription !== undefined ||
+    options?.retryAfterExample !== undefined
+      ? {
+          'Retry-After': {
+            description:
+              options.retryAfterDescription ??
+              'Optional seconds to wait before retrying.',
+            schema: {
+              type: 'integer',
+              example: options.retryAfterExample ?? 2,
+            },
+          },
+        }
+      : {}),
+  };
+  return errorResponse(description, headers);
 }
 
 /**
@@ -11347,6 +11370,9 @@ function buildBaseRateOpenApiSpec(
               'Malformed JSON or invalid session options.'
             ),
             '403': assistantErrorResponse('Cross-origin request rejected.'),
+            '404': assistantErrorResponse(
+              'Assistant session not found (`code: "SESSION_NOT_FOUND"`).'
+            ),
             '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
               'Best-effort per-instance session creation burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP, 60/min per guest IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy` (`30;w=60` per caller+IP or `60;w=60` per guest IP).',
@@ -11365,7 +11391,14 @@ function buildBaseRateOpenApiSpec(
             '502': assistantErrorResponse(
               'Sanitized upstream assistant error.'
             ),
-            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '503': assistantErrorResponse(
+              'DOS Claw assistant is unavailable or waking up (`AGENT_STARTING`).',
+              {
+                retryAfterDescription:
+                  'Optional seconds to wait before retrying. Emitted on `AGENT_STARTING` 503 responses (parsed from upstream `Retry-After`, capped at 60s, default 2s); omitted on other 503 responses.',
+                retryAfterExample: 2,
+              }
+            ),
             '504': assistantErrorResponse(
               'Upstream assistant request timed out.'
             ),
@@ -11460,7 +11493,14 @@ function buildBaseRateOpenApiSpec(
             '502': assistantErrorResponse(
               'Sanitized upstream assistant error.'
             ),
-            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '503': assistantErrorResponse(
+              'DOS Claw assistant is unavailable or waking up (`AGENT_STARTING`).',
+              {
+                retryAfterDescription:
+                  'Optional seconds to wait before retrying. Emitted on `AGENT_STARTING` 503 responses (parsed from upstream `Retry-After`, capped at 60s, default 2s); omitted on other 503 responses.',
+                retryAfterExample: 2,
+              }
+            ),
             '504': assistantErrorResponse(
               'Upstream assistant request timed out.'
             ),
@@ -11533,7 +11573,24 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Server-Sent Events (`text/event-stream`) stream from DOS Claw or sanitized JSON fallback.',
-              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
+              headers: {
+                ...ASSISTANT_PRIVATE_RESPONSE_HEADERS,
+                'RateLimit-Limit': {
+                  description:
+                    'Active daily message limit for the caller tier (10/day for guests, 50/day for signed-in DOS.Me users). `RateLimit-Policy` is not emitted on 200 responses.',
+                  schema: { type: 'integer', example: 10 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining messages in the active daily quota window (bounded by the stricter applicable network or global daily bucket where enforced).',
+                  schema: { type: 'integer', example: 9 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active daily quota window resets (up to 86400s).',
+                  schema: { type: 'integer', example: 86400 },
+                },
+              },
               content: {
                 'text/event-stream': {
                   schema: { type: 'string' },
@@ -11580,7 +11637,12 @@ function buildBaseRateOpenApiSpec(
               'Sanitized upstream assistant error.'
             ),
             '503': assistantErrorResponse(
-              'Assistant unavailable, durable quota verification unavailable (`QUOTA_STORE_UNAVAILABLE`), or waking up (`AGENT_STARTING`).'
+              'Assistant unavailable, durable quota verification unavailable (`QUOTA_STORE_UNAVAILABLE`), or waking up (`AGENT_STARTING`).',
+              {
+                retryAfterDescription:
+                  'Optional seconds to wait before retrying. Emitted on `AGENT_STARTING` 503 responses (parsed from upstream `Retry-After`, capped at 60s, default 2s) and on `QUOTA_STORE_UNAVAILABLE` 503 responses (5s); omitted on other 503 responses.',
+                retryAfterExample: 2,
+              }
             ),
             '504': assistantErrorResponse(
               'Upstream assistant request timed out.'
@@ -14370,6 +14432,7 @@ export function buildRateOpenApiSpec(
 
 const NON_PUBLIC_RATE_LIMIT_200_PATHS = new Set<string>([
   '/api/v1/rate/places/{id}/google-photos',
+  '/api/v1/rate/assistant/sessions',
 ]);
 
 /**

@@ -7,8 +7,12 @@ interface AssistantOperationExpectation {
   path: string;
   method: 'get' | 'post';
   statuses: readonly string[];
+  successStatus: '200' | '201';
   rateLimitExample: number;
   policyExample: string;
+  expectSuccessRateLimitHeaders: boolean;
+  expect503RetryAfter: boolean;
+  expect503QuotaStoreRetryAfter?: boolean;
 }
 
 const EXPECTED_PRIVATE_HEADERS: ReadonlyArray<[string, string]> = [
@@ -21,16 +25,33 @@ const ASSISTANT_OPERATIONS: readonly AssistantOperationExpectation[] = [
   {
     path: '/api/v1/rate/assistant/sessions',
     method: 'post',
-    statuses: ['201', '400', '403', '413', '429', '500', '502', '503', '504'],
+    statuses: [
+      '201',
+      '400',
+      '403',
+      '404',
+      '413',
+      '429',
+      '500',
+      '502',
+      '503',
+      '504',
+    ],
+    successStatus: '201',
     rateLimitExample: 30,
     policyExample: '30;w=60',
+    expectSuccessRateLimitHeaders: false,
+    expect503RetryAfter: true,
   },
   {
     path: '/api/v1/rate/assistant/sessions',
     method: 'get',
     statuses: ['200', '400', '403', '404', '429', '500', '502', '503', '504'],
+    successStatus: '200',
     rateLimitExample: 30,
     policyExample: '30;w=60',
+    expectSuccessRateLimitHeaders: false,
+    expect503RetryAfter: true,
   },
   {
     path: '/api/v1/rate/assistant/messages',
@@ -47,8 +68,12 @@ const ASSISTANT_OPERATIONS: readonly AssistantOperationExpectation[] = [
       '503',
       '504',
     ],
+    successStatus: '200',
     rateLimitExample: 10,
     policyExample: '10;w=86400',
+    expectSuccessRateLimitHeaders: true,
+    expect503RetryAfter: true,
+    expect503QuotaStoreRetryAfter: true,
   },
   {
     path: '/api/v1/rate/assistant/interrupt',
@@ -65,8 +90,11 @@ const ASSISTANT_OPERATIONS: readonly AssistantOperationExpectation[] = [
       '503',
       '504',
     ],
+    successStatus: '200',
     rateLimitExample: 30,
     policyExample: '30;w=60',
+    expectSuccessRateLimitHeaders: false,
+    expect503RetryAfter: false,
   },
 ];
 
@@ -91,7 +119,10 @@ async function main() {
             description?: string;
             headers?: Record<
               string,
-              { schema?: { example?: string | number } }
+              {
+                description?: string;
+                schema?: { type?: string; example?: string | number };
+              }
             >;
             content?: Record<string, { schema?: Record<string, unknown> }>;
           }
@@ -115,6 +146,53 @@ async function main() {
       }
     }
 
+    const respSuccess = operation.responses[opCase.successStatus];
+    assert.ok(respSuccess, `${label} must document ${opCase.successStatus}`);
+    if (opCase.expectSuccessRateLimitHeaders) {
+      assert.equal(
+        respSuccess.headers?.['RateLimit-Limit']?.schema?.type,
+        'integer'
+      );
+      assert.equal(
+        respSuccess.headers?.['RateLimit-Limit']?.schema?.example,
+        10
+      );
+      assert.equal(
+        respSuccess.headers?.['RateLimit-Remaining']?.schema?.type,
+        'integer'
+      );
+      assert.equal(
+        respSuccess.headers?.['RateLimit-Remaining']?.schema?.example,
+        9
+      );
+      assert.equal(
+        respSuccess.headers?.['RateLimit-Reset']?.schema?.type,
+        'integer'
+      );
+      assert.equal(
+        respSuccess.headers?.['RateLimit-Reset']?.schema?.example,
+        86400
+      );
+      assert.equal(
+        'RateLimit-Policy' in (respSuccess.headers ?? {}),
+        false,
+        `${label} ${opCase.successStatus} must NOT document RateLimit-Policy`
+      );
+    } else {
+      for (const headerName of [
+        'RateLimit-Limit',
+        'RateLimit-Remaining',
+        'RateLimit-Reset',
+        'RateLimit-Policy',
+      ]) {
+        assert.equal(
+          headerName in (respSuccess.headers ?? {}),
+          false,
+          `${label} ${opCase.successStatus} must NOT document ${headerName}`
+        );
+      }
+    }
+
     const resp500 = operation.responses['500'];
     assert.ok(resp500, `${label} must document 500`);
     assert.match(
@@ -122,6 +200,34 @@ async function main() {
       /code:\s*"INTERNAL_ERROR"/,
       `${label} 500 description must document code: "INTERNAL_ERROR"`
     );
+
+    const resp503 = operation.responses['503'];
+    assert.ok(resp503, `${label} must document 503`);
+    if (opCase.expect503RetryAfter) {
+      const retryAfter = resp503.headers?.['Retry-After'];
+      assert.ok(retryAfter, `${label} 503 must document optional Retry-After`);
+      assert.equal(retryAfter.schema?.type, 'integer');
+      assert.equal(retryAfter.schema?.example, 2);
+      assert.match(retryAfter.description ?? '', /AGENT_STARTING/);
+      assert.match(resp503.description, /AGENT_STARTING/);
+      if (opCase.expect503QuotaStoreRetryAfter) {
+        assert.match(retryAfter.description ?? '', /QUOTA_STORE_UNAVAILABLE/);
+        assert.match(retryAfter.description ?? '', /\b5s\b/);
+      } else {
+        assert.doesNotMatch(
+          retryAfter.description ?? '',
+          /QUOTA_STORE_UNAVAILABLE/
+        );
+      }
+    } else {
+      assert.equal(
+        'Retry-After' in (resp503.headers ?? {}),
+        false,
+        `${label} 503 must NOT document Retry-After`
+      );
+      assert.doesNotMatch(resp503.description, /AGENT_STARTING/);
+      assert.doesNotMatch(resp503.description, /QUOTA_STORE_UNAVAILABLE/);
+    }
 
     const resp429 = operation.responses['429'];
     assert.ok(resp429, `${label} must document 429`);
@@ -137,6 +243,11 @@ async function main() {
       opCase.policyExample
     );
   }
+
+  const sessionsPost404 =
+    spec.paths['/api/v1/rate/assistant/sessions']?.post?.responses['404'];
+  assert.ok(sessionsPost404, 'POST /api/v1/rate/assistant/sessions 404 exists');
+  assert.match(sessionsPost404.description, /SESSION_NOT_FOUND/);
 
   // Confirm all 3 assistant route wrappers emit matching 500 INTERNAL_ERROR headers.
   const fs = await import('node:fs');
@@ -156,6 +267,29 @@ async function main() {
     assert.match(source, /code: 'INTERNAL_ERROR'/);
     assert.match(source, /status: 500, headers: PRIVATE_NO_STORE_HEADERS/);
   }
+
+  // Verify runtime parity in assistant-dosclaw.ts:
+  // - 200 message responses attach buildRateLimitHeaders(dailyCheck) (no RateLimit-Policy)
+  // - interrupt does not opt into AGENT_STARTING Retry-After mapping
+  const handlerSource = fs.readFileSync(
+    path.resolve(dir, '../assistant-dosclaw.ts'),
+    'utf8'
+  );
+  const interruptStart = handlerSource.indexOf(
+    'export async function handleAssistantInterrupt('
+  );
+  assert.ok(interruptStart !== -1, 'handleAssistantInterrupt must exist');
+  const interruptSource = handlerSource.slice(interruptStart);
+  assert.doesNotMatch(interruptSource, /isAgentStarting/);
+  assert.equal(
+    (handlerSource.match(/buildRateLimitHeaders\(dailyCheck\)/g) ?? []).length,
+    2,
+    'both SSE and JSON 200 message responses must emit buildRateLimitHeaders(dailyCheck)'
+  );
+  assert.doesNotMatch(
+    handlerSource,
+    /buildAssistantRateLimitHeaders\(dailyCheck/
+  );
 
   console.log('openapi-assistant-6753.test.ts passed');
 }
