@@ -118,6 +118,7 @@ const API_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/v1/origin-lookup?',
   '/v1/origin-evidence/',
   '/v1/chains/',
+  '/v1/item-size/',
   '/v1/combo-cart$',
   '/v1/combo-cart?',
   '/v1/og?',
