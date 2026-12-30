@@ -706,6 +706,7 @@ export async function executeMatchShoppingIntent(
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -734,6 +735,7 @@ export async function executeMatchShoppingIntent(
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -779,5 +781,6 @@ export async function executeMatchShoppingIntent(
     freshness: validFreshness ?? DATA_FRESHNESS_UNKNOWN,
     canonical_citation_url: canonicalCitationUrl,
     observed_at: observedAt,
+    ...(validFreshness ? {} : { freshness_source: 'cache_snapshot' }),
   });
 }
