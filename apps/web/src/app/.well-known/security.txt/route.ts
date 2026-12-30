@@ -32,6 +32,8 @@ function assembleCorsHeaders(): Record<string, string> {
       }
     }
   }
+  headers['Content-Signal'] = 'ai-train=yes, search=yes, ai-input=yes';
+  headers['Access-Control-Expose-Headers'] = 'Content-Signal';
   headers['X-Content-Type-Options'] = 'nosniff';
   return headers;
 }
