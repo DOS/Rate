@@ -10500,10 +10500,8 @@ async function executeGetGenuineDeals(
   });
   const radar = safePlainRecordOrEmpty(rawRadar);
 
-  const validRadarObservedAt = resolveValidIsoTimestamp(
-    safeGetOwn(radar, 'generatedAt')
-  );
-  const radarObservedAt = validRadarObservedAt ?? snapshotAt;
+  const radarObservedAt =
+    resolveValidIsoTimestamp(safeGetOwn(radar, 'generatedAt')) ?? snapshotAt;
 
   const rawDeals = denseArrayElements<unknown>(
     safeGetOwn(radar, 'genuineDeals')
@@ -10552,8 +10550,7 @@ async function executeGetGenuineDeals(
         resolveValidIsoTimestamp(safeGetOwn(deal, 'price_observed_at')) ??
         resolveValidIsoTimestamp(safeGetOwn(deal, 'observed_at'));
       const effectiveDealObservedAt = sourceDealObservedAt ?? radarObservedAt;
-      const dealUsesCacheSnapshot =
-        sourceDealObservedAt === null && validRadarObservedAt === null;
+      const dealUsesCacheSnapshot = sourceDealObservedAt === null;
       const jreviewsScore10 = toSafeFiniteNumberOrNull(
         safeGetOwn(deal, 'jreviewsScore10')
       );
@@ -10636,7 +10633,7 @@ async function executeGetGenuineDeals(
   const summaryPriceObservedAt =
     newestDealPriceObserved !== DATA_FRESHNESS_UNKNOWN
       ? newestDealPriceObserved
-      : radarObservedAt;
+      : null;
 
   return buildToolCallResult({
     ok: true,
@@ -10659,7 +10656,7 @@ async function executeGetGenuineDeals(
     max_limit: MAX_MCP_RESULT_ITEMS,
     canonical_citation_url: buildCanonicalRateUrl('/deals'),
     observed_at: radarObservedAt,
-    ...(validRadarObservedAt ? {} : { freshness_source: 'cache_snapshot' }),
+    freshness_source: 'cache_snapshot',
     ...(filteredDeals.length > 0
       ? { price_observed_at: summaryPriceObservedAt }
       : {}),

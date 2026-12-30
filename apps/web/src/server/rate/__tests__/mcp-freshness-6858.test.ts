@@ -21,6 +21,7 @@ import {
 import type { MasterProductPriceHistoryWindowResult } from '../mcp-insights';
 
 const NOW_ISO = '2026-12-30T11:30:00.000Z';
+const GENERATED_ISO = '2026-12-30T11:29:59.000Z';
 const DB_ISO_OLDER = '2026-12-20T08:00:00.000Z';
 const DB_ISO_NEWER = '2026-12-28T15:45:00.000Z';
 
@@ -336,7 +337,7 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
 
       const res = await callTool(
         'advise_buy_or_wait',
-        { slug: product.slug },
+        { slug: product.slug, locale: 'en' },
         {
           getCachedMasterProductBySlug: async () => product,
           getCachedMasterProductOffers: async () => [offer],
@@ -356,6 +357,7 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
       assert.equal(res.isError, false);
       assert.equal(res.data.observed_at, NOW_ISO);
       assert.equal(res.data.freshness_source, 'cache_snapshot');
+      assert.match(String(res.data.summary_markdown), /Updated: unknown/);
       assert.equal(res.extractedFreshness, 'unknown');
       assert.equal(res.freshnessHeader, 'unknown');
     });
@@ -373,7 +375,7 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
 
       const res = await callTool(
         'advise_buy_or_wait',
-        { slug: product.slug },
+        { slug: product.slug, locale: 'en' },
         {
           getCachedMasterProductBySlug: async () => product,
           getCachedMasterProductOffers: async () => [offer],
@@ -393,6 +395,10 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
       assert.equal(res.isError, false);
       assert.equal(res.data.observed_at, DB_ISO_NEWER);
       assert.equal('freshness_source' in res.data, false);
+      assert.match(
+        String(res.data.summary_markdown),
+        new RegExp(`Updated: ${DB_ISO_NEWER}`)
+      );
       assert.equal(res.extractedFreshness, DB_ISO_NEWER);
       assert.equal(res.freshnessHeader, DB_ISO_NEWER);
     });
@@ -566,14 +572,14 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
   });
 
   describe('get_genuine_deals', () => {
-    it('returns unknown freshness when radar generatedAt is missing and deals are empty', async () => {
+    it('returns unknown freshness when radar deals are empty even with fresh generatedAt', async () => {
       const res = await callTool(
         'get_genuine_deals',
         { category: 'smartphones', limit: 10 },
         {
           getCrossPlatformDealRadar: async () =>
             ({
-              generatedAt: undefined,
+              generatedAt: GENERATED_ISO,
               categoryFilter: 'smartphones',
               totalClustersAnalyzed: 0,
               totalOffersAnalyzed: 0,
@@ -584,20 +590,20 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
       );
 
       assert.equal(res.isError, false);
-      assert.equal(res.data.observed_at, NOW_ISO);
+      assert.equal(res.data.observed_at, GENERATED_ISO);
       assert.equal(res.data.freshness_source, 'cache_snapshot');
       assert.equal(res.extractedFreshness, 'unknown');
       assert.equal(res.freshnessHeader, 'unknown');
     });
 
-    it('marks root and deals cache_snapshot without leaking price_observed_at and preserves #6845 star fields', async () => {
+    it('marks root and deals cache_snapshot without leaking generatedAt or price_observed_at and preserves #6845 star fields', async () => {
       const res = await callTool(
         'get_genuine_deals',
         { category: 'smartphones', limit: 10 },
         {
           getCrossPlatformDealRadar: async () =>
             ({
-              generatedAt: undefined,
+              generatedAt: GENERATED_ISO,
               categoryFilter: 'smartphones',
               totalClustersAnalyzed: 3,
               totalOffersAnalyzed: 12,
@@ -608,7 +614,8 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
       );
 
       assert.equal(res.isError, false);
-      assert.equal(res.data.observed_at, NOW_ISO);
+      assert.equal(res.data.observed_at, GENERATED_ISO);
+      assert.equal(res.data.price_observed_at, null);
       assert.equal(res.data.freshness_source, 'cache_snapshot');
       const deals = res.data.deals as Array<Record<string, unknown>>;
       assert.equal(deals.length, 1);
@@ -621,14 +628,14 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
       assert.equal(res.freshnessHeader, 'unknown');
     });
 
-    it('surfaces real deal timestamp when radar generatedAt is missing and another deal lacks timestamps', async () => {
+    it('surfaces real deal timestamp over newer radar generatedAt when another deal lacks timestamps', async () => {
       const res = await callTool(
         'get_genuine_deals',
         { category: 'smartphones', limit: 10 },
         {
           getCrossPlatformDealRadar: async () =>
             ({
-              generatedAt: undefined,
+              generatedAt: GENERATED_ISO,
               categoryFilter: 'smartphones',
               totalClustersAnalyzed: 3,
               totalOffersAnalyzed: 12,
@@ -637,7 +644,7 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
                 makeDeal({ id: 'deal-no-ts' }),
                 makeDeal({
                   id: 'deal-with-ts',
-                  price_observed_at: DB_ISO_NEWER,
+                  price_observed_at: DB_ISO_OLDER,
                 }),
               ],
             }) as unknown as CrossPlatformDealRadarResponse,
@@ -646,18 +653,18 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
 
       assert.equal(res.isError, false);
       assert.equal(res.data.freshness_source, 'cache_snapshot');
-      assert.equal(res.data.price_observed_at, DB_ISO_NEWER);
+      assert.equal(res.data.price_observed_at, DB_ISO_OLDER);
       const deals = res.data.deals as Array<Record<string, unknown>>;
       assert.equal(deals.length, 2);
       const firstDeal = deals[0]!;
       const secondDeal = deals[1]!;
       assert.equal(firstDeal.freshness_source, 'cache_snapshot');
       assert.equal('freshness_source' in secondDeal, false);
-      assert.equal(res.extractedFreshness, DB_ISO_NEWER);
-      assert.equal(res.freshnessHeader, DB_ISO_NEWER);
+      assert.equal(res.extractedFreshness, DB_ISO_OLDER);
+      assert.equal(res.freshnessHeader, DB_ISO_OLDER);
     });
 
-    it('uses radar generatedAt when deals lack timestamps without cache_snapshot marker', async () => {
+    it('never spoofs freshness from radar generatedAt alone when deals lack source timestamps', async () => {
       const res = await callTool(
         'get_genuine_deals',
         { category: 'smartphones', limit: 10 },
@@ -676,24 +683,24 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
 
       assert.equal(res.isError, false);
       assert.equal(res.data.observed_at, DB_ISO_OLDER);
-      assert.equal('freshness_source' in res.data, false);
+      assert.equal(res.data.price_observed_at, null);
+      assert.equal(res.data.freshness_source, 'cache_snapshot');
       const deals = res.data.deals as Array<Record<string, unknown>>;
       assert.equal(deals.length, 1);
       const firstDeal = deals[0]!;
-      assert.equal('freshness_source' in firstDeal, false);
-      assert.equal(firstDeal.price_observed_at, DB_ISO_OLDER);
-      assert.equal(res.extractedFreshness, DB_ISO_OLDER);
-      assert.equal(res.freshnessHeader, DB_ISO_OLDER);
+      assert.equal(firstDeal.freshness_source, 'cache_snapshot');
+      assert.equal(res.extractedFreshness, 'unknown');
+      assert.equal(res.freshnessHeader, 'unknown');
     });
 
-    it('prefers newer deal price_observed_at over radar generatedAt', async () => {
+    it('prefers real deal price_observed_at while keeping root marked cache_snapshot', async () => {
       const res = await callTool(
         'get_genuine_deals',
         { category: 'smartphones', limit: 10 },
         {
           getCrossPlatformDealRadar: async () =>
             ({
-              generatedAt: DB_ISO_OLDER,
+              generatedAt: GENERATED_ISO,
               categoryFilter: 'smartphones',
               totalClustersAnalyzed: 3,
               totalOffersAnalyzed: 12,
@@ -709,7 +716,7 @@ describe('DOS/Rate#6858 MCP wall-clock snapshotAt freshness guard', () => {
       );
 
       assert.equal(res.isError, false);
-      assert.equal('freshness_source' in res.data, false);
+      assert.equal(res.data.freshness_source, 'cache_snapshot');
       assert.equal(res.data.price_observed_at, DB_ISO_NEWER);
       const deals = res.data.deals as Array<Record<string, unknown>>;
       assert.equal(deals.length, 1);
