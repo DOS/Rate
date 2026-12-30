@@ -48,6 +48,14 @@ function assertCacheControl(
   }
 }
 
+function assertNosniff(response: Response, label: string) {
+  assert.equal(
+    response.headers.get('x-content-type-options'),
+    'nosniff',
+    `${label}: expected X-Content-Type-Options: nosniff`
+  );
+}
+
 async function testRevalidateCacheHeaders() {
   const { OPTIONS, POST } = await import('../revalidate/route');
   const prevSecret = process.env.RATE_REVALIDATE_SECRET;
@@ -57,6 +65,7 @@ async function testRevalidateCacheHeaders() {
     const optRes = await OPTIONS();
     assert.equal(optRes.status, 204);
     assertCacheControl(optRes, { private: true }, 'revalidate OPTIONS');
+    assertNosniff(optRes, 'revalidate OPTIONS');
 
     delete process.env.RATE_REVALIDATE_SECRET;
     const unconfiguredRes = await POST(
@@ -68,6 +77,7 @@ async function testRevalidateCacheHeaders() {
     );
     assert.equal(unconfiguredRes.status, 503);
     assertCacheControl(unconfiguredRes, { private: true }, 'revalidate 503');
+    assertNosniff(unconfiguredRes, 'revalidate 503');
 
     process.env.RATE_REVALIDATE_SECRET = testSecret;
 
@@ -83,6 +93,7 @@ async function testRevalidateCacheHeaders() {
     );
     assert.equal(unauthorizedRes.status, 401);
     assertCacheControl(unauthorizedRes, { private: true }, 'revalidate 401');
+    assertNosniff(unauthorizedRes, 'revalidate 401');
 
     const malformedJsonRes = await POST(
       new NextRequest('http://localhost/api/v1/rate/revalidate', {
@@ -100,6 +111,7 @@ async function testRevalidateCacheHeaders() {
       { private: true },
       'revalidate 400 malformed JSON'
     );
+    assertNosniff(malformedJsonRes, 'revalidate 400 malformed JSON');
 
     const invalidBodyRes = await POST(
       new NextRequest('http://localhost/api/v1/rate/revalidate', {
@@ -117,6 +129,7 @@ async function testRevalidateCacheHeaders() {
       { private: true },
       'revalidate 400 empty targets'
     );
+    assertNosniff(invalidBodyRes, 'revalidate 400 empty targets');
 
     const tooLargeRes = await POST(
       new NextRequest('http://localhost/api/v1/rate/revalidate', {
@@ -130,6 +143,7 @@ async function testRevalidateCacheHeaders() {
     );
     assert.equal(tooLargeRes.status, 413);
     assertCacheControl(tooLargeRes, { private: true }, 'revalidate 413');
+    assertNosniff(tooLargeRes, 'revalidate 413');
 
     const okRes = await POST(
       new NextRequest('http://localhost/api/v1/rate/revalidate', {
@@ -143,6 +157,7 @@ async function testRevalidateCacheHeaders() {
     );
     assert.equal(okRes.status, 200);
     assertCacheControl(okRes, { private: true }, 'revalidate 200');
+    assertNosniff(okRes, 'revalidate 200');
   } finally {
     if (prevSecret === undefined) delete process.env.RATE_REVALIDATE_SECRET;
     else process.env.RATE_REVALIDATE_SECRET = prevSecret;
@@ -434,6 +449,7 @@ function testStaticRouteCacheHeaderParity() {
     file: string;
     headerConst: string;
     requirePrivate: boolean;
+    requireNosniff?: boolean;
     helperWrapped?: string[];
   }> = [
     {
@@ -445,6 +461,7 @@ function testStaticRouteCacheHeaderParity() {
       file: 'src/app/api/v1/rate/revalidate/route.ts',
       headerConst: 'REVALIDATE_CORS_HEADERS',
       requirePrivate: true,
+      requireNosniff: true,
     },
     {
       file: 'src/app/api/v1/rate/reviews/[id]/route.ts',
@@ -495,6 +512,17 @@ function testStaticRouteCacheHeaderParity() {
       headerDefRe,
       `${route.file}: ${route.headerConst} must declare 'Cache-Control': '${expectedHeaderValue}'`
     );
+
+    if (route.requireNosniff) {
+      const nosniffDefRe = new RegExp(
+        `const\\s+${route.headerConst}\\b[\\s\\S]*?'X-Content-Type-Options':\\s*'nosniff'`
+      );
+      assert.match(
+        src,
+        nosniffDefRe,
+        `${route.file}: ${route.headerConst} must declare 'X-Content-Type-Options': 'nosniff'`
+      );
+    }
 
     const usesHeaderConst = (args: string) => args.includes(route.headerConst);
 
