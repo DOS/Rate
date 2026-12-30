@@ -6790,7 +6790,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'Daily submission limit reached (10 per 24h).'
+              'Daily submission limit reached (10 per 24h).',
+              86_400,
+              10
             ),
           },
         },
@@ -6953,7 +6955,9 @@ function buildBaseRateOpenApiSpec(
             '409': errorResponse('Expert profile has already been claimed.'),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'More than 5 expert claim attempts per 10 minutes for this user.'
+              'More than 5 expert claim attempts per 10 minutes for this user.',
+              600,
+              5
             ),
             '503': errorResponse(
               'Expert claim service schema is not yet live.'
@@ -7075,7 +7079,7 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
             '404': errorResponse('Review not found.'),
-            '429': rateLimitedResponse('Too many review mutations.', 60),
+            '429': rateLimitedResponse('Too many review mutations.', 60, 15),
           },
         },
         delete: {
@@ -7112,7 +7116,7 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
             '404': errorResponse('Review not found.'),
-            '429': rateLimitedResponse('Too many review mutations.', 60),
+            '429': rateLimitedResponse('Too many review mutations.', 60, 15),
           },
         },
       },
@@ -7681,22 +7685,11 @@ function buildBaseRateOpenApiSpec(
             '415': errorResponse(
               'Request `Content-Type` is not `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
-            '429': (() => {
-              const base429 = rateLimitedResponse(
-                'Atomic cross-instance or L1 per-instance quota exceeded (more than 20 requests/min per client network, 60 requests/min for a single item, or deployment rate budget).'
-              );
-              return {
-                ...base429,
-                headers: {
-                  ...base429.headers,
-                  'RateLimit-Limit': {
-                    description:
-                      'Maximum requests permitted in the active 60-second rate-limit window.',
-                    schema: { type: 'integer', example: 20 },
-                  },
-                },
-              };
-            })(),
+            '429': rateLimitedResponse(
+              'Atomic cross-instance or L1 per-instance quota exceeded (more than 20 requests/min per client network, 60 requests/min for a single item, or deployment rate budget).',
+              60,
+              20
+            ),
             '500': errorResponse(
               'Unexpected internal error while handling the item view beacon (`code: "INTERNAL_ERROR"`).'
             ),
@@ -8539,7 +8532,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'More than 10 review requests per 10 minutes for this user.'
+              'More than 10 review requests per 10 minutes for this user.',
+              600,
+              10
             ),
             '503': errorResponse(
               'Review requests temporarily unavailable during rollout.'
@@ -8670,7 +8665,9 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse('Review request not found.'),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'More than 30 watch updates per minute for this user.'
+              'More than 30 watch updates per minute for this user.',
+              60,
+              30
             ),
             '503': errorResponse(
               'Review request watching temporarily unavailable during rollout.'
@@ -9618,8 +9615,8 @@ function buildBaseRateOpenApiSpec(
             ),
             '429': rateLimitedResponse(
               'Business mutation rate limit exceeded (15 requests per 10 minutes per user across POST and PATCH).',
-              60,
-              60
+              600,
+              15
             ),
             '503': errorResponse(
               'Business profiles schema unavailable or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504).'
@@ -9700,8 +9697,8 @@ function buildBaseRateOpenApiSpec(
             ),
             '429': rateLimitedResponse(
               'Business mutation rate limit exceeded (15 requests per 10 minutes per user across POST and PATCH).',
-              60,
-              60
+              600,
+              15
             ),
             '503': errorResponse(
               'Business profiles schema unavailable or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504).'
