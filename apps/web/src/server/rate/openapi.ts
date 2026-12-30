@@ -7311,7 +7311,47 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
             '404': errorResponse('Review not found.'),
-            '429': rateLimitedResponse('Too many review mutations.', 60, 15),
+            '429': errorResponse(
+              'Too many review mutations. The body has `code: "RATE_LIMIT_EXCEEDED"`. Either (1) the per-user burst limiter (15 req/min per server instance, shared across PATCH and DELETE) rejected the request, returning `RateLimit-Policy: 15;w=60`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `Retry-After`, `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`; or (2) if the database RPC returns SQLSTATE `54000` (mapped defensively via the shared `REVIEW_RPC_REJECTIONS` 24h quota entry, >5 reviews/24h across active and deleted submissions; not currently raised by the edit/delete RPC migrations in this repo), the route returns `Retry-After: 86400`, `Access-Control-Expose-Headers: Retry-After`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`, while omitting all `RateLimit-*` headers.',
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy` on 15/min burst-limiter 429 responses, or `Retry-After` only on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying: up to `60` on 15/min burst-limiter 429 responses, or `86400` on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second burst-limiter window (`15`). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active burst-limiter window (`0` on burst-limiter 429 responses). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second burst-limiter window resets. Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 req/min burst quota (`15;w=60`). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+              }
+            ),
           },
         },
         delete: {
@@ -7348,7 +7388,47 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
             '404': errorResponse('Review not found.'),
-            '429': rateLimitedResponse('Too many review mutations.', 60, 15),
+            '429': errorResponse(
+              'Too many review mutations. The body has `code: "RATE_LIMIT_EXCEEDED"`. Either (1) the per-user burst limiter (15 req/min per server instance, shared across PATCH and DELETE) rejected the request, returning `RateLimit-Policy: 15;w=60`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `Retry-After`, `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`; or (2) if the database RPC returns SQLSTATE `54000` (mapped defensively via the shared `REVIEW_RPC_REJECTIONS` 24h quota entry, >5 reviews/24h across active and deleted submissions; not currently raised by the edit/delete RPC migrations in this repo), the route returns `Retry-After: 86400`, `Access-Control-Expose-Headers: Retry-After`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`, while omitting all `RateLimit-*` headers.',
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy` on 15/min burst-limiter 429 responses, or `Retry-After` only on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying: up to `60` on 15/min burst-limiter 429 responses, or `86400` on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second burst-limiter window (`15`). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active burst-limiter window (`0` on burst-limiter 429 responses). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second burst-limiter window resets. Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 req/min burst quota (`15;w=60`). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+              }
+            ),
           },
         },
       },
