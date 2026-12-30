@@ -86,10 +86,19 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
 
   it('gates .rate-scroll-progress in tailwind.css on @supports(animation-timeline: scroll()) and prefers-reduced-motion: no-preference with compositor-only scaleX and non-colliding z-index', () => {
     const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
-    const cleanTailwind = stripComments(tailwindCss);
+    const componentsLayerMatch = tailwindCss.match(
+      /@layer\s+components\s*\{([\s\S]*?)\n\}/
+    );
+    assert.ok(
+      componentsLayerMatch && componentsLayerMatch[1],
+      'tailwind.css must declare @layer components block'
+    );
+    const componentsLayerBody = componentsLayerMatch[1];
 
-    const navRuleMatch = tailwindCss.match(/\.rate-nav-progress\s*\{([^}]*)\}/);
-    const readingRuleMatch = tailwindCss.match(
+    const navRuleMatch = componentsLayerBody.match(
+      /\.rate-nav-progress\s*\{([^}]*)\}/
+    );
+    const readingRuleMatch = componentsLayerBody.match(
       /\.rate-scroll-progress\s*\{([^}]*)\}/
     );
     assert.ok(
@@ -104,15 +113,13 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
     const readingBody = readingRuleMatch[1];
 
     const sliceStart = tailwindCss.indexOf('.rate-nav-progress');
-    const sliceEnd = tailwindCss.length;
-    const progressSlice = tailwindCss.slice(sliceStart, sliceEnd);
+    const progressSlice = tailwindCss.slice(sliceStart);
     const bytes = Buffer.byteLength(readingBody, 'utf8');
     assert.ok(
       bytes > 100 && bytes <= 1_000,
       `.rate-scroll-progress base rule (${bytes} B) must stay compact`
     );
 
-    assert.match(tailwindCss, /@layer\s+components\s*\{/);
     assert.match(
       progressSlice,
       /@supports\s*\(\s*animation-timeline:\s*scroll\(\)\s*\)/
@@ -182,7 +189,7 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
       'progress bar rules in tailwind.css must contain zero hardcoded hex colors'
     );
     assert.doesNotMatch(
-      cleanTailwind.slice(sliceStart),
+      stripComments(progressSlice),
       /:global\(/,
       'progress bar rules in tailwind.css must not use :global('
     );
