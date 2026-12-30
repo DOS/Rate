@@ -1582,7 +1582,7 @@ export default async function DevelopersPage({
         </section>
 
         {/* 4-Layer Architecture Overview */}
-        <section className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_220px]">
+        <section className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mb-[18px] text-left sm:text-center">
               <Badge variant="brand" className="mb-[8px]">

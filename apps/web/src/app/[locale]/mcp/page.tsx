@@ -1016,7 +1016,7 @@ export default async function McpServerPage({
       {/* Discovery & Standards */}
       <section
         id="discovery"
-        className="border-t-[1px] border-solid border-border-subtle bg-canvas py-[48px]! [@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_220px]"
+        className="border-t-[1px] border-solid border-border-subtle bg-canvas py-[48px]!"
       >
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="mb-[18px]">
