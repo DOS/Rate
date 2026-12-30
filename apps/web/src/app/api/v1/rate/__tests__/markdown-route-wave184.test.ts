@@ -522,6 +522,7 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
           );
           assert.deepEqual(await res400Path.json(), {
             ok: false,
+            code: 'INVALID_QUERY',
             error: 'Invalid or non-negotiable path parameter',
           });
 
@@ -1521,6 +1522,7 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
           assert.equal(badPathRes.headers.get('x-injected'), null);
           assert.deepEqual(await badPathRes.json(), {
             ok: false,
+            code: 'INVALID_QUERY',
             error: 'Invalid or non-negotiable path parameter',
           });
 
