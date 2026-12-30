@@ -8,6 +8,7 @@ import {
 } from '@/server/rate/agent-telemetry';
 import {
   MCP_CORS_HEADERS,
+  MCP_DISCOVERY_LINK_HEADER,
   MCP_RATE_LIMIT_POLICY,
   buildMcpCorsPreflightResponse,
   buildMcpMethodNotAllowedResponse,
@@ -16,6 +17,8 @@ import {
 import { setOwnProperty } from '@/lib/client-guards';
 
 const FALLBACK_MCP_RATE_LIMIT_POLICY = '60;w=60';
+const FALLBACK_MCP_DISCOVERY_LINK_HEADER =
+  '</.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
 
 function resolveMcpRateLimitPolicy(): string {
   try {
@@ -25,6 +28,17 @@ function resolveMcpRateLimitPolicy(): string {
       : FALLBACK_MCP_RATE_LIMIT_POLICY;
   } catch {
     return FALLBACK_MCP_RATE_LIMIT_POLICY;
+  }
+}
+
+function resolveMcpDiscoveryLinkHeader(): string {
+  try {
+    return typeof MCP_DISCOVERY_LINK_HEADER === 'string' &&
+      MCP_DISCOVERY_LINK_HEADER.trim().length > 0
+      ? MCP_DISCOVERY_LINK_HEADER
+      : FALLBACK_MCP_DISCOVERY_LINK_HEADER;
+  } catch {
+    return FALLBACK_MCP_DISCOVERY_LINK_HEADER;
   }
 }
 
@@ -73,6 +87,7 @@ function buildSafeMcpHeaders(
     'Content-Signal',
     'ai-train=yes, search=yes, ai-input=yes'
   );
+  setOwnProperty(headers, 'Link', resolveMcpDiscoveryLinkHeader());
   setOwnProperty(headers, 'RateLimit-Policy', resolveMcpRateLimitPolicy());
   setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   copyOwnStringHeaders(headers, extra);

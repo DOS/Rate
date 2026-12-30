@@ -1258,6 +1258,11 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
       expectedContentSignal,
       `${label} must emit Content-Signal`
     );
+    assert.equal(
+      res.headers.get('link'),
+      MCP_DISCOVERY_LINK_HEADER,
+      `${label} must emit MCP_DISCOVERY_LINK_HEADER`
+    );
   };
 
   const preflight = buildMcpCorsPreflightResponse();
@@ -1431,19 +1436,20 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     assert.equal(pollutedFallback.headers.get('x-polluted-cors'), null);
   });
 
-  // route.ts must reuse MCP_CORS_HEADERS and MCP_RATE_LIMIT_POLICY instead of hardcoding Access-Control-Expose-Headers
+  // route.ts must reuse MCP_CORS_HEADERS, MCP_DISCOVERY_LINK_HEADER, and MCP_RATE_LIMIT_POLICY instead of hardcoding Access-Control-Expose-Headers
   const routeSrc = readFileSync(
     new URL('../../../app/api/mcp/route.ts', import.meta.url),
     'utf8'
   );
   assert.equal(routeSrc.includes('MCP_CORS_HEADERS'), true);
+  assert.equal(routeSrc.includes('MCP_DISCOVERY_LINK_HEADER'), true);
   assert.equal(routeSrc.includes('MCP_RATE_LIMIT_POLICY'), true);
   assert.equal(routeSrc.includes('Access-Control-Expose-Headers'), false);
   assert.equal(routeSrc.includes('\u2014'), false);
   assert.equal(routeSrc.includes('\u2013'), false);
 });
 
-test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit RateLimit-Policy and required headers', async () => {
+test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit RateLimit-Policy, Link, and required headers', async () => {
   assert.equal(MCP_RATE_LIMIT_POLICY, '60;w=60');
 
   const localRequire = createRequire(import.meta.url);
@@ -1492,6 +1498,7 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
     res: Response,
     expectedStatus: number,
     expectedPolicy: string,
+    expectedLink: string,
     label: string,
     expectAllow = true
   ) => {
@@ -1500,6 +1507,11 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
       res.headers.get('ratelimit-policy'),
       expectedPolicy,
       `${label} must emit RateLimit-Policy`
+    );
+    assert.equal(
+      res.headers.get('link'),
+      expectedLink,
+      `${label} must emit discovery Link header`
     );
     if (expectAllow) {
       assert.equal(
@@ -1565,38 +1577,75 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
     },
   });
 
+  const throwingLinkOverride = {
+    ...realMcp,
+    ...throwingBuilders,
+  } as Record<string, unknown>;
+  Object.defineProperty(throwingLinkOverride, 'MCP_DISCOVERY_LINK_HEADER', {
+    enumerable: true,
+    get() {
+      throw new Error('simulated link getter failure');
+    },
+  });
+
+  const customLink =
+    '</.well-known/custom-card.json>; rel="mcp-server-card"; type="application/json"';
+
   const cases: ReadonlyArray<{
     name: string;
     override: Record<string, unknown>;
     expectedPolicy: string;
+    expectedLink: string;
   }> = [
     {
-      name: 'exported MCP_RATE_LIMIT_POLICY',
+      name: 'exported MCP_RATE_LIMIT_POLICY and MCP_DISCOVERY_LINK_HEADER',
       override: { ...realMcp, ...throwingBuilders },
       expectedPolicy: MCP_RATE_LIMIT_POLICY,
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
     },
     {
-      name: 'custom mocked MCP_RATE_LIMIT_POLICY',
+      name: 'custom mocked MCP_RATE_LIMIT_POLICY and MCP_DISCOVERY_LINK_HEADER',
       override: {
         ...realMcp,
         ...throwingBuilders,
         MCP_RATE_LIMIT_POLICY: '90;w=60',
+        MCP_DISCOVERY_LINK_HEADER: customLink,
       },
       expectedPolicy: '90;w=60',
+      expectedLink: customLink,
     },
     {
-      name: 'undefined mocked MCP_RATE_LIMIT_POLICY',
+      name: 'undefined mocked MCP_RATE_LIMIT_POLICY and MCP_DISCOVERY_LINK_HEADER',
       override: {
         ...realMcp,
         ...throwingBuilders,
         MCP_RATE_LIMIT_POLICY: undefined,
+        MCP_DISCOVERY_LINK_HEADER: undefined,
       },
       expectedPolicy: '60;w=60',
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
     },
     {
       name: 'throwing mocked MCP_RATE_LIMIT_POLICY',
       override: throwingPolicyOverride,
       expectedPolicy: '60;w=60',
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
+    },
+    {
+      name: 'throwing mocked MCP_DISCOVERY_LINK_HEADER',
+      override: throwingLinkOverride,
+      expectedPolicy: MCP_RATE_LIMIT_POLICY,
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
+    },
+    {
+      name: 'whitespace mocked MCP_DISCOVERY_LINK_HEADER',
+      override: {
+        ...realMcp,
+        ...throwingBuilders,
+        MCP_DISCOVERY_LINK_HEADER: '   ',
+      },
+      expectedPolicy: MCP_RATE_LIMIT_POLICY,
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
     },
   ];
 
@@ -1606,30 +1655,35 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
         await isolatedRoute.OPTIONS(),
         204,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `OPTIONS catch fallback (${testCase.name})`
       );
       assertFallbackHeaders(
         await isolatedRoute.GET(),
         405,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `GET catch fallback (${testCase.name})`
       );
       assertFallbackHeaders(
         await isolatedRoute.DELETE(),
         405,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `DELETE catch fallback (${testCase.name})`
       );
       assertFallbackHeaders(
         await isolatedRoute.PUT(),
         405,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `PUT catch fallback (${testCase.name})`
       );
       assertFallbackHeaders(
         await isolatedRoute.PATCH(),
         405,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `PATCH catch fallback (${testCase.name})`
       );
 
@@ -1641,6 +1695,7 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
         ),
         400,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `POST 400 malformed request (${testCase.name})`,
         false
       );
@@ -1655,6 +1710,7 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
         } as unknown as NextRequest),
         400,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `POST 400 malformed MCP-Protocol-Version (${testCase.name})`,
         false
       );
@@ -1667,6 +1723,7 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
         } as unknown as NextRequest),
         400,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `POST 400 malformed Content-Length (${testCase.name})`,
         false
       );
@@ -1676,6 +1733,7 @@ test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit R
         ),
         500,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `POST 500 uncaught handleMcpHttpPost error (${testCase.name})`,
         false
       );
