@@ -1327,8 +1327,8 @@ describe('Wave 166: /api/v1/rate/requests hardening (DOS/Rate#5609)', () => {
             );
             assert.equal(
               res.headers.get('ratelimit-policy'),
-              null,
-              `${tc.label}: 429 must not leak RateLimit-Policy`
+              '10;w=600',
+              `${tc.label}: 429 must emit canonical RateLimit-Policy`
             );
           }
         );

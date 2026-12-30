@@ -1255,7 +1255,7 @@ export async function POST(
           'Too many watch updates. Please wait before trying again.',
           { ...responseHeaders },
           limit.retryAfterSeconds,
-          limit
+          { ...limit, windowSeconds: REVIEW_REQUEST_WATCH_WINDOW_SECONDS }
         ),
         responseHeaders,
         limit.retryAfterSeconds

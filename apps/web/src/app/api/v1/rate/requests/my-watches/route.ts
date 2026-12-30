@@ -502,7 +502,8 @@ function internalErrorResponse(
 
 function applySecurityResponseHeaders(
   headerTarget: Headers,
-  retryAfterSeconds?: number
+  retryAfterSeconds?: number,
+  rateLimitPolicy?: string
 ): void {
   headerTarget.delete('Access-Control-Allow-Credentials');
   headerTarget.set('Access-Control-Allow-Origin', '*');
@@ -512,15 +513,18 @@ function applySecurityResponseHeaders(
   headerTarget.set('Vary', 'Origin');
   headerTarget.set('X-Content-Type-Options', 'nosniff');
   if (retryAfterSeconds !== undefined) {
-    headerTarget.delete('RateLimit-Policy');
     headerTarget.set('Retry-After', String(retryAfterSeconds));
+  }
+  if (rateLimitPolicy !== undefined) {
+    headerTarget.set('RateLimit-Policy', rateLimitPolicy);
   }
 }
 
 function ensurePrivateNoStore(
   response: unknown,
   fallbackHeaders: Readonly<Record<string, string>>,
-  retryAfterSeconds?: number
+  retryAfterSeconds?: number,
+  rateLimitPolicy?: string
 ): Response {
   if (!safeIsResponse(response)) {
     return internalErrorResponse(fallbackHeaders);
@@ -530,12 +534,20 @@ function ensurePrivateNoStore(
     return internalErrorResponse(fallbackHeaders);
   }
   try {
-    applySecurityResponseHeaders(response.headers, retryAfterSeconds);
+    applySecurityResponseHeaders(
+      response.headers,
+      retryAfterSeconds,
+      rateLimitPolicy
+    );
     return response;
   } catch {
     try {
       const clonedHeaders = new Headers(response.headers);
-      applySecurityResponseHeaders(clonedHeaders, retryAfterSeconds);
+      applySecurityResponseHeaders(
+        clonedHeaders,
+        retryAfterSeconds,
+        rateLimitPolicy
+      );
       return new NextResponse(response.body, {
         status,
         headers: clonedHeaders,
@@ -550,18 +562,24 @@ function safeRateLimitExceededResponse(
   headers: Readonly<Record<string, string>>,
   limit: NormalizedRateLimit
 ): Response {
+  const canonicalPolicy = `${limit.limit};w=${REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS}`;
   try {
     const response: unknown = rateLimitExceededResponse(
       RATE_LIMIT_EXCEEDED_MESSAGE,
       { ...headers },
       limit.retryAfterSeconds,
-      limit
+      { ...limit, windowSeconds: REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS }
     );
     if (
       safeIsResponse(response) &&
       safeReadHttpStatus(response, 429, 429) === 429
     ) {
-      return ensurePrivateNoStore(response, headers, limit.retryAfterSeconds);
+      return ensurePrivateNoStore(
+        response,
+        headers,
+        limit.retryAfterSeconds,
+        canonicalPolicy
+      );
     }
   } catch (error) {
     safeLogError(
@@ -588,6 +606,7 @@ function safeRateLimitExceededResponse(
     'RateLimit-Reset',
     String(limit.resetSeconds)
   );
+  setSafeOwnProperty(fallback429Headers, 'RateLimit-Policy', canonicalPolicy);
   setSafeOwnProperty(
     fallback429Headers,
     'Retry-After',
