@@ -142,6 +142,27 @@ export function formatCompactViewCount(
   return String(rounded);
 }
 
+/** Default number of featured category boards shown on /leaderboard hub (#6937). */
+export const LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT = 8;
+
+/** Bilingual label for the /leaderboard hub expand/collapse toggle button (#6937). */
+export function formatLeaderboardHubExpandLabel(
+  totalCount: number,
+  expanded: boolean,
+  locale?: string | null
+): string {
+  const isEn =
+    typeof locale === 'string' && locale.toLowerCase().startsWith('en');
+  if (expanded) {
+    return isEn
+      ? `Show top ${LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT} leaderboards`
+      : `Thu gọn còn ${LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT} bảng nổi bật`;
+  }
+  return isEn
+    ? `Show all ${totalCount} leaderboards`
+    : `Xem tất cả ${totalCount} bảng xếp hạng`;
+}
+
 /** Accent-insensitive normalization for fast Vietnamese/English search. */
 export function normalizeCategorySearchText(value: string): string {
   return value

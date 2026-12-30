@@ -30,7 +30,9 @@ import type {
   LeaderboardPriceSegment,
 } from '@/lib/leaderboard-engine';
 import {
+  LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT,
   formatCompactViewCount,
+  formatLeaderboardHubExpandLabel,
   normalizeCategorySearchText,
   resolveHubPreviewItemHref,
   type LeaderboardHubCategoryPreview,
@@ -590,6 +592,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
     useState<CanonicalCategorySlug>(initialCategory);
   const [hubQuery, setHubQuery] = useState('');
   const deferredHubQuery = useDeferredValue(hubQuery);
+  const [showAllHub, setShowAllHub] = useState(false);
 
   const handleEnterDetailFromUrl = useCallback((cat: CanonicalCategorySlug) => {
     setSelectedCategory(cat);
@@ -752,6 +755,16 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
     });
   }, [hubPreviews, deferredHubQuery, tabBySlug]);
 
+  const isHubFiltering =
+    normalizeCategorySearchText(deferredHubQuery).length > 0;
+  const canToggleHubAll =
+    !isHubFiltering &&
+    filteredHubPreviews.length > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT;
+  const visibleHubPreviews =
+    canToggleHubAll && !showAllHub
+      ? filteredHubPreviews.slice(0, LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT)
+      : filteredHubPreviews;
+
   const hubHeaderCompare = useMemo(() => {
     for (const preview of filteredHubPreviews) {
       const entries = buildHubCompareEntries(preview, itemSlugBySlug, 3);
@@ -874,40 +887,64 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
           )}
         </div>
 
-        {filteredHubPreviews.length > 0 ? (
-          <div className={styles.hubGrid} data-testid="leaderboard-hub-grid">
-            {filteredHubPreviews.map((preview, idx) => {
-              const tab = tabBySlug.get(preview.slug);
-              const catIconName = tab?.iconName ?? 'folder2Open';
-              const catLabel = tab?.label ?? preview.slug;
-              const previewViews = preview.viewCount ?? 0;
-              const viewsShortLabel =
-                previewViews > 0
-                  ? t('pickerViewsShort', {
-                      views: formatCompactViewCount(previewViews, locale),
-                    })
-                  : null;
-              return (
-                <HubCategoryCard
-                  key={preview.slug}
-                  preview={preview}
-                  rank={idx + 1}
-                  iconName={catIconName}
-                  catLabel={catLabel}
-                  itemCountLabel={t('hubItemCount', {
-                    count: preview.totalCount,
-                  })}
-                  viewsShortLabel={viewsShortLabel}
-                  viewFullAriaLabel={t('hubViewFullAria', {
-                    category: catLabel,
-                  })}
-                  copy={hubCardCopy}
-                  onSelectCategory={handleSelectCategory}
-                  onPrefetchDetail={handlePrefetchDetail}
-                />
-              );
-            })}
-          </div>
+        {visibleHubPreviews.length > 0 ? (
+          <>
+            <div className={styles.hubGrid} data-testid="leaderboard-hub-grid">
+              {visibleHubPreviews.map((preview, idx) => {
+                const tab = tabBySlug.get(preview.slug);
+                const catIconName = tab?.iconName ?? 'folder2Open';
+                const catLabel = tab?.label ?? preview.slug;
+                const previewViews = preview.viewCount ?? 0;
+                const viewsShortLabel =
+                  previewViews > 0
+                    ? t('pickerViewsShort', {
+                        views: formatCompactViewCount(previewViews, locale),
+                      })
+                    : null;
+                return (
+                  <HubCategoryCard
+                    key={preview.slug}
+                    preview={preview}
+                    rank={idx + 1}
+                    iconName={catIconName}
+                    catLabel={catLabel}
+                    itemCountLabel={t('hubItemCount', {
+                      count: preview.totalCount,
+                    })}
+                    viewsShortLabel={viewsShortLabel}
+                    viewFullAriaLabel={t('hubViewFullAria', {
+                      category: catLabel,
+                    })}
+                    copy={hubCardCopy}
+                    onSelectCategory={handleSelectCategory}
+                    onPrefetchDetail={handlePrefetchDetail}
+                  />
+                );
+              })}
+            </div>
+            {canToggleHubAll && (
+              <div
+                className="mt-[20px] flex justify-center"
+                data-testid="leaderboard-hub-show-all-wrap"
+              >
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-[44px] min-w-[220px] px-[20px] text-[14px] font-semibold"
+                  aria-expanded={showAllHub}
+                  onClick={() => setShowAllHub((prev) => !prev)}
+                  data-testid="leaderboard-hub-show-all-btn"
+                >
+                  {formatLeaderboardHubExpandLabel(
+                    filteredHubPreviews.length,
+                    showAllHub,
+                    locale
+                  )}
+                </Button>
+              </div>
+            )}
+          </>
         ) : (
           <Card className="p-[24px] text-center text-[13px] text-fg-secondary">
             {t('hubEmptyFilter')}
