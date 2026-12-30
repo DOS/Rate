@@ -1135,6 +1135,16 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(sidebarSrc, /data-testid="assistant-global-quota"/);
   assert.match(sidebarSrc, /data-testid="assistant-guest-global-quota"/);
   assert.match(sidebarSrc, /data-testid="assistant-quota-unavailable"/);
+  // Both guest-quota Sign in links must close the overlay drawer on soft nav
+  // so /login is not trapped behind inertOutside (DOS/Rate#6925).
+  assert.match(
+    sidebarSrc,
+    /data-testid="assistant-guest-quota"[\s\S]*?<IntentLink[^>]*href=\{loginHref\}[^>]*onClick=\{closeSidebarOnMobileNav\}/
+  );
+  assert.match(
+    sidebarSrc,
+    /data-testid="assistant-guest-global-quota"[\s\S]*?<IntentLink[^>]*href=\{loginHref\}[^>]*onClick=\{closeSidebarOnMobileNav\}/
+  );
   // Mobile backdrop stays live inside inertOutside so tapping outside closes the drawer.
   assert.match(sidebarSrc, /inertOutside\(keepLive\)/);
   assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);
@@ -1183,14 +1193,18 @@ function testSidebarSsrAndStaticGuards(): void {
     /const handleNewChat = useCallback\(\(\) => \{\s*abortActiveStreamAndInterrupt\(\);[\s\S]*?persistSessionId\(null\);/
   );
 
-  // Open-sidebar PDV push layout coordination (DOS/Rate#4109).
+  // Because push layout starts at 1680px (DOS/Rate#6925), neither _product.scss
+  // nor _custom.scss should retain dead < 1600px assistant-open compaction rules.
   const productScssSrc = readFileSync(
     join(webSrcDir, 'app/style/scss/_product.scss'),
     'utf8'
   );
-  assert.match(productScssSrc, /:root\[data-rate-assistant-open='true'\]/);
-  assert.match(productScssSrc, /\.rate-pdv-shell/);
-  assert.match(productScssSrc, /\.rate-pdv-hero-grid/);
+  const customScssSrc = readFileSync(
+    join(webSrcDir, 'app/style/scss/_custom.scss'),
+    'utf8'
+  );
+  assert.doesNotMatch(productScssSrc, /data-rate-assistant-open/);
+  assert.doesNotMatch(customScssSrc, /data-rate-assistant-open/);
 
   const pdvPageSrc = readFileSync(
     join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx'),

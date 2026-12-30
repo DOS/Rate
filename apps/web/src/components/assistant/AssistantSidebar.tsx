@@ -6081,6 +6081,7 @@ export default function AssistantSidebar({
                 href={loginHref}
                 data-slot="link"
                 className={styles.noticeCta}
+                onClick={closeSidebarOnMobileNav}
               >
                 {t('signInCta')}
               </IntentLink>
@@ -6098,6 +6099,7 @@ export default function AssistantSidebar({
                 href={loginHref}
                 data-slot="link"
                 className={styles.noticeCta}
+                onClick={closeSidebarOnMobileNav}
               >
                 {t('signInCta')}
               </IntentLink>
