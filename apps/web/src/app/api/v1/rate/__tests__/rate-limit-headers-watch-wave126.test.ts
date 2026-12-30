@@ -827,7 +827,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         REVIEW_REQUEST_CREATE_RATE_LIMIT,
         REVIEW_REQUEST_CREATE_WINDOW_SECONDS,
-        'requests POST 429'
+        'requests POST 429',
+        `${REVIEW_REQUEST_CREATE_RATE_LIMIT};w=${REVIEW_REQUEST_CREATE_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -873,7 +874,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         REVIEW_REQUEST_WATCH_RATE_LIMIT,
         REVIEW_REQUEST_WATCH_WINDOW_SECONDS,
-        'requests watch POST 429'
+        'requests watch POST 429',
+        `${REVIEW_REQUEST_WATCH_RATE_LIMIT};w=${REVIEW_REQUEST_WATCH_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -919,7 +921,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         REVIEW_REQUEST_MY_WATCHES_RATE_LIMIT,
         REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS,
-        'requests my-watches POST 429'
+        'requests my-watches POST 429',
+        `${REVIEW_REQUEST_MY_WATCHES_RATE_LIMIT};w=${REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;

@@ -1155,8 +1155,8 @@ describe('Wave 165: /api/v1/rate/requests/[id]/watch hardening (DOS/Rate#5596)',
             );
             assert.equal(
               res.headers.get('ratelimit-policy'),
-              null,
-              `${label}: 429 must omit RateLimit-Policy`
+              '30;w=60',
+              `${label}: 429 must emit canonical RateLimit-Policy`
             );
           }
         );

@@ -548,7 +548,7 @@ describe('Wave 167: /api/v1/rate/requests/my-watches hardening (DOS/Rate#5624)',
       }
     });
 
-    it('clamps finite Retry-After to 1..86400 and never leaks RateLimit-Policy on 429', async () => {
+    it('clamps finite Retry-After to 1..86400 and emits canonical RateLimit-Policy on 429', async () => {
       const originalNow = Date.now;
       const pinnedNow = 1_767_000_000_000;
       Date.now = () => pinnedNow;
@@ -636,8 +636,8 @@ describe('Wave 167: /api/v1/rate/requests/my-watches hardening (DOS/Rate#5624)',
               );
               assert.equal(
                 res.headers.get('ratelimit-policy'),
-                null,
-                `${tc.label}: 429 must not leak RateLimit-Policy`
+                '60;w=60',
+                `${tc.label}: 429 must emit canonical RateLimit-Policy`
               );
             }
           );
@@ -675,7 +675,7 @@ describe('Wave 167: /api/v1/rate/requests/my-watches hardening (DOS/Rate#5624)',
             assert.equal(res.status, 429);
             assertSecurityHeaders(res, 'rateLimitExceededResponse fallback');
             assert.equal(res.headers.get('retry-after'), '30');
-            assert.equal(res.headers.get('ratelimit-policy'), null);
+            assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
             const raw = await res.text();
             assert.equal(raw.includes('secret-rl-429-throw-5624'), false);
             const body = JSON.parse(raw) as { ok?: boolean; code?: string };
@@ -684,6 +684,39 @@ describe('Wave 167: /api/v1/rate/requests/my-watches hardening (DOS/Rate#5624)',
           }
         );
       }
+
+      // Overwrite hostile RateLimit-Policy returned by a 429 helper response
+      await withStubbedRouteDeps(
+        {
+          apiHandler: {
+            rateLimitExceededResponse: () =>
+              NextResponse.json(
+                { ok: false, error: 'Too many', code: 'RATE_LIMIT_EXCEEDED' },
+                {
+                  status: 429,
+                  headers: { 'RateLimit-Policy': '9999;w=1' },
+                }
+              ),
+          },
+          reviewRequests: {
+            authenticateReviewRequestUser: async () => makeAuthOk(),
+            checkReviewRequestMyWatchesRateLimit: () => ({
+              allowed: false,
+              limit: 60,
+              remaining: 0,
+              resetSeconds: 30,
+              retryAfterSeconds: 30,
+            }),
+          },
+        },
+        async (route) => {
+          const res = await route.POST(makePostRequest());
+          assert.equal(res.status, 429);
+          assertSecurityHeaders(res, 'rateLimitExceededResponse hostile');
+          assert.equal(res.headers.get('retry-after'), '30');
+          assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
+        }
+      );
     });
 
     it('guards poisoned, non-object, and throwing buildRateLimitHeaders on allowed requests', async () => {

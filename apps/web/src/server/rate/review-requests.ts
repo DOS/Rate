@@ -208,37 +208,40 @@ export function resetReviewRequestsRateLimitersForTests(): void {
 
 export function checkReviewRequestCreateRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & { retryAfterSeconds: number; windowSeconds: number } {
   const result = reviewRequestCreateLimiter.check(
     `review-request-create:${userId}`
   );
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: REVIEW_REQUEST_CREATE_WINDOW_SECONDS,
   };
 }
 
 export function checkReviewRequestWatchRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & { retryAfterSeconds: number; windowSeconds: number } {
   const result = reviewRequestWatchLimiter.check(
     `review-request-watch:${userId}`
   );
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: REVIEW_REQUEST_WATCH_WINDOW_SECONDS,
   };
 }
 
 export function checkReviewRequestMyWatchesRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & { retryAfterSeconds: number; windowSeconds: number } {
   const result = reviewRequestMyWatchesLimiter.check(
     `review-request-my-watches:${userId}`
   );
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS,
   };
 }
 
