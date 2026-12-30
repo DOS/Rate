@@ -1419,6 +1419,47 @@ function formatDateShort(locale: string, iso: string): string {
   });
 }
 
+const PRICE_HISTORY_MERCHANT_SUFFIX_RES: readonly RegExp[] = [
+  /\s*(?:\(\s*)?(?:[-|,:•]\s*)?đại\s+lý\s+ủy\s+quyền\s+chính\s+hãng(?:\s+(?:aar|apr|asp|vn))?(?:\s*\))?\s*$/iu,
+  /\s*(?:\(\s*)?(?:[-|,:•]\s*)?hệ\s+thống\s+ủy\s+quyền\s+chính\s+hãng(?:\s+(?:aar|apr|asp|vn))?(?:\s*\))?\s*$/iu,
+  /\s*(?:\(\s*)?(?:[-|,:•]\s*)?hệ\s+thống\s+bán\s+lẻ\s+kỹ\s+thuật\s+số(?:\s*\))?\s*$/iu,
+  /\s*(?:\(\s*)?(?:[-|,:•]\s*)?hệ\s+thống\s+bán\s+lẻ(?:\s+chính\s+hãng)?(?:\s*\))?\s*$/iu,
+  /\s*(?:\(\s*)?(?:[-|,:•]\s*)?đại\s+lý\s+ủy\s+quyền(?:\s+(?:aar|apr|asp|vn))?(?:\s*\))?\s*$/iu,
+  /\s*(?:\(\s*)?(?:[-|,:•]\s*)?ủy\s+quyền\s+chính\s+hãng(?:\s+(?:aar|apr|asp|vn))?(?:\s*\))?\s*$/iu,
+  /\s*(?:\(\s*)?(?:[-|,:•]\s*)?chính\s+hãng(?:\s*\))?\s*$/iu,
+];
+
+function normalizeMerchantNameForCompare(name: string): string {
+  return collapseWhitespace(name).normalize('NFC');
+}
+
+/**
+ * Strips verbose Vietnamese retail legal/tagline suffixes from merchant names
+ * for compact price-history chips and badges while keeping short or
+ * international store names intact.
+ */
+export function shortenPriceHistoryMerchantName(name: string): string {
+  if (typeof name !== 'string') return '';
+  const original = normalizeMerchantNameForCompare(name);
+  if (!original) return '';
+  let current = original;
+  for (let pass = 0; pass < 3; pass += 1) {
+    let changed = false;
+    for (const re of PRICE_HISTORY_MERCHANT_SUFFIX_RES) {
+      const stripped = current
+        .replace(re, '')
+        .replace(/^[\s\-|,:•]+|[\s\-|,:•]+$/gu, '')
+        .trim();
+      if (stripped.length >= 2 && stripped !== current) {
+        current = stripped;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return current;
+}
+
 export default function PriceHistorySection({
   productName,
   categorySlug,
@@ -2154,58 +2195,92 @@ export default function PriceHistorySection({
       ? chartGeometry.mapped[activePointIndex] ||
         chartGeometry.mapped[chartGeometry.mapped.length - 1]
       : chartGeometry?.mapped[chartGeometry.mapped.length - 1] || null;
+  const lowestEverShortMerchant = history.lowestEverMerchant
+    ? shortenPriceHistoryMerchantName(history.lowestEverMerchant)
+    : '';
+  const lowestEverShortened = Boolean(
+    history.lowestEverMerchant &&
+      lowestEverShortMerchant !==
+        normalizeMerchantNameForCompare(history.lowestEverMerchant)
+  );
+  const activePointShortMerchant = activeNode
+    ? shortenPriceHistoryMerchantName(activeNode.pt.merchant_name)
+    : '';
+  const activePointShortened = Boolean(
+    activeNode &&
+      activePointShortMerchant !==
+        normalizeMerchantNameForCompare(activeNode.pt.merchant_name)
+  );
 
   return (
     <Card
       id="price-history-section"
-      className="mb-[32px] p-[16px] shadow-xs md:p-[32px]"
+      className="mb-[32px] p-[16px] shadow-xs md:p-[24px]"
     >
-      {/* Header & Summary Badges */}
-      <div className="mb-[16px] flex flex-col items-start justify-between gap-[12px] lg:flex-row lg:items-center">
-        <div>
-          <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[1.25rem]! leading-[1.3]! font-bold! text-fg-primary!">
-            <ProductUiIcon name="graphUp" aria-hidden="true" />{' '}
-            {t('priceHistoryHeading')}
-          </h2>
-          <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-            {t('priceHistorySubtitlePrefix')}{' '}
-            <strong className="text-fg-primary">{productName}</strong>{' '}
-            {t('priceHistorySubtitleSuffix')}
-          </p>
-        </div>
+      {/* 1-Line Header with Horizontal Time Range Toggle */}
+      <div className="mb-[14px] flex flex-wrap items-center justify-between gap-[10px]">
+        <h2 className="mt-[0px]! mb-[0px]! flex min-w-0 items-center gap-[8px] text-[1.25rem]! leading-[1.3]! font-bold! text-fg-primary!">
+          <ProductUiIcon
+            name="graphUp"
+            aria-hidden="true"
+            className="shrink-0"
+          />{' '}
+          <span className="truncate">{t('priceHistoryHeading')}</span>
+        </h2>
 
-        {(history.fakeDiscountCount > 0 ||
-          hasAuditEvidence ||
-          history.genuineDealCount > 0) && (
-          <div className="flex flex-wrap items-center gap-[8px]">
-            {history.fakeDiscountCount > 0 ? (
-              <Badge variant="danger">
-                {t('priceHistoryFakeAlertBadge', {
-                  count: history.fakeDiscountCount,
-                })}
-              </Badge>
-            ) : hasAuditEvidence ? (
-              <Badge variant="success">{t('priceHistoryCleanBadge')}</Badge>
-            ) : null}
-            {history.genuineDealCount > 0 && (
-              <Badge variant="success">
-                {t('priceHistoryGenuineDealBadge', {
-                  count: history.genuineDealCount,
-                })}
-              </Badge>
-            )}
-          </div>
-        )}
+        <div
+          className="inline-flex shrink-0 flex-nowrap gap-[4px]"
+          role="group"
+          aria-label={t('priceHistoryRangeAria')}
+        >
+          {(
+            [
+              { key: '30d', label: t('priceHistoryRange30d') },
+              { key: '90d', label: t('priceHistoryRange90d') },
+              { key: 'all', label: t('priceHistoryRangeAll') },
+            ] as const
+          ).map((item) => (
+            <Button
+              key={item.key}
+              type="button"
+              variant={timeRange === item.key ? 'primary' : 'outline'}
+              size="sm"
+              className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+              aria-pressed={timeRange === item.key}
+              onClick={() => {
+                setTimeRange(item.key);
+                setActivePointIndex(null);
+              }}
+            >
+              {item.label}
+            </Button>
+          ))}
+        </div>
       </div>
 
-      {/* 4 KPI Summary Cards */}
-      <div className="mb-[16px] grid grid-cols-2 gap-[12px] lg:grid-cols-4">
+      {/* Compact 3-Column Summary Strip */}
+      <div className="mb-[14px] grid grid-cols-1 gap-[10px] sm:grid-cols-3">
         <Card tone="elevated" className="h-full p-[12px]">
           <div className="mb-[4px] text-[13px] text-fg-secondary">
             {t('priceHistoryKpiCurrentMinTitle')}
           </div>
-          <div className="rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-ink-danger">
-            {formatVnd(history.currentMinPrice, locale)}
+          <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
+            <span className="rate-tabular text-[1.125rem] leading-tight font-bold text-ink-danger">
+              {formatVnd(history.currentMinPrice, locale)}
+            </span>
+            {omnibusCopy && (
+              <Badge
+                variant={
+                  omnibusCopy.cycleValueTone === 'good'
+                    ? 'success'
+                    : omnibusCopy.cycleValueTone === 'bad'
+                      ? 'danger'
+                      : 'secondary'
+                }
+              >
+                {omnibusCopy.cycleValueText}
+              </Badge>
+            )}
           </div>
           <div className="text-[13px] text-fg-secondary">
             {t('priceHistoryKpiCurrentMinSub', {
@@ -2214,36 +2289,37 @@ export default function PriceHistorySection({
           </div>
         </Card>
 
-        <Card tone="success" className="h-full p-[12px]">
-          <div className="mb-[4px] text-[13px] text-status-good-fg">
-            {t('priceHistoryKpiLowestEverTitle')}
+        <Card tone="elevated" className="h-full p-[12px]">
+          <div className="mb-[4px] text-[13px] text-fg-secondary">
+            {t('priceHistorySummaryRangeTitle')}
           </div>
-          <div className="rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-ink-success">
-            {formatVnd(history.lowestEverPrice, locale)}
-          </div>
-          <div className="text-[13px] text-status-good-fg">
-            {history.lowestEverMerchant ? (
+          <div className="rate-tabular mb-[4px] text-[1rem] leading-tight font-bold text-fg-primary">
+            <span className="text-ink-success">
+              {formatVnd(history.lowestEverPrice, locale)}
+            </span>
+            {history.highestEverPrice !== history.lowestEverPrice && (
               <>
-                <ContentText
-                  text={history.lowestEverMerchant}
-                  locale={locale}
-                />
-                {` (${history.lowestEverDate ? formatDateShort(locale, history.lowestEverDate) : ''})`}
+                {' - '}
+                <span>{formatVnd(history.highestEverPrice, locale)}</span>
               </>
+            )}
+          </div>
+          <div className="text-[13px] text-fg-secondary">
+            {history.lowestEverMerchant ? (
+              <span
+                title={
+                  lowestEverShortened ? history.lowestEverMerchant : undefined
+                }
+              >
+                <ContentText text={lowestEverShortMerchant} locale={locale} />
+                {history.lowestEverDate
+                  ? ` (${formatDateShort(locale, history.lowestEverDate)})`
+                  : ''}
+              </span>
             ) : (
               t('priceHistoryKpiLowestEverDefaultSub')
             )}
-          </div>
-        </Card>
-
-        <Card tone="elevated" className="h-full p-[12px]">
-          <div className="mb-[4px] text-[13px] text-fg-secondary">
-            {t('priceHistoryKpiHighestEverTitle')}
-          </div>
-          <div className="rate-tabular mb-[4px] text-[1.125rem] leading-tight font-bold text-fg-primary">
-            {formatVnd(history.highestEverPrice, locale)}
-          </div>
-          <div className="text-[13px] text-fg-secondary">
+            {' · '}
             {t('priceHistoryKpiHighestEverSub', {
               count: history.points.length,
             })}
@@ -2274,42 +2350,68 @@ export default function PriceHistorySection({
                 ? t('priceHistoryKpiAiAuditTransparent')
                 : t('valueCalcNotAvailable')}
           </div>
+          {(history.genuineDealCount > 0 ||
+            (history.fakeDiscountCount === 0 && hasAuditEvidence)) && (
+            <div className="flex flex-wrap items-center gap-[6px] text-[13px] text-fg-secondary">
+              {history.fakeDiscountCount === 0 && hasAuditEvidence && (
+                <span>{t('priceHistoryCleanBadge')}</span>
+              )}
+              {history.genuineDealCount > 0 && (
+                <Badge variant="success">
+                  {t('priceHistoryGenuineDealBadge', {
+                    count: history.genuineDealCount,
+                  })}
+                </Badge>
+              )}
+            </div>
+          )}
         </Card>
       </div>
 
-      {/* 3-Column EU Omnibus 30-Day Floor Audit & 90-Day Cycle Signal (#1863) */}
+      {/* Collapsible EU Omnibus 30-Day Floor Audit & 90-Day Cycle Signal (#1863) */}
       {omnibusCopy && (
-        <Card
-          tone="elevated"
-          className="mb-[16px] p-[12px] md:p-[16px]"
+        <details
           data-testid="omnibus-price-audit-card"
+          className="group mb-[14px] rounded-[14px] border-[1px] border-solid border-border-subtle bg-elevated"
         >
-          <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
-            <h3 className="mt-[0px]! mb-[0px]! flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
+          <summary className="flex min-h-[44px] cursor-pointer list-none items-center justify-between gap-[10px] rounded-[14px] p-[12px] select-none group-open:rounded-b-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[40px] md:px-[16px] [&::-webkit-details-marker]:hidden">
+            <div className="flex min-w-0 flex-wrap items-center gap-[8px]">
+              <h3 className="mt-[0px]! mb-[0px]! flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
+                <ProductUiIcon
+                  name="checkCircle"
+                  aria-hidden="true"
+                  className="shrink-0 text-ink-danger"
+                />
+                <span>{omnibusCopy.cardTitle}</span>
+              </h3>
+              <Badge
+                data-testid="omnibus-window-badge"
+                variant={
+                  omnibusCopy.statusBadgeTone === 'good'
+                    ? 'success'
+                    : omnibusCopy.statusBadgeTone === 'bad'
+                      ? 'danger'
+                      : omnibusCopy.statusBadgeTone === 'warn'
+                        ? 'warning'
+                        : 'secondary'
+                }
+              >
+                {omnibusCopy.statusBadgeText}
+              </Badge>
+            </div>
+            <div className="flex shrink-0 items-center gap-[8px]">
+              <span className="rate-tabular hidden text-[13px] text-fg-secondary sm:inline">
+                {omnibusCopy.floorPriceText} ({omnibusCopy.floorDeltaText})
+              </span>
               <ProductUiIcon
-                name="checkCircle"
+                name="chevronDown"
                 aria-hidden="true"
-                className="shrink-0 text-ink-danger"
+                className="shrink-0 text-fg-muted transition-transform group-open:rotate-180"
               />
-              <span>{omnibusCopy.cardTitle}</span>
-            </h3>
-            <Badge
-              data-testid="omnibus-window-badge"
-              variant={
-                omnibusCopy.statusBadgeTone === 'good'
-                  ? 'success'
-                  : omnibusCopy.statusBadgeTone === 'bad'
-                    ? 'danger'
-                    : omnibusCopy.statusBadgeTone === 'warn'
-                      ? 'warning'
-                      : 'secondary'
-              }
-            >
-              {omnibusCopy.statusBadgeText}
-            </Badge>
-          </div>
+            </div>
+          </summary>
 
-          <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-[12px] border-t-[1px] border-solid border-border-subtle p-[12px] md:p-[16px] lg:grid-cols-3">
             {[
               {
                 k: 'cur',
@@ -2386,28 +2488,32 @@ export default function PriceHistorySection({
               </Card>
             ))}
           </div>
-        </Card>
+        </details>
       )}
 
-      {/* Controls: Merchant Filter & Time Range. Single-select groups that
-          expose the pressed choice, not only its colour (DOS/Rate#1069). */}
-      <div className="mb-[12px] flex flex-col items-start justify-between gap-[12px] md:flex-row md:items-center">
+      {/* Single-Row Horizontally Scrollable Merchant Filter (DOS/Rate#1069) */}
+      <div className="mb-[12px] flex items-center gap-[8px]">
+        <span
+          id={storeFilterLabelId}
+          className="shrink-0 text-[13px] font-medium whitespace-nowrap text-fg-secondary"
+        >
+          {t('priceHistoryMerchantFilterLabel')}
+        </span>
         <div
-          className="flex max-w-full flex-wrap items-center gap-[8px]"
+          className={cn(
+            scrollStyles.scrollFadeX,
+            'flex min-w-0 flex-1 flex-nowrap items-center gap-[8px] overflow-x-auto px-[2px] py-[4px]'
+          )}
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable
+          tabIndex={0}
           role="group"
           aria-labelledby={storeFilterLabelId}
         >
-          <span
-            id={storeFilterLabelId}
-            className="mr-[4px] text-[13px] font-medium text-fg-secondary"
-          >
-            {t('priceHistoryMerchantFilterLabel')}
-          </span>
           <Button
             type="button"
             variant={selectedProductId === 'ALL' ? 'secondary' : 'outline'}
             size="sm"
-            className="min-h-[44px] sm:min-h-9"
+            className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
             aria-pressed={selectedProductId === 'ALL'}
             onClick={() => {
               setSelectedProductId('ALL');
@@ -2422,14 +2528,19 @@ export default function PriceHistorySection({
             const color =
               SERIES_COLORS[idx % SERIES_COLORS.length] ?? SERIES_COLORS[0]!;
             const isSelected = selectedProductId === oa.product_id;
+            const shortName = shortenPriceHistoryMerchantName(oa.merchant_name);
+            const isShortened =
+              shortName !== normalizeMerchantNameForCompare(oa.merchant_name);
             return (
               <Button
                 key={oa.product_id}
                 type="button"
                 variant={isSelected ? 'secondary' : 'outline'}
                 size="sm"
-                className="min-h-[44px] max-w-full sm:min-h-9"
+                className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
                 aria-pressed={isSelected}
+                title={isShortened ? oa.merchant_name : undefined}
+                aria-label={isShortened ? oa.merchant_name : undefined}
                 onClick={() => {
                   setSelectedProductId(oa.product_id);
                   setActivePointIndex(null);
@@ -2439,44 +2550,12 @@ export default function PriceHistorySection({
                   className="inline-block h-[8px] w-[8px] shrink-0 rounded-[50%]"
                   style={{ backgroundColor: color }}
                 />
-                <span
-                  className="truncate"
-                  lang={contentLang(oa.merchant_name, locale)}
-                >
-                  {oa.merchant_name}
+                <span lang={contentLang(oa.merchant_name, locale)}>
+                  {shortName}
                 </span>
               </Button>
             );
           })}
-        </div>
-
-        <div
-          className="inline-flex flex-wrap gap-[4px]"
-          role="group"
-          aria-label={t('priceHistoryRangeAria')}
-        >
-          {(
-            [
-              { key: '30d', label: t('priceHistoryRange30d') },
-              { key: '90d', label: t('priceHistoryRange90d') },
-              { key: 'all', label: t('priceHistoryRangeAll') },
-            ] as const
-          ).map((item) => (
-            <Button
-              key={item.key}
-              type="button"
-              variant={timeRange === item.key ? 'primary' : 'outline'}
-              size="sm"
-              className="min-h-[44px] sm:min-h-9"
-              aria-pressed={timeRange === item.key}
-              onClick={() => {
-                setTimeRange(item.key);
-                setActivePointIndex(null);
-              }}
-            >
-              {item.label}
-            </Button>
-          ))}
         </div>
       </div>
 
@@ -2502,13 +2581,21 @@ export default function PriceHistorySection({
             </div>
 
             {activeNode && (
-              <Badge variant="default" className="rate-tabular flex-wrap">
+              <Badge
+                variant="default"
+                className="rate-tabular flex-wrap"
+                title={
+                  activePointShortened
+                    ? activeNode.pt.merchant_name
+                    : undefined
+                }
+              >
                 <ProductUiIcon name="calendar3" aria-hidden="true" />
                 <span>
                   {formatDateShort(locale, activeNode.pt.recorded_at)} -{' '}
                   <strong>
                     <ContentText
-                      text={activeNode.pt.merchant_name}
+                      text={activePointShortMerchant}
                       locale={locale}
                     />
                   </strong>

@@ -2468,6 +2468,7 @@
     "priceHistoryKpiLowestEverDefaultSub": "Rate normalized dataset",
     "priceHistoryKpiHighestEverTitle": "Highest price on record",
     "priceHistoryKpiHighestEverSub": "Based on {count} price observations",
+    "priceHistorySummaryRangeTitle": "Historical range",
     "priceHistoryKpiAiAuditTitle": "AI discount check",
     "priceHistoryKpiAiAuditFakeCount": "{count, plural, one {# fake-sale warning} other {# fake-sale warnings}}",
     "priceHistoryKpiAiAuditTransparent": "100% Transparent",

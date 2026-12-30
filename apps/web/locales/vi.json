@@ -2468,6 +2468,7 @@
     "priceHistoryKpiLowestEverDefaultSub": "Dữ liệu chuẩn hóa Rate",
     "priceHistoryKpiHighestEverTitle": "Giá cao nhất từng ghi nhận",
     "priceHistoryKpiHighestEverSub": "Dựa trên {count} mốc quan sát giá",
+    "priceHistorySummaryRangeTitle": "Biên độ lịch sử",
     "priceHistoryKpiAiAuditTitle": "Kiểm tra khuyến mãi bằng AI",
     "priceHistoryKpiAiAuditFakeCount": "{count} cảnh báo giảm giá ảo",
     "priceHistoryKpiAiAuditTransparent": "100% Minh bạch",

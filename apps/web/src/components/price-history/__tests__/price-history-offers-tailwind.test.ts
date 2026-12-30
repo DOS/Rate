@@ -13,7 +13,9 @@ import type {
   MasterProductPriceHistorySummary,
   MerchantOffer,
 } from '../../../lib/rate-domain';
-import PriceHistorySection from '../PriceHistorySection';
+import PriceHistorySection, {
+  shortenPriceHistoryMerchantName,
+} from '../PriceHistorySection';
 
 type Locale = 'vi' | 'en';
 
@@ -378,6 +380,20 @@ async function main() {
         `${locale}: PriceHistorySection SSR HTML must include ${expected}`
       );
     }
+    assert.match(
+      phHtml,
+      /<details\b[^>]*data-testid="omnibus-price-audit-card"[^>]*>/,
+      `${locale}: Omnibus breakdown must render as a native <details> element`
+    );
+    const omnibusTag =
+      phHtml.match(
+        /<details\b[^>]*data-testid="omnibus-price-audit-card"[^>]*>/
+      )?.[0] ?? '';
+    assert.equal(
+      /\bopen(?:=|\s|>)/.test(omnibusTag),
+      false,
+      `${locale}: Omnibus <details> must be collapsed by default`
+    );
     const kpiSubText = (
       messages.productDetail as Record<string, string> | undefined
     )?.priceHistoryKpiAiAuditSub;
@@ -401,6 +417,15 @@ async function main() {
     assert.match(phHtml, /<h3[^>]*text-fg-primary!/);
     assert.match(phHtml, /<p[^>]*mb-\[0px\]!/);
     assert.doesNotMatch(phHtml, /\d\s*\/\s*10\b/);
+    assert.equal(
+      phHtml.includes('priceHistorySubtitlePrefix') ||
+        phHtml.includes(
+          (messages.productDetail as Record<string, string>)
+            .priceHistorySubtitlePrefix ?? ''
+        ),
+      false,
+      `${locale}: PriceHistorySection header must omit verbose 2-line subtitle (#6877)`
+    );
 
     for (const cls of extractHtmlClasses(phHtml)) {
       for (const [patternLabel, re] of LEGACY_BOOTSTRAP_PATTERNS) {
@@ -540,6 +565,31 @@ async function main() {
         `ProductOffersExplorer gzipped SSR HTML (${oeGz} B) must stay compact`
       );
     }
+  }
+
+  // 5. shortenPriceHistoryMerchantName strips verbose Vietnamese retail suffixes
+  //    without corrupting short or international store names (#6877).
+  const merchantCases: ReadonlyArray<readonly [string, string]> = [
+    ['CellphoneS - Đại Lý Ủy Quyền Chính Hãng AAR', 'CellphoneS'],
+    ['FPT Shop - Hệ Thống Bán Lẻ Kỹ Thuật Số', 'FPT Shop'],
+    ['TopZone - Hệ Thống Ủy Quyền Chính Hãng', 'TopZone'],
+    ['Hoàng Hà Mobile - Đại Lý Ủy Quyền', 'Hoàng Hà Mobile'],
+    ['CellphoneS (Đại lý ủy quyền chính hãng AAR)', 'CellphoneS'],
+    ['FPT Shop • Hệ Thống Bán Lẻ', 'FPT Shop'],
+    ['Di Động Việt Chính Hãng', 'Di Động Việt'],
+    ['ShopDunk Hệ Thống Bán Lẻ', 'ShopDunk'],
+    ['Apple Flagship Store', 'Apple Flagship Store'],
+    ['Tiki Trading', 'Tiki Trading'],
+    ['CellphoneS', 'CellphoneS'],
+    ['Chính Hãng', 'Chính Hãng'],
+    ['', ''],
+  ];
+  for (const [raw, expected] of merchantCases) {
+    assert.equal(
+      shortenPriceHistoryMerchantName(raw),
+      expected,
+      `shortenPriceHistoryMerchantName("${raw}") must return "${expected}"`
+    );
   }
 
   console.warn(
