@@ -1405,7 +1405,8 @@ for (const locale of ['vi', 'en'] as const) {
   assert.doesNotMatch(pathInputMatch[1]!, /(?:^|\s)flex-1(?:\s|$)/);
 }
 
-// 4. Source-level guards for all 13 <RouteUiIcon /> icons (7 in ApiPlaygroundClient + 6 in page.tsx),
+// 4. Source-level guards for all 22 <RouteUiIcon /> icons (7 in ApiPlaygroundClient + 15 in page.tsx:
+//    6 original + 4 KPI stat icons + 5 <summary> disclosure chevrons added in DOS/Rate#6938),
 //    scope="col" on all 5 <th> cells, and formatNumber(..., locale) on telemetry counters.
 const playgroundIconTags = [
   ...playgroundSrc.matchAll(/<RouteUiIcon\b[\s\S]*?\/>/g),
@@ -1420,8 +1421,8 @@ assert.equal(
 );
 assert.equal(
   pageIconTags.length,
-  6,
-  'developers/page.tsx renders 6 decorative RouteUiIcon icons'
+  15,
+  'developers/page.tsx renders 15 decorative RouteUiIcon icons'
 );
 for (const tag of [...playgroundIconTags, ...pageIconTags]) {
   assert.match(
