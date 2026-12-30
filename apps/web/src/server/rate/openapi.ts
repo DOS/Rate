@@ -8896,7 +8896,11 @@ function buildBaseRateOpenApiSpec(
             ),
             '404': errorResponse('Place or review not found.'),
             '413': errorResponse('Photo exceeds the 5 MB size limit.'),
-            '429': errorResponse('Upload rate limit exceeded.'),
+            '429': rateLimitedResponse(
+              'Upload rate limit exceeded (20 uploads per 10 minutes per user).',
+              600,
+              20
+            ),
             '500': errorResponse(
               'Failed to verify or save the uploaded place photo, or unexpected server error (`code: "DB_INSERT_FAILED"`, `"QUERY_FAILED"`, `"COUNT_FAILED"`, `"REVIEW_VERIFICATION_FAILED"`, or `"INTERNAL_ERROR"`).'
             ),
@@ -9056,7 +9060,11 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Authentication required.'),
             '404': errorResponse('Approved photo not found.'),
             '409': errorResponse('Caller already reported this photo.'),
-            '429': errorResponse('Report rate limit exceeded.'),
+            '429': rateLimitedResponse(
+              'Report rate limit exceeded (15 reports per 10 minutes per user).',
+              600,
+              15
+            ),
             '503': errorResponse('Place photos schema unavailable.'),
           },
         },
@@ -9195,7 +9203,11 @@ function buildBaseRateOpenApiSpec(
               'Place already has a verified owner or caller already has a pending claim.'
             ),
             '413': errorResponse('Request body too large.'),
-            '429': errorResponse('Claim submission rate limit exceeded.'),
+            '429': rateLimitedResponse(
+              'Claim submission rate limit exceeded (10 requests per 10 minutes per user).',
+              600,
+              10
+            ),
             '503': errorResponse(
               'Business claims schema unavailable (`code: "schema_unavailable"`) or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504; `code: "QUERY_FAILED"`).'
             ),
@@ -9246,7 +9258,11 @@ function buildBaseRateOpenApiSpec(
             '409': errorResponse(
               'DNS TXT record not found yet, place already verified, or concurrent state conflict.'
             ),
-            '429': errorResponse('DNS verification rate limit exceeded.'),
+            '429': rateLimitedResponse(
+              'DNS verification rate limit exceeded (15 attempts per 10 minutes per user).',
+              600,
+              15
+            ),
             '503': errorResponse(
               'Business claims schema unavailable (`code: "schema_unavailable"`) or transient PostgREST/gateway upstream outage (HTTP 0/204/429/502/503/504; `code: "QUERY_FAILED"`).'
             ),
@@ -9853,7 +9869,11 @@ function buildBaseRateOpenApiSpec(
             '409': errorResponse(
               'Duplicate business listing or exclusive relationship role conflict.'
             ),
-            '429': errorResponse('Listing mutation rate limit exceeded.'),
+            '429': rateLimitedResponse(
+              'Listing mutation rate limit exceeded (30 requests per 10 minutes per user across POST and PATCH).',
+              600,
+              30
+            ),
             '503': errorResponse('Business listings schema unavailable.'),
           },
         },
@@ -9917,6 +9937,11 @@ function buildBaseRateOpenApiSpec(
             '403': errorResponse('Owner, admin, or manager role required.'),
             '404': errorResponse('Listing not found.'),
             '409': errorResponse('Invalid listing state transition.'),
+            '429': rateLimitedResponse(
+              'Listing mutation rate limit exceeded (30 requests per 10 minutes per user across POST and PATCH).',
+              600,
+              30
+            ),
             '503': errorResponse('Business listings schema unavailable.'),
           },
         },
@@ -9989,7 +10014,11 @@ function buildBaseRateOpenApiSpec(
               'Verified business with approved listing or verified claim required.'
             ),
             '404': errorResponse('Review not found.'),
-            '429': errorResponse('Review reply rate limit exceeded.'),
+            '429': rateLimitedResponse(
+              'Review reply rate limit exceeded (30 requests per 10 minutes per user).',
+              600,
+              30
+            ),
             '503': errorResponse('Reviews schema unavailable.'),
           },
         },
