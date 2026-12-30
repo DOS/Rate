@@ -1,34 +1,59 @@
-/* Scoped styles for the lazy-loaded DOS Claw right-sidebar (overlay < 1680px, push >= 1680px; DOS/Rate#4090, DOS/Rate#6925). */
-
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1000001;
-  background-color: rgba(0, 0, 0, 0.55);
-  border: 0;
-  padding: 0;
-  margin: 0;
-}
+/* Scoped styles for the lazy-loaded DOS Claw right-sidebar (overlay < 1680px native <dialog>, push >= 1680px <aside>; DOS/Rate#4090, DOS/Rate#6925, DOS/Rate#6950). */
 
 .panel {
   position: fixed;
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 1000002;
+  z-index: 1040;
   display: flex;
   flex-direction: column;
-  width: min(100vw, 400px);
+  width: var(--rate-assistant-width, 380px);
   max-width: 100vw;
   background-color: var(--rate-bg-surface);
   color: var(--rate-fg-primary);
   border-left: 1px solid var(--rate-border-strong);
+  box-shadow: -4px 0 20px rgba(0, 0, 0, 0.14);
+}
+
+/* Native modal <dialog> right-drawer for overlay viewports (< 1680px). */
+dialog.dialog {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  padding: 0;
+  width: min(100vw, 400px);
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: none;
+  background-color: var(--rate-bg-surface);
+  background-image: none;
+  color: var(--rate-fg-primary);
+  border: 0;
+  border-left: 1px solid var(--rate-border-strong);
   box-shadow: -8px 0 32px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+dialog.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(0, 0, 0, 0.55);
 }
 
 /* Subtle backdrop on desktop overlay viewports (1024px-1679px) so PDP content stays readable. */
 @media (min-width: 1024px) {
-  .backdrop {
+  dialog.dialog::backdrop {
     background-color: rgba(0, 0, 0, 0.22);
   }
 }

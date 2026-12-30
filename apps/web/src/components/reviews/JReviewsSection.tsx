@@ -17,6 +17,14 @@ import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  safeCloseNativeModalDialog,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { trimOuterChars } from '@/lib/string-trim';
@@ -2974,6 +2982,7 @@ export default function JReviewsSection({
   const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<
     string | null
   >(null);
+  const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
   const [editV1Star, setEditV1Star] = useState<number>(5);
   const [editV1Variation, setEditV1Variation] = useState<string>('');
   const [editV1Comment, setEditV1Comment] = useState<string>('');
@@ -6172,27 +6181,46 @@ export default function JReviewsSection({
                   </div>
 
                   {isConfirmingDelete && (
-                    <div
-                      role="alertdialog"
-                      aria-label={t('deleteConfirmBtn')}
-                      className="rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[8px] text-[13px] text-status-warn-fg"
+                    <Dialog
+                      ref={deleteDialogRef}
+                      open
+                      onOpenChange={(nextOpen) => {
+                        if (!nextOpen && !isDeletingThis) {
+                          setConfirmDeleteReviewId((prev) =>
+                            resolveNextReviewDialogIdAfterDelete(prev, rev.id)
+                          );
+                        }
+                      }}
+                      dismissible={!isDeletingThis}
+                      aria-labelledby={`review-delete-title-${rev.id}`}
+                      aria-describedby={`review-delete-desc-${rev.id}`}
+                      className="max-w-[26rem]"
                       data-testid="review-delete-confirm-box"
                     >
-                      <p className="mb-[8px]! text-status-warn-fg!">
-                        {t('deleteConfirmPrompt')}
-                      </p>
-                      <div className="flex justify-end gap-[8px]">
+                      <DialogHeader>
+                        <DialogTitle id={`review-delete-title-${rev.id}`}>
+                          {t('deleteConfirmBtn')}
+                        </DialogTitle>
+                      </DialogHeader>
+                      <div className="px-[20px] py-[16px]">
+                        <DialogDescription id={`review-delete-desc-${rev.id}`}>
+                          {t('deleteConfirmPrompt')}
+                        </DialogDescription>
+                      </div>
+                      <DialogFooter>
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
+                          autoFocus
                           className="min-h-11 sm:min-h-9"
                           disabled={isDeletingThis}
-                          onClick={() =>
+                          onClick={() => {
+                            safeCloseNativeModalDialog(deleteDialogRef.current);
                             setConfirmDeleteReviewId((prev) =>
                               resolveNextReviewDialogIdAfterDelete(prev, rev.id)
-                            )
-                          }
+                            );
+                          }}
                           data-testid="review-delete-cancel-btn"
                         >
                           {t('cancelEditBtn')}
@@ -6210,8 +6238,8 @@ export default function JReviewsSection({
                             ? t('deletingReviewBtn')
                             : t('deleteConfirmBtn')}
                         </Button>
-                      </div>
-                    </div>
+                      </DialogFooter>
+                    </Dialog>
                   )}
 
                   {isEditingThis && useV2Editor && (
