@@ -85,7 +85,33 @@ const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
 ]);
 const API_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/v1/openapi.json$',
+  '/v1/openapi$',
   '/api/v1/rate/openapi.json$',
+  '/health$',
+  '/api/health$',
+  '/v1/ai-digest$',
+  '/v1/ai-digest?',
+  '/v1/buy-or-wait?',
+  '/v1/products$',
+  '/v1/products/',
+  '/v1/products?',
+  '/v1/deals$',
+  '/v1/deals?',
+  '/v1/leaderboard$',
+  '/v1/leaderboard?',
+  '/v1/stats$',
+  '/v1/stats?',
+  '/v1/merchants$',
+  '/v1/merchants/',
+  '/v1/merchants?',
+  '/v1/businesses$',
+  '/v1/businesses/',
+  '/v1/businesses?',
+  '/v1/markdown?',
+  '/v1/compare?',
+  '/v1/versus?',
+  '/v1/lookup?',
+  '/v1/inspect?',
   '/v1/origin-lookup$',
   '/v1/origin-lookup?',
   '/v1/origin-evidence/',
@@ -99,6 +125,11 @@ const API_SUBDOMAIN_ROBOTS_ALLOW_PATHS: readonly string[] = [
   '/.well-known/ai-plugin.json$',
   '/.well-known/api-catalog$',
   '/.well-known/security.txt$',
+];
+// Re-disallow nested authenticated/write routes exposed under Allow prefixes.
+const API_SUBDOMAIN_ROBOTS_DISALLOW_PATHS: readonly string[] = [
+  '/v1/products/*/social-link',
+  '/v1/merchants/*/bait-report',
 ];
 const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'admin/businesses',
@@ -751,7 +782,8 @@ function buildSubdomainRobotsTxtResponse(
   method: string,
   hostLabel: string,
   allowPaths: readonly string[],
-  discoveryLinkHeader: string
+  discoveryLinkHeader: string,
+  disallowPaths: readonly string[] = []
 ): NextResponse {
   if (method === 'OPTIONS') {
     const response = new NextResponse(null, {
@@ -793,6 +825,7 @@ function buildSubdomainRobotsTxtResponse(
   const lines = [
     'User-agent: *',
     ...allowPaths.map((allowPath) => `Allow: ${allowPath}`),
+    ...disallowPaths.map((disallowPath) => `Disallow: ${disallowPath}`),
     'Disallow: /',
     '',
   ];
@@ -1102,7 +1135,8 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
       req.method,
       API_SUBDOMAIN_HOST,
       API_SUBDOMAIN_ROBOTS_ALLOW_PATHS,
-      API_SUBDOMAIN_DISCOVERY_LINK_HEADER
+      API_SUBDOMAIN_DISCOVERY_LINK_HEADER,
+      API_SUBDOMAIN_ROBOTS_DISALLOW_PATHS
     );
   }
   if (lowerPath === '/') {
