@@ -8589,9 +8589,8 @@ function buildBaseRateOpenApiSpec(
               60,
               {
                 rateLimitNote:
-                  'When the rate-limit check did not complete before a handler error, falls back to static policy `60/60/60/60;w=60`. The outer `GET` catch fallback emits static `120/120/60/120;w=60` from `PUBLIC_API_CORS_HEADERS`.',
-                remainingNote:
-                  'Equals `60` when falling back to static `60;w=60` or `120` on the outer `GET` catch fallback.',
+                  'Falls back to static policy `60/60/60/60;w=60` when the rate-limit check did not complete or on the outer `GET` catch fallback.',
+                remainingNote: 'Equals `60` on static fallback responses.',
                 resetNote: 'Equals `60` on static fallback responses.',
               }
             ),
@@ -8801,9 +8800,8 @@ function buildBaseRateOpenApiSpec(
               60,
               {
                 rateLimitNote:
-                  'When the rate-limit check did not complete before a handler error, falls back to static policy `60/60/60/60;w=60`. The outer `GET` catch fallback emits static `120/120/60/120;w=60` from `PUBLIC_API_CORS_HEADERS`.',
-                remainingNote:
-                  'Equals `60` when falling back to static `60;w=60` or `120` on the outer `GET` catch fallback.',
+                  'Falls back to static policy `60/60/60/60;w=60` when the rate-limit check did not complete or on the outer `GET` catch fallback.',
+                remainingNote: 'Equals `60` on static fallback responses.',
                 resetNote: 'Equals `60` on static fallback responses.',
               }
             ),
