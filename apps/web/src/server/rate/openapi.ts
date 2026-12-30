@@ -3025,7 +3025,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Trigger at-most-once Rate standalone onboarding welcome email',
           description:
-            'Authenticated endpoint invoked non-blockingly on a user first login to Rate (`DOS/Rate#4427`). Enforces the `RATE_ONBOARDING_EMAIL_ENABLED` kill-switch, claims delivery atomically via `rate.claim_onboarding_email`, sends a localized (`vi`, `en`, `cs`) welcome email through Brevo with RFC 8058 one-click unsubscribe headers, and records the final status (`sent`, `failed`, or `unknown`) via `rate.complete_onboarding_email`. Fails open when onboarding RPCs are not yet deployed and never leaks email PII in logs or responses. Always responds with `Cache-Control: private, no-store`.',
+            'Authenticated endpoint invoked non-blockingly on a user first login to Rate (`DOS/Rate#4427`). Enforces the `RATE_ONBOARDING_EMAIL_ENABLED` kill-switch, claims delivery atomically via `rate.claim_onboarding_email`, sends a localized (`vi`, `en`, `cs`) welcome email through Brevo with RFC 8058 one-click unsubscribe headers, and records the final status (`sent`, `failed`, or `unknown`) via `rate.complete_onboarding_email`. Fails open when onboarding RPCs are not yet deployed and never leaks email PII in logs or responses. Enforces a per-instance 20 req/min per-IP rate limit and always responds with `Cache-Control: private, no-store`.',
           tags: ['Platform Telemetry'],
           security: [{ SupabaseBearerAuth: [] }, { SupabaseCookieAuth: [] }],
           requestBody: {
@@ -3083,7 +3083,9 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Authentication required.'),
             '413': errorResponse('Request body exceeds 4,096 bytes.'),
             '429': rateLimitedResponse(
-              'Too many onboarding welcome requests from this client IP.'
+              'Too many onboarding welcome requests from this client IP (20 requests per minute per instance).',
+              60,
+              20
             ),
           },
         },

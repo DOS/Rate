@@ -85,10 +85,13 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
+export const ONBOARDING_WELCOME_RATE_LIMIT = 20;
+export const ONBOARDING_WELCOME_WINDOW_SECONDS = 60;
+
 export const onboardingWelcomeRateLimiter = new BoundedSlidingWindowRateLimiter(
   {
-    windowMs: 60_000,
-    maxRequests: 20,
+    windowMs: ONBOARDING_WELCOME_WINDOW_SECONDS * 1_000,
+    maxRequests: ONBOARDING_WELCOME_RATE_LIMIT,
     maxBuckets: 5_000,
   }
 );
@@ -669,7 +672,11 @@ export async function handleOnboardingWelcomePost(
     return rateLimitExceededResponse(
       'Rate limit exceeded for onboarding email trigger.',
       ONBOARDING_WELCOME_HEADERS,
-      60
+      ONBOARDING_WELCOME_WINDOW_SECONDS,
+      {
+        limit: ONBOARDING_WELCOME_RATE_LIMIT,
+        windowSeconds: ONBOARDING_WELCOME_WINDOW_SECONDS,
+      }
     );
   }
 
