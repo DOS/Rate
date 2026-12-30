@@ -2704,6 +2704,207 @@ async function main() {
     null
   );
 
+  // 12. Regression (#6831): search_verified_businesses reports real DB freshness
+  //     timestamps in root observed_at and X-Rate-Data-Freshness instead of nowIso().
+  const historicalBizUpdatedAt = '2026-08-15T06:00:00.000Z';
+  const olderBizUpdatedAt = '2026-07-01T00:00:00.000Z';
+  const verifiedOnlyBizAt = '2026-09-20T12:00:00.000Z';
+  const slicedOutNewerBizAt = '2026-12-01T00:00:00.000Z';
+
+  const makeFreshnessOpts = (
+    businesses: PublicBusinessProfile[]
+  ): HandleMcpRequestOptions => ({
+    ...opts,
+    readers: {
+      ...readers,
+      nowIso: () => FIXED_NOW_ISO,
+      listPublicBusinesses: async () => ({
+        businesses,
+        total: businesses.length,
+      }),
+    },
+  });
+
+  // 12a. Historical updated_at vs newer nowIso()
+  const singleHistRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'biz-freshness-single-historical',
+      method: 'tools/call',
+      params: {
+        name: 'search_verified_businesses',
+        arguments: { limit: 5 },
+      },
+    }),
+    makeFreshnessOpts([
+      makePublicBusiness({
+        id: 'biz-hist-1',
+        slug: 'hist-shop-one',
+        updated_at: historicalBizUpdatedAt,
+        verified_at: '2026-06-01T00:00:00.000Z',
+      }),
+    ])
+  );
+  assert.equal(singleHistRes.status, 200);
+  assert.equal(
+    singleHistRes.headers.get('X-Rate-Data-Freshness'),
+    historicalBizUpdatedAt
+  );
+  const singleHistData = (
+    (await singleHistRes.json()) as {
+      result: {
+        structuredContent: {
+          observed_at: string;
+          freshness_source?: string;
+        };
+      };
+    }
+  ).result.structuredContent;
+  assert.equal(singleHistData.observed_at, historicalBizUpdatedAt);
+  assert.notEqual(singleHistData.observed_at, FIXED_NOW_ISO);
+  assert.equal('freshness_source' in singleHistData, false);
+
+  // 12b. Mixed real timestamps (updated_at, verified_at-only), missing timestamp,
+  //      and a newer business sliced out beyond limit.
+  const mixedFreshnessRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'biz-freshness-mixed-bounded',
+      method: 'tools/call',
+      params: {
+        name: 'search_verified_businesses',
+        arguments: { limit: 4 },
+      },
+    }),
+    makeFreshnessOpts([
+      makePublicBusiness({
+        id: 'biz-older',
+        slug: 'older-shop',
+        updated_at: olderBizUpdatedAt,
+        verified_at: '2026-05-01T00:00:00.000Z',
+      }),
+      makePublicBusiness({
+        id: 'biz-hist-2',
+        slug: 'hist-shop-two',
+        updated_at: historicalBizUpdatedAt,
+        verified_at: '2026-06-01T00:00:00.000Z',
+      }),
+      makePublicBusiness({
+        id: 'biz-verified-only',
+        slug: 'verified-only-shop',
+        updated_at: undefined,
+        verified_at: verifiedOnlyBizAt,
+      }),
+      makePublicBusiness({
+        id: 'biz-no-ts',
+        slug: 'no-timestamp-shop',
+        updated_at: null as unknown as string,
+        verified_at: null,
+      }),
+      makePublicBusiness({
+        id: 'biz-sliced-out',
+        slug: 'sliced-out-newer-shop',
+        updated_at: slicedOutNewerBizAt,
+        verified_at: slicedOutNewerBizAt,
+      }),
+    ])
+  );
+  assert.equal(mixedFreshnessRes.status, 200);
+  assert.equal(
+    mixedFreshnessRes.headers.get('X-Rate-Data-Freshness'),
+    verifiedOnlyBizAt
+  );
+  const mixedFreshnessData = (
+    (await mixedFreshnessRes.json()) as {
+      result: {
+        structuredContent: {
+          observed_at: string;
+          freshness_source?: string;
+          businesses: Array<{
+            slug: string;
+            observed_at: string;
+            freshness_source?: string;
+          }>;
+        };
+      };
+    }
+  ).result.structuredContent;
+  assert.equal(mixedFreshnessData.observed_at, verifiedOnlyBizAt);
+  assert.equal('freshness_source' in mixedFreshnessData, false);
+  const noTsBiz = mixedFreshnessData.businesses.find(
+    (b) => b.slug === 'no-timestamp-shop'
+  );
+  assert.ok(noTsBiz);
+  assert.equal(noTsBiz.observed_at, FIXED_NOW_ISO);
+  assert.equal(noTsBiz.freshness_source, 'cache_snapshot');
+
+  // 12c. Empty results fall back cleanly with freshness_source: 'cache_snapshot'
+  const emptyBizRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'biz-freshness-empty',
+      method: 'tools/call',
+      params: {
+        name: 'search_verified_businesses',
+        arguments: { limit: 5 },
+      },
+    }),
+    makeFreshnessOpts([])
+  );
+  assert.equal(emptyBizRes.status, 200);
+  assert.equal(emptyBizRes.headers.get('X-Rate-Data-Freshness'), 'unknown');
+  const emptyBizData = (
+    (await emptyBizRes.json()) as {
+      result: {
+        structuredContent: {
+          count: number;
+          observed_at: string;
+          freshness_source?: string;
+        };
+      };
+    }
+  ).result.structuredContent;
+  assert.equal(emptyBizData.count, 0);
+  assert.equal(emptyBizData.observed_at, FIXED_NOW_ISO);
+  assert.equal(emptyBizData.freshness_source, 'cache_snapshot');
+
+  // 12d. All returned businesses lacking valid DB timestamps fall back cleanly
+  const noDbTsRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'biz-freshness-no-db-ts',
+      method: 'tools/call',
+      params: {
+        name: 'search_verified_businesses',
+        arguments: { limit: 5 },
+      },
+    }),
+    makeFreshnessOpts([
+      makePublicBusiness({
+        id: 'biz-invalid-ts',
+        slug: 'invalid-ts-shop',
+        updated_at: 'not-a-valid-date',
+        verified_at: null,
+      }),
+    ])
+  );
+  assert.equal(noDbTsRes.status, 200);
+  assert.equal(noDbTsRes.headers.get('X-Rate-Data-Freshness'), 'unknown');
+  const noDbTsData = (
+    (await noDbTsRes.json()) as {
+      result: {
+        structuredContent: {
+          observed_at: string;
+          freshness_source?: string;
+          businesses: Array<{ observed_at: string; freshness_source?: string }>;
+        };
+      };
+    }
+  ).result.structuredContent;
+  assert.equal(noDbTsData.observed_at, FIXED_NOW_ISO);
+  assert.equal(noDbTsData.freshness_source, 'cache_snapshot');
+  assert.equal(noDbTsData.businesses[0]!.freshness_source, 'cache_snapshot');
+
   console.warn(
     '✅ mcp-templates-business-tools suite passed (#3769, #3803, #3859)'
   );

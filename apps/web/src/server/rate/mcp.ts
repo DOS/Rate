@@ -3015,6 +3015,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         description:
           'Matched domain-verified public business summaries with zero PII.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Search Verified Businesses'),
   },
@@ -12174,6 +12178,7 @@ function formatPublicBusinessSummary(
   const updatedAt = resolveValidIsoTimestamp(
     safeGetOwn(rawBusiness, 'updated_at')
   );
+  const dbObservedAt = updatedAt ?? verifiedAt;
   const canonicalUrl = buildCanonicalRateUrl(`/businesses/${rawSlug}`);
 
   const summary: Record<string, unknown> = {
@@ -12201,7 +12206,8 @@ function formatPublicBusinessSummary(
       0
     ),
     canonical_citation_url: canonicalUrl,
-    observed_at: updatedAt ?? verifiedAt ?? snapshotAt,
+    observed_at: dbObservedAt ?? snapshotAt,
+    ...(dbObservedAt === null ? { freshness_source: 'cache_snapshot' } : {}),
   };
 
   if (includeExtendedFields) {
@@ -12321,6 +12327,19 @@ async function executeSearchVerifiedBusinesses(
   }
 
   const bounded = sanitized.slice(0, rawArgs.limit);
+  const newestBusinessObservedAt = resolveNewestFreshnessIso(
+    bounded
+      .filter(
+        (business) =>
+          safeGetOwn(business, 'freshness_source') !== 'cache_snapshot'
+      )
+      .map((business) => safeGetOwn(business, 'observed_at'))
+  );
+  const hasRealBusinessTimestamp =
+    newestBusinessObservedAt !== DATA_FRESHNESS_UNKNOWN;
+  const rootObservedAt = hasRealBusinessTimestamp
+    ? newestBusinessObservedAt
+    : snapshotAt;
   const scanTruncated = hasCountryFilter && !exhausted;
   const total: number | null = exhausted
     ? sanitized.length
@@ -12352,7 +12371,8 @@ async function executeSearchVerifiedBusinesses(
     ...(degraded ? { degraded: true } : {}),
     businesses: bounded,
     canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/businesses`,
-    observed_at: snapshotAt,
+    observed_at: rootObservedAt,
+    ...(hasRealBusinessTimestamp ? {} : { freshness_source: 'cache_snapshot' }),
   });
 }
 
