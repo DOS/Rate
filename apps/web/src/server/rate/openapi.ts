@@ -6391,7 +6391,7 @@ function buildBaseRateOpenApiSpec(
                 ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
                 'RateLimit-Limit': {
                   description:
-                    'Static policy limit (120) emitted on 200 responses from shared public API CORS headers. Enforced per-instance limits are 60 req/min per client (plus 20 req/min per client and 300 req/min globally when `?cursor=` is present); 429 responses emit `RateLimit-Limit: 60` without `RateLimit-Policy`.',
+                    'Static policy limit (120) emitted on 200 responses from shared public API CORS headers. Enforced per-instance limits are 60 req/min per client (plus 20 req/min per client and 300 req/min globally when `?cursor=` is present); 429 responses emit `RateLimit-Limit: 60` and `RateLimit-Policy: 60;w=60`.',
                   schema: { type: 'integer', example: 120 },
                 },
                 'RateLimit-Remaining': {
@@ -6401,7 +6401,7 @@ function buildBaseRateOpenApiSpec(
                 },
                 'RateLimit-Policy': {
                   description:
-                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on 200 responses (not emitted on 429 responses).',
+                    'Structured RFC RateLimit-Policy header advertising the static 120 req/min policy and window duration in seconds (`120;w=60`) on 200 responses (429 responses emit `RateLimit-Policy: 60;w=60`).',
                   schema: { type: 'string', example: '120;w=60' },
                 },
               },

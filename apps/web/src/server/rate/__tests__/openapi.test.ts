@@ -4412,9 +4412,14 @@ async function main() {
       '/api/v1/rate/reviews GET 200 RateLimit-Remaining must note quota consumption'
     );
     assert.match(
+      String(reviews200Headers['RateLimit-Limit']?.description ?? ''),
+      /429 responses emit `RateLimit-Limit: 60` and `RateLimit-Policy: 60;w=60`/,
+      '/api/v1/rate/reviews GET 200 RateLimit-Limit must match 429 RateLimit-Policy'
+    );
+    assert.match(
       String(reviews200Headers['RateLimit-Policy']?.description ?? ''),
-      /not emitted on 429 responses/i,
-      '/api/v1/rate/reviews GET 200 RateLimit-Policy must note omission on 429'
+      /429 responses emit `RateLimit-Policy: 60;w=60`/i,
+      '/api/v1/rate/reviews GET 200 RateLimit-Policy must match 429 emission'
     );
   }
 
