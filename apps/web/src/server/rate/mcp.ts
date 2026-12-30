@@ -14734,6 +14734,7 @@ export function buildMcpCorsPreflightResponse(): NextResponse {
     headers: mcpResponseHeaders(MCP_LATEST_PROTOCOL_VERSION, {
       Allow: 'POST, OPTIONS',
       'RateLimit-Policy': MCP_RATE_LIMIT_POLICY,
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     }),
   });
 }

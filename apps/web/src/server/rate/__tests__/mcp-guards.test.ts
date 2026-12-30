@@ -1775,6 +1775,20 @@ test('MCP transport responses emit RFC discovery Link header and handleMcpHttpPo
 
   const preflight = buildMcpCorsPreflightResponse();
   assert.equal(preflight.status, 204);
+  assert.equal(
+    preflight.headers.get('x-rate-data-freshness'),
+    'unknown',
+    'OPTIONS preflight must emit X-Rate-Data-Freshness: unknown'
+  );
+  assert.equal(preflight.headers.get('allow'), 'POST, OPTIONS');
+  assert.equal(
+    preflight.headers.get('ratelimit-policy'),
+    MCP_RATE_LIMIT_POLICY
+  );
+  assert.equal(
+    preflight.headers.get('content-signal'),
+    'ai-train=yes, search=yes, ai-input=yes'
+  );
   assertDiscoveryLinkHeader(preflight, 'OPTIONS preflight');
 
   const methodNotAllowed = buildMcpMethodNotAllowedResponse();
