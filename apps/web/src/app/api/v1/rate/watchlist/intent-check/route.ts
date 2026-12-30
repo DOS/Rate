@@ -553,7 +553,8 @@ function quotaUnavailableResponse(
           clampRetryAfterSeconds(rateLimitCheck.resetSeconds)
         ),
         [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
-      }
+      },
+      'SERVICE_UNAVAILABLE'
     )
   );
 }
@@ -716,7 +717,8 @@ async function handleIntentCheckPost(
           {
             ...unconsumedErrorHeaders,
             'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
-          }
+          },
+          'SERVICE_UNAVAILABLE'
         )
       );
     }
@@ -744,7 +746,8 @@ async function handleIntentCheckPost(
           500,
           'Failed to check shopping intents against catalog',
           undefined,
-          unconsumedErrorHeaders
+          unconsumedErrorHeaders,
+          'INTERNAL_ERROR'
         )
       );
     }
@@ -758,7 +761,8 @@ async function handleIntentCheckPost(
           500,
           'Failed to check shopping intents against catalog',
           undefined,
-          unconsumedErrorHeaders
+          unconsumedErrorHeaders,
+          'INTERNAL_ERROR'
         )
       );
     }
@@ -774,7 +778,8 @@ async function handleIntentCheckPost(
           500,
           'Failed to check shopping intents against catalog',
           undefined,
-          unconsumedErrorHeaders
+          unconsumedErrorHeaders,
+          'INTERNAL_ERROR'
         )
       );
     }
@@ -788,7 +793,8 @@ async function handleIntentCheckPost(
           400,
           'Invalid JSON request body',
           undefined,
-          unconsumedErrorHeaders
+          unconsumedErrorHeaders,
+          'INVALID_QUERY'
         )
       );
     }
@@ -801,7 +807,8 @@ async function handleIntentCheckPost(
           500,
           'Failed to check shopping intents against catalog',
           undefined,
-          unconsumedErrorHeaders
+          unconsumedErrorHeaders,
+          'INTERNAL_ERROR'
         )
       );
     }
@@ -823,7 +830,8 @@ async function handleIntentCheckPost(
           {
             ...unconsumedErrorHeaders,
             'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
-          }
+          },
+          'SERVICE_UNAVAILABLE'
         )
       );
     }
@@ -848,7 +856,8 @@ async function handleIntentCheckPost(
             ...baseNoStoreHeaders,
             ...rlHeaders,
             [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
-          }
+          },
+          'INTERNAL_ERROR'
         )
       );
     }
@@ -892,7 +901,8 @@ async function handleIntentCheckPost(
           400,
           'Invalid shopping intent batch check request',
           error,
-          errorHeaders
+          errorHeaders,
+          'INVALID_QUERY'
         )
       );
     }
@@ -905,7 +915,8 @@ async function handleIntentCheckPost(
           {
             ...errorHeaders,
             'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
-          }
+          },
+          'SERVICE_UNAVAILABLE'
         )
       );
     }
@@ -914,7 +925,8 @@ async function handleIntentCheckPost(
         500,
         'Failed to check shopping intents against catalog',
         undefined,
-        errorHeaders
+        errorHeaders,
+        'INTERNAL_ERROR'
       )
     );
   }
@@ -954,6 +966,7 @@ export async function POST(request: NextRequest) {
           error: isUnavailable
             ? 'Catalog or live offer data temporarily unavailable'
             : 'Failed to check shopping intents against catalog',
+          code: isUnavailable ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_ERROR',
         },
         {
           status: isUnavailable ? 503 : 500,

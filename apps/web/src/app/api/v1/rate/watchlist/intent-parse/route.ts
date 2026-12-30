@@ -951,29 +951,45 @@ function safeJsonApiError(
   err: unknown,
   headers: Record<string, string>,
   allowOriginEcho: boolean,
-  expectedOrigin: string | null
+  expectedOrigin: string | null,
+  code?: string
 ): NextResponse {
   const safeErr =
     err !== undefined && status < 500 ? toSafePublicApiError(err) : undefined;
+  const resolvedCode =
+    typeof code === 'string' && code.trim() !== ''
+      ? code.trim()
+      : status === 400
+        ? 'INVALID_QUERY'
+        : status === 503
+          ? 'SERVICE_UNAVAILABLE'
+          : status >= 500
+            ? 'INTERNAL_ERROR'
+            : undefined;
   try {
-    const res = jsonApiError(status, fallbackMessage, safeErr, headers);
+    const res = jsonApiError(
+      status,
+      fallbackMessage,
+      safeErr,
+      headers,
+      resolvedCode
+    );
     if (isUsableResponse(res)) {
       return ensureIntentParseHeaders(res, allowOriginEcho, expectedOrigin);
     }
   } catch {
     // Fall back to direct JSON error response below.
   }
+  const fallbackBody: { ok: false; error: string; code?: string } = {
+    ok: false,
+    error: fallbackMessage,
+    ...(resolvedCode ? { code: resolvedCode } : {}),
+  };
   return ensureIntentParseHeaders(
-    NextResponse.json(
-      {
-        ok: false,
-        error: fallbackMessage,
-      },
-      {
-        status,
-        headers,
-      }
-    ),
+    NextResponse.json(fallbackBody, {
+      status,
+      headers,
+    }),
     allowOriginEcho,
     expectedOrigin
   );
@@ -1288,6 +1304,7 @@ export async function POST(request: NextRequest) {
         {
           ok: false,
           error: 'Failed to parse shopping intent',
+          code: 'INTERNAL_ERROR',
         },
         {
           status: 500,

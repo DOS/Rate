@@ -478,7 +478,8 @@ async function handleDealsGet(
         500,
         'Failed to load Cross-Platform Deal Radar',
         safeIsError(extracted.error) ? extracted.error : undefined,
-        PUBLIC_API_ERROR_HEADERS
+        PUBLIC_API_ERROR_HEADERS,
+        'INTERNAL_ERROR'
       );
     }
     if (extracted.kind === 'invalid_url') {
@@ -486,7 +487,8 @@ async function handleDealsGet(
         400,
         'Invalid request URL',
         undefined,
-        PUBLIC_API_ERROR_HEADERS
+        PUBLIC_API_ERROR_HEADERS,
+        'INVALID_QUERY'
       );
     }
 
@@ -533,7 +535,8 @@ async function handleDealsGet(
         500,
         'Failed to load Cross-Platform Deal Radar',
         undefined,
-        PUBLIC_API_ERROR_HEADERS
+        PUBLIC_API_ERROR_HEADERS,
+        'INTERNAL_ERROR'
       );
     }
     const categoryMapDegraded =
@@ -591,14 +594,16 @@ async function handleDealsGet(
         503,
         'Deal radar is temporarily unavailable',
         undefined,
-        PUBLIC_API_ERROR_HEADERS
+        PUBLIC_API_ERROR_HEADERS,
+        'SERVICE_UNAVAILABLE'
       );
     }
     return jsonApiError(
       500,
       'Failed to load Cross-Platform Deal Radar',
       safeIsError(err) ? err : undefined,
-      PUBLIC_API_ERROR_HEADERS
+      PUBLIC_API_ERROR_HEADERS,
+      'INTERNAL_ERROR'
     );
   }
 }
@@ -623,13 +628,15 @@ export async function GET(request: NextRequest | Request) {
           503,
           'Deal radar is temporarily unavailable',
           undefined,
-          PUBLIC_API_ERROR_HEADERS
+          PUBLIC_API_ERROR_HEADERS,
+          'SERVICE_UNAVAILABLE'
         )
       : jsonApiError(
           500,
           'Failed to load Cross-Platform Deal Radar',
           safeIsError(err) ? err : undefined,
-          PUBLIC_API_ERROR_HEADERS
+          PUBLIC_API_ERROR_HEADERS,
+          'INTERNAL_ERROR'
         );
   }
 

@@ -390,10 +390,15 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
           async (route) => {
             const res = await route.GET(new NextRequest(BASE_URL));
             assertErrorResponseInvariants(res, 500, 'malformed radar envelope');
-            const body = (await res.json()) as { ok: boolean; error: string };
+            const body = (await res.json()) as {
+              ok: boolean;
+              error: string;
+              code?: string;
+            };
             assert.deepEqual(body, {
               ok: false,
               error: 'Failed to load Cross-Platform Deal Radar',
+              code: 'INTERNAL_ERROR',
             });
           }
         );
@@ -423,10 +428,15 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
         async (route) => {
           const res = await route.GET(new NextRequest(BASE_URL));
           assertErrorResponseInvariants(res, 503, 'RateDataUnavailableError');
-          const body = (await res.json()) as { ok: boolean; error: string };
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code?: string;
+          };
           assert.deepEqual(body, {
             ok: false,
             error: 'Deal radar is temporarily unavailable',
+            code: 'SERVICE_UNAVAILABLE',
           });
           assert.equal(body.error.includes('PGRST002'), false);
           assert.equal(recorded.length, 1);
@@ -455,9 +465,14 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
             503,
             'cross-realm RateDataUnavailableError'
           );
-          const body = (await res.json()) as { ok: boolean; error: string };
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code?: string;
+          };
           assert.equal(body.ok, false);
           assert.equal(body.error, 'Deal radar is temporarily unavailable');
+          assert.equal(body.code, 'SERVICE_UNAVAILABLE');
         }
       );
     });
@@ -483,10 +498,15 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
             500,
             'isRateDataUnavailableError threw'
           );
-          const body = (await res.json()) as { ok: boolean; error: string };
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code?: string;
+          };
           assert.deepEqual(body, {
             ok: false,
             error: 'Failed to load Cross-Platform Deal Radar',
+            code: 'INTERNAL_ERROR',
           });
         }
       );
@@ -504,10 +524,15 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
         async (route) => {
           const res = await route.GET(new NextRequest(BASE_URL));
           assertErrorResponseInvariants(res, 500, 'generic error');
-          const body = (await res.json()) as { ok: boolean; error: string };
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code?: string;
+          };
           assert.deepEqual(body, {
             ok: false,
             error: 'Failed to load Cross-Platform Deal Radar',
+            code: 'INTERNAL_ERROR',
           });
           assert.equal(body.error.includes('SQL'), false);
         }
@@ -603,8 +628,16 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
             headers: new Headers(),
           } as unknown as Request);
           assertErrorResponseInvariants(res, 400, `malformed url (${badUrl})`);
-          const body = (await res.json()) as { ok: boolean; error: string };
-          assert.deepEqual(body, { ok: false, error: 'Invalid request URL' });
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code?: string;
+          };
+          assert.deepEqual(body, {
+            ok: false,
+            error: 'Invalid request URL',
+            code: 'INVALID_QUERY',
+          });
         }
 
         const oversizedSuffix = 'a'.repeat(8_200);
@@ -619,6 +652,7 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
         assert.deepEqual(await oversizedNextRes.json(), {
           ok: false,
           error: 'Invalid request URL',
+          code: 'INVALID_QUERY',
         });
 
         const oversizedStdRes = await route.GET(
@@ -632,6 +666,7 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
         assert.deepEqual(await oversizedStdRes.json(), {
           ok: false,
           error: 'Invalid request URL',
+          code: 'INVALID_QUERY',
         });
 
         const tooManyParams = Array.from(
@@ -649,6 +684,7 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
         assert.deepEqual(await paramFloodRes.json(), {
           ok: false,
           error: 'Invalid request URL',
+          code: 'INVALID_QUERY',
         });
       });
     });

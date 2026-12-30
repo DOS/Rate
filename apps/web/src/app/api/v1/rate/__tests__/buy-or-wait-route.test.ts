@@ -446,6 +446,7 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
         assert.deepEqual(body, {
           ok: false,
           error: 'Failed to compute buy-or-wait advice',
+          code: 'INTERNAL_ERROR',
         });
       },
       {

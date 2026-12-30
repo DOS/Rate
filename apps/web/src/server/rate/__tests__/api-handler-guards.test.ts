@@ -1595,3 +1595,58 @@ test('api-handler copyOwnPlainProps folds unsafe keys, strips lone surrogates, a
   assert.equal(Object.hasOwn(safeOffer, ''), false);
   assert.equal(safeOffer.id, 'o-dirty');
 });
+
+test('jsonApiError omits code unless explicitly provided and sanitizes lone surrogates (DOS/Rate#6888)', async () => {
+  const withoutCode = jsonApiError(500, 'Boom');
+  const withoutCodeBody = (await withoutCode.json()) as Record<string, unknown>;
+  assert.deepEqual(withoutCodeBody, { ok: false, error: 'Boom' });
+  assert.equal(Object.hasOwn(withoutCodeBody, 'code'), false);
+
+  const withEmptyCode = jsonApiError(400, 'Bad', undefined, undefined, '   ');
+  const withEmptyCodeBody = (await withEmptyCode.json()) as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual(withEmptyCodeBody, { ok: false, error: 'Bad' });
+  assert.equal(Object.hasOwn(withEmptyCodeBody, 'code'), false);
+
+  const withNonStringCode = jsonApiError(
+    400,
+    'Bad',
+    undefined,
+    undefined,
+    123 as unknown as string
+  );
+  const withNonStringCodeBody = (await withNonStringCode.json()) as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual(withNonStringCodeBody, { ok: false, error: 'Bad' });
+  assert.equal(Object.hasOwn(withNonStringCodeBody, 'code'), false);
+
+  const withCode = jsonApiError(
+    503,
+    'Unavailable',
+    undefined,
+    undefined,
+    'SERVICE_UNAVAILABLE'
+  );
+  assert.deepEqual(await withCode.json(), {
+    ok: false,
+    error: 'Unavailable',
+    code: 'SERVICE_UNAVAILABLE',
+  });
+
+  const withSurrogateCode = jsonApiError(
+    500,
+    'Boom',
+    undefined,
+    undefined,
+    'INTERNAL\uD800_ERROR'
+  );
+  assert.deepEqual(await withSurrogateCode.json(), {
+    ok: false,
+    error: 'Boom',
+    code: 'INTERNAL_ERROR',
+  });
+});

@@ -389,6 +389,11 @@ describe('GET / OPTIONS /api/v1/rate/inspect hardening (DOS/Rate#5648)', () => {
           badUrlRes.headers.get('x-content-type-options'),
           'nosniff'
         );
+        assert.deepEqual(await badUrlRes.json(), {
+          ok: false,
+          error: 'Missing query parameter ?q= or ?url=',
+          code: 'INVALID_QUERY',
+        });
 
         const throwingUrlReq = {
           headers: new Headers({ 'x-forwarded-for': nextTestIp() }),
@@ -585,6 +590,11 @@ describe('GET / OPTIONS /api/v1/rate/inspect hardening (DOS/Rate#5648)', () => {
         assert.equal(res.status, 500);
         assert.equal(res.headers.get('cache-control'), 'no-store');
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.deepEqual(await res.json(), {
+          ok: false,
+          error: 'Failed to inspect URL or query',
+          code: 'INTERNAL_ERROR',
+        });
       }
     );
   });
@@ -617,12 +627,16 @@ describe('GET / OPTIONS /api/v1/rate/inspect hardening (DOS/Rate#5648)', () => {
         assert.equal(res.headers.get('access-control-allow-origin'), '*');
         const raw = await res.text();
         assert.equal(raw.includes('PGRST002'), false);
-        const body = JSON.parse(raw) as { ok: boolean; error: string };
-        assert.equal(body.ok, false);
-        assert.equal(
-          body.error,
-          'Rate inspection service is temporarily unavailable'
-        );
+        const body = JSON.parse(raw) as {
+          ok: boolean;
+          error: string;
+          code?: string;
+        };
+        assert.deepEqual(body, {
+          ok: false,
+          error: 'Rate inspection service is temporarily unavailable',
+          code: 'SERVICE_UNAVAILABLE',
+        });
       }
     );
 
@@ -678,6 +692,11 @@ describe('GET / OPTIONS /api/v1/rate/inspect hardening (DOS/Rate#5648)', () => {
         const raw = await res.text();
         assert.equal(raw.includes('exploded'), false);
         assert.equal(raw.includes('upstream boom'), false);
+        assert.deepEqual(JSON.parse(raw), {
+          ok: false,
+          error: 'Failed to inspect URL or query',
+          code: 'INTERNAL_ERROR',
+        });
       }
     );
   });

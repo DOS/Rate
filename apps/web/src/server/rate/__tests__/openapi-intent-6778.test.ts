@@ -45,13 +45,13 @@ async function main() {
     assert.ok(resp500, `POST ${intentCase.apiPath} 500 must exist`);
     assert.match(
       resp500.description,
-      /`POST` 500 omits `code` on both inner \(`jsonApiError`\) and outer \(`NextResponse\.json`\) paths/,
-      `POST ${intentCase.apiPath} 500 must state both inner and outer POST 500 paths omit code`
+      /`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500 and both inner \(`jsonApiError`\) and outer \(`NextResponse\.json`\) `POST` 500 paths/,
+      `POST ${intentCase.apiPath} 500 must state INTERNAL_ERROR is emitted on OPTIONS and both inner and outer POST 500 paths`
     );
     assert.doesNotMatch(
       resp500.description,
-      /omits `code` via `jsonApiError`/,
-      `POST ${intentCase.apiPath} 500 must not keep stale jsonApiError-only claim`
+      /omits `code`/i,
+      `POST ${intentCase.apiPath} 500 must not keep stale omits-code claim`
     );
     assert.match(resp500.description, /code: "INTERNAL_ERROR"/);
     assert.match(resp500.description, /OPTIONS.*preflight 500/);

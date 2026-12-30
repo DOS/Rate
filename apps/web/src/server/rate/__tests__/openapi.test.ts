@@ -5996,8 +5996,13 @@ async function main() {
           );
           assert.match(
             resp.description,
-            /POST.*500 omits `code`/,
-            `POST ${intentCase.apiPath} 500 must clarify POST 500 omits code via jsonApiError`
+            /POST.*500/,
+            `POST ${intentCase.apiPath} 500 must document INTERNAL_ERROR on POST 500 responses`
+          );
+          assert.doesNotMatch(
+            resp.description,
+            /omits `code`/i,
+            `POST ${intentCase.apiPath} 500 must not keep stale omits-code claim`
           );
         }
         assert.doesNotMatch(
@@ -6122,7 +6127,8 @@ async function main() {
           `GET ${routeCase.apiPath} ${status} must omit Vary`
         );
         if (status === '500') {
-          assert.match(resp.description, /omits `code` via `jsonApiError`/);
+          assert.match(resp.description, /code: "INTERNAL_ERROR"/);
+          assert.doesNotMatch(resp.description, /omits `code`/i);
           assert.match(
             String(headers['RateLimit-Limit']?.description ?? ''),
             /60\/60\/60\/60;w=60/

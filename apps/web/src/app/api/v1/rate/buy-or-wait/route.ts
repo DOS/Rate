@@ -316,7 +316,8 @@ async function handleBuyOrWaitGet(
       500,
       'Failed to compute buy-or-wait advice',
       safeIsError(error) ? error : undefined,
-      errorHeaders
+      errorHeaders,
+      'INTERNAL_ERROR'
     );
   }
 }
@@ -357,7 +358,8 @@ export async function GET(request: NextRequest | Request) {
             RATE_LIMIT_MAX_REQUESTS,
             RATE_LIMIT_WINDOW_SECONDS
           ),
-        }
+        },
+        'INTERNAL_ERROR'
       );
     }
   }
