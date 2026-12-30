@@ -60,17 +60,14 @@ export async function OPTIONS() {
 }
 
 function buildErrorResponse(): NextResponse {
+  const headers = assembleCorsHeaders();
+  headers['Content-Type'] = 'text/plain; charset=utf-8';
+  headers['Cache-Control'] = 'no-store';
+  headers['X-Content-Type-Options'] = 'nosniff';
+  headers['X-Robots-Tag'] = 'noindex';
   return new NextResponse(
     'Service Unavailable: failed to generate llms.txt\n',
-    {
-      status: 503,
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8',
-        'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'X-Robots-Tag': 'noindex',
-      },
-    }
+    { status: 503, headers }
   );
 }
 

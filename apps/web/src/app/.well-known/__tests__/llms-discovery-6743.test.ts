@@ -87,6 +87,21 @@ function assertServiceUnavailableResponse(
     'noindex',
     `${label} must set X-Robots-Tag: noindex`
   );
+  assert.equal(
+    res.headers.get('access-control-allow-origin'),
+    '*',
+    `${label} must stay readable cross-origin`
+  );
+  assert.equal(
+    res.headers.get('content-signal'),
+    'ai-train=yes, search=yes, ai-input=yes',
+    `${label} must set Content-Signal`
+  );
+  assert.equal(
+    res.headers.get('access-control-expose-headers'),
+    'Content-Signal',
+    `${label} must expose Content-Signal`
+  );
   assert.equal(bodyText, expectedBody, `${label} must return expected body`);
 }
 
