@@ -407,6 +407,14 @@ async function main() {
       assert.equal(res.headers.get('cache-control'), 'public, max-age=3600');
       assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.equal(
+        res.headers.get('access-control-expose-headers'),
+        'Content-Signal'
+      );
+      assert.equal(
+        res.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       const body = await res.text();
       assert.equal(
@@ -438,7 +446,16 @@ async function main() {
       'text/plain; charset=utf-8'
     );
     assert.equal(headRes.headers.get('cache-control'), 'public, max-age=3600');
+    assert.equal(
+      headRes.headers.get('access-control-expose-headers'),
+      'Content-Signal'
+    );
+    assert.equal(
+      headRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
     assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(headRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(await headRes.text(), '');
 
     const optionsRes = localeProxy(
@@ -449,7 +466,16 @@ async function main() {
     );
     assert.equal(optionsRes.status, 204);
     assert.equal(optionsRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal(
+      optionsRes.headers.get('access-control-expose-headers'),
+      'Content-Signal'
+    );
+    assert.equal(
+      optionsRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
     assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(optionsRes.headers.get('x-content-type-options'), 'nosniff');
 
     const postRes = localeProxy(
       makeReq('https://mcp.rate.vn/robots.txt', {
@@ -460,6 +486,8 @@ async function main() {
     assert.equal(postRes.status, 405);
     assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(postRes.headers.get('cache-control'), 'no-store');
+    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+    assert.equal(postRes.headers.get('content-signal'), null);
     assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
   }
 
@@ -1131,6 +1159,14 @@ async function main() {
       assert.equal(res.headers.get('cache-control'), 'public, max-age=3600');
       assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
+      assert.equal(
+        res.headers.get('access-control-expose-headers'),
+        'Content-Signal'
+      );
+      assert.equal(
+        res.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes'
+      );
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
       const body = await res.text();
       assert.equal(
@@ -1170,7 +1206,16 @@ async function main() {
       'text/plain; charset=utf-8'
     );
     assert.equal(headRes.headers.get('cache-control'), 'public, max-age=3600');
+    assert.equal(
+      headRes.headers.get('access-control-expose-headers'),
+      'Content-Signal'
+    );
+    assert.equal(
+      headRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
     assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(headRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(await headRes.text(), '');
 
     const optionsRes = localeProxy(
@@ -1181,7 +1226,16 @@ async function main() {
     );
     assert.equal(optionsRes.status, 204);
     assert.equal(optionsRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal(
+      optionsRes.headers.get('access-control-expose-headers'),
+      'Content-Signal'
+    );
+    assert.equal(
+      optionsRes.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
     assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(optionsRes.headers.get('x-content-type-options'), 'nosniff');
 
     const postRes = localeProxy(
       makeReq('https://api.rate.vn/robots.txt', {
@@ -1192,6 +1246,8 @@ async function main() {
     assert.equal(postRes.status, 405);
     assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(postRes.headers.get('cache-control'), 'no-store');
+    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+    assert.equal(postRes.headers.get('content-signal'), null);
     assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
   }
 
