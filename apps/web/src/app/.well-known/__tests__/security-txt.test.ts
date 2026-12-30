@@ -48,8 +48,8 @@ describe('RFC 9116 /.well-known/security.txt route (DOS/Rate#3353)', () => {
     const lines = body.slice(0, -1).split('\n');
     assert.equal(
       lines.length,
-      5,
-      'security.txt must contain 5 directive lines'
+      7,
+      'security.txt must contain 7 directive lines'
     );
     assert.equal(
       lines[0],
@@ -78,6 +78,14 @@ describe('RFC 9116 /.well-known/security.txt route (DOS/Rate#3353)', () => {
     );
     assert.equal(
       lines[4],
+      'Canonical: https://api.rate.vn/.well-known/security.txt'
+    );
+    assert.equal(
+      lines[5],
+      'Canonical: https://mcp.rate.vn/.well-known/security.txt'
+    );
+    assert.equal(
+      lines[6],
       'Policy: https://github.com/DOS/Rate/blob/main/SECURITY.md'
     );
   });
