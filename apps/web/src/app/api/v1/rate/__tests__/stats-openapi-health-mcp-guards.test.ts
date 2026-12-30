@@ -278,7 +278,7 @@ async function testRouteExportSurfaces() {
 
   assert.deepEqual(
     Object.keys(mcp).sort(),
-    ['DELETE', 'GET', 'OPTIONS', 'POST'],
+    ['DELETE', 'GET', 'OPTIONS', 'PATCH', 'POST', 'PUT'],
     'mcp/route.ts must only export valid Next.js route exports'
   );
 }
@@ -658,15 +658,51 @@ async function testMcpRouteGuards() {
   assert.equal(optRes.status, 204);
   assert.equal(optRes.headers.get('allow'), 'POST, OPTIONS');
 
-  // GET & DELETE -> 405 JSON-RPC -32600
-  const getRes = await mcpRoute.GET();
-  assert.equal(getRes.status, 405);
-  assert.equal(getRes.headers.get('allow'), 'POST, OPTIONS');
-  const getBody = (await getRes.json()) as { error: { code: number } };
-  assert.equal(getBody.error.code, -32600);
-
-  const delRes = await mcpRoute.DELETE();
-  assert.equal(delRes.status, 405);
+  // GET, DELETE, PUT & PATCH -> 405 JSON-RPC -32600 with stateless headers
+  const { MCP_CORS_HEADERS, MCP_RATE_LIMIT_POLICY } =
+    await import('@/server/rate/mcp');
+  for (const method of ['GET', 'DELETE', 'PUT', 'PATCH'] as const) {
+    const handler = mcpRoute[method];
+    const res = await handler(
+      new NextRequest('https://rate.vn/api/mcp', { method })
+    );
+    assert.equal(res.status, 405, `${method} /api/mcp must return 405`);
+    assert.equal(
+      res.headers.get('allow'),
+      'POST, OPTIONS',
+      `${method} /api/mcp must emit Allow: POST, OPTIONS`
+    );
+    assert.equal(
+      res.headers.get('content-signal'),
+      'ai-train=yes, search=yes, ai-input=yes',
+      `${method} /api/mcp must emit Content-Signal`
+    );
+    assert.equal(
+      res.headers.get('x-content-type-options'),
+      'nosniff',
+      `${method} /api/mcp must emit X-Content-Type-Options: nosniff`
+    );
+    assert.equal(
+      res.headers.get('ratelimit-policy'),
+      MCP_RATE_LIMIT_POLICY,
+      `${method} /api/mcp must emit RateLimit-Policy`
+    );
+    for (const key of Object.keys(MCP_CORS_HEADERS)) {
+      assert.equal(
+        res.headers.get(key.toLowerCase()),
+        MCP_CORS_HEADERS[key],
+        `${method} /api/mcp must match MCP_CORS_HEADERS[${key}]`
+      );
+    }
+    const body = (await res.json()) as {
+      jsonrpc: string;
+      id: null;
+      error: { code: number };
+    };
+    assert.equal(body.jsonrpc, '2.0', `${method} /api/mcp jsonrpc version`);
+    assert.equal(body.id, null, `${method} /api/mcp id`);
+    assert.equal(body.error.code, -32600, `${method} /api/mcp error code`);
+  }
 
   // POST with revoked Proxy request -> 400 JSON-RPC -32600
   const revokedRes = await mcpRoute.POST(makeRevokedProxy<NextRequest>());
@@ -764,11 +800,13 @@ async function testMcpRouteGuards() {
     'MCP POST must not pollute Object.prototype'
   );
 
-  // Prototype pollution immunity on OPTIONS/GET/DELETE/POST
+  // Prototype pollution immunity on OPTIONS/GET/DELETE/PUT/PATCH/POST
   await withPollutedObjectPrototype(async () => {
     assert.equal((await mcpRoute.OPTIONS()).status, 204);
     assert.equal((await mcpRoute.GET()).status, 405);
     assert.equal((await mcpRoute.DELETE()).status, 405);
+    assert.equal((await mcpRoute.PUT()).status, 405);
+    assert.equal((await mcpRoute.PATCH()).status, 405);
     const badReq = await mcpRoute.POST(null as unknown as NextRequest);
     assert.equal(badReq.status, 400);
   });

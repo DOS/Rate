@@ -945,12 +945,14 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
 
   const notFound = () => {
     if (wantsMarkdown) {
-      return buildMcpSubdomainMarkdownResponse(
+      const response = buildMcpSubdomainMarkdownResponse(
         req.method,
         renderMcpSubdomainNotFoundMarkdown(),
         404,
         'no-store'
       );
+      appendLinkHeader(response, MCP_SUBDOMAIN_DISCOVERY_LINK_HEADER);
+      return response;
     }
     const response = buildSubdomainJsonResponse(
       req.method,
@@ -961,8 +963,12 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
         },
       },
       404,
-      { 'Cache-Control': 'no-store' }
+      {
+        'Cache-Control': 'no-store',
+        'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
+      }
     );
+    appendLinkHeader(response, MCP_SUBDOMAIN_DISCOVERY_LINK_HEADER);
     appendVaryHeader(response, 'Accept');
     return response;
   };
@@ -1051,8 +1057,8 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
 }
 
 function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
-  const notFound = () =>
-    buildSubdomainJsonResponse(
+  const notFound = () => {
+    const response = buildSubdomainJsonResponse(
       req.method,
       {
         error: {
@@ -1062,8 +1068,14 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
         },
       },
       404,
-      { 'Cache-Control': 'no-store' }
+      {
+        'Cache-Control': 'no-store',
+        'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
+      }
     );
+    appendLinkHeader(response, API_SUBDOMAIN_DISCOVERY_LINK_HEADER);
+    return response;
+  };
 
   if (!isSafeSubdomainPathname(pathname)) {
     return notFound();
@@ -1084,7 +1096,10 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers':
+            'Content-Type, Accept, Authorization, X-Rate-Extension-Version',
           'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
+          Allow: 'GET, HEAD, OPTIONS',
           'Cache-Control': 'public, max-age=300',
           'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
           'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
@@ -1095,7 +1110,7 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
       return response;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      return buildSubdomainJsonResponse(
+      const response = buildSubdomainJsonResponse(
         req.method,
         {
           error: {
@@ -1107,8 +1122,11 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
         {
           Allow: 'GET, HEAD, OPTIONS',
           'Cache-Control': 'no-store',
+          'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
         }
       );
+      appendLinkHeader(response, API_SUBDOMAIN_DISCOVERY_LINK_HEADER);
+      return response;
     }
     const response = buildSubdomainJsonResponse(
       req.method,
@@ -1519,6 +1537,8 @@ export function localeProxy(req: NextRequest): NextResponse {
       }
     );
     response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    response.headers.set('Content-Signal', PUBLIC_CONTENT_SIGNAL_HEADER);
+    appendLinkHeader(response, API_DISCOVERY_LINK_HEADER);
     appendVaryHeader(response, 'Accept');
     return response;
   }

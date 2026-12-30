@@ -11,6 +11,9 @@ const CANONICAL_MCP_ORIGIN = 'https://mcp.rate.vn';
 const CANONICAL_API_V1_BASE_URL = 'https://api.rate.vn/v1';
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isUnsafeKey(key: string): boolean {
@@ -33,7 +36,11 @@ function assembleCorsHeaders(): Record<string, string> {
       const value = (MCP_DISCOVERY_CORS_HEADERS as Record<string, unknown>)[
         key
       ];
-      if (typeof value === 'string' && !/[\r\n\0]/.test(value)) {
+      if (
+        typeof value === 'string' &&
+        !CONTROL_CHAR_RE.test(value) &&
+        !HAS_LONE_SURROGATE_RE.test(value)
+      ) {
         headers[key] = value;
       }
     }
@@ -88,6 +95,7 @@ export async function OPTIONS() {
 
 export async function GET() {
   const headers = assembleCorsHeaders();
+  headers['Content-Type'] = 'application/json; charset=utf-8';
   headers['Cache-Control'] =
     'public, s-maxage=3600, stale-while-revalidate=86400';
 

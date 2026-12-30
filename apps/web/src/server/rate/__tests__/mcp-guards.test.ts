@@ -16,6 +16,7 @@ import type { CrossPlatformDealRadarResponse } from '../deals';
 import {
   CANONICAL_RATE_ORIGIN,
   MCP_CORS_HEADERS,
+  MCP_DISCOVERY_LINK_HEADER,
   MCP_LATEST_PROTOCOL_VERSION,
   MCP_RATE_LIMIT_POLICY,
   buildMcpCorsPreflightResponse,
@@ -1257,6 +1258,11 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
       expectedContentSignal,
       `${label} must emit Content-Signal`
     );
+    assert.equal(
+      res.headers.get('link'),
+      MCP_DISCOVERY_LINK_HEADER,
+      `${label} must emit MCP_DISCOVERY_LINK_HEADER`
+    );
   };
 
   const preflight = buildMcpCorsPreflightResponse();
@@ -1430,19 +1436,20 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
     assert.equal(pollutedFallback.headers.get('x-polluted-cors'), null);
   });
 
-  // route.ts must reuse MCP_CORS_HEADERS and MCP_RATE_LIMIT_POLICY instead of hardcoding Access-Control-Expose-Headers
+  // route.ts must reuse MCP_CORS_HEADERS, MCP_DISCOVERY_LINK_HEADER, and MCP_RATE_LIMIT_POLICY instead of hardcoding Access-Control-Expose-Headers
   const routeSrc = readFileSync(
     new URL('../../../app/api/mcp/route.ts', import.meta.url),
     'utf8'
   );
   assert.equal(routeSrc.includes('MCP_CORS_HEADERS'), true);
+  assert.equal(routeSrc.includes('MCP_DISCOVERY_LINK_HEADER'), true);
   assert.equal(routeSrc.includes('MCP_RATE_LIMIT_POLICY'), true);
   assert.equal(routeSrc.includes('Access-Control-Expose-Headers'), false);
   assert.equal(routeSrc.includes('\u2014'), false);
   assert.equal(routeSrc.includes('\u2013'), false);
 });
 
-test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Policy and required headers', async () => {
+test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit RateLimit-Policy, Link, and required headers', async () => {
   assert.equal(MCP_RATE_LIMIT_POLICY, '60;w=60');
 
   const localRequire = createRequire(import.meta.url);
@@ -1491,6 +1498,7 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
     res: Response,
     expectedStatus: number,
     expectedPolicy: string,
+    expectedLink: string,
     label: string,
     expectAllow = true
   ) => {
@@ -1499,6 +1507,11 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
       res.headers.get('ratelimit-policy'),
       expectedPolicy,
       `${label} must emit RateLimit-Policy`
+    );
+    assert.equal(
+      res.headers.get('link'),
+      expectedLink,
+      `${label} must emit discovery Link header`
     );
     if (expectAllow) {
       assert.equal(
@@ -1564,38 +1577,75 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
     },
   });
 
+  const throwingLinkOverride = {
+    ...realMcp,
+    ...throwingBuilders,
+  } as Record<string, unknown>;
+  Object.defineProperty(throwingLinkOverride, 'MCP_DISCOVERY_LINK_HEADER', {
+    enumerable: true,
+    get() {
+      throw new Error('simulated link getter failure');
+    },
+  });
+
+  const customLink =
+    '</.well-known/custom-card.json>; rel="mcp-server-card"; type="application/json"';
+
   const cases: ReadonlyArray<{
     name: string;
     override: Record<string, unknown>;
     expectedPolicy: string;
+    expectedLink: string;
   }> = [
     {
-      name: 'exported MCP_RATE_LIMIT_POLICY',
+      name: 'exported MCP_RATE_LIMIT_POLICY and MCP_DISCOVERY_LINK_HEADER',
       override: { ...realMcp, ...throwingBuilders },
       expectedPolicy: MCP_RATE_LIMIT_POLICY,
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
     },
     {
-      name: 'custom mocked MCP_RATE_LIMIT_POLICY',
+      name: 'custom mocked MCP_RATE_LIMIT_POLICY and MCP_DISCOVERY_LINK_HEADER',
       override: {
         ...realMcp,
         ...throwingBuilders,
         MCP_RATE_LIMIT_POLICY: '90;w=60',
+        MCP_DISCOVERY_LINK_HEADER: customLink,
       },
       expectedPolicy: '90;w=60',
+      expectedLink: customLink,
     },
     {
-      name: 'undefined mocked MCP_RATE_LIMIT_POLICY',
+      name: 'undefined mocked MCP_RATE_LIMIT_POLICY and MCP_DISCOVERY_LINK_HEADER',
       override: {
         ...realMcp,
         ...throwingBuilders,
         MCP_RATE_LIMIT_POLICY: undefined,
+        MCP_DISCOVERY_LINK_HEADER: undefined,
       },
       expectedPolicy: '60;w=60',
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
     },
     {
       name: 'throwing mocked MCP_RATE_LIMIT_POLICY',
       override: throwingPolicyOverride,
       expectedPolicy: '60;w=60',
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
+    },
+    {
+      name: 'throwing mocked MCP_DISCOVERY_LINK_HEADER',
+      override: throwingLinkOverride,
+      expectedPolicy: MCP_RATE_LIMIT_POLICY,
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
+    },
+    {
+      name: 'whitespace mocked MCP_DISCOVERY_LINK_HEADER',
+      override: {
+        ...realMcp,
+        ...throwingBuilders,
+        MCP_DISCOVERY_LINK_HEADER: '   ',
+      },
+      expectedPolicy: MCP_RATE_LIMIT_POLICY,
+      expectedLink: MCP_DISCOVERY_LINK_HEADER,
     },
   ];
 
@@ -1605,19 +1655,36 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
         await isolatedRoute.OPTIONS(),
         204,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `OPTIONS catch fallback (${testCase.name})`
       );
       assertFallbackHeaders(
         await isolatedRoute.GET(),
         405,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `GET catch fallback (${testCase.name})`
       );
       assertFallbackHeaders(
         await isolatedRoute.DELETE(),
         405,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `DELETE catch fallback (${testCase.name})`
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.PUT(),
+        405,
+        testCase.expectedPolicy,
+        testCase.expectedLink,
+        `PUT catch fallback (${testCase.name})`
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.PATCH(),
+        405,
+        testCase.expectedPolicy,
+        testCase.expectedLink,
+        `PATCH catch fallback (${testCase.name})`
       );
 
       assertFallbackHeaders(
@@ -1628,6 +1695,7 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
         ),
         400,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `POST 400 malformed request (${testCase.name})`,
         false
       );
@@ -1642,6 +1710,7 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
         } as unknown as NextRequest),
         400,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `POST 400 malformed MCP-Protocol-Version (${testCase.name})`,
         false
       );
@@ -1654,6 +1723,7 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
         } as unknown as NextRequest),
         400,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `POST 400 malformed Content-Length (${testCase.name})`,
         false
       );
@@ -1663,9 +1733,101 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
         ),
         500,
         testCase.expectedPolicy,
+        testCase.expectedLink,
         `POST 500 uncaught handleMcpHttpPost error (${testCase.name})`,
         false
       );
     });
+  }
+});
+
+test('MCP transport responses emit RFC discovery Link header and handleMcpHttpPost rejects lone-surrogate MCP-Protocol-Version', async () => {
+  const assertDiscoveryLinkHeader = (res: Response, label: string) => {
+    const link = res.headers.get('link');
+    assert.equal(
+      link,
+      MCP_DISCOVERY_LINK_HEADER,
+      `${label} must emit MCP_DISCOVERY_LINK_HEADER`
+    );
+    assert.match(link!, /rel="mcp-server-card"/);
+    assert.match(link!, /rel="service-desc"/);
+    for (const target of [
+      '/.well-known/mcp/server-card.json',
+      '/.well-known/api-catalog',
+      'https://api.rate.vn/v1/openapi.json',
+      '/.well-known/mcp.json',
+      '/.well-known/agent-card.json',
+      '/llms.txt',
+      '/llms-full.txt',
+    ]) {
+      assert.ok(
+        link!.includes(target),
+        `${label} Link header must include ${target}`
+      );
+    }
+    const expose = res.headers.get('access-control-expose-headers') ?? '';
+    assert.match(
+      expose,
+      /(?:^|,\s*)Link(?:\s*,|$)/,
+      `${label} must expose Link in Access-Control-Expose-Headers`
+    );
+  };
+
+  const preflight = buildMcpCorsPreflightResponse();
+  assert.equal(preflight.status, 204);
+  assertDiscoveryLinkHeader(preflight, 'OPTIONS preflight');
+
+  const methodNotAllowed = buildMcpMethodNotAllowedResponse();
+  assert.equal(methodNotAllowed.status, 405);
+  assertDiscoveryLinkHeader(methodNotAllowed, '405 method not allowed');
+
+  const okRes = await handleMcpHttpPost(
+    makeMcpPostRequest({ jsonrpc: '2.0', id: 'link-ping', method: 'ping' }),
+    { rateLimiter: makeFreshLimiter() }
+  );
+  assert.equal(okRes.status, 200);
+  assertDiscoveryLinkHeader(okRes, 'POST 200 ping');
+
+  const notifRes = await handleMcpHttpPost(
+    makeMcpPostRequest({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    }),
+    { rateLimiter: makeFreshLimiter() }
+  );
+  assert.equal(notifRes.status, 202);
+  assertDiscoveryLinkHeader(notifRes, 'POST 202 notification');
+
+  for (const badVersion of ['2025-\uD800-06-18', '2025-\uDC00-06-18']) {
+    const req = {
+      headers: {
+        get: (name: string) => {
+          const lower = name.toLowerCase();
+          if (lower === 'mcp-protocol-version') return badVersion;
+          if (lower === 'content-type') return 'application/json';
+          return null;
+        },
+      },
+      text: async () =>
+        JSON.stringify({ jsonrpc: '2.0', id: 'surrogate-1', method: 'ping' }),
+    } as unknown as NextRequest;
+
+    const res = await handleMcpHttpPost(req, {
+      rateLimiter: makeFreshLimiter(),
+    });
+    assert.equal(res.status, 400);
+    assertDiscoveryLinkHeader(res, 'POST 400 lone-surrogate header');
+    const body = (await res.json()) as {
+      jsonrpc: string;
+      id: unknown;
+      error?: { code?: number; message?: string };
+    };
+    assert.equal(body.jsonrpc, '2.0');
+    assert.equal(body.id, null);
+    assert.equal(body.error?.code, -32600);
+    assert.equal(
+      body.error?.message,
+      'Invalid Request: malformed MCP-Protocol-Version header'
+    );
   }
 });

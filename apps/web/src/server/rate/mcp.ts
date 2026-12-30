@@ -728,6 +728,9 @@ const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
 
 export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), zero-PII product origin/barcode/regulatory certification and DOS Chain attestation verification (verify_product_origin), 9 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}, rate://digest/deals/{category}, rate://origin/{code}), and completion/complete autocomplete for all 6 workflow prompts and 9 resource templates (bounded <= 100 values). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, origin/certification evidence, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
+export const MCP_DISCOVERY_LINK_HEADER =
+  '</.well-known/mcp/server-card.json>; rel="mcp-server-card"; type="application/json", </.well-known/api-catalog>; rel="api-catalog", <https://api.rate.vn/v1/openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain"';
+
 export const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -14398,6 +14401,7 @@ function mcpResponseHeaders(
     'Content-Signal',
     'ai-train=yes, search=yes, ai-input=yes'
   );
+  setOwnProperty(headers, 'Link', MCP_DISCOVERY_LINK_HEADER);
   const safeVersion =
     safeSanitizeHeaderValue(protocolVersion) ?? MCP_LATEST_PROTOCOL_VERSION;
   setOwnProperty(headers, 'MCP-Protocol-Version', safeVersion);
@@ -14492,9 +14496,43 @@ function jsonRpcResultResponse(
   return res;
 }
 
+function splitUnquotedHeaderValue(
+  input: string,
+  delimiter: ',' | ';'
+): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuotes && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && ch === delimiter) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (inQuotes) return null;
+  parts.push(input.slice(start));
+  return parts;
+}
+
 function isValidJsonContentType(rawHeader: string | null): boolean {
   if (typeof rawHeader !== 'string') return false;
-  const parts = rawHeader.split(';').map((s) => s.trim());
+  const rawParts = splitUnquotedHeaderValue(rawHeader, ';');
+  if (rawParts === null) return false;
+  const parts = rawParts.map((s) => s.trim());
   const mediaType = (parts[0] ?? '').toLowerCase();
   if (mediaType !== 'application/json') return false;
   for (const param of parts.slice(1)) {
@@ -14515,8 +14553,12 @@ function isValidJsonContentType(rawHeader: string | null): boolean {
 
 function acceptsJsonResponse(acceptHeader: string | null): boolean {
   if (acceptHeader === null || !acceptHeader.trim()) return true;
-  for (const entry of acceptHeader.split(',')) {
-    const segments = entry.split(';').map((s) => s.trim());
+  const entries = splitUnquotedHeaderValue(acceptHeader, ',');
+  if (entries === null) return false;
+  for (const entry of entries) {
+    const rawSegments = splitUnquotedHeaderValue(entry, ';');
+    if (rawSegments === null) return false;
+    const segments = rawSegments.map((s) => s.trim());
     const mediaRange = (segments[0] ?? '').toLowerCase();
     if (
       mediaRange !== 'application/json' &&
@@ -15351,7 +15393,9 @@ export async function handleMcpHttpPost(
       )?.trim();
       if (
         rawHeaderVersion &&
-        (rawHeaderVersion.length > 64 || /[\s\p{Cc}]/u.test(rawHeaderVersion))
+        (rawHeaderVersion.length > 64 ||
+          HAS_LONE_SURROGATE_RE.test(rawHeaderVersion) ||
+          /[\s\p{Cc}]/u.test(rawHeaderVersion))
       ) {
         return jsonRpcErrorResponse(
           400,
@@ -17162,8 +17206,8 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',
       '',
-      '- Send `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`.',
-      `- Direct: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\` (\`Vary: Accept, Accept-Language\`, \`Content-Signal: ai-train=yes, search=yes, ai-input=yes\`, \`X-Markdown-Tokens\`, \`X-Robots-Tag: noindex\`).`,
+      '- Send `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/mcp`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`.',
+      `- Direct: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\` (\`Vary: Accept, Accept-Language\`, \`Content-Signal: ai-train=yes, search=yes, ai-input=yes\`, \`X-Markdown-Tokens\`, \`X-Robots-Tag: noindex\`), or \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/combo-cart\` (\`&locale=vi|en\`).`,
       '',
       `## 8. All ${MCP_SUPPORTED_CATEGORY_COUNT} Canonical Categories`,
       '',

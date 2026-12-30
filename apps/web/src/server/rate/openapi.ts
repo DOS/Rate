@@ -228,6 +228,56 @@ function publicNoStoreErrorResponse(description: string): OpenApiResponse {
   });
 }
 
+function publicActiveLimitErrorResponse(
+  description: string,
+  maxRequests = 60,
+  windowSeconds = 60,
+  options?: {
+    rateLimitNote?: string;
+    remainingNote?: string;
+    resetNote?: string;
+  }
+): OpenApiResponse {
+  const noteSuffix = options?.rateLimitNote ? ` ${options.rateLimitNote}` : '';
+  const remainingSuffix = options?.remainingNote
+    ? ` ${options.remainingNote}`
+    : '';
+  const resetSuffix = options?.resetNote ? ` ${options.resetNote}` : '';
+  return errorResponse(description, {
+    'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+    'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+    [DATA_FRESHNESS_HEADER]: {
+      ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+      description:
+        'Freshness timestamp header; always emitted as `unknown` on error responses.',
+      schema: { type: 'string', example: 'unknown' },
+    },
+    'RateLimit-Limit': {
+      description: `Maximum requests permitted in the active ${windowSeconds}s rate-limit window.${noteSuffix}`,
+      schema: { type: 'integer', example: maxRequests },
+    },
+    'RateLimit-Remaining': {
+      description: `Remaining requests in the active ${windowSeconds}s rate-limit window.${remainingSuffix}`,
+      schema: { type: 'integer', example: Math.max(0, maxRequests - 1) },
+    },
+    'RateLimit-Reset': {
+      description: `Seconds until the active ${windowSeconds}s rate-limit window resets.${resetSuffix}`,
+      schema: { type: 'integer', example: windowSeconds },
+    },
+    'RateLimit-Policy': {
+      description: `Structured RFC RateLimit-Policy header advertising the ${maxRequests} req/min quota and ${windowSeconds}s window.${noteSuffix}`,
+      schema: { type: 'string', example: `${maxRequests};w=${windowSeconds}` },
+    },
+    'Access-Control-Expose-Headers': {
+      description: 'Response headers readable by cross-origin browser clients.',
+      schema: {
+        type: 'string',
+        example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+      },
+    },
+  });
+}
+
 const PUBLIC_RATE_LIMIT_RESPONSE_HEADERS: Record<
   string,
   { description: string; schema: { type: string; example?: string | number } }
@@ -420,6 +470,7 @@ function publicRateLimitedResponse(
   options?: {
     deploymentScopedOmission?: boolean;
     includesIngressScope?: boolean;
+    includePublicErrorHeaders?: boolean;
   }
 ): OpenApiResponse {
   const base = rateLimitedResponse(
@@ -428,6 +479,25 @@ function publicRateLimitedResponse(
     maxRequests,
     {
       'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+      ...(options?.includePublicErrorHeaders
+        ? {
+            'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+            [DATA_FRESHNESS_HEADER]: {
+              ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+              description:
+                'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+              schema: { type: 'string', example: 'unknown' },
+            },
+            'Access-Control-Expose-Headers': {
+              description:
+                'Response headers readable by cross-origin browser clients on 429 responses.',
+              schema: {
+                type: 'string',
+                example: `Retry-After, ${PUBLIC_API_BASE_EXPOSE_HEADERS}`,
+              },
+            },
+          }
+        : {}),
     }
   );
   if (!options?.deploymentScopedOmission) {
@@ -554,6 +624,110 @@ function inspectRateLimitedResponse(): OpenApiResponse {
     60,
     30
   );
+}
+
+const INTENT_PARSE_EXPOSE_HEADERS =
+  'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After';
+
+const INTENT_FRESHNESS_EXPOSE_HEADERS =
+  'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness';
+
+function intentErrorResponse(
+  description: string,
+  includeFreshnessHeader: boolean,
+  options?: {
+    rateLimit?: {
+      readonly limit: number;
+      readonly remaining: number;
+      readonly note?: string;
+    };
+    extraHeaders?: OpenApiResponse['headers'];
+  }
+): OpenApiResponse {
+  const exposeHeaders = includeFreshnessHeader
+    ? INTENT_FRESHNESS_EXPOSE_HEADERS
+    : INTENT_PARSE_EXPOSE_HEADERS;
+  const rl = options?.rateLimit;
+  const rlNoteSuffix = rl?.note ? ` ${rl.note}` : '';
+  const rateLimitHeaders: NonNullable<OpenApiResponse['headers']> = rl
+    ? {
+        'RateLimit-Limit': {
+          description: `Maximum requests or match units permitted per minute from this client IP.${rlNoteSuffix}`,
+          schema: { type: 'integer', example: rl.limit },
+        },
+        'RateLimit-Remaining': {
+          description: `Remaining requests or match units in the active 60s client window.${rlNoteSuffix}`,
+          schema: { type: 'integer', example: rl.remaining },
+        },
+        'RateLimit-Reset': {
+          description: `Seconds until the active 60s client rate-limit window resets.${rlNoteSuffix}`,
+          schema: { type: 'integer', example: 60 },
+        },
+        'RateLimit-Policy': {
+          description: `Structured RFC RateLimit-Policy header advertising the ${rl.limit} req/min client quota and 60s window.${rlNoteSuffix}`,
+          schema: { type: 'string', example: `${rl.limit};w=60` },
+        },
+      }
+    : {};
+  const headers: NonNullable<OpenApiResponse['headers']> = {
+    ...(includeFreshnessHeader
+      ? {
+          [DATA_FRESHNESS_HEADER]: {
+            ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+            description:
+              'Freshness timestamp header; always emitted as `unknown` on error responses.',
+            schema: { type: 'string', example: 'unknown' },
+          },
+        }
+      : {}),
+    'Cache-Control': INTENT_NO_STORE_CACHE_CONTROL_HEADER,
+    Vary: ORIGIN_VARY_HEADER,
+    'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+    ...rateLimitHeaders,
+    'Access-Control-Expose-Headers': {
+      description: includeFreshnessHeader
+        ? 'Response headers readable by cross-origin browser clients.'
+        : 'Response headers readable by cross-origin browser clients (`intent-parse` omits `X-Rate-Data-Freshness`).',
+      schema: {
+        type: 'string',
+        example: exposeHeaders,
+      },
+    },
+    ...(options?.extraHeaders ?? {}),
+  };
+  return errorResponse(description, headers);
+}
+
+function intentRateLimitedResponse(
+  description: string,
+  includeFreshnessHeader: boolean,
+  maxRequests: number,
+  options?: {
+    deploymentScopedOmission?: boolean;
+    includesIngressScope?: boolean;
+  }
+): OpenApiResponse {
+  const base = publicRateLimitedResponse(description, 60, maxRequests, options);
+  return {
+    ...base,
+    headers: {
+      ...(base.headers ?? {}),
+      Vary: ORIGIN_VARY_HEADER,
+      'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+      ...(includeFreshnessHeader
+        ? {}
+        : {
+            'Access-Control-Expose-Headers': {
+              description:
+                'Response headers readable by cross-origin browser clients (`intent-parse` omits `X-Rate-Data-Freshness`).',
+              schema: {
+                type: 'string',
+                example: INTENT_PARSE_EXPOSE_HEADERS,
+              },
+            },
+          }),
+    },
+  };
 }
 
 /**
@@ -3529,8 +3703,7 @@ function buildBaseRateOpenApiSpec(
                     'Response headers readable by cross-origin browser clients (`intent-parse` omits `X-Rate-Data-Freshness`).',
                   schema: {
                     type: 'string',
-                    example:
-                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+                    example: INTENT_PARSE_EXPOSE_HEADERS,
                   },
                 },
               },
@@ -3562,22 +3735,35 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
-              'Malformed JSON body, empty or overlong `query`, unsupported non-VND currency, or unsupported `locale`.'
+            '400': intentErrorResponse(
+              'Malformed JSON body, empty or overlong `query`, unsupported non-VND currency, or unsupported `locale`.',
+              false,
+              { rateLimit: { limit: 60, remaining: 59 } }
             ),
-            '403': errorResponse(
-              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).'
+            '403': intentErrorResponse(
+              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).',
+              false
             ),
-            '413': errorResponse(
-              'Request body exceeds 8,192 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            '413': intentErrorResponse(
+              'Request body exceeds 8,192 bytes (`code: "PAYLOAD_TOO_LARGE"`).',
+              false,
+              { rateLimit: { limit: 60, remaining: 59 } }
             ),
-            '429': publicRateLimitedResponse(
+            '429': intentRateLimitedResponse(
               'More than 60 shopping intent parse requests per minute from this client IP.',
-              60,
+              false,
               60
             ),
-            '500': errorResponse(
-              'Internal error while parsing shopping intent.'
+            '500': intentErrorResponse(
+              'Internal error while parsing shopping intent (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` via `jsonApiError`).',
+              false,
+              {
+                rateLimit: {
+                  limit: 60,
+                  remaining: 59,
+                  note: 'Omitted on `OPTIONS` 500 and outer-catch fallback `POST` 500 responses.',
+                },
+              }
             ),
           },
         },
@@ -3655,8 +3841,7 @@ function buildBaseRateOpenApiSpec(
                     'Response headers readable by cross-origin browser clients.',
                   schema: {
                     type: 'string',
-                    example:
-                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+                    example: INTENT_FRESHNESS_EXPOSE_HEADERS,
                   },
                 },
               },
@@ -3712,26 +3897,53 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
-              'Malformed JSON body, empty criteria object, out-of-range numeric bounds, or non-retail `categorySlug`.'
+            '400': intentErrorResponse(
+              'Malformed JSON body, empty criteria object, out-of-range numeric bounds, or non-retail `categorySlug`.',
+              true,
+              { rateLimit: { limit: 20, remaining: 19 } }
             ),
-            '403': errorResponse(
-              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).'
+            '403': intentErrorResponse(
+              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).',
+              true
             ),
-            '413': errorResponse(
-              'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            '413': intentErrorResponse(
+              'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).',
+              true,
+              { rateLimit: { limit: 20, remaining: 19 } }
             ),
-            '429': publicRateLimitedResponse(
+            '429': intentRateLimitedResponse(
               'More than 20 shopping intent match requests per minute from this client IP (`RateLimit-Policy: 20;w=60`), 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance. Deployment-scope 429 denials omit `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy`, expose `Retry-After, X-Rate-Data-Freshness` only, and return the neutral `error` message "Shopping intent matching is temporarily at deployment capacity. Please retry shortly." (no `scope` field is returned in the JSON body or headers). Always returns `Cache-Control: no-store`, `Vary: Origin`, and `X-Rate-Data-Freshness: unknown`.',
-              60,
+              true,
               20,
               { deploymentScopedOmission: true }
             ),
-            '500': errorResponse(
-              'Internal error while matching shopping intent against catalog.'
+            '500': intentErrorResponse(
+              'Internal error while matching shopping intent against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` via `jsonApiError`).',
+              true,
+              {
+                rateLimit: {
+                  limit: 20,
+                  remaining: 19,
+                  note: 'Omitted on `OPTIONS` 500.',
+                },
+              }
             ),
-            '503': errorResponse(
-              'Configured shared quota store or live catalog/offer store is temporarily unavailable.'
+            '503': intentErrorResponse(
+              'Configured shared quota store or live catalog/offer store is temporarily unavailable.',
+              true,
+              {
+                rateLimit: {
+                  limit: 20,
+                  remaining: 19,
+                },
+                extraHeaders: {
+                  'Retry-After': {
+                    description:
+                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`).',
+                    schema: { type: 'integer', example: 5 },
+                  },
+                },
+              }
             ),
           },
         },
@@ -3816,8 +4028,7 @@ function buildBaseRateOpenApiSpec(
                     'Response headers readable by cross-origin browser clients.',
                   schema: {
                     type: 'string',
-                    example:
-                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+                    example: INTENT_FRESHNESS_EXPOSE_HEADERS,
                   },
                 },
               },
@@ -3865,26 +4076,66 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
-              'Malformed JSON body, empty or >5 `intents` array, duplicate intent IDs, empty criteria object, out-of-range numeric bounds, or non-retail `categorySlug`.'
+            '400': intentErrorResponse(
+              'Malformed JSON body, empty or >5 `intents` array, duplicate intent IDs, empty criteria object, out-of-range numeric bounds, or non-retail `categorySlug`.',
+              true,
+              {
+                rateLimit: {
+                  limit: 20,
+                  remaining: 20,
+                  note: 'Pre-charge errors emit static policy headers (`20/20/60/20;w=60`).',
+                },
+              }
             ),
-            '403': errorResponse(
-              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).'
+            '403': intentErrorResponse(
+              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).',
+              true
             ),
-            '413': errorResponse(
-              'Request body exceeds 32,768 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            '413': intentErrorResponse(
+              'Request body exceeds 32,768 bytes (`code: "PAYLOAD_TOO_LARGE"`).',
+              true,
+              {
+                rateLimit: {
+                  limit: 20,
+                  remaining: 20,
+                  note: 'Pre-charge errors emit static policy headers (`20/20/60/20;w=60`).',
+                },
+              }
             ),
-            '429': publicRateLimitedResponse(
+            '429': intentRateLimitedResponse(
               'More than 20 shopping intent match units per minute from this client IP (`RateLimit-Policy: 20;w=60`), more than 60 check requests per minute at the separate per-instance ingress burst limit (`RateLimit-Policy: 60;w=60`), 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance. Deployment-scope 429 denials omit `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy`, expose `Retry-After, X-Rate-Data-Freshness` only, and return the neutral `error` message "Shopping intent checking is temporarily at deployment capacity. Please retry shortly." (no `scope` field is returned in the JSON body or headers). Always returns `Cache-Control: no-store`, `Vary: Origin`, and `X-Rate-Data-Freshness: unknown`.',
-              60,
+              true,
               20,
               { deploymentScopedOmission: true, includesIngressScope: true }
             ),
-            '500': errorResponse(
-              'Internal error while batch-checking shopping intents against catalog.'
+            '500': intentErrorResponse(
+              'Internal error while batch-checking shopping intents against catalog (`code: "INTERNAL_ERROR"` on `OPTIONS` preflight 500; `POST` 500 omits `code` via `jsonApiError`).',
+              true,
+              {
+                rateLimit: {
+                  limit: 20,
+                  remaining: 20,
+                  note: 'Pre-charge errors emit static policy headers (`20/20/60/20;w=60`). Omitted on `OPTIONS` 500.',
+                },
+              }
             ),
-            '503': errorResponse(
-              'Configured shared quota store or live catalog/offer store is temporarily unavailable.'
+            '503': intentErrorResponse(
+              'Configured shared quota store or live catalog/offer store is temporarily unavailable.',
+              true,
+              {
+                rateLimit: {
+                  limit: 20,
+                  remaining: 20,
+                  note: 'Pre-charge errors emit static policy headers (`20/20/60/20;w=60`).',
+                },
+                extraHeaders: {
+                  'Retry-After': {
+                    description:
+                      'Seconds to wait before retrying (clamped positive integer on quota-store 503s, defaulting to `5`).',
+                    schema: { type: 'integer', example: 5 },
+                  },
+                },
+              }
             ),
           },
         },
@@ -8260,22 +8511,44 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': publicNoStoreErrorResponse(
-              'Missing, duplicate, or invalid `slug` or `locale` query parameter (`INVALID_QUERY`, `INVALID_SLUG`, or `INVALID_LOCALE`).'
+            '400': publicActiveLimitErrorResponse(
+              'Missing, duplicate, or invalid `slug` or `locale` query parameter (`INVALID_QUERY`, `INVALID_SLUG`, or `INVALID_LOCALE`).',
+              60,
+              60
             ),
-            '404': publicNoStoreErrorResponse(
-              'No published master product matched the supplied `slug` (`code: "NOT_FOUND"`).'
+            '404': publicActiveLimitErrorResponse(
+              'No published master product matched the supplied `slug` (`code: "NOT_FOUND"`).',
+              60,
+              60
             ),
             '429': publicRateLimitedResponse(
               'More than 60 requests per minute from this client IP.',
               60,
-              60
+              60,
+              { includePublicErrorHeaders: true }
             ),
-            '500': publicNoStoreErrorResponse(
-              'Unexpected server error while computing buy-or-wait advice.'
+            '500': publicActiveLimitErrorResponse(
+              'Unexpected server error while computing buy-or-wait advice (omits `code` via `jsonApiError`).',
+              60,
+              60,
+              {
+                rateLimitNote:
+                  'When the rate-limit check did not complete before a handler error, falls back to static policy `60/60/60/60;w=60`. The outer `GET` catch fallback emits static `120/120/60/120;w=60` from `PUBLIC_API_CORS_HEADERS`.',
+                remainingNote:
+                  'Equals `60` when falling back to static `60;w=60` or `120` on the outer `GET` catch fallback.',
+                resetNote: 'Equals `60` on static fallback responses.',
+              }
             ),
-            '503': publicNoStoreErrorResponse(
-              'Buy-or-wait advisor is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).'
+            '503': publicActiveLimitErrorResponse(
+              'Buy-or-wait advisor is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).',
+              60,
+              60,
+              {
+                rateLimitNote:
+                  'Falls back to static policy `60/60/60/60;w=60` when the rate-limit check did not complete.',
+                remainingNote: 'Equals `60` on static fallback responses.',
+                resetNote: 'Equals `60` on static fallback responses.',
+              }
             ),
           },
         },
@@ -8455,19 +8728,39 @@ function buildBaseRateOpenApiSpec(
                 },
               },
             },
-            '400': publicNoStoreErrorResponse(
-              'Invalid or duplicate `format`, `locale`, `category`, `limit`, `officialOnly`, `platform`, or `minTrust` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, `INVALID_LIMIT`, `INVALID_OFFICIAL_ONLY`, `INVALID_PLATFORM`, or `INVALID_MIN_TRUST`).'
+            '400': publicActiveLimitErrorResponse(
+              'Invalid or duplicate `format`, `locale`, `category`, `limit`, `officialOnly`, `platform`, or `minTrust` query parameter (`INVALID_QUERY`, `INVALID_FORMAT`, `INVALID_LOCALE`, `INVALID_CATEGORY`, `INVALID_LIMIT`, `INVALID_OFFICIAL_ONLY`, `INVALID_PLATFORM`, or `INVALID_MIN_TRUST`).',
+              60,
+              60
             ),
             '429': publicRateLimitedResponse(
               'More than 60 requests per minute from this client IP.',
               60,
-              60
+              60,
+              { includePublicErrorHeaders: true }
             ),
-            '500': publicNoStoreErrorResponse(
-              'Unexpected server error while building the AI deal digest.'
+            '500': publicActiveLimitErrorResponse(
+              'Unexpected server error while building the AI deal digest (omits `code` via `jsonApiError`).',
+              60,
+              60,
+              {
+                rateLimitNote:
+                  'When the rate-limit check did not complete before a handler error, falls back to static policy `60/60/60/60;w=60`. The outer `GET` catch fallback emits static `120/120/60/120;w=60` from `PUBLIC_API_CORS_HEADERS`.',
+                remainingNote:
+                  'Equals `60` when falling back to static `60;w=60` or `120` on the outer `GET` catch fallback.',
+                resetNote: 'Equals `60` on static fallback responses.',
+              }
             ),
-            '503': publicNoStoreErrorResponse(
-              'AI deal digest is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).'
+            '503': publicActiveLimitErrorResponse(
+              'AI deal digest is temporarily unavailable due to a transient database or upstream outage (`code: "SERVICE_UNAVAILABLE"`).',
+              60,
+              60,
+              {
+                rateLimitNote:
+                  'Falls back to static policy `60/60/60/60;w=60` when the rate-limit check did not complete.',
+                remainingNote: 'Equals `60` on static fallback responses.',
+                resetNote: 'Equals `60` on static fallback responses.',
+              }
             ),
           },
         },
