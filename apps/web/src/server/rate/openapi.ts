@@ -635,7 +635,8 @@ function inspectRateLimitedResponse(): OpenApiResponse {
   return publicRateLimitedResponse(
     'More than 30 requests per minute from this client IP (shared by `/lookup`, `/inspect`, `/origin-lookup`, and `/origin-evidence/{uid}`, counted on each server instance).',
     60,
-    30
+    30,
+    { includePublicErrorHeaders: true }
   );
 }
 
@@ -4445,6 +4446,17 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Alternative to `q`: an e-commerce product or shop URL. Read only when `q` is absent.',
               schema: { type: 'string' },
+            },
+            {
+              name: 'format',
+              in: 'query',
+              required: false,
+              description:
+                'Optional response format override. Set to `opensearch` (case-insensitive) to return an OpenSearch 1.1 Suggestion JSON array (`[query, titles, descriptions, urls]`) with `Content-Type: application/x-suggestions+json; charset=utf-8` and HTTP 200 even when `q` and `url` are omitted (`["", [], [], []]`). When omitted, returns the standard JSON envelope.',
+              schema: {
+                type: 'string',
+                enum: ['opensearch'],
+              },
             },
             DISPLAY_LOCALE_PARAM,
           ],
