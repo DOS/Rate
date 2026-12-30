@@ -336,6 +336,13 @@ describe('Wave 169: /api/v1/rate/compare outage fail-closed, cache guards, and t
 
           const badRes = await route.GET(makeCompareRequest(''));
           assertErrorResponseInvariants(badRes, 400, 'missing slugs 400');
+          const badBody = (await badRes.json()) as {
+            ok: boolean;
+            error: string;
+            code: string;
+          };
+          assert.equal(badBody.ok, false);
+          assert.equal(badBody.code, 'INVALID_QUERY');
         }
       );
     });
@@ -363,12 +370,17 @@ describe('Wave 169: /api/v1/rate/compare outage fail-closed, cache guards, and t
             503,
             'getCachedMasterProductBySlug 503 outage'
           );
-          const body = (await res.json()) as { ok: boolean; error: string };
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code: string;
+          };
           assert.equal(body.ok, false);
           assert.equal(
             body.error,
             'Product comparison is temporarily unavailable'
           );
+          assert.equal(body.code, 'SERVICE_UNAVAILABLE');
           assert.equal(body.error.includes('PGRST002'), false);
         }
       );
@@ -393,10 +405,15 @@ describe('Wave 169: /api/v1/rate/compare outage fail-closed, cache guards, and t
             500,
             'getCachedMasterProductBySlug generic error'
           );
-          const body = (await res.json()) as { ok: boolean; error: string };
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code: string;
+          };
           assert.deepEqual(body, {
             ok: false,
             error: 'Failed to compare products',
+            code: 'INTERNAL_ERROR',
           });
         }
       );
@@ -545,10 +562,15 @@ describe('Wave 169: /api/v1/rate/compare outage fail-closed, cache guards, and t
             500,
             'throwing isRateDataUnavailableError'
           );
-          const body = (await res.json()) as { ok: boolean; error: string };
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code: string;
+          };
           assert.deepEqual(body, {
             ok: false,
             error: 'Failed to compare products',
+            code: 'INTERNAL_ERROR',
           });
         }
       );

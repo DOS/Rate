@@ -931,7 +931,8 @@ export async function GET(req: NextRequest) {
         500,
         'Failed to compute 1v1 Head-to-Head Rate versus verdict',
         safeErrorForApi(err),
-        ERROR_HEADERS
+        ERROR_HEADERS,
+        'INTERNAL_ERROR'
       );
     }
   }
@@ -998,7 +999,8 @@ async function handleVersusGet(req: NextRequest): Promise<NextResponse> {
         500,
         'Failed to compute 1v1 Head-to-Head Rate versus verdict',
         safeErrorForApi(extracted.error),
-        ERROR_HEADERS
+        ERROR_HEADERS,
+        'INTERNAL_ERROR'
       );
     }
     if (extracted.kind === 'invalid_url') {
@@ -1022,6 +1024,7 @@ async function handleVersusGet(req: NextRequest): Promise<NextResponse> {
           ok: false,
           error:
             'Missing or invalid 1v1 pair. Provide ?pair=<slugA>-vs-<slugB> or ?slugA=<slugA>&slugB=<slugB> with two distinct same-category product slugs.',
+          code: 'INVALID_QUERY',
         },
         { status: 400, headers: ERROR_HEADERS }
       );
@@ -1044,6 +1047,7 @@ async function handleVersusGet(req: NextRequest): Promise<NextResponse> {
           ok: false,
           error:
             'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
+          code: 'NOT_FOUND',
           requested_pair: safeParsedSlugs,
         },
         { status: 404, headers: ERROR_HEADERS }
@@ -1073,6 +1077,7 @@ async function handleVersusGet(req: NextRequest): Promise<NextResponse> {
             ok: false,
             error:
               'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
+            code: 'NOT_FOUND',
             requested_pair: safeParsedSlugs,
           },
           { status: 404, headers: ERROR_HEADERS }
@@ -1100,6 +1105,7 @@ async function handleVersusGet(req: NextRequest): Promise<NextResponse> {
               ok: false,
               error:
                 'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
+              code: 'NOT_FOUND',
               requested_pair: safeParsedSlugs,
             },
             { status: 404, headers: ERROR_HEADERS }
@@ -1128,6 +1134,7 @@ async function handleVersusGet(req: NextRequest): Promise<NextResponse> {
           ok: false,
           error:
             'Could not resolve two same-category master products for 1v1 comparison. Verify both slugs exist and belong to the same hardware category.',
+          code: 'NOT_FOUND',
           requested_pair: safeParsedSlugs,
         },
         { status: 404, headers: ERROR_HEADERS }
@@ -1585,7 +1592,8 @@ async function handleVersusGet(req: NextRequest): Promise<NextResponse> {
       500,
       'Failed to compute 1v1 Head-to-Head Rate versus verdict',
       safeErrorForApi(err),
-      ERROR_HEADERS
+      ERROR_HEADERS,
+      'INTERNAL_ERROR'
     );
   }
 }

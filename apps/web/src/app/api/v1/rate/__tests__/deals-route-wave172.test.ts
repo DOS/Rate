@@ -968,5 +968,74 @@ describe('Wave 172: /api/v1/rate/deals 503 outage handling, URL fallback, nosnif
         }
       );
     });
+
+    it('strips internal rawRating5 from genuineDeals, fakeSaleTraps, and priceSpreadLeaders (DOS/Rate#6906)', async () => {
+      const baseRadar = makeRadarPayload();
+      const radar = {
+        ...baseRadar,
+        genuineDeals: [
+          {
+            ...(baseRadar.genuineDeals as Record<string, unknown>[])[0],
+            jreviewsScore10: 9.2,
+            rawRating5: 4.612,
+          },
+          {
+            ...(baseRadar.genuineDeals as Record<string, unknown>[])[0],
+            id: 'deal-raw-null',
+            jreviewsScore10: 8.5,
+            rawRating5: null,
+          },
+        ],
+        fakeSaleTraps: [
+          {
+            ...(baseRadar.fakeSaleTraps as Record<string, unknown>[])[0],
+            jreviewsScore10: 7.5,
+            rawRating5: 3.74,
+          },
+        ],
+        priceSpreadLeaders: [
+          {
+            ...(baseRadar.priceSpreadLeaders as Record<string, unknown>[])[0],
+            rawRating5: 4.11,
+          },
+        ],
+      };
+
+      await withStubbedDealsRoute(
+        {
+          serverDeals: {
+            getCrossPlatformDealRadarWithStatus: async () =>
+              makeRadarStatusResult({ radar }),
+          },
+        },
+        async (route) => {
+          const res = await route.GET(new NextRequest(`${BASE_URL}?locale=en`));
+          assert.equal(res.status, 200);
+          const body = (await res.json()) as {
+            ok: boolean;
+            data: {
+              genuineDeals: Record<string, unknown>[];
+              fakeSaleTraps: Record<string, unknown>[];
+              priceSpreadLeaders: Record<string, unknown>[];
+            };
+          };
+          assert.equal(body.ok, true);
+          for (const bucket of [
+            body.data.genuineDeals,
+            body.data.fakeSaleTraps,
+            body.data.priceSpreadLeaders,
+          ]) {
+            assert.ok(bucket.length > 0);
+            for (const item of bucket) {
+              assert.equal(Object.hasOwn(item, 'rawRating5'), false);
+              assert.equal(typeof item.display_name, 'string');
+            }
+          }
+          assert.equal(body.data.genuineDeals[0]?.jreviewsScore10, 9.2);
+          assert.equal(body.data.genuineDeals[1]?.jreviewsScore10, 8.5);
+          assert.equal(body.data.fakeSaleTraps[0]?.jreviewsScore10, 7.5);
+        }
+      );
+    });
   });
 });

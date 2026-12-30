@@ -433,11 +433,28 @@ function isResponseLike(value: unknown): value is NextResponse {
 function safeJsonApiError(
   status: number,
   fallbackMessage: string,
-  err?: unknown
+  err?: unknown,
+  code?: string
 ): NextResponse {
   const errorHeaders = buildCorsHeaders({ 'Cache-Control': 'no-store' });
+  const resolvedCode =
+    typeof code === 'string' && code.trim() !== ''
+      ? code.trim()
+      : status === 400
+        ? 'INVALID_QUERY'
+        : status === 503
+          ? 'SERVICE_UNAVAILABLE'
+          : status >= 500
+            ? 'INTERNAL_ERROR'
+            : undefined;
   try {
-    const res = jsonApiError(status, fallbackMessage, err, errorHeaders);
+    const res = jsonApiError(
+      status,
+      fallbackMessage,
+      err,
+      errorHeaders,
+      resolvedCode
+    );
     if (isResponseLike(res)) {
       const resStatus = res.status;
       if (resStatus === status) {
@@ -447,16 +464,15 @@ function safeJsonApiError(
   } catch {
     // Fall back to direct NextResponse below if jsonApiError throws.
   }
-  return NextResponse.json(
-    {
-      ok: false,
-      error: fallbackMessage,
-    },
-    {
-      status,
-      headers: buildFallbackErrorHeaders(),
-    }
-  );
+  const fallbackBody: { ok: false; error: string; code?: string } = {
+    ok: false,
+    error: fallbackMessage,
+    ...(resolvedCode ? { code: resolvedCode } : {}),
+  };
+  return NextResponse.json(fallbackBody, {
+    status,
+    headers: buildFallbackErrorHeaders(),
+  });
 }
 
 function safeIsRateDataUnavailableError(error: unknown): boolean {
@@ -881,7 +897,12 @@ export async function OPTIONS() {
       }),
     });
   } catch {
-    return safeJsonApiError(500, 'Failed to handle compare preflight');
+    return safeJsonApiError(
+      500,
+      'Failed to handle compare preflight',
+      undefined,
+      'INTERNAL_ERROR'
+    );
   }
 }
 
@@ -903,7 +924,9 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
     if (slugs.length === 0) {
       return safeJsonApiError(
         400,
-        'Missing or invalid ?slugs= parameter (provide 1 to 4 comma-separated master product slugs)'
+        'Missing or invalid ?slugs= parameter (provide 1 to 4 comma-separated master product slugs)',
+        undefined,
+        'INVALID_QUERY'
       );
     }
 
@@ -1115,10 +1138,17 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
     if (safeIsRateDataUnavailableError(error)) {
       return safeJsonApiError(
         503,
-        'Product comparison is temporarily unavailable'
+        'Product comparison is temporarily unavailable',
+        undefined,
+        'SERVICE_UNAVAILABLE'
       );
     }
-    return safeJsonApiError(500, 'Failed to compare products');
+    return safeJsonApiError(
+      500,
+      'Failed to compare products',
+      undefined,
+      'INTERNAL_ERROR'
+    );
   }
 }
 
@@ -1207,8 +1237,18 @@ export async function GET(request: NextRequest) {
     response = await handleCompareGet(request);
   } catch (error) {
     response = safeIsRateDataUnavailableError(error)
-      ? safeJsonApiError(503, 'Product comparison is temporarily unavailable')
-      : safeJsonApiError(500, 'Failed to compare products');
+      ? safeJsonApiError(
+          503,
+          'Product comparison is temporarily unavailable',
+          undefined,
+          'SERVICE_UNAVAILABLE'
+        )
+      : safeJsonApiError(
+          500,
+          'Failed to compare products',
+          undefined,
+          'INTERNAL_ERROR'
+        );
   }
 
   response = safeApplyResponseHeaders(response);

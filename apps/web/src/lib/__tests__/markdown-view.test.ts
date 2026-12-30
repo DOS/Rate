@@ -758,6 +758,7 @@ async function runTests() {
           claimedDiscountPct: 17,
           fakeMarkupPct: 0,
           jreviewsScore10: 9.2,
+          ratingSource: 'expert',
           explanationVi: 'Rẻ hơn trung vị.',
         },
       ],
@@ -1168,6 +1169,443 @@ async function runTests() {
   assertCleanMarkdown(homeMd, 'renderHomeMarkdown');
   assert.ok(homeMd.split('\n').includes(MCP_SERVER_LINE));
   assert.ok(homeMd.split('\n').includes(MCP_SERVER_CARD_LINE));
+
+  // DOS/Rate#6906: Top Genuine Deals prefers single-rounded rawRating5 over jreviewsScore10
+  const baseHomeDeal = {
+    id: 'home-deal-base',
+    verdict: 'genuine_all_time_low' as const,
+    verdictBadgeVi: 'Gia Tot Nhat',
+    productSlug: 'test-deal-phone',
+    productName: 'Test Deal Phone',
+    brand: 'TestBrand',
+    categorySlug: 'smartphones' as const,
+    productHref: '/smartphones/test-deal-phone',
+    imageUrl: null,
+    platform: 'shopee' as const,
+    merchantId: 'm-1',
+    merchantName: 'Official Store',
+    isOfficialMall: true,
+    merchantRiskScore: 5,
+    offerUrl: 'https://shopee.vn/test-deal-phone',
+    priceCurrent: 10_000_000,
+    priceOriginal: 12_000_000,
+    marketMedianPrice: 11_500_000,
+    marketMinPrice: 10_000_000,
+    marketMaxPrice: 13_000_000,
+    savingsVsMedianVnd: 1_500_000,
+    savingsVsMedianPct: 13,
+    marketOfferCount: 4,
+    claimedDiscountPct: 17,
+    fakeMarkupPct: 0,
+    jreviewsScore10: 8.5,
+    explanationVi: 'Re hon trung vi.',
+  };
+
+  const homeDealsSingleRoundMd = renderHomeMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    stats,
+    topDeals: [
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-424',
+        productName: 'Phone Raw 424',
+        rawRating5: 4.24,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-over5',
+        productName: 'Phone Raw Over5',
+        rawRating5: 5.4,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-auto',
+        productName: 'Phone Raw Auto',
+        rawRating5: 4.24,
+        expertScoreOrigin: 'automated_benchmark',
+      } as typeof baseHomeDeal,
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-null',
+        productName: 'Phone Raw Null',
+        rawRating5: null,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-zero',
+        productName: 'Phone Raw Zero',
+        rawRating5: 0,
+      },
+    ],
+  });
+  assertCleanMarkdown(homeDealsSingleRoundMd, 'renderHomeMarkdown rawRating5');
+  assert.ok(homeDealsSingleRoundMd.includes('[Phone Raw 424]'));
+  assert.ok(
+    homeDealsSingleRoundMd.includes('Phone Raw 424') &&
+      homeDealsSingleRoundMd
+        .split('\n')
+        .some(
+          (l) => l.includes('Phone Raw 424') && l.includes('Expert: ★ 4.2/5')
+        )
+  );
+  assert.ok(
+    homeDealsSingleRoundMd
+      .split('\n')
+      .some(
+        (l) => l.includes('Phone Raw Over5') && l.includes('Expert: ★ 5.0/5')
+      )
+  );
+  assert.ok(
+    homeDealsSingleRoundMd
+      .split('\n')
+      .some(
+        (l) =>
+          l.includes('Phone Raw Auto') &&
+          l.includes('Automated benchmark score: ★ 4.2/5')
+      )
+  );
+  assert.ok(
+    homeDealsSingleRoundMd
+      .split('\n')
+      .some(
+        (l) => l.includes('Phone Raw Null') && l.includes('Expert: ★ 4.3/5')
+      )
+  );
+  assert.ok(
+    homeDealsSingleRoundMd
+      .split('\n')
+      .some(
+        (l) => l.includes('Phone Raw Zero') && l.includes('Expert: ★ 4.3/5')
+      )
+  );
+
+  const homeDealsFallbackMd = renderHomeMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    stats,
+    topDeals: [
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-424-vi',
+        productName: 'Phone Raw 424 VI',
+        rawRating5: 4.24,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-omitted-vi',
+        productName: 'Phone Raw Omitted VI',
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-neg-vi',
+        productName: 'Phone Raw Neg VI',
+        rawRating5: -1,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-nan-vi',
+        productName: 'Phone Raw NaN VI',
+        rawRating5: Number.NaN,
+      },
+    ],
+  });
+  assertCleanMarkdown(homeDealsFallbackMd, 'renderHomeMarkdown rawRating5 vi');
+  assert.ok(
+    homeDealsFallbackMd
+      .split('\n')
+      .some(
+        (l) => l.includes('Phone Raw 424 VI') && l.includes('Expert: ★ 4,2/5')
+      )
+  );
+  for (const label of [
+    'Phone Raw Omitted VI',
+    'Phone Raw Neg VI',
+    'Phone Raw NaN VI',
+  ]) {
+    assert.ok(
+      homeDealsFallbackMd
+        .split('\n')
+        .some((l) => l.includes(label) && l.includes('Expert: ★ 4,3/5')),
+      `expected fallback ★ 4,3/5 for ${label}`
+    );
+  }
+
+  // DOS/Rate#6908: renderDealsMarkdown enforces ratingSource provenance and single-rounded rawRating5
+  const dealsRatingProvenanceMd = renderDealsMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    radar: {
+      generatedAt: FIXED_OBSERVED_AT,
+      categoryFilter: 'all',
+      platformFilter: 'all',
+      totalClustersAnalyzed: 10,
+      totalOffersAnalyzed: 20,
+      totalMerchantsAnalyzed: 5,
+      genuineDeals: [
+        {
+          ...baseHomeDeal,
+          id: 'deal-expert-424',
+          productSlug: 'deal-expert-424',
+          productName: 'Deal Expert 424',
+          rawRating5: 4.24,
+          jreviewsScore10: 8.5,
+          ratingSource: 'expert',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-expert-over5',
+          productSlug: 'deal-expert-over5',
+          productName: 'Deal Expert Over5',
+          rawRating5: 5.4,
+          jreviewsScore10: 9.2,
+          ratingSource: 'expert',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-expert-null-raw',
+          productSlug: 'deal-expert-null-raw',
+          productName: 'Deal Expert Null Raw',
+          rawRating5: null,
+          jreviewsScore10: 8.5,
+          ratingSource: 'expert',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-expert-omitted-raw',
+          productSlug: 'deal-expert-omitted-raw',
+          productName: 'Deal Expert Omitted Raw',
+          jreviewsScore10: 8.5,
+          ratingSource: 'expert',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-expert-zero-raw',
+          productSlug: 'deal-expert-zero-raw',
+          productName: 'Deal Expert Zero Raw',
+          rawRating5: 0,
+          jreviewsScore10: 8.5,
+          ratingSource: 'expert',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-expert-neg-raw',
+          productSlug: 'deal-expert-neg-raw',
+          productName: 'Deal Expert Neg Raw',
+          rawRating5: -1,
+          jreviewsScore10: 8.5,
+          ratingSource: 'expert',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-expert-nan-raw',
+          productSlug: 'deal-expert-nan-raw',
+          productName: 'Deal Expert NaN Raw',
+          rawRating5: Number.NaN,
+          jreviewsScore10: 8.5,
+          ratingSource: 'expert',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-buyer-fallback',
+          productSlug: 'deal-buyer-fallback',
+          productName: 'Deal Buyer Fallback',
+          rawRating5: 4.8,
+          jreviewsScore10: 9.6,
+          ratingSource: 'buyer',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-marketplace-fallback',
+          productSlug: 'deal-marketplace-fallback',
+          productName: 'Deal Marketplace Fallback',
+          rawRating5: 4.7,
+          jreviewsScore10: 9.4,
+          ratingSource: 'marketplace',
+          expertScoreOrigin: 'automated_benchmark',
+        } as typeof baseHomeDeal,
+        {
+          ...baseHomeDeal,
+          id: 'deal-none-source',
+          productSlug: 'deal-none-source',
+          productName: 'Deal None Source',
+          rawRating5: 4.5,
+          jreviewsScore10: 9.0,
+          ratingSource: 'none',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-omitted-source',
+          productSlug: 'deal-omitted-source',
+          productName: 'Deal Omitted Source',
+          rawRating5: 4.6,
+          jreviewsScore10: 9.2,
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-unknown-source',
+          productSlug: 'deal-unknown-source',
+          productName: 'Deal Unknown Source',
+          rawRating5: 4.4,
+          jreviewsScore10: 8.8,
+          ratingSource: 'untrusted' as 'none',
+        },
+      ],
+      fakeSaleTraps: [],
+      priceSpreadLeaders: [],
+    },
+  });
+  assertCleanMarkdown(
+    dealsRatingProvenanceMd,
+    'renderDealsMarkdown ratingSource provenance & rawRating5'
+  );
+  assert.ok(
+    dealsRatingProvenanceMd.includes(
+      '| Product | Verdict | Platform | Seller | Current Price | Market Median | Savings | User Rating | Expert Rating |'
+    ),
+    'non-expert automated_benchmark marker must not alter Expert Rating header'
+  );
+  const dealsProvLines = dealsRatingProvenanceMd.split('\n');
+  const getDealRow = (name: string): string => {
+    const row = dealsProvLines.find((l) => l.includes(`[${name}]`));
+    assert.ok(row, `expected row for ${name}`);
+    return row;
+  };
+  assert.ok(getDealRow('Deal Expert 424').endsWith('| N/A | ★ 4.2/5 |'));
+  assert.ok(getDealRow('Deal Expert Over5').endsWith('| N/A | ★ 5.0/5 |'));
+  for (const fallbackName of [
+    'Deal Expert Null Raw',
+    'Deal Expert Omitted Raw',
+    'Deal Expert Zero Raw',
+    'Deal Expert Neg Raw',
+    'Deal Expert NaN Raw',
+  ]) {
+    assert.ok(
+      getDealRow(fallbackName).endsWith('| N/A | ★ 4.3/5 |'),
+      `expected fallback ★ 4.3/5 for ${fallbackName}`
+    );
+  }
+  for (const nonExpertName of [
+    'Deal Buyer Fallback',
+    'Deal Marketplace Fallback',
+    'Deal None Source',
+    'Deal Omitted Source',
+    'Deal Unknown Source',
+  ]) {
+    assert.ok(
+      getDealRow(nonExpertName).endsWith('| N/A | N/A |'),
+      `expected N/A in Expert Rating column for ${nonExpertName}`
+    );
+  }
+
+  // VI locale single-rounding + rawRating5-only automated benchmark header detection
+  const dealsViAutoMd = renderDealsMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    radar: {
+      generatedAt: FIXED_OBSERVED_AT,
+      categoryFilter: 'all',
+      platformFilter: 'all',
+      totalClustersAnalyzed: 2,
+      totalOffersAnalyzed: 4,
+      totalMerchantsAnalyzed: 2,
+      genuineDeals: [
+        {
+          ...baseHomeDeal,
+          id: 'deal-vi-raw-only-auto',
+          productSlug: 'deal-vi-raw-only-auto',
+          productName: 'Deal VI Raw Only Auto',
+          rawRating5: 4.24,
+          jreviewsScore10: null,
+          ratingSource: 'expert',
+          expertScoreOrigin: 'automated_benchmark',
+        } as Omit<typeof baseHomeDeal, 'jreviewsScore10'> & {
+          jreviewsScore10: null;
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-vi-buyer-ignored',
+          productSlug: 'deal-vi-buyer-ignored',
+          productName: 'Deal VI Buyer Ignored',
+          rawRating5: 4.9,
+          jreviewsScore10: 9.8,
+          ratingSource: 'buyer',
+        },
+      ],
+      fakeSaleTraps: [],
+      priceSpreadLeaders: [],
+    },
+  });
+  assertCleanMarkdown(dealsViAutoMd, 'renderDealsMarkdown vi raw-only auto');
+  assert.ok(
+    dealsViAutoMd.includes('| User Rating | Điểm benchmark tự động |'),
+    'expert deal with rawRating5 only and automated_benchmark origin must set benchmark header'
+  );
+  assert.ok(
+    dealsViAutoMd
+      .split('\n')
+      .find((l) => l.includes('[Deal VI Raw Only Auto]'))
+      ?.endsWith('| N/A | ★ 4,2/5 |')
+  );
+  assert.ok(
+    dealsViAutoMd
+      .split('\n')
+      .find((l) => l.includes('[Deal VI Buyer Ignored]'))
+      ?.endsWith('| N/A | N/A |')
+  );
+
+  // Mixed expert + automated_benchmark rows label only the automated row
+  const dealsMixedExpertMd = renderDealsMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    radar: {
+      generatedAt: FIXED_OBSERVED_AT,
+      categoryFilter: 'all',
+      platformFilter: 'all',
+      totalClustersAnalyzed: 2,
+      totalOffersAnalyzed: 4,
+      totalMerchantsAnalyzed: 2,
+      genuineDeals: [
+        {
+          ...baseHomeDeal,
+          id: 'deal-mixed-human',
+          productSlug: 'deal-mixed-human',
+          productName: 'Deal Mixed Human',
+          rawRating5: 4.24,
+          jreviewsScore10: 8.5,
+          ratingSource: 'expert',
+        },
+        {
+          ...baseHomeDeal,
+          id: 'deal-mixed-auto',
+          productSlug: 'deal-mixed-auto',
+          productName: 'Deal Mixed Auto',
+          rawRating5: 4.14,
+          jreviewsScore10: 8.3,
+          ratingSource: 'expert',
+          expertScoreOrigin: 'automated_benchmark',
+        } as typeof baseHomeDeal,
+      ],
+      fakeSaleTraps: [],
+      priceSpreadLeaders: [],
+    },
+  });
+  assertCleanMarkdown(dealsMixedExpertMd, 'renderDealsMarkdown mixed expert');
+  assert.ok(
+    dealsMixedExpertMd.includes('| User Rating | Expert / Benchmark Rating |')
+  );
+  assert.ok(
+    dealsMixedExpertMd
+      .split('\n')
+      .find((l) => l.includes('[Deal Mixed Human]'))
+      ?.endsWith('| N/A | ★ 4.2/5 |')
+  );
+  assert.ok(
+    dealsMixedExpertMd
+      .split('\n')
+      .find((l) => l.includes('[Deal Mixed Auto]'))
+      ?.endsWith('| N/A | ★ 4.1/5 (Automated benchmark score) |')
+  );
 
   const devMd = renderDevelopersMarkdown({
     locale: 'en',

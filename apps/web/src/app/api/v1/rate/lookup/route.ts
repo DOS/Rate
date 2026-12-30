@@ -770,7 +770,8 @@ export async function GET(request: NextRequest | Request) {
           {
             ...PUBLIC_API_ERROR_HEADERS,
             ...rateLimitHeaders,
-          }
+          },
+          'SERVICE_UNAVAILABLE'
         )
       : jsonApiError(
           500,
@@ -779,7 +780,8 @@ export async function GET(request: NextRequest | Request) {
           {
             ...PUBLIC_API_ERROR_HEADERS,
             ...rateLimitHeaders,
-          }
+          },
+          'INTERNAL_ERROR'
         );
   }
 
@@ -870,7 +872,8 @@ async function handleLookupGet(
             DEFAULT_LOOKUP_RATE_LIMIT,
             DEFAULT_LOOKUP_WINDOW_SECONDS
           ),
-        }
+        },
+        'INTERNAL_ERROR'
       );
     }
     rateLimitCheck = normalizedRateLimit;
@@ -911,7 +914,8 @@ async function handleLookupGet(
         {
           ...PUBLIC_API_ERROR_HEADERS,
           ...withActiveRateLimitHeaders(rateLimitCheck),
-        }
+        },
+        'INVALID_QUERY'
       );
     }
 
@@ -924,7 +928,8 @@ async function handleLookupGet(
         {
           ...PUBLIC_API_ERROR_HEADERS,
           ...withActiveRateLimitHeaders(rateLimitCheck),
-        }
+        },
+        'INTERNAL_ERROR'
       );
     }
 
@@ -1116,7 +1121,8 @@ async function handleLookupGet(
         {
           ...PUBLIC_API_ERROR_HEADERS,
           ...rateLimitHeaders,
-        }
+        },
+        'SERVICE_UNAVAILABLE'
       );
     }
     return jsonApiError(
@@ -1126,7 +1132,8 @@ async function handleLookupGet(
       {
         ...PUBLIC_API_ERROR_HEADERS,
         ...rateLimitHeaders,
-      }
+      },
+      'INTERNAL_ERROR'
     );
   }
 }

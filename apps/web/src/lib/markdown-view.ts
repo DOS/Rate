@@ -123,6 +123,7 @@ import type {
   CrossPlatformDealRadarItem,
   CrossPlatformDealRadarResponse,
   CrossPlatformPriceSpreadItem,
+  DealRadarRatingSource,
 } from '@/server/rate/deals';
 import type {
   ComboCartApiMerchantBadge,
@@ -1297,6 +1298,35 @@ function formatExpertMarkdownStars(
   return formatMarkdownStars5(stars, locale);
 }
 
+function resolveDealRatingSource(deal: unknown): DealRadarRatingSource {
+  const raw = ownProp(deal, 'ratingSource');
+  if (
+    raw === 'expert' ||
+    raw === 'buyer' ||
+    raw === 'marketplace' ||
+    raw === 'none'
+  ) {
+    return raw;
+  }
+  return 'none';
+}
+
+function formatDealMarkdownStars(
+  deal: unknown,
+  locale: SupportedRateLocale
+): string {
+  const rawRating5 = ownProp(deal, 'rawRating5');
+  if (
+    typeof rawRating5 === 'number' &&
+    Number.isFinite(rawRating5) &&
+    rawRating5 > 0
+  ) {
+    const formatted = formatMarkdownStars5(rawRating5, locale);
+    if (formatted !== 'N/A') return formatted;
+  }
+  return formatExpertMarkdownStars(ownProp(deal, 'jreviewsScore10'), locale);
+}
+
 function formatAutomatedBenchmarkScoreLabel(
   locale: SupportedRateLocale
 ): string {
@@ -1400,7 +1430,7 @@ export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
       const priceStr = formatListingPrice(deal.priceCurrent, 'VND', locale, {
         categorySlug: deal.categorySlug,
       });
-      const stars = formatExpertMarkdownStars(deal.jreviewsScore10, locale);
+      const stars = formatDealMarkdownStars(deal, locale);
       const isAutoDeal =
         ownProp(deal, 'expertScoreOrigin') === 'automated_benchmark';
       const scorePrefix = isAutoDeal
@@ -1574,10 +1604,12 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
   if (deals.length === 0) {
     lines.push('No genuine deals matched the current filters.', '');
   } else {
-    const scoredDeals = deals.filter((d) => {
-      const score = finiteNumberOrNull(ownProp(d, 'jreviewsScore10'));
-      return score !== null && score > 0;
-    });
+    const expertStarsByDeal = deals.map((d) =>
+      resolveDealRatingSource(d) === 'expert'
+        ? formatDealMarkdownStars(d, locale)
+        : 'N/A'
+    );
+    const scoredDeals = deals.filter((_, i) => expertStarsByDeal[i] !== 'N/A');
     const hasAutoDeal = scoredDeals.some(
       (d) => ownProp(d, 'expertScoreOrigin') === 'automated_benchmark'
     );
@@ -1596,7 +1628,8 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
       `| Product | Verdict | Platform | Seller | Current Price | Market Median | Savings | User Rating | ${dealScoreHeader} |`,
       '| --- | --- | --- | --- | --- | --- | --- | --- | --- |'
     );
-    for (const deal of deals) {
+    for (let i = 0; i < deals.length; i += 1) {
+      const deal = deals[i]!;
       const rawTitle = localizedDealProductName(deal, locale);
       const title = sanitizeMarkdownCell(
         rawTitle || ownProp(deal, 'productSlug'),
@@ -1645,10 +1678,7 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
         finiteNumberOrNull(rawUserRating),
         locale
       );
-      const expertStars = formatExpertMarkdownStars(
-        ownProp(deal, 'jreviewsScore10'),
-        locale
-      );
+      const expertStars = expertStarsByDeal[i] ?? 'N/A';
       const isDealAuto =
         ownProp(deal, 'expertScoreOrigin') === 'automated_benchmark';
       const dealScoreCell =
@@ -3569,7 +3599,7 @@ export function renderDevelopersMarkdown(
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/methodology`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`). Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/methodology`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/mcp` (`Accept` header only), `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`). Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en`,
     '- Supported Locales: `?locale=vi|en` (`vi` default, `en`).',
     '',
