@@ -372,6 +372,85 @@ async function testRouteSpecAndHeaderParity() {
         expectedPolicy
       );
     }
+
+    // Verify DOS/Rate#6832 /origin-evidence/{uid} 200 and 404 header specs match runtime
+    const originEvidenceResponses = paths['/api/v1/rate/origin-evidence/{uid}']
+      ?.get?.responses as
+      | Record<
+          string,
+          {
+            description?: string;
+            headers?: Record<string, { schema?: { example?: unknown } }>;
+          }
+        >
+      | undefined;
+    const expectedExposeHeaders =
+      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness, X-Content-SHA256';
+    const evidence200 = originEvidenceResponses?.['200'];
+    assert.ok(
+      evidence200,
+      'GET /api/v1/rate/origin-evidence/{uid} 200 missing'
+    );
+    assert.equal(evidence200.headers?.['RateLimit-Limit']?.schema?.example, 30);
+    assert.equal(
+      evidence200.headers?.['RateLimit-Remaining']?.schema?.example,
+      30
+    );
+    assert.equal(evidence200.headers?.['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(
+      evidence200.headers?.['RateLimit-Policy']?.schema?.example,
+      '30;w=60'
+    );
+    assert.equal(
+      evidence200.headers?.['Cache-Control']?.schema?.example,
+      'public, max-age=31536000, immutable'
+    );
+    assert.equal(
+      evidence200.headers?.['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.ok(evidence200.headers?.['X-Content-SHA256']);
+    assert.deepEqual(
+      evidence200.headers?.[DATA_FRESHNESS_HEADER],
+      RATE_DATA_FRESHNESS_HEADER_SPEC
+    );
+    assert.match(evidence200.description ?? '', /created_at/);
+    assert.equal(
+      evidence200.headers?.['Access-Control-Expose-Headers']?.schema?.example,
+      expectedExposeHeaders
+    );
+
+    const evidence404 = originEvidenceResponses?.['404'];
+    assert.ok(
+      evidence404,
+      'GET /api/v1/rate/origin-evidence/{uid} 404 missing'
+    );
+    assert.equal(evidence404.headers?.['RateLimit-Limit']?.schema?.example, 30);
+    assert.equal(
+      evidence404.headers?.['RateLimit-Remaining']?.schema?.example,
+      30
+    );
+    assert.equal(evidence404.headers?.['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(
+      evidence404.headers?.['RateLimit-Policy']?.schema?.example,
+      '30;w=60'
+    );
+    assert.equal(
+      evidence404.headers?.['Cache-Control']?.schema?.example,
+      'public, s-maxage=60, stale-while-revalidate=120'
+    );
+    assert.equal(
+      evidence404.headers?.['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(
+      evidence404.headers?.[DATA_FRESHNESS_HEADER]?.schema?.example,
+      DATA_FRESHNESS_UNKNOWN
+    );
+    assert.equal(
+      evidence404.headers?.['Access-Control-Expose-Headers']?.schema?.example,
+      expectedExposeHeaders
+    );
   }
 }
 

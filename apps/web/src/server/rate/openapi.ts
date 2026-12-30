@@ -4642,7 +4642,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Immutable RFC 8785 (JCS) canonical JSON evidence bundle returned verbatim with `Cache-Control: public, max-age=31536000, immutable`, `X-Content-SHA256: 0x<64-hex>`, `X-Content-Type-Options: nosniff`, and `RateLimit-Policy: 30;w=60`.',
+                'Immutable RFC 8785 (JCS) canonical JSON evidence bundle returned verbatim with `Cache-Control: public, max-age=31536000, immutable`, `X-Content-SHA256: 0x<64-hex>`, `X-Content-Type-Options: nosniff`, `RateLimit-Limit: 30`, `RateLimit-Remaining: 30`, `RateLimit-Reset: 60`, `RateLimit-Policy: 30;w=60`, `X-Rate-Data-Freshness` (pinned strictly to the attestation `created_at` ISO-8601 UTC timestamp, or `unknown` when absent or invalid), and `Access-Control-Expose-Headers` (retaining `X-Content-SHA256`).',
               headers: {
                 'Cache-Control': {
                   description:
@@ -4665,10 +4665,34 @@ function buildBaseRateOpenApiSpec(
                   description: 'Prevents MIME sniffing (`nosniff`).',
                   schema: { type: 'string', example: 'nosniff' },
                 },
+                'RateLimit-Limit': {
+                  description:
+                    'Static policy limit (`30`) for the shared 30 requests per minute inspect quota.',
+                  schema: { type: 'integer', example: 30 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (`30`) emitted on 200 responses (no live per-caller remaining count is reported on 200 responses, though the request still consumes the shared 30 req/min quota).',
+                  schema: { type: 'integer', example: 30 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds (`60`) emitted on 200 responses.',
+                  schema: { type: 'integer', example: 60 },
+                },
                 'RateLimit-Policy': {
                   description:
                     'Structured RFC RateLimit-Policy header advertising the shared 30 requests per minute inspect quota (`30;w=60`).',
                   schema: { type: 'string', example: '30;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients, including `X-Content-SHA256`.',
+                  schema: {
+                    type: 'string',
+                    example: `${PUBLIC_API_BASE_EXPOSE_HEADERS}, X-Content-SHA256`,
+                  },
                 },
               },
               content: jsonBody({
@@ -4729,11 +4753,11 @@ function buildBaseRateOpenApiSpec(
               'Invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, protocol-relative or backslash-prefixed, non-`http:`/`https:` scheme, containing ASCII control characters or raw UTF-16 lone surrogates; fail-fast `code: "INVALID_QUERY"` evaluated before charging the rate limit), invalid or over-length (> 128 raw characters) attestation UID format (expected `0x` followed by 64 hex characters with optional `.json` suffix; `code: "INVALID_ATTESTATION_UID"`), or invalid or duplicate `chain` query parameter (expected `mainnet`, `testnet`, `7979`, or `3939`; `code: "INVALID_CHAIN_PARAM"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `RateLimit-Policy: 30;w=60`.'
             ),
             '404': errorResponse(
-              'Origin evidence bundle not found or attestation storage not provisioned yet (`code: "EVIDENCE_NOT_FOUND"`). Always returned with `X-Content-Type-Options: nosniff` and `RateLimit-Policy: 30;w=60`.',
+              'Origin evidence bundle not found or attestation storage not provisioned yet (`code: "EVIDENCE_NOT_FOUND"`). Always returned with `X-Content-Type-Options: nosniff`, `RateLimit-Limit: 30`, `RateLimit-Remaining: 30`, `RateLimit-Reset: 60`, `RateLimit-Policy: 30;w=60`, `X-Rate-Data-Freshness: unknown`, and `Access-Control-Expose-Headers` (retaining `X-Content-SHA256`).',
               {
                 'Cache-Control': {
                   description:
-                    'Short edge cache policy (`public, s-maxage=60, stale-while-revalidate=120`) for missing evidence bundles (accompanied by `X-Content-Type-Options: nosniff` and `RateLimit-Policy: 30;w=60`).',
+                    'Short edge cache policy (`public, s-maxage=60, stale-while-revalidate=120`) for missing evidence bundles (accompanied by `X-Content-Type-Options: nosniff`, `RateLimit-Limit: 30`, `RateLimit-Remaining: 30`, `RateLimit-Reset: 60`, `RateLimit-Policy: 30;w=60`, `X-Rate-Data-Freshness: unknown`, and `Access-Control-Expose-Headers`).',
                   schema: {
                     type: 'string',
                     example: 'public, s-maxage=60, stale-while-revalidate=120',
@@ -4743,10 +4767,39 @@ function buildBaseRateOpenApiSpec(
                   description: 'Prevents MIME sniffing (`nosniff`).',
                   schema: { type: 'string', example: 'nosniff' },
                 },
+                'RateLimit-Limit': {
+                  description:
+                    'Static policy limit (`30`) for the shared 30 requests per minute inspect quota.',
+                  schema: { type: 'integer', example: 30 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Static policy limit (`30`) emitted on 404 responses (no live per-caller remaining count is reported on 404 responses, though the request still consumes the shared 30 req/min quota).',
+                  schema: { type: 'integer', example: 30 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Static policy window duration in seconds (`60`) emitted on 404 responses.',
+                  schema: { type: 'integer', example: 60 },
+                },
                 'RateLimit-Policy': {
                   description:
                     'Structured RFC RateLimit-Policy header advertising the shared 30 requests per minute inspect quota (`30;w=60`).',
                   schema: { type: 'string', example: '30;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 404 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Response headers readable by cross-origin browser clients, including `X-Content-SHA256`.',
+                  schema: {
+                    type: 'string',
+                    example: `${PUBLIC_API_BASE_EXPOSE_HEADERS}, X-Content-SHA256`,
+                  },
                 },
               }
             ),
