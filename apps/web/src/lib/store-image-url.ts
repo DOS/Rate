@@ -1,7 +1,147 @@
-import { appendItem, sanitizeLoneSurrogates } from './client-guards';
+import {
+  appendItem,
+  isPlainRecord,
+  readSafeOwnProp,
+  sanitizeLoneSurrogates,
+} from './client-guards';
 
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+export const CF_IMAGE_HOST = 'cdn.rate.vn';
+export const CF_IMAGE_TRANSFORM_WIDTHS = [200, 400, 600, 800] as const;
+export type CfImageTransformWidth = (typeof CF_IMAGE_TRANSFORM_WIDTHS)[number];
+
+export interface CfImageTransformOptions {
+  /** Overrides `NEXT_PUBLIC_CF_IMAGE_TRANSFORM === '1'` when explicitly passed. */
+  readonly cfImageTransform?: boolean;
+}
+
+export interface StoreImageSrcSetOptions extends CfImageTransformOptions {
+  /**
+   * Known intrinsic pixel width of the source image. Required for `cdn.rate.vn`
+   * `/products/<host>/<64-hex>` URLs so `fit=scale-down` never advertises a
+   * width descriptor larger than the source image (DOS/Rate#6683).
+   */
+  readonly intrinsicWidth?: number | null;
+}
+
+const CF_IMAGE_URL_MAX_LENGTH = 2_048;
+const CF_UNSAFE_RAW_CHARS_RE = /[\s\\\p{Cc}\p{Cf}]/u;
+const CF_ENCODED_OR_TRAVERSAL_RE = /%2e|%2f|%5c|\.\./i;
+const CF_PRODUCT_PATH_RE =
+  /^\/products\/([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)\/([0-9a-f]{64})$/;
+const CF_DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * True only when Cloudflare Images Transformations are opted in via
+ * `NEXT_PUBLIC_CF_IMAGE_TRANSFORM === '1'` (or explicit boolean override).
+ * Uses a static `process.env.NEXT_PUBLIC_*` lookup so Next.js inlines it in
+ * client bundles. Fails closed to `false` on any unset or unexpected value.
+ */
+export function isCfImageTransformEnabled(override?: boolean): boolean {
+  if (typeof override === 'boolean') return override;
+  try {
+    return process.env.NEXT_PUBLIC_CF_IMAGE_TRANSFORM === '1';
+  } catch {
+    return false;
+  }
+}
+
+function resolveCfTransformFlag(options: unknown): boolean {
+  if (isPlainRecord(options)) {
+    const rawOverride = readSafeOwnProp(options, 'cfImageTransform');
+    if (rawOverride !== undefined) {
+      return rawOverride === true;
+    }
+  }
+  return isCfImageTransformEnabled();
+}
+
+function isValidCfProductSourceHost(host: string): boolean {
+  if (
+    !host ||
+    host.length > 253 ||
+    !host.includes('.') ||
+    host.includes('..')
+  ) {
+    return false;
+  }
+  const labels = host.split('.');
+  for (let i = 0; i < labels.length; i += 1) {
+    if (!CF_DNS_LABEL_RE.test(labels[i]!)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseCfProductImagePath(rawUrl: string): string | null {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > CF_IMAGE_URL_MAX_LENGTH ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl) ||
+    CF_UNSAFE_RAW_CHARS_RE.test(rawUrl) ||
+    rawUrl.includes('?') ||
+    rawUrl.includes('#') ||
+    CF_ENCODED_OR_TRAVERSAL_RE.test(rawUrl)
+  ) {
+    return null;
+  }
+  const schemeEnd = rawUrl.indexOf('://');
+  if (schemeEnd === -1 || rawUrl.slice(0, schemeEnd) !== 'https') return null;
+  const afterScheme = rawUrl.slice(schemeEnd + 3);
+  const pathStart = afterScheme.indexOf('/');
+  if (pathStart === -1) return null;
+  const rawAuthority = afterScheme.slice(0, pathStart);
+  if (
+    rawAuthority !== CF_IMAGE_HOST &&
+    rawAuthority !== `${CF_IMAGE_HOST}:443`
+  ) {
+    return null;
+  }
+  const rawPath = afterScheme.slice(pathStart);
+  if (rawPath.includes('%') || rawPath.includes('//')) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname !== CF_IMAGE_HOST ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    (parsed.port !== '' && parsed.port !== '443') ||
+    parsed.search !== '' ||
+    parsed.hash !== '' ||
+    parsed.pathname !== rawPath
+  ) {
+    return null;
+  }
+  const match = CF_PRODUCT_PATH_RE.exec(parsed.pathname);
+  if (!match?.[1] || !match[2]) return null;
+  if (!isValidCfProductSourceHost(match[1])) return null;
+  return parsed.pathname;
+}
+
+function nearestCfImagePresetWidth(width: number): CfImageTransformWidth {
+  if (width <= 200) return 200;
+  if (width <= 400) return 400;
+  if (width <= 600) return 600;
+  return 800;
+}
+
+function buildCfImageTransformUrl(
+  pathname: string,
+  width: CfImageTransformWidth
+): string {
+  return `https://${CF_IMAGE_HOST}/cdn-cgi/image/width=${width},fit=scale-down,quality=80,format=auto,onerror=redirect${pathname}`;
+}
 
 const FPTSHOP_THUMBOR_PATH_RE =
   /^\/unsafe\/(?:-?\d*x-?\d*\/)?(?:filters:[^/]*\/)?(.+)$/;
@@ -116,6 +256,7 @@ const TIKI_THUMBNAIL_MAX_WIDTH = 400;
  * - HP Widen (`hp.widen.net`): `/content/{id}/webp/{id}.webp?w={w}`
  * - Shopee (`down-vn.img.susercontent.com`): `/file/{id}_tn` for thumbnail widths (`w <= 360`)
  * - Tiki (`salt.tikicdn.com`): `/cache/{bucket}x{bucket}/...` (`200`, `280`, `400`) for product paths (`w <= 400`)
+ * - Rate R2 CDN (`cdn.rate.vn`): opt-in (`NEXT_PUBLIC_CF_IMAGE_TRANSFORM=1`) `/cdn-cgi/image/width={preset},fit=scale-down,quality=80,format=auto,onerror=redirect/products/{host}/{64-hex}` locked to `[200, 400, 600, 800]` (logos stay untouched)
  *
  * Any other host or unrecognized path/transform is returned unchanged. `width`
  * is in image pixels (allow for the device pixel ratio), rounded and kept
@@ -123,7 +264,8 @@ const TIKI_THUMBNAIL_MAX_WIDTH = 400;
  */
 export function sizedStoreImageUrl(
   url: string | null | undefined,
-  width: number
+  width: number,
+  options?: CfImageTransformOptions
 ): string | null {
   if (typeof url !== 'string') return null;
   if (!url) return '';
@@ -145,6 +287,19 @@ export function sizedStoreImageUrl(
     (parsed.port !== '' && parsed.port !== '443')
   ) {
     return cleanUrl;
+  }
+  if (parsed.hostname === CF_IMAGE_HOST) {
+    if (!resolveCfTransformFlag(options)) {
+      return cleanUrl;
+    }
+    const cfProductPath = parseCfProductImagePath(url);
+    if (!cfProductPath) {
+      return cleanUrl;
+    }
+    return buildCfImageTransformUrl(
+      cfProductPath,
+      nearestCfImagePresetWidth(w)
+    );
   }
   if (parsed.hostname === 'cdn2.fptshop.com.vn') {
     // Only the plain form `/unsafe/[WxH/][filters:.../]image` is rewritten.
@@ -227,11 +382,13 @@ const CELLPHONES_SRCSET_WIDTHS = [200, 400, 600] as const;
  * by the CDN itself as `sizedStoreImageUrl` does. React's preload hint for the
  * hero, which a prefetch of the page applies too, then fetches one of these
  * rather than the 600-800 px original (DOS/Rate#1417). Null for a URL the CDN
- * cannot resize across arbitrary hero widths (including Shopee `_tn` and Tiki
- * fixed cache buckets).
+ * cannot resize across arbitrary hero widths (including Shopee `_tn`, Tiki
+ * fixed cache buckets, and `cdn.rate.vn` when transforms are disabled, the path
+ * is ineligible, or `options.intrinsicWidth` is unknown / below 200 px).
  */
 export function storeImageSrcSet(
-  url: string | null | undefined
+  url: string | null | undefined,
+  options?: StoreImageSrcSetOptions
 ): string | null {
   if (typeof url !== 'string' || !url || HAS_LONE_SURROGATE_RE.test(url)) {
     return null;
@@ -252,6 +409,37 @@ export function storeImageSrcSet(
     path = parsed.pathname;
   } catch {
     return null;
+  }
+  if (host === CF_IMAGE_HOST) {
+    if (!resolveCfTransformFlag(options)) {
+      return null;
+    }
+    const cfProductPath = parseCfProductImagePath(url);
+    if (!cfProductPath) {
+      return null;
+    }
+    const safeOptions = isPlainRecord(options) ? options : null;
+    const rawIntrinsicWidth = safeOptions
+      ? readSafeOwnProp(safeOptions, 'intrinsicWidth')
+      : undefined;
+    if (
+      typeof rawIntrinsicWidth !== 'number' ||
+      !Number.isFinite(rawIntrinsicWidth) ||
+      rawIntrinsicWidth <= 0
+    ) {
+      return null;
+    }
+    const cfEntries: string[] = [];
+    for (let i = 0; i < CF_IMAGE_TRANSFORM_WIDTHS.length; i += 1) {
+      const w = CF_IMAGE_TRANSFORM_WIDTHS[i]!;
+      if (w <= rawIntrinsicWidth) {
+        appendItem(
+          cfEntries,
+          `${buildCfImageTransformUrl(cfProductPath, w)} ${w}w`
+        );
+      }
+    }
+    return cfEntries.length > 0 ? cfEntries.join(', ') : null;
   }
   // Shopee only offers a single ~320 px `_tn` thumbnail and Tiki uses fixed
   // square cache buckets; neither should advertise arbitrary 200w-800w hero entries.

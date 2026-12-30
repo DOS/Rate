@@ -121,12 +121,18 @@ export {
   resolveProductImageUrl,
   resolveStoredRatingScore,
   reviewRiskScoreOrNull,
+  CF_IMAGE_HOST,
+  CF_IMAGE_TRANSFORM_WIDTHS,
+  isCfImageTransformEnabled,
   sizedStoreImageUrl,
   storeImageSrcSet,
   usableImageUrls,
   type CanonicalCategorySlug,
+  type CfImageTransformOptions,
+  type CfImageTransformWidth,
   type MerchantPricingRisk,
   type PricingRiskReasonCode,
+  type StoreImageSrcSetOptions,
 } from './rate-domain-shell';
 import type { MerchantPricingRisk } from './merchant-pricing-risk';
 
