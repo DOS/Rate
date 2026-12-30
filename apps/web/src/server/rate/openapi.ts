@@ -6838,9 +6838,22 @@ function buildBaseRateOpenApiSpec(
             ),
             '409': errorResponse('This user already reviewed the product.'),
             '429': rateLimitedResponse(
-              'More than 5 reviews by this user in 24 hours.',
+              'More than 5 reviews by this user in 24 hours. Enforced by the `rate.submit_community_review` / `rate.submit_community_review_v2` database quota check (SQLSTATE `54000`, mapped via `REVIEW_RPC_REJECTIONS`). Returns `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 5;w=86400`, and `Access-Control-Expose-Headers`.',
               86_400,
-              5
+              5,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. The shared `rateLimitExceededResponse` helper also appends `X-Rate-Data-Freshness`, though this route does not emit that header.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              }
             ),
             '502': errorResponse('The review could not be stored.'),
             '503': errorResponse('Review submission is not deployed here.'),
@@ -7022,9 +7035,23 @@ function buildBaseRateOpenApiSpec(
             ),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'Daily submission limit reached (10 per 24h).',
+              'Daily submission limit reached (10 per 24h). Enforced by the `rate.social_reviews` database quota check (SQLSTATE `54000`, `program_limit_exceeded`, mapped from PostgREST HTTP 500/400 or omitted non-outage status). Returns `Cache-Control: private, no-store`, `Vary: Origin`, `X-Content-Type-Options: nosniff` (global Next.js header), `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 10;w=86400`, and `Access-Control-Expose-Headers`.',
               86_400,
-              10
+              10,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. The shared `rateLimitExceededResponse` helper also appends `X-Rate-Data-Freshness`, though this route does not emit that header.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              }
             ),
           },
         },
@@ -11594,7 +11621,7 @@ function buildBaseRateOpenApiSpec(
             code: {
               type: 'string',
               description:
-                'Machine-readable cause when there is one, e.g. `NOT_FOUND` on 404s and `RATE_LIMIT_EXCEEDED` on the `/lookup`, `/inspect`, `/extension/lookup`, `/extension/ingest` and `/watchlist/unsubscribe` 429.',
+                'Machine-readable cause when there is one, e.g. `NOT_FOUND` on 404s and `RATE_LIMIT_EXCEEDED` on rate-limited 429 responses across public read/inspection/evidence/extension routes (such as `/products`, `/lookup`, `/inspect`, `/origin-lookup`, `/origin-evidence/{uid}`, `/og`, `/markdown`, `/combo-cart`, `/buy-or-wait`, `/ai-digest`, `/extension/*`, `/places/{id}/google-photos`), watchlist/email/onboarding/request/telemetry/rewards routes (such as `/watchlist/unsubscribe`, `/watchlist/intent-*`, `/email/*`, `/onboarding/welcome`, `/requests`, `/requests/my-watches`, `/requests/{id}/watch`, `/telemetry/item-view`, `/rewards/summary`), and community/business/place mutation routes (such as `/reviews`, `/reviews/{id}`, `/api/reviews/{id}/vote`, `/products/{slug}/social-link`, `/merchants/{id}/bait-report`, `/reviewers/{slug}/claim`, `/places/{id}/photos`, `/places/{id}/photos/{photoId}/report`, `/places/{id}/claim`, `/business`, `/business/listings`, `/business/reviews/{reviewId}/reply`). (`POST /watchlist` emits `RATE_LIMITED`; `/assistant/*` emits `RATE_LIMITED`, `UPSTREAM_RATE_LIMITED`, or a quota-specific code such as `GUEST_GLOBAL_QUOTA_EXCEEDED` or `GLOBAL_QUOTA_EXCEEDED`.)',
               example: 'NOT_FOUND',
             },
           },
