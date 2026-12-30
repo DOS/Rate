@@ -1464,6 +1464,15 @@ function buildBaseRateOpenApiSpec(
                     example: PUBLIC_API_BASE_EXPOSE_HEADERS,
                   },
                 },
+                'Server-Timing': {
+                  description:
+                    'Per-step database timing metrics (for example `location`, `facets`, and `total` durations in ms) emitted on variant-list 200 responses when non-empty (omitted on `group=item`).',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'location;dur=12.3, facets;dur=35.4, total;dur=48.0',
+                  },
+                },
               },
               content: jsonBody({
                 type: 'object',
@@ -1551,22 +1560,7 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=60, stale-while-revalidate=300'
                 ),
-                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
-                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
-                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
-                'RateLimit-Remaining': {
-                  description:
-                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
-                  schema: { type: 'integer', example: 120 },
-                },
-                'Access-Control-Expose-Headers': {
-                  description:
-                    'Response headers readable by cross-origin browser clients.',
-                  schema: {
-                    type: 'string',
-                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
-                  },
-                },
+                ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
               },
               content: jsonBody({
                 type: 'object',
@@ -1676,22 +1670,7 @@ function buildBaseRateOpenApiSpec(
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=300, stale-while-revalidate=600'
                 ),
-                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
-                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
-                ...PUBLIC_RATE_LIMIT_RESPONSE_HEADERS,
-                'RateLimit-Remaining': {
-                  description:
-                    'Static policy limit (120) emitted on 200 responses (no per-caller counter is decremented).',
-                  schema: { type: 'integer', example: 120 },
-                },
-                'Access-Control-Expose-Headers': {
-                  description:
-                    'Response headers readable by cross-origin browser clients.',
-                  schema: {
-                    type: 'string',
-                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
-                  },
-                },
+                ...STATIC_PUBLIC_200_RUNTIME_HEADERS,
               },
               content: jsonBody({
                 type: 'object',
