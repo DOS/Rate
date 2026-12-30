@@ -1169,6 +1169,167 @@ async function runTests() {
   assert.ok(homeMd.split('\n').includes(MCP_SERVER_LINE));
   assert.ok(homeMd.split('\n').includes(MCP_SERVER_CARD_LINE));
 
+  // DOS/Rate#6906: Top Genuine Deals prefers single-rounded rawRating5 over jreviewsScore10
+  const baseHomeDeal = {
+    id: 'home-deal-base',
+    verdict: 'genuine_all_time_low' as const,
+    verdictBadgeVi: 'Gia Tot Nhat',
+    productSlug: 'test-deal-phone',
+    productName: 'Test Deal Phone',
+    brand: 'TestBrand',
+    categorySlug: 'smartphones' as const,
+    productHref: '/smartphones/test-deal-phone',
+    imageUrl: null,
+    platform: 'shopee' as const,
+    merchantId: 'm-1',
+    merchantName: 'Official Store',
+    isOfficialMall: true,
+    merchantRiskScore: 5,
+    offerUrl: 'https://shopee.vn/test-deal-phone',
+    priceCurrent: 10_000_000,
+    priceOriginal: 12_000_000,
+    marketMedianPrice: 11_500_000,
+    marketMinPrice: 10_000_000,
+    marketMaxPrice: 13_000_000,
+    savingsVsMedianVnd: 1_500_000,
+    savingsVsMedianPct: 13,
+    marketOfferCount: 4,
+    claimedDiscountPct: 17,
+    fakeMarkupPct: 0,
+    jreviewsScore10: 8.5,
+    explanationVi: 'Re hon trung vi.',
+  };
+
+  const homeDealsSingleRoundMd = renderHomeMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    stats,
+    topDeals: [
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-424',
+        productName: 'Phone Raw 424',
+        rawRating5: 4.24,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-over5',
+        productName: 'Phone Raw Over5',
+        rawRating5: 5.4,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-auto',
+        productName: 'Phone Raw Auto',
+        rawRating5: 4.24,
+        expertScoreOrigin: 'automated_benchmark',
+      } as typeof baseHomeDeal,
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-null',
+        productName: 'Phone Raw Null',
+        rawRating5: null,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-zero',
+        productName: 'Phone Raw Zero',
+        rawRating5: 0,
+      },
+    ],
+  });
+  assertCleanMarkdown(homeDealsSingleRoundMd, 'renderHomeMarkdown rawRating5');
+  assert.ok(homeDealsSingleRoundMd.includes('[Phone Raw 424]'));
+  assert.ok(
+    homeDealsSingleRoundMd.includes('Phone Raw 424') &&
+      homeDealsSingleRoundMd
+        .split('\n')
+        .some(
+          (l) => l.includes('Phone Raw 424') && l.includes('Expert: ★ 4.2/5')
+        )
+  );
+  assert.ok(
+    homeDealsSingleRoundMd
+      .split('\n')
+      .some(
+        (l) => l.includes('Phone Raw Over5') && l.includes('Expert: ★ 5.0/5')
+      )
+  );
+  assert.ok(
+    homeDealsSingleRoundMd
+      .split('\n')
+      .some(
+        (l) =>
+          l.includes('Phone Raw Auto') &&
+          l.includes('Automated benchmark score: ★ 4.2/5')
+      )
+  );
+  assert.ok(
+    homeDealsSingleRoundMd
+      .split('\n')
+      .some(
+        (l) => l.includes('Phone Raw Null') && l.includes('Expert: ★ 4.3/5')
+      )
+  );
+  assert.ok(
+    homeDealsSingleRoundMd
+      .split('\n')
+      .some(
+        (l) => l.includes('Phone Raw Zero') && l.includes('Expert: ★ 4.3/5')
+      )
+  );
+
+  const homeDealsFallbackMd = renderHomeMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    stats,
+    topDeals: [
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-424-vi',
+        productName: 'Phone Raw 424 VI',
+        rawRating5: 4.24,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-omitted-vi',
+        productName: 'Phone Raw Omitted VI',
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-neg-vi',
+        productName: 'Phone Raw Neg VI',
+        rawRating5: -1,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-raw-nan-vi',
+        productName: 'Phone Raw NaN VI',
+        rawRating5: Number.NaN,
+      },
+    ],
+  });
+  assertCleanMarkdown(homeDealsFallbackMd, 'renderHomeMarkdown rawRating5 vi');
+  assert.ok(
+    homeDealsFallbackMd
+      .split('\n')
+      .some(
+        (l) => l.includes('Phone Raw 424 VI') && l.includes('Expert: ★ 4,2/5')
+      )
+  );
+  for (const label of [
+    'Phone Raw Omitted VI',
+    'Phone Raw Neg VI',
+    'Phone Raw NaN VI',
+  ]) {
+    assert.ok(
+      homeDealsFallbackMd
+        .split('\n')
+        .some((l) => l.includes(label) && l.includes('Expert: ★ 4,3/5')),
+      `expected fallback ★ 4,3/5 for ${label}`
+    );
+  }
+
   const devMd = renderDevelopersMarkdown({
     locale: 'en',
     observedAt: FIXED_OBSERVED_AT,

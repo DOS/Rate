@@ -23,8 +23,8 @@ import {
 } from './locale-format';
 import { localizedDealProductName } from './product-display-title';
 import {
+  displayedScore5,
   expertScore10ToStars5,
-  formatExpertStarsText,
   formatStarsText,
 } from './rating-display';
 import type {
@@ -646,6 +646,21 @@ function mapDigestDealVerdict(raw: unknown): AiDigestDealVerdict {
   return internal;
 }
 
+function resolveDealRatingStars5(
+  rawRating5: unknown,
+  jreviewsScore10: unknown
+): number | null {
+  if (
+    typeof rawRating5 === 'number' &&
+    Number.isFinite(rawRating5) &&
+    rawRating5 > 0
+  ) {
+    const stars = displayedScore5(Math.min(5, rawRating5));
+    if (stars > 0) return stars;
+  }
+  return expertScore10ToStars5(jreviewsScore10);
+}
+
 function resolveItemRatingProvenance(
   item: CrossPlatformDealRadarItem,
   locale: AiDigestLocale
@@ -671,7 +686,10 @@ function resolveItemRatingProvenance(
       expertRatingStarsText: null,
     };
   }
-  const stars5 = expertScore10ToStars5(item.jreviewsScore10);
+  const rawRating5 = Object.hasOwn(item, 'rawRating5')
+    ? item.rawRating5
+    : undefined;
+  const stars5 = resolveDealRatingStars5(rawRating5, item.jreviewsScore10);
   if (stars5 === null) {
     return {
       ratingSource: 'none',
@@ -681,20 +699,20 @@ function resolveItemRatingProvenance(
       expertRatingStarsText: null,
     };
   }
+  const starsText = formatStarsText(stars5, locale, 1);
   if (declaredSource === 'expert') {
-    const expertText = formatExpertStarsText(item.jreviewsScore10, locale);
     return {
       ratingSource: 'expert',
       ratingStars5: stars5,
-      ratingStarsText: expertText,
+      ratingStarsText: starsText,
       expertRatingStars5: stars5,
-      expertRatingStarsText: expertText,
+      expertRatingStarsText: starsText,
     };
   }
   return {
     ratingSource: declaredSource,
     ratingStars5: stars5,
-    ratingStarsText: formatStarsText(stars5, locale, 1),
+    ratingStarsText: starsText,
     expertRatingStars5: null,
     expertRatingStarsText: null,
   };

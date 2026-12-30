@@ -902,4 +902,133 @@ describe('ai-digest pure helpers and formatters (DOS/Rate#5967)', () => {
     assert.equal(digest.fakeSaleTraps[0]?.platform, 'fptshop');
     assert.equal(digest.priceSpreadLeaders.length, 0);
   });
+
+  it('prefers single-rounded rawRating5 over jreviewsScore10 and falls back when absent or invalid (DOS/Rate#6906)', () => {
+    const radar = createMockRadar();
+    const baseDeal = radar.genuineDeals[0]!;
+    const dealWithoutRaw = { ...baseDeal, id: 'deal-omitted' };
+    delete dealWithoutRaw.rawRating5;
+
+    const payload = buildAiDigestPayload(
+      {
+        ...radar,
+        genuineDeals: [
+          {
+            ...baseDeal,
+            id: 'deal-expert-424',
+            jreviewsScore10: 8.5,
+            rawRating5: 4.24,
+            ratingSource: 'expert',
+          },
+          {
+            ...baseDeal,
+            id: 'deal-buyer-424',
+            jreviewsScore10: 8.5,
+            rawRating5: 4.24,
+            ratingSource: 'buyer',
+          },
+          {
+            ...baseDeal,
+            id: 'deal-none-424',
+            jreviewsScore10: 8.5,
+            rawRating5: 4.24,
+            ratingSource: 'none',
+          },
+          {
+            ...baseDeal,
+            id: 'deal-over-5',
+            jreviewsScore10: 8.5,
+            rawRating5: 5.4,
+            ratingSource: 'expert',
+          },
+          {
+            ...dealWithoutRaw,
+            jreviewsScore10: 8.5,
+            ratingSource: 'expert',
+          },
+          {
+            ...baseDeal,
+            id: 'deal-null',
+            jreviewsScore10: 8.5,
+            rawRating5: null,
+            ratingSource: 'expert',
+          },
+          {
+            ...baseDeal,
+            id: 'deal-zero',
+            jreviewsScore10: 8.5,
+            rawRating5: 0,
+            ratingSource: 'expert',
+          },
+          {
+            ...baseDeal,
+            id: 'deal-neg',
+            jreviewsScore10: 8.5,
+            rawRating5: -1,
+            ratingSource: 'expert',
+          },
+          {
+            ...baseDeal,
+            id: 'deal-nan',
+            jreviewsScore10: 8.5,
+            rawRating5: Number.NaN,
+            ratingSource: 'expert',
+          },
+        ],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      },
+      { locale: 'en', limit: 20 }
+    );
+
+    const byId = new Map(payload.genuineDeals.map((d) => [d.id, d]));
+
+    const expert424 = byId.get('deal-expert-424')!;
+    assert.equal(expert424.ratingStars5, 4.2);
+    assert.equal(expert424.ratingStarsText, '★ 4.2');
+    assert.equal(expert424.expertRatingStars5, 4.2);
+    assert.equal(expert424.expertRatingStarsText, '★ 4.2');
+    assert.equal('rawRating5' in expert424, false);
+
+    const buyer424 = byId.get('deal-buyer-424')!;
+    assert.equal(buyer424.ratingSource, 'buyer');
+    assert.equal(buyer424.ratingStars5, 4.2);
+    assert.equal(buyer424.ratingStarsText, '★ 4.2');
+    assert.equal(buyer424.expertRatingStars5, null);
+    assert.equal(buyer424.expertRatingStarsText, null);
+
+    const none424 = byId.get('deal-none-424')!;
+    assert.equal(none424.ratingSource, 'none');
+    assert.equal(none424.ratingStars5, null);
+    assert.equal(none424.ratingStarsText, null);
+    assert.equal(none424.expertRatingStars5, null);
+    assert.equal(none424.expertRatingStarsText, null);
+
+    const over5 = byId.get('deal-over-5')!;
+    assert.equal(over5.ratingStars5, 5);
+    assert.equal(over5.ratingStarsText, '★ 5.0');
+    assert.equal(over5.expertRatingStars5, 5);
+    assert.equal(over5.expertRatingStarsText, '★ 5.0');
+
+    for (const fallbackId of [
+      'deal-omitted',
+      'deal-null',
+      'deal-zero',
+      'deal-neg',
+      'deal-nan',
+    ]) {
+      const deal = byId.get(fallbackId)!;
+      assert.equal(deal.ratingStars5, 4.3, fallbackId);
+      assert.equal(deal.ratingStarsText, '★ 4.3', fallbackId);
+      assert.equal(deal.expertRatingStars5, 4.3, fallbackId);
+      assert.equal(deal.expertRatingStarsText, '★ 4.3', fallbackId);
+    }
+
+    const serialized = JSON.stringify(payload);
+    assert.equal(TEN_POINT_RE.test(serialized), false);
+    assert.equal(serialized.includes('rawRating5'), false);
+    const md = formatAiDigestMarkdown(payload);
+    assert.equal(TEN_POINT_RE.test(md), false);
+    assert.ok(md.includes('★ 4.2'));
+  });
 });
