@@ -141,7 +141,7 @@ export async function OPTIONS() {
   }
 }
 
-export async function GET(request?: NextRequest) {
+async function handleMethodNotAllowed(request?: NextRequest) {
   const readElapsedMs = startMonotonicTimer();
   const userAgent = extractRequestUserAgent(request);
   try {
@@ -173,36 +173,20 @@ export async function GET(request?: NextRequest) {
   }
 }
 
+export async function GET(request?: NextRequest) {
+  return handleMethodNotAllowed(request);
+}
+
 export async function DELETE(request?: NextRequest) {
-  const readElapsedMs = startMonotonicTimer();
-  const userAgent = extractRequestUserAgent(request);
-  try {
-    const res = buildMcpMethodNotAllowedResponse();
-    recordMcpCallMetric({
-      method: 'http_method_not_allowed',
-      tool: 'none',
-      userAgent,
-      outcome: 'client_error',
-      durationMs: readElapsedMs(),
-    });
-    return res;
-  } catch {
-    recordMcpCallMetric({
-      method: 'http_method_not_allowed',
-      tool: 'none',
-      userAgent,
-      outcome: 'client_error',
-      durationMs: readElapsedMs(),
-    });
-    return buildFallbackJsonRpcError(
-      405,
-      -32600,
-      'Method Not Allowed: /api/mcp is a stateless Streamable HTTP MCP endpoint. Send JSON-RPC 2.0 requests via POST.',
-      {
-        Allow: 'POST, OPTIONS',
-      }
-    );
-  }
+  return handleMethodNotAllowed(request);
+}
+
+export async function PUT(request?: NextRequest) {
+  return handleMethodNotAllowed(request);
+}
+
+export async function PATCH(request?: NextRequest) {
+  return handleMethodNotAllowed(request);
 }
 
 export async function POST(request: NextRequest) {

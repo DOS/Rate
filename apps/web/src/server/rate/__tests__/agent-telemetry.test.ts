@@ -790,25 +790,38 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         outcome: 'success',
       });
 
-      // 4. GET /api/mcp 405 -> http_method_not_allowed + X-Rate-Data-Freshness: unknown.
-      captured.length = 0;
-      const get405 = await mcpRoute.GET(
-        new NextRequest('https://rate.vn/api/mcp', {
-          headers: { 'User-Agent': 'PerplexityBot/1.0' },
-        })
-      );
-      assert.equal(get405.status, 405);
-      assert.equal(
-        get405.headers.get('x-rate-data-freshness'),
-        DATA_FRESHNESS_UNKNOWN
-      );
-      assert.equal(captured.length, 2);
-      assert.deepEqual(captured[0]!.attributes, {
-        method: 'http_method_not_allowed',
-        tool: 'none',
-        client_group: 'perplexity',
-        outcome: 'client_error',
-      });
+      // 4. GET/DELETE/PUT/PATCH /api/mcp 405 -> http_method_not_allowed + X-Rate-Data-Freshness: unknown.
+      for (const method of ['GET', 'DELETE', 'PUT', 'PATCH'] as const) {
+        captured.length = 0;
+        const res405 = await mcpRoute[method](
+          new NextRequest('https://rate.vn/api/mcp', {
+            method,
+            headers: { 'User-Agent': 'PerplexityBot/1.0' },
+          })
+        );
+        assert.equal(res405.status, 405, `${method} /api/mcp status`);
+        assert.equal(
+          res405.headers.get('allow'),
+          'POST, OPTIONS',
+          `${method} /api/mcp Allow header`
+        );
+        assert.equal(
+          res405.headers.get('x-rate-data-freshness'),
+          DATA_FRESHNESS_UNKNOWN,
+          `${method} /api/mcp X-Rate-Data-Freshness header`
+        );
+        assert.equal(captured.length, 2, `${method} /api/mcp metric count`);
+        assert.deepEqual(
+          captured[0]!.attributes,
+          {
+            method: 'http_method_not_allowed',
+            tool: 'none',
+            client_group: 'perplexity',
+            outcome: 'client_error',
+          },
+          `${method} /api/mcp metric attributes`
+        );
+      }
     } finally {
       setTelemetryMetricSinkForTests(null);
     }

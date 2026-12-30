@@ -1442,7 +1442,7 @@ test('/api/mcp fallback responses keep exact Access-Control-Expose-Headers and C
   assert.equal(routeSrc.includes('\u2013'), false);
 });
 
-test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Policy and required headers', async () => {
+test('/api/mcp OPTIONS, GET, DELETE, PUT, PATCH, and POST catch fallbacks emit RateLimit-Policy and required headers', async () => {
   assert.equal(MCP_RATE_LIMIT_POLICY, '60;w=60');
 
   const localRequire = createRequire(import.meta.url);
@@ -1618,6 +1618,18 @@ test('/api/mcp OPTIONS, GET, DELETE, and POST catch fallbacks emit RateLimit-Pol
         405,
         testCase.expectedPolicy,
         `DELETE catch fallback (${testCase.name})`
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.PUT(),
+        405,
+        testCase.expectedPolicy,
+        `PUT catch fallback (${testCase.name})`
+      );
+      assertFallbackHeaders(
+        await isolatedRoute.PATCH(),
+        405,
+        testCase.expectedPolicy,
+        `PATCH catch fallback (${testCase.name})`
       );
 
       assertFallbackHeaders(
