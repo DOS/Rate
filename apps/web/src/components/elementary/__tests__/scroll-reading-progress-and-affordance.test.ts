@@ -228,7 +228,11 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
       rawCss,
       /@supports\s*\(\s*animation-timeline:\s*scroll\(\)\s*\)/
     );
-    assert.match(rawCss, /mask-image:\s*linear-gradient\(/);
+    assert.match(
+      rawCss.slice(0, rawCss.indexOf('@supports')),
+      /mask-image:\s*linear-gradient\(/,
+      'the mask must sit outside @supports so the ProductDetailJumpBar fallback can drive it'
+    );
     assert.match(
       rawCss,
       /animation-name:\s*scrollFadeInline\s*;[\s\S]*?animation-duration:\s*1ms\s*;[\s\S]*?animation-timing-function:\s*linear\s*;[\s\S]*?animation-fill-mode:\s*both\s*;[\s\S]*?animation-timeline:\s*scroll\(self\s+inline\)\s*;/,
@@ -236,7 +240,7 @@ describe('Wave A3 pure-CSS scroll reading progress & horizontal scrollability fa
     );
     assert.match(
       rawCss,
-      /\.scrollFadeX:focus-visible,\s*\.scrollFadeX:has\(:focus-visible\)\s*\{[\s\S]*?mask-image:\s*none\s*;/,
+      /\.scrollFadeX:focus-visible\s*\{[^}]*mask-image:\s*none\s*;[^}]*\}[\s\S]*?\.scrollFadeX:has\(:focus-visible\)\s*\{[^}]*mask-image:\s*none\s*;/,
       'scroll containers and descendant controls must clear mask-image on :focus-visible so focus outlines never clip'
     );
     assert.match(rawCss, /@media\s+print\s*\{[\s\S]*?mask-image:\s*none\s*;/);

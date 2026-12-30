@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
+import AiDealHuntButton from '@/components/ai/AiDealHuntButton';
 import InfoTip from '@/components/elementary/InfoTip';
 import PriceHistorySection from '@/components/price-history/PriceHistorySection';
 import ProductOffersExplorer from '@/components/leaderboard/ProductOffersExplorer';
@@ -1052,6 +1053,15 @@ export function ItemSizePriceStrip({
           offerCount={sellerCount}
           keySpecLine={context.keySpecLine}
           radarSignal={data.radarSignal}
+        />
+        <AiDealHuntButton
+          productName={resolveSizePanelName(product, locale)}
+          brand={product.brand}
+          categorySlug={categorySlug}
+          lowestVerifiedPrice={minPrice}
+          currency={effectiveCurrency}
+          locale={locale}
+          testId="pdv-ai-deal-hunt-btn"
         />
       </PriceStripActions>
     </PriceStrip>

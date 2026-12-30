@@ -30,6 +30,7 @@ const DEFAULT_JUMP_NAV_HEIGHT_PX = 44;
 const DEFAULT_DESKTOP_NAV_CLEARANCE_PX = 74;
 const DEFAULT_MOBILE_NAV_CLEARANCE_PX = 64;
 const EXTRA_SCROLL_BREATHING_PX = 16;
+const SCROLL_FADE_PX = 24;
 export const JUMP_BAR_CLEARANCE_CSS_VAR = '--rate-pdv-jump-clearance';
 
 export interface JumpBarStyleLike {
@@ -50,6 +51,8 @@ export interface JumpBarElementLike {
   readonly offsetWidth?: number;
   readonly scrollLeft?: number;
   readonly clientWidth?: number;
+  readonly firstElementChild?: unknown;
+  readonly lastElementChild?: unknown;
   readonly style?: JumpBarStyleLike | null;
   getBoundingClientRect?: () => JumpBarRectLike;
   scrollTo?: (options: ScrollToOptions) => void;
@@ -722,6 +725,69 @@ export function setupJumpBarClearanceSync(options: {
   };
 }
 
+/**
+ * Edge fades for browsers without CSS scroll-driven animations (Safari before
+ * 26, Firefox before 159). The scrollbar is hidden, so the fade is the only cue
+ * that more tabs exist. Sets the lengths that .scrollFadeX masks with.
+ */
+export function setupScrollFadeFallback(options: {
+  nav: JumpBarElementLike | null | undefined;
+  css?: JumpBarCssLike | null;
+  IntersectionObserverCtor?: JumpBarIntersectionObserverConstructor | null;
+}): () => void {
+  const {
+    nav,
+    css = typeof CSS !== 'undefined' ? CSS : undefined,
+    IntersectionObserverCtor = typeof IntersectionObserver !== 'undefined'
+      ? (IntersectionObserver as unknown as JumpBarIntersectionObserverConstructor)
+      : undefined,
+  } = options;
+
+  const first = nav?.firstElementChild;
+  const last = nav?.lastElementChild;
+  if (
+    !nav ||
+    !first ||
+    !last ||
+    typeof IntersectionObserverCtor !== 'function'
+  ) {
+    return () => {};
+  }
+
+  const setFade = (edge: 'l' | 'r', on: boolean) => {
+    const name = `--rate-scroll-fade-${edge}`;
+    if (on) nav.style?.setProperty(name, `${SCROLL_FADE_PX}px`);
+    else nav.style?.removeProperty(name);
+  };
+
+  let observer: JumpBarIntersectionObserverLike | null = null;
+  try {
+    if (css?.supports?.('animation-timeline', 'scroll()')) return () => {};
+    observer = new IntersectionObserverCtor(
+      (entries) => {
+        for (const entry of entries) {
+          const hidden = (entry.intersectionRatio ?? 1) < 1;
+          if (entry.target === first) setFade('l', hidden);
+          if (entry.target === last) setFade('r', hidden);
+        }
+      },
+      // 1px absorbs sub-pixel tab widths at either end.
+      { root: nav as unknown as Element, rootMargin: '1px', threshold: 1 }
+    );
+    observer.observe(first);
+    observer.observe(last);
+  } catch {
+    safeDisconnect(observer);
+    return () => {};
+  }
+
+  return () => {
+    safeDisconnect(observer);
+    setFade('l', false);
+    setFade('r', false);
+  };
+}
+
 export function setupActiveSectionTracking(options: {
   orderedIds: readonly string[];
   states: Map<string, JumpSectionIntersectionState>;
@@ -1192,6 +1258,10 @@ export default function ProductDetailJumpBar({
     });
   }, [orderedIds.length]);
 
+  useEffect(() => {
+    return setupScrollFadeFallback({ nav: navRef.current });
+  }, [orderedIds]);
+
   // Track active section with IntersectionObserver across real rendered DOM IDs,
   // reconnecting automatically when lazy sections (such as LazyJReviewsSection)
   // replace their SSR facade element with the hydrated client section.
@@ -1279,7 +1349,7 @@ export default function ProductDetailJumpBar({
               data-active={isActive ? 'true' : undefined}
               onClick={(event) => handleJumpClick(event, item.id)}
               className={cn(
-                'rate-pdv-jump-link relative inline-flex h-[36px] shrink-0 items-center justify-center rounded-[6px] px-[14px] text-[13px] leading-none font-semibold whitespace-nowrap text-fg-primary no-underline transition-colors motion-reduce:transition-none',
+                'rate-pdv-jump-link relative inline-flex h-[36px] shrink-0 items-center justify-center rounded-[6px] px-[10px] text-[13px] leading-none font-semibold whitespace-nowrap text-fg-primary no-underline transition-colors sm:px-[14px] motion-reduce:transition-none',
                 isActive
                   ? 'bg-brand-bg text-ink-primary'
                   : 'hover:bg-elevated hover:text-fg-primary'

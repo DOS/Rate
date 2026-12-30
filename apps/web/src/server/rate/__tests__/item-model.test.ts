@@ -1255,6 +1255,8 @@ async function main() {
     true
   );
   const pricedStripHtml = renderStrip(21_990_000, 20_990_000);
+  // DOS/Rate#6924: a lazy size keeps the AI deal hunt the phone dock dropped.
+  assert.match(pricedStripHtml, /data-testid="pdv-ai-deal-hunt-btn"/);
   assert.equal(pricedStripHtml.includes('2 tracked sources'), true);
   assert.equal(pricedStripHtml.includes(enMessages.watchlist.btnWatch), true);
   assert.equal(
