@@ -73,6 +73,7 @@ const EXPECTED_PRIVATE_DISALLOW_PATHS = [
   '/api/v1/rate/markdown$',
   '/api/v1/rate/origin-lookup$',
   '/api/v1/rate/reviews$',
+  '/api/v1/rate/buy-or-wait$',
 ];
 
 const EXPECTED_USER_AGENTS = [
@@ -334,6 +335,7 @@ async function main(): Promise<void> {
       '/api/v1/rate/inspect?q=iphone',
       '/api/v1/rate/markdown?path=/smartphones/apple-iphone-16',
       '/api/v1/rate/reviews?slug=apple-iphone-16',
+      '/api/v1/rate/buy-or-wait?slug=apple-iphone-16-pro-max-256gb',
       '/api/leaderboard-rows?cat=smartphones&offset=50',
       '/llms.txt',
       '/llms-full.txt',
@@ -390,6 +392,7 @@ async function main(): Promise<void> {
       '/api/v1/rate/inspect',
       '/api/v1/rate/markdown',
       '/api/v1/rate/reviews',
+      '/api/v1/rate/buy-or-wait',
       '/api/v1/rate/reviews/my-ids',
       '/api/v1/rate/reviews/my-values',
       '/api/v1/rate/reviews/11111111-2222-3333-4444-555555555555',

@@ -6,12 +6,12 @@ const COPY = {
   vi: {
     title:
       'Rate API & Rate MCP Server - Tài liệu REST API v1 cho nhà phát triển | Rate',
-    h1: 'Cổng nhà phát triển & Rate API & Rate MCP Server (REST API v1)',
+    h1: 'Cổng nhà phát triển - Rate API & Rate MCP Server (REST API v1)',
   },
   en: {
     title:
       'Rate API & Rate MCP Server - REST API v1 docs for developers | Rate',
-    h1: 'Developer portal & Rate API & Rate MCP Server (REST API v1)',
+    h1: 'Developer portal - Rate API & Rate MCP Server (REST API v1)',
   },
 };
 

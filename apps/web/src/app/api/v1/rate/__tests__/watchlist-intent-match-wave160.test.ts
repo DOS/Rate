@@ -11,6 +11,7 @@ import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
 } from '@/server/rate/agent-telemetry';
+import * as realApiHandler from '@/server/rate/api-handler';
 import { PublicApiError } from '@/server/rate/api-handler';
 import * as realShoppingIntent from '@/server/rate/shopping-intent';
 import * as realRouteModule from '../watchlist/intent-match/route';
@@ -1055,5 +1056,133 @@ describe('Wave 227 deployment-scope 429 parity and client RateLimit-Policy heade
     assert.equal(res503Quota.status, 503);
     assertStandardHardenedHeaders(res503Quota, 'POST 503 quota policy');
     assert.equal(res503Quota.headers.get('ratelimit-policy'), '20;w=60');
+  });
+});
+
+describe('Outer POST catch 500/503 RateLimit headers (DOS/Rate#6764)', () => {
+  function loadRouteWithApiHandlerMock(
+    buildRateLimitHeadersImpl: typeof realApiHandler.buildRateLimitHeaders
+  ): RouteHandlers {
+    const mod = Module as unknown as {
+      _load: (request: string, parent: unknown, isMain: boolean) => unknown;
+    };
+    const origLoad = mod._load;
+    const resolvedRoute = require.resolve(routeFilePath);
+    delete require.cache[resolvedRoute];
+
+    const proxyShoppingIntent = {
+      ...realShoppingIntent,
+      resolveShoppingIntentOriginHeaders(
+        request: Request | undefined,
+        methods?: string
+      ) {
+        return activeDeps.resolveShoppingIntentOriginHeaders(request, methods);
+      },
+      checkIntentMatchDeploymentQuota(clientKey: string) {
+        return activeDeps.checkIntentMatchDeploymentQuota(clientKey);
+      },
+      validateIntentMatchRequest(raw: unknown) {
+        return activeDeps.validateIntentMatchRequest(raw);
+      },
+      matchShoppingIntent(input: unknown) {
+        return activeDeps.matchShoppingIntent(input);
+      },
+    };
+
+    const proxyApiHandler = {
+      ...realApiHandler,
+      buildRateLimitHeaders: buildRateLimitHeadersImpl,
+    };
+
+    mod._load = function patchedLoad(
+      request: string,
+      parent: unknown,
+      isMain: boolean
+    ) {
+      if (
+        request === '@/server/rate/shopping-intent' ||
+        request.endsWith('/server/rate/shopping-intent') ||
+        request.endsWith('/server/rate/shopping-intent.ts')
+      ) {
+        return proxyShoppingIntent;
+      }
+      if (
+        request === '@/server/rate/api-handler' ||
+        request.endsWith('/server/rate/api-handler') ||
+        request.endsWith('/server/rate/api-handler.ts')
+      ) {
+        return proxyApiHandler;
+      }
+      return origLoad.call(this, request, parent, isMain);
+    };
+
+    try {
+      return require(resolvedRoute) as RouteHandlers;
+    } finally {
+      mod._load = origLoad;
+      delete require.cache[resolvedRoute];
+    }
+  }
+
+  it('emits 20/min policy headers and never leaks 120;w=60 on outer catch 500 and 503', async () => {
+    const cases: Array<{
+      readonly label: string;
+      readonly expectedStatus: number;
+      readonly expectedError: string;
+      readonly expectedRetryAfter: string | null;
+      readonly makeOuterError: () => unknown;
+    }> = [
+      {
+        label: 'outer catch 500',
+        expectedStatus: 500,
+        expectedError: 'Failed to match shopping intent against catalog',
+        expectedRetryAfter: null,
+        makeOuterError: () => new Error('inner catch failure'),
+      },
+      {
+        label: 'outer catch 503',
+        expectedStatus: 503,
+        expectedError: 'Catalog or live offer data temporarily unavailable',
+        expectedRetryAfter: '5',
+        makeOuterError: () =>
+          new RateDataUnavailableError('catalog', { message: 'outage' }),
+      },
+    ];
+
+    for (const tc of cases) {
+      let rlCalls = 0;
+      const isolatedRoute = loadRouteWithApiHandlerMock((result) => {
+        rlCalls += 1;
+        if (rlCalls === 2) {
+          throw tc.makeOuterError();
+        }
+        return realApiHandler.buildRateLimitHeaders(result);
+      });
+      activeDeps.matchShoppingIntent = async () => {
+        throw new Error('trigger inner catch');
+      };
+
+      const res = await isolatedRoute.POST(makeValidPostRequest());
+      assert.equal(
+        rlCalls,
+        2,
+        `${tc.label}: must escape inner catch into outer POST catch`
+      );
+      assert.equal(res.status, tc.expectedStatus);
+      assertStandardHardenedHeaders(res, tc.label);
+      assert.equal(res.headers.get('ratelimit-limit'), '20');
+      assert.equal(res.headers.get('ratelimit-remaining'), '20');
+      assert.equal(res.headers.get('ratelimit-reset'), '60');
+      assert.equal(res.headers.get('ratelimit-policy'), '20;w=60');
+      assert.equal(res.headers.get('retry-after'), tc.expectedRetryAfter);
+      assert.equal(res.headers.get('access-control-allow-origin'), null);
+      assert.equal(res.headers.get('access-control-allow-methods'), null);
+      const body = (await res.json()) as {
+        ok: boolean;
+        error: string;
+        code?: string;
+      };
+      assert.deepEqual(body, { ok: false, error: tc.expectedError });
+    }
   });
 });

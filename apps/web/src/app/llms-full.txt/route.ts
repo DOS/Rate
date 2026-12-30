@@ -7,6 +7,9 @@ import {
 export const dynamic = 'force-static';
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isUnsafeKey(key: string): boolean {
@@ -29,7 +32,11 @@ function assembleCorsHeaders(): Record<string, string> {
       const value = (MCP_DISCOVERY_CORS_HEADERS as Record<string, unknown>)[
         key
       ];
-      if (typeof value === 'string' && !/[\r\n\0]/.test(value)) {
+      if (
+        typeof value === 'string' &&
+        !CONTROL_CHAR_RE.test(value) &&
+        !HAS_LONE_SURROGATE_RE.test(value)
+      ) {
         headers[key] = value;
       }
     }

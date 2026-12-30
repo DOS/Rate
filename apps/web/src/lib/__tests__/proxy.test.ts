@@ -1444,6 +1444,7 @@ async function main() {
       '/api/v1/rate/markdown$',
       '/api/v1/rate/origin-lookup$',
       '/api/v1/rate/reviews$',
+      '/api/v1/rate/buy-or-wait$',
     ];
     const expectedAiCrawlers = [
       'GoogleOther',
@@ -1991,8 +1992,49 @@ async function main() {
       mcpNotFoundJsonRes.headers.get('content-signal'),
       'ai-train=yes, search=yes, ai-input=yes'
     );
+    assert.equal(
+      mcpNotFoundJsonRes.headers.get('access-control-expose-headers'),
+      'Content-Signal, Link'
+    );
     assert.equal(mcpNotFoundJsonRes.headers.get('link'), expectedMcpLinkHeader);
     assert.equal(mcpNotFoundJsonRes.headers.get('cache-control'), 'no-store');
+
+    for (const [method, expectedStatus] of [
+      ['GET', 200],
+      ['HEAD', 200],
+      ['OPTIONS', 204],
+      ['POST', 405],
+    ] as const) {
+      const robotsRes = localeProxy(
+        new NextRequest('https://mcp.rate.vn/robots.txt', {
+          method,
+          headers: {
+            host: 'mcp.rate.vn',
+            'x-forwarded-proto': 'https',
+          },
+        })
+      );
+      assert.equal(
+        robotsRes.status,
+        expectedStatus,
+        `${method} mcp.rate.vn/robots.txt`
+      );
+      assert.equal(
+        robotsRes.headers.get('content-signal'),
+        'ai-train=yes, search=yes, ai-input=yes',
+        `${method} mcp.rate.vn/robots.txt Content-Signal`
+      );
+      assert.equal(
+        robotsRes.headers.get('link'),
+        expectedMcpLinkHeader,
+        `${method} mcp.rate.vn/robots.txt Link`
+      );
+      assert.equal(
+        robotsRes.headers.get('access-control-expose-headers'),
+        'Content-Signal, Link',
+        `${method} mcp.rate.vn/robots.txt Access-Control-Expose-Headers`
+      );
+    }
   }
 
   // api.rate.vn/ root Content-Signal, discovery Link, and CORS expose parity (#6646)
@@ -2068,7 +2110,10 @@ async function main() {
     assert.equal(postRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(postRes.headers.get('content-signal'), expectedContentSignal);
     assert.equal(postRes.headers.get('link'), expectedApiLinkHeader);
-    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+    assert.equal(
+      postRes.headers.get('access-control-expose-headers'),
+      expectedExposeHeaders
+    );
 
     const apiNotFoundRes = localeProxy(
       new NextRequest('https://api.rate.vn/does-not-exist', {
@@ -2097,7 +2142,48 @@ async function main() {
       apiNotFoundRes.headers.get('content-signal'),
       expectedContentSignal
     );
+    assert.equal(
+      apiNotFoundRes.headers.get('access-control-expose-headers'),
+      expectedExposeHeaders
+    );
     assert.equal(apiNotFoundRes.headers.get('link'), expectedApiLinkHeader);
+
+    for (const [method, expectedStatus] of [
+      ['GET', 200],
+      ['HEAD', 200],
+      ['OPTIONS', 204],
+      ['POST', 405],
+    ] as const) {
+      const robotsRes = localeProxy(
+        new NextRequest('https://api.rate.vn/robots.txt', {
+          method,
+          headers: {
+            host: 'api.rate.vn',
+            'x-forwarded-proto': 'https',
+          },
+        })
+      );
+      assert.equal(
+        robotsRes.status,
+        expectedStatus,
+        `${method} api.rate.vn/robots.txt`
+      );
+      assert.equal(
+        robotsRes.headers.get('content-signal'),
+        expectedContentSignal,
+        `${method} api.rate.vn/robots.txt Content-Signal`
+      );
+      assert.equal(
+        robotsRes.headers.get('link'),
+        expectedApiLinkHeader,
+        `${method} api.rate.vn/robots.txt Link`
+      );
+      assert.equal(
+        robotsRes.headers.get('access-control-expose-headers'),
+        expectedExposeHeaders,
+        `${method} api.rate.vn/robots.txt Access-Control-Expose-Headers`
+      );
+    }
   }
 
   // rate.vn/mcp and /mcp/ protocol rewrites carry Content-Signal and Link parity (#6739)

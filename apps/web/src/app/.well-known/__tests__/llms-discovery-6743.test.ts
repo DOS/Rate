@@ -8,10 +8,13 @@ import {
   MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_TOOL_DEFINITIONS,
   buildRateLlmsFullTxt,
+  buildRateLlmsTxt,
 } from '@/server/rate/mcp';
 
 interface LlmsRouteModule {
   GET: () => Promise<Response>;
+  OPTIONS: () => Promise<Response>;
+  dynamic: string;
 }
 
 function withPatchedModules<T>(
@@ -141,6 +144,56 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
     assert.equal(MCP_PROMPT_DEFINITIONS.length, 6);
   });
 
+  it('syncs /mcp Markdown, ?path=/combo-cart, and /merchants/directory into concise llms.txt (DOS/Rate#6761)', () => {
+    const llmsTxt = buildRateLlmsTxt();
+    assert.ok(
+      Buffer.byteLength(llmsTxt, 'utf8') <= 20 * 1024,
+      `llms.txt exceeded 20 KB: ${Buffer.byteLength(llmsTxt, 'utf8')} bytes`
+    );
+    assert.equal(
+      /[\u2013\u2014]/.test(llmsTxt),
+      false,
+      'llms.txt must contain zero em-dashes or en-dashes'
+    );
+
+    const lines = llmsTxt.split('\n');
+    const openApiLine = lines.find((line) =>
+      line.startsWith('- [OpenAPI 3.1.0 Specification]')
+    );
+    assert.ok(openApiLine, 'llms.txt must include OpenAPI 3.1.0 line');
+    assert.ok(
+      openApiLine.includes('`/merchants/directory`'),
+      'llms.txt OpenAPI endpoint summary must include /merchants/directory'
+    );
+
+    const markdownLine = lines.find((line) =>
+      line.startsWith('- Markdown Content Negotiation (')
+    );
+    assert.ok(
+      markdownLine,
+      'llms.txt must include Markdown Content Negotiation line'
+    );
+    assert.ok(
+      markdownLine.includes('`?path=/combo-cart`'),
+      'llms.txt Markdown line must mention direct ?path=/combo-cart'
+    );
+    const supportedIndex = markdownLine.indexOf('Supported on ');
+    assert.ok(
+      supportedIndex >= 0,
+      'llms.txt Markdown line must list Supported on routes'
+    );
+    assert.ok(
+      markdownLine
+        .slice(supportedIndex)
+        .includes('`/mcp` (`Accept` header only)'),
+      'llms.txt Accept: text/markdown route list must include /mcp (Accept header only)'
+    );
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
+    assert.equal(MCP_RESOURCE_DEFINITIONS.length, 4);
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 6);
+  });
+
   for (const target of [
     {
       label: '/llms.txt',
@@ -202,6 +255,83 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
             body,
             `${target.label} (blank)`
           );
+        }
+      );
+    });
+
+    it(`${target.label} rejects control chars and lone surrogates on CORS headers while passing clean values`, async () => {
+      const invalidCases: Array<{ key: string; value: string }> = [
+        { key: 'X-Test-Cr', value: 'bad\rvalue' },
+        { key: 'X-Test-Lf', value: 'bad\nvalue' },
+        { key: 'X-Test-Nul', value: 'bad\0value' },
+        { key: 'X-Test-Tab', value: 'bad\tvalue' },
+        { key: 'X-Test-Esc', value: 'bad\x1bvalue' },
+        { key: 'X-Test-Us', value: 'bad\u001fvalue' },
+        { key: 'X-Test-Del', value: 'bad\x7fvalue' },
+        { key: 'X-Test-C1', value: 'bad\u0085value' },
+        { key: 'X-Test-High-Surrogate', value: 'bad\uD800value' },
+        { key: 'X-Test-Low-Surrogate', value: 'bad\uDC00value' },
+      ];
+      const mockedCors: Record<string, string> = {
+        'Access-Control-Allow-Origin': '*',
+        'X-Test-Safe': 'ok-value',
+      };
+      for (const { key, value } of invalidCases) {
+        mockedCors[key] = value;
+      }
+
+      await withPatchedModules<LlmsRouteModule>(
+        target.routeRelPath,
+        {
+          '@/server/rate/mcp': {
+            MCP_DISCOVERY_CORS_HEADERS: mockedCors,
+            [target.builderName]: () => '# Rate discovery\n',
+          },
+        },
+        async (route) => {
+          assert.equal(route.dynamic, 'force-static');
+          assert.deepEqual(Object.keys(route).sort(), [
+            'GET',
+            'OPTIONS',
+            'dynamic',
+          ]);
+
+          for (const method of ['GET', 'OPTIONS'] as const) {
+            const res = await route[method]();
+            assert.equal(res.status, method === 'GET' ? 200 : 204);
+            assert.equal(
+              res.headers.get('access-control-allow-origin'),
+              '*',
+              `${target.label} ${method} must pass through clean Access-Control-Allow-Origin`
+            );
+            assert.equal(
+              res.headers.get('x-test-safe'),
+              'ok-value',
+              `${target.label} ${method} must pass through clean custom CORS header`
+            );
+            assert.equal(
+              res.headers.get('content-signal'),
+              'ai-train=yes, search=yes, ai-input=yes',
+              `${target.label} ${method} must preserve Content-Signal`
+            );
+            assert.equal(
+              res.headers.get('access-control-expose-headers'),
+              'Content-Signal',
+              `${target.label} ${method} must preserve Access-Control-Expose-Headers`
+            );
+            assert.equal(
+              res.headers.get('x-content-type-options'),
+              'nosniff',
+              `${target.label} ${method} must preserve X-Content-Type-Options`
+            );
+            for (const { key } of invalidCases) {
+              assert.equal(
+                res.headers.get(key),
+                null,
+                `${target.label} ${method} must drop ${key}`
+              );
+            }
+          }
         }
       );
     });

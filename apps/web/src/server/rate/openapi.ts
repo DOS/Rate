@@ -555,6 +555,19 @@ function publicRateLimitedResponse(
   };
 }
 
+const ASSISTANT_PRIVATE_RESPONSE_HEADERS: Record<
+  string,
+  { description: string; schema: { type: string; example?: string | number } }
+> = {
+  'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+  Vary: ASSISTANT_VARY_HEADER,
+  'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+};
+
+function assistantErrorResponse(description: string): OpenApiResponse {
+  return errorResponse(description, { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS });
+}
+
 /**
  * 429 response for DOS Claw assistant endpoints: emits `Cache-Control: private, no-store`,
  * `Vary`, `X-Content-Type-Options: nosniff`, `Retry-After`, and
@@ -622,7 +635,8 @@ function inspectRateLimitedResponse(): OpenApiResponse {
   return publicRateLimitedResponse(
     'More than 30 requests per minute from this client IP (shared by `/lookup`, `/inspect`, `/origin-lookup`, and `/origin-evidence/{uid}`, counted on each server instance).',
     60,
-    30
+    30,
+    { includePublicErrorHeaders: true }
   );
 }
 
@@ -1874,7 +1888,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render dynamic PNG OpenGraph and 4:5 social truth cards for products, versus, deals, combos, and businesses',
           description:
-            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Fail-fast validates bounded request URLs before charging the 60/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Also applies strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, lone surrogates, or query strings exceeding 512 chars (800 chars for `type=combo`) return HTTP 400 (`INVALID_QUERY`). All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance); advertises `RateLimit-Policy: 60;w=60` on 200, 400, 404, 429, 500, and 503 responses (plus per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` on degraded `no-store` renders and post-limiter error responses), and 429 returns `code: "RATE_LIMIT_EXCEEDED"` with `Retry-After`, `RateLimit-*`, `RateLimit-Policy: 60;w=60`, and `Access-Control-Expose-Headers` exposing `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy`. Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across all 5 card types (`product`, `versus`, `deals`, `combo`, `business`) when upstream data is temporarily unavailable. Every response includes `X-Content-Type-Options: nosniff`, and error responses include `X-Robots-Tag: noindex, nofollow`.',
+            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Fail-fast validates bounded request URLs before charging the 60/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Also applies strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, lone surrogates, or query strings exceeding 512 chars (800 chars for `type=combo`) return HTTP 400 (`INVALID_QUERY`). All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance); advertises `RateLimit-Policy: 60;w=60` on 200, 400, 404, 429, 500, and 503 responses (plus per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` on degraded `no-store` renders and post-limiter error responses), and 429 returns `code: "RATE_LIMIT_EXCEEDED"` with `Retry-After`, `RateLimit-*`, `RateLimit-Policy: 60;w=60`, `X-Rate-Data-Freshness: unknown`, and `Access-Control-Expose-Headers` exposing `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`, and `X-Rate-Data-Freshness`. Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across all 5 card types (`product`, `versus`, `deals`, `combo`, `business`) when upstream data is temporarily unavailable. Every response includes `X-Content-Type-Options: nosniff`, and error responses include `X-Robots-Tag: noindex, nofollow`.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1996,7 +2010,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Rendered PNG truth card image (`image/png`) with `X-Content-Type-Options: nosniff` and `RateLimit-Policy: 60;w=60` (degraded `no-store` renders also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
+                'Rendered PNG truth card image (`image/png`) with `X-Content-Type-Options: nosniff`, `X-Rate-Data-Freshness`, and `RateLimit-Policy: 60;w=60` (degraded `no-store` renders also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=3600, stale-while-revalidate=86400',
@@ -2025,6 +2039,7 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`). Degraded `no-store` renders also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`.',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
               },
               content: {
                 'image/png': {
@@ -2033,7 +2048,7 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '400': errorResponse(
-              'Invalid or malformed request URL (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative/backslash prefix, ASCII control characters, or raw UTF-16 lone surrogates; rejected fail-fast before charging the 60/min rate limiter) or invalid/unsupported OG truth card query parameters (`code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when rejected after rate limiting).',
+              'Invalid or malformed request URL (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative/backslash prefix, ASCII control characters, or raw UTF-16 lone surrogates; rejected fail-fast before charging the 60/min rate limiter) or invalid/unsupported OG truth card query parameters (`code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `X-Rate-Data-Freshness: unknown`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when rejected after rate limiting).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2050,10 +2065,16 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 400 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
               }
             ),
             '404': errorResponse(
-              'Catalog entity not found for OG truth card. Always returned with `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (degraded `no-store` misses also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
+              'Catalog entity not found for OG truth card. Always returned with `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `X-Rate-Data-Freshness: unknown`, and `RateLimit-Policy: 60;w=60` (degraded `no-store` misses also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
               {
                 'Cache-Control': {
                   description:
@@ -2077,10 +2098,16 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 404 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
               }
             ),
             '429': errorResponse(
-              'More than 60 OG card renders per minute from this client IP (counted per server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy: 60;w=60` (all exposed in `Access-Control-Expose-Headers`).',
+              'More than 60 OG card renders per minute from this client IP (counted per server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 60;w=60`, and `X-Rate-Data-Freshness: unknown` (all exposed in `Access-Control-Expose-Headers`).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2116,19 +2143,25 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
                 'Access-Control-Expose-Headers': {
                   description:
-                    'Exposes retry and rate-limit response headers to browser clients.',
+                    'Exposes retry, rate-limit, and freshness response headers to browser clients.',
                   schema: {
                     type: 'string',
                     example:
-                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
                   },
                 },
               }
             ),
             '500': errorResponse(
-              'Failed to generate OG truth card. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when evaluated after rate limiting).',
+              'Failed to generate OG truth card. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `X-Rate-Data-Freshness: unknown`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when evaluated after rate limiting).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2144,11 +2177,17 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 500 responses.',
+                  schema: { type: 'string', example: 'unknown' },
                 },
               }
             ),
             '503': errorResponse(
-              'Upstream catalog, Deal Radar, versus, combo-cart, or business directory data is temporarily unavailable across any of the 5 OG truth card types (`product`, `versus`, `deals`, `combo`, `business`; `code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `RateLimit-Policy: 60;w=60`).',
+              'Upstream catalog, Deal Radar, versus, combo-cart, or business directory data is temporarily unavailable across any of the 5 OG truth card types (`product`, `versus`, `deals`, `combo`, `business`; `code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `X-Rate-Data-Freshness: unknown`, `RateLimit-Policy: 60;w=60`).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2164,6 +2203,12 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 503 responses.',
+                  schema: { type: 'string', example: 'unknown' },
                 },
               }
             ),
@@ -4401,6 +4446,17 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Alternative to `q`: an e-commerce product or shop URL. Read only when `q` is absent.',
               schema: { type: 'string' },
+            },
+            {
+              name: 'format',
+              in: 'query',
+              required: false,
+              description:
+                'Optional response format override. Set to `opensearch` (case-insensitive) to return an OpenSearch 1.1 Suggestion JSON array (`[query, titles, descriptions, urls]`) with `Content-Type: application/x-suggestions+json; charset=utf-8` and HTTP 200 even when `q` and `url` are omitted (`["", [], [], []]`). When omitted, returns the standard JSON envelope.',
+              schema: {
+                type: 'string',
+                enum: ['opensearch'],
+              },
             },
             DISPLAY_LOCALE_PARAM,
           ],
@@ -11257,6 +11313,7 @@ function buildBaseRateOpenApiSpec(
             '201': {
               description:
                 'Session created and bound to the caller with HMAC ownership token.',
+              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -11288,9 +11345,11 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Malformed JSON or invalid session options.'),
-            '403': errorResponse('Cross-origin request rejected.'),
-            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '400': assistantErrorResponse(
+              'Malformed JSON or invalid session options.'
+            ),
+            '403': assistantErrorResponse('Cross-origin request rejected.'),
+            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
               'Best-effort per-instance session creation burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP, 60/min per guest IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy` (`30;w=60` per caller+IP or `60;w=60` per guest IP).',
               30,
@@ -11302,9 +11361,16 @@ function buildBaseRateOpenApiSpec(
                   'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP, or `60;w=60` per guest IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
-            '502': errorResponse('Sanitized upstream assistant error.'),
-            '503': errorResponse('DOS Claw assistant is unavailable.'),
-            '504': errorResponse('Upstream assistant request timed out.'),
+            '500': assistantErrorResponse(
+              'Unexpected internal error while creating an assistant session (`code: "INTERNAL_ERROR"`).'
+            ),
+            '502': assistantErrorResponse(
+              'Sanitized upstream assistant error.'
+            ),
+            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '504': assistantErrorResponse(
+              'Upstream assistant request timed out.'
+            ),
           },
         },
         get: {
@@ -11348,6 +11414,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Sanitized session event history.',
+              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -11371,11 +11438,13 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse('Invalid sessionId or pagination parameter.'),
-            '403': errorResponse(
+            '400': assistantErrorResponse(
+              'Invalid sessionId or pagination parameter.'
+            ),
+            '403': assistantErrorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': errorResponse('Assistant session not found.'),
+            '404': assistantErrorResponse('Assistant session not found.'),
             '429': assistantRateLimitedResponse(
               'Best-effort per-instance session event burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy: 30;w=60`.',
               30,
@@ -11387,9 +11456,16 @@ function buildBaseRateOpenApiSpec(
                   'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
-            '502': errorResponse('Sanitized upstream assistant error.'),
-            '503': errorResponse('DOS Claw assistant is unavailable.'),
-            '504': errorResponse('Upstream assistant request timed out.'),
+            '500': assistantErrorResponse(
+              'Unexpected internal error while listing assistant session events (`code: "INTERNAL_ERROR"`).'
+            ),
+            '502': assistantErrorResponse(
+              'Sanitized upstream assistant error.'
+            ),
+            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '504': assistantErrorResponse(
+              'Upstream assistant request timed out.'
+            ),
           },
         },
       },
@@ -11459,6 +11535,7 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Server-Sent Events (`text/event-stream`) stream from DOS Claw or sanitized JSON fallback.',
+              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
               content: {
                 'text/event-stream': {
                   schema: { type: 'string' },
@@ -11477,14 +11554,14 @@ function buildBaseRateOpenApiSpec(
                 }),
               },
             },
-            '400': errorResponse(
+            '400': assistantErrorResponse(
               'Invalid JSON, empty message, or invalid pageContext.'
             ),
-            '403': errorResponse(
+            '403': assistantErrorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': errorResponse('Assistant session not found.'),
-            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '404': assistantErrorResponse('Assistant session not found.'),
+            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
               'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), shared guest daily sub-cap reached while member capacity remains (`GUEST_GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier: "guest", quotaScope: "guest_global_daily", limitPerDay, loginUnlocksDailyLimit: 50, retryAfterSeconds } }`), site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`), or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy` (`w=60` for minute burst buckets, `w=86400` for daily quota buckets).',
               10,
@@ -11498,11 +11575,18 @@ function buildBaseRateOpenApiSpec(
                   'Structured RFC RateLimit-Policy header for the triggered local bucket (`5;w=60` guest burst, `15;w=60` signed-in burst, `10;w=86400` guest session, `50;w=86400` guest network or signed-in daily, or `<limitPerDay>;w=86400` on `GUEST_GLOBAL_QUOTA_EXCEEDED` / `GLOBAL_QUOTA_EXCEEDED`; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
-            '502': errorResponse('Sanitized upstream assistant error.'),
-            '503': errorResponse(
+            '500': assistantErrorResponse(
+              'Unexpected internal error while handling the assistant message (`code: "INTERNAL_ERROR"`).'
+            ),
+            '502': assistantErrorResponse(
+              'Sanitized upstream assistant error.'
+            ),
+            '503': assistantErrorResponse(
               'Assistant unavailable, durable quota verification unavailable (`QUOTA_STORE_UNAVAILABLE`), or waking up (`AGENT_STARTING`).'
             ),
-            '504': errorResponse('Upstream assistant request timed out.'),
+            '504': assistantErrorResponse(
+              'Upstream assistant request timed out.'
+            ),
           },
         },
       },
@@ -11555,6 +11639,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Active assistant run interrupted.',
+              headers: { ...ASSISTANT_PRIVATE_RESPONSE_HEADERS },
               content: jsonBody({
                 type: 'object',
                 required: ['ok', 'data'],
@@ -11572,14 +11657,14 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': errorResponse(
+            '400': assistantErrorResponse(
               'Invalid JSON or malformed sessionId or runId.'
             ),
-            '403': errorResponse(
+            '403': assistantErrorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': errorResponse('Assistant session not found.'),
-            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '404': assistantErrorResponse('Assistant session not found.'),
+            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
             '429': assistantRateLimitedResponse(
               'Best-effort per-instance interrupt burst rate limit exceeded (`RATE_LIMITED`: 30/min per caller+IP) or upstream rate limit (`UPSTREAM_RATE_LIMITED`, omits `RateLimit-*` and `RateLimit-Policy` headers and uses upstream `Retry-After` capped at 120s, default 15s). Always returns `Cache-Control: private, no-store`, `Vary: Origin, Cookie, Authorization`, and `X-Content-Type-Options: nosniff`. Local 429s emit `RateLimit-Policy: 30;w=60`.',
               30,
@@ -11591,9 +11676,16 @@ function buildBaseRateOpenApiSpec(
                   'Structured RFC RateLimit-Policy header for the active 60s control bucket (`30;w=60` per caller+IP; omitted on `UPSTREAM_RATE_LIMITED`).',
               }
             ),
-            '502': errorResponse('Sanitized upstream assistant error.'),
-            '503': errorResponse('DOS Claw assistant is unavailable.'),
-            '504': errorResponse('Upstream assistant request timed out.'),
+            '500': assistantErrorResponse(
+              'Unexpected internal error while interrupting the assistant run (`code: "INTERNAL_ERROR"`).'
+            ),
+            '502': assistantErrorResponse(
+              'Sanitized upstream assistant error.'
+            ),
+            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
+            '504': assistantErrorResponse(
+              'Upstream assistant request timed out.'
+            ),
           },
         },
       },

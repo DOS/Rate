@@ -45,6 +45,7 @@ interface MockIntentCheckDeps {
     opts?: { readonly cost?: number }
   ) => Promise<unknown>;
   checkShoppingIntents: (input: unknown) => Promise<unknown>;
+  buildRateLimitHeaders: typeof realApiHandler.buildRateLimitHeaders;
 }
 
 interface RouteHandlers {
@@ -100,6 +101,8 @@ function defaultDeps(): MockIntentCheckDeps {
       results: [],
       freshness: VALID_FRESHNESS,
     }),
+    buildRateLimitHeaders: (result) =>
+      realApiHandler.buildRateLimitHeaders(result),
   };
 }
 
@@ -128,6 +131,11 @@ function loadMockedRouteModule(): RouteHandlers {
     BoundedSlidingWindowRateLimiter: MockIngressRateLimiter,
     readBoundedJsonBody(request: NextRequest, maxBytes: number) {
       return activeDeps.readBoundedJsonBody(request, maxBytes);
+    },
+    buildRateLimitHeaders(
+      result: Parameters<typeof realApiHandler.buildRateLimitHeaders>[0]
+    ) {
+      return activeDeps.buildRateLimitHeaders(result);
     },
   };
 
@@ -1481,5 +1489,69 @@ describe('Wave 227 deployment-scope 429 parity and client RateLimit-Policy heade
     assert.equal(res503Quota.status, 503);
     assertStandardHardenedHeaders(res503Quota, 'POST 503 quota policy');
     assert.equal(res503Quota.headers.get('ratelimit-policy'), '20;w=60');
+  });
+});
+
+describe('Outer POST catch 500/503 RateLimit headers (DOS/Rate#6764)', () => {
+  it('emits 20/min policy headers and never leaks 120;w=60 on outer catch 500 and 503', async () => {
+    const cases: Array<{
+      readonly label: string;
+      readonly expectedStatus: number;
+      readonly expectedError: string;
+      readonly expectedRetryAfter: string | null;
+      readonly makeOuterError: () => unknown;
+    }> = [
+      {
+        label: 'outer catch 500',
+        expectedStatus: 500,
+        expectedError: 'Failed to check shopping intents against catalog',
+        expectedRetryAfter: null,
+        makeOuterError: () => new Error('inner catch failure'),
+      },
+      {
+        label: 'outer catch 503',
+        expectedStatus: 503,
+        expectedError: 'Catalog or live offer data temporarily unavailable',
+        expectedRetryAfter: '5',
+        makeOuterError: () =>
+          new RateDataUnavailableError('catalog', { message: 'outage' }),
+      },
+    ];
+
+    for (const tc of cases) {
+      let rlCalls = 0;
+      activeDeps.buildRateLimitHeaders = (result) => {
+        rlCalls += 1;
+        if (rlCalls === 2) {
+          throw tc.makeOuterError();
+        }
+        return realApiHandler.buildRateLimitHeaders(result);
+      };
+      activeDeps.checkShoppingIntents = async () => {
+        throw new Error('trigger inner catch');
+      };
+
+      const res = await mockedRoute.POST(makeValidPostRequest());
+      assert.equal(
+        rlCalls,
+        2,
+        `${tc.label}: must escape inner catch into outer POST catch`
+      );
+      assert.equal(res.status, tc.expectedStatus);
+      assertStandardHardenedHeaders(res, tc.label);
+      assert.equal(res.headers.get('ratelimit-limit'), '20');
+      assert.equal(res.headers.get('ratelimit-remaining'), '20');
+      assert.equal(res.headers.get('ratelimit-reset'), '60');
+      assert.equal(res.headers.get('ratelimit-policy'), '20;w=60');
+      assert.equal(res.headers.get('retry-after'), tc.expectedRetryAfter);
+      assert.equal(res.headers.get('access-control-allow-origin'), null);
+      assert.equal(res.headers.get('access-control-allow-methods'), null);
+      const body = (await res.json()) as {
+        ok: boolean;
+        error: string;
+        code?: string;
+      };
+      assert.deepEqual(body, { ok: false, error: tc.expectedError });
+    }
   });
 });

@@ -344,11 +344,24 @@ function assertErrorInvariants(
     'GET, OPTIONS',
     `${label}: expected Access-Control-Allow-Methods: GET, OPTIONS`
   );
+  assert.equal(
+    res.headers.get('x-rate-data-freshness'),
+    'unknown',
+    `${label}: expected X-Rate-Data-Freshness: unknown`
+  );
+  const exposed = (res.headers.get('access-control-expose-headers') ?? '')
+    .split(',')
+    .map((token) => token.trim());
+  assert.ok(
+    exposed.includes('X-Rate-Data-Freshness'),
+    `${label}: expected X-Rate-Data-Freshness in Access-Control-Expose-Headers`
+  );
 }
 
 interface OgRouteStubs {
   isrGuards?: Record<string, unknown>;
   nextServer?: Record<string, unknown>;
+  comboCart?: Record<string, unknown>;
 }
 
 async function withStubbedOgRoute(
@@ -358,6 +371,10 @@ async function withStubbedOgRoute(
   const routePath = require.resolve('../og/route');
   const realIsrGuards = require('@/lib/isr-guards') as Record<string, unknown>;
   const realNextServer = require('next/server') as Record<string, unknown>;
+  const realComboCart = require('@/server/rate/combo-cart') as Record<
+    string,
+    unknown
+  >;
 
   const previousEntry = require.cache[routePath];
   delete require.cache[routePath];
@@ -376,6 +393,9 @@ async function withStubbedOgRoute(
     }
     if (req === 'next/server' && stubs.nextServer) {
       return { ...realNextServer, ...stubs.nextServer };
+    }
+    if (req === '@/server/rate/combo-cart' && stubs.comboCart) {
+      return { ...realComboCart, ...stubs.comboCart };
     }
     return origLoad.call(this, req, parent, isMain);
   };
@@ -491,6 +511,13 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
         'GET, OPTIONS'
       );
       assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(res.headers.get('x-rate-data-freshness'), 'unknown');
+      assert.ok(
+        (res.headers.get('access-control-expose-headers') ?? '')
+          .split(',')
+          .map((token) => token.trim())
+          .includes('X-Rate-Data-Freshness')
+      );
       assert.equal(res.headers.get('ratelimit-policy'), '60;w=60');
       assert.equal(res.headers.get('ratelimit-limit'), '60');
       assert.equal(res.headers.get('ratelimit-remaining'), '60');
@@ -505,6 +532,16 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
           assert.equal(
             immutableRes.headers.get('x-content-type-options'),
             'nosniff'
+          );
+          assert.equal(
+            immutableRes.headers.get('x-rate-data-freshness'),
+            'unknown'
+          );
+          assert.ok(
+            (immutableRes.headers.get('access-control-expose-headers') ?? '')
+              .split(',')
+              .map((token) => token.trim())
+              .includes('X-Rate-Data-Freshness')
           );
           assert.equal(immutableRes.headers.get('ratelimit-policy'), '60;w=60');
           assert.equal(immutableRes.headers.get('cache-control'), null);
@@ -553,10 +590,177 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
             'GET, OPTIONS'
           );
           assert.equal(res200.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(res200.headers.get('x-rate-data-freshness'), 'unknown');
+          assert.ok(
+            (res200.headers.get('access-control-expose-headers') ?? '')
+              .split(',')
+              .map((token) => token.trim())
+              .includes('X-Rate-Data-Freshness')
+          );
           assert.equal(res200.headers.get('ratelimit-policy'), '60;w=60');
           assert.equal(res200.headers.get('ratelimit-limit'), '60');
           assert.equal(res200.headers.get('ratelimit-remaining'), '60');
           assert.equal(res200.headers.get('ratelimit-reset'), '60');
+
+          // 200 combo PNG does NOT fall back to snapshotTimestampIso (render time) when dataFreshness is absent
+          const res200ComboNoFreshness = await route.handleOgTruthCardRequest(
+            new NextRequest(COMBO_URL, {
+              headers: { 'x-forwarded-for': nextIp() },
+            }),
+            makeResolvers()
+          );
+          assert.equal(res200ComboNoFreshness.status, 200);
+          assert.equal(
+            res200ComboNoFreshness.headers.get('x-rate-data-freshness'),
+            'unknown'
+          );
+          assert.ok(
+            (
+              res200ComboNoFreshness.headers.get(
+                'access-control-expose-headers'
+              ) ?? ''
+            )
+              .split(',')
+              .map((token) => token.trim())
+              .includes('X-Rate-Data-Freshness')
+          );
+
+          // 200 combo PNG emits explicit resolution dataFreshness (never snapshotTimestampIso)
+          const oldObservedIso = '2026-11-15T08:30:00.000Z';
+          const res200ComboWithFreshness = await route.handleOgTruthCardRequest(
+            new NextRequest(COMBO_URL, {
+              headers: { 'x-forwarded-for': nextIp() },
+            }),
+            makeResolvers({
+              resolveCombo: async () => ({
+                card: {
+                  ...SAMPLE_COMBO_CARD,
+                  snapshotTimestampIso: '2026-12-30T06:00:00.000Z',
+                },
+                degraded: false,
+                dataFreshness: oldObservedIso,
+              }),
+            })
+          );
+          assert.equal(res200ComboWithFreshness.status, 200);
+          assert.equal(
+            res200ComboWithFreshness.headers.get('x-rate-data-freshness'),
+            oldObservedIso
+          );
+
+          // 200 combo PNG with invalid dataFreshness falls back to unknown
+          const res200ComboInvalidFreshness =
+            await route.handleOgTruthCardRequest(
+              new NextRequest(COMBO_URL, {
+                headers: { 'x-forwarded-for': nextIp() },
+              }),
+              makeResolvers({
+                resolveCombo: async () => ({
+                  card: SAMPLE_COMBO_CARD,
+                  degraded: false,
+                  dataFreshness: 'not-a-timestamp',
+                }),
+              })
+            );
+          assert.equal(res200ComboInvalidFreshness.status, 200);
+          assert.equal(
+            res200ComboInvalidFreshness.headers.get('x-rate-data-freshness'),
+            'unknown'
+          );
+
+          // 200 combo PNG through defaultResolveComboTruthCardWithStatus uses offerObservedAtByAllocationKey, not render time
+          const observedOfferIso = '2026-10-01T12:00:00.000Z';
+          const makeComboOptResult = (
+            offerObservedAtByAllocationKey?: Record<string, string>
+          ) => ({
+            ok: true,
+            ...(offerObservedAtByAllocationKey
+              ? { offerObservedAtByAllocationKey }
+              : {}),
+            data: {
+              items: [
+                {
+                  found: true,
+                  requestedSlug: 'wave184-phone',
+                  name: 'Wave 184 Phone',
+                },
+                {
+                  found: true,
+                  requestedSlug: 'wave184-buds',
+                  name: 'Wave 184 Buds',
+                },
+              ],
+              missingSlugs: [],
+              query: {
+                officialOnly: false,
+                minTrust: 80,
+                maxStores: 3,
+                shippingVnd: 0,
+              },
+              singleStoreBest: {
+                distinctStoreCount: 1,
+                itemsSubtotalVnd: 10_000_000,
+                shippingVnd: 0,
+                totalVnd: 10_000_000,
+                allOfficial: true,
+                avgTrustScore: 95,
+                verifiedSafeStoreCount: 1,
+                allocations: [
+                  {
+                    itemSlug: 'wave184-phone',
+                    offerId: 'offer-a',
+                    merchantName: 'Shop A',
+                  },
+                ],
+              },
+              multiStoreOptimal: null,
+              savingsVsSingleStoreVnd: 0,
+              savingsVsSingleStorePct: 0,
+            },
+          });
+
+          await withStubbedOgRoute(
+            {
+              comboCart: {
+                executeComboCartOptimization: async () =>
+                  makeComboOptResult({
+                    'wave184-phone::offer-a': observedOfferIso,
+                  }),
+              },
+            },
+            async (comboRoute) => {
+              const resObserved = await comboRoute.GET(
+                new NextRequest(COMBO_URL, {
+                  headers: { 'x-forwarded-for': nextIp() },
+                })
+              );
+              assert.equal(resObserved.status, 200);
+              assert.equal(
+                resObserved.headers.get('x-rate-data-freshness'),
+                observedOfferIso
+              );
+            }
+          );
+
+          await withStubbedOgRoute(
+            {
+              comboCart: {
+                executeComboCartOptimization: async () => makeComboOptResult(),
+              },
+            },
+            async (comboRoute) => {
+              const resNoTs = await comboRoute.GET(
+                new NextRequest(COMBO_URL, {
+                  headers: { 'x-forwarded-for': nextIp() },
+                })
+              );
+              assert.equal(resNoTs.status, 200);
+              assert.equal(
+                resNoTs.headers.get('x-rate-data-freshness'),
+                'unknown'
+              );
+            }
+          );
 
           // 200 degraded no-store PNG (carries per-caller remaining count)
           const res200Degraded = await route.handleOgTruthCardRequest(
@@ -575,6 +779,10 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
           assert.equal(
             res200Degraded.headers.get('x-content-type-options'),
             'nosniff'
+          );
+          assert.equal(
+            res200Degraded.headers.get('x-rate-data-freshness'),
+            'unknown'
           );
           assert.equal(
             res200Degraded.headers.get('access-control-allow-origin'),
@@ -641,6 +849,13 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
             'public, max-age=0, s-maxage=60'
           );
           assert.equal(res404.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(res404.headers.get('x-rate-data-freshness'), 'unknown');
+          assert.ok(
+            (res404.headers.get('access-control-expose-headers') ?? '')
+              .split(',')
+              .map((token) => token.trim())
+              .includes('X-Rate-Data-Freshness')
+          );
           assert.equal(res404.headers.get('x-robots-tag'), 'noindex, nofollow');
           assert.equal(res404.headers.get('access-control-allow-origin'), '*');
           assert.equal(res404.headers.get('ratelimit-policy'), '60;w=60');
@@ -716,6 +931,7 @@ describe('Wave 184: GET /api/v1/rate/og 503 outages, URL bounds, CORS, nosniff, 
               'RateLimit-Remaining',
               'RateLimit-Reset',
               'RateLimit-Policy',
+              'X-Rate-Data-Freshness',
             ]) {
               assert.ok(
                 exposed429.includes(headerName),

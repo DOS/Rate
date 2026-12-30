@@ -361,13 +361,13 @@ function assertOgOperationContract(
   );
   assert.equal(
     resp429.headers?.['Access-Control-Expose-Headers']?.schema?.example,
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
     `${sourceLabel}: /og 429 must document Access-Control-Expose-Headers`
   );
   assert.equal(
-    resp429.headers?.['X-Rate-Data-Freshness'],
-    undefined,
-    `${sourceLabel}: /og 429 does not emit X-Rate-Data-Freshness`
+    resp429.headers?.['X-Rate-Data-Freshness']?.schema?.example,
+    'unknown',
+    `${sourceLabel}: /og 429 must document X-Rate-Data-Freshness: unknown`
   );
 
   // Strict copy hygiene
@@ -709,6 +709,8 @@ describe('Wave 185 OpenAPI parity for /api/v1/rate/og and /api/v1/rate/markdown 
       assert.ok(exposedLimited.includes('RateLimit-Limit'));
       assert.ok(exposedLimited.includes('RateLimit-Remaining'));
       assert.ok(exposedLimited.includes('RateLimit-Reset'));
+      assert.ok(exposedLimited.includes('X-Rate-Data-Freshness'));
+      assert.equal(limitedRes.headers.get('x-rate-data-freshness'), 'unknown');
       assert.ok(limitedRes.headers.get('retry-after'));
       assert.equal(limitedRes.headers.get('ratelimit-limit'), '1');
       assert.equal(limitedRes.headers.get('ratelimit-remaining'), '0');
