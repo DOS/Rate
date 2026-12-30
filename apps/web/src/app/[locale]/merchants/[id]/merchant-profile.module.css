@@ -1530,12 +1530,8 @@
     }
   }
 
-  /* Keep jump-nav anchor targets clear of the sticky navbar offset */
-  .grid > div > [id='mer-reviews'],
-  .grid > div > [id='mer-info'],
-  .grid > div > [id='mer-products'] {
-    scroll-margin-top: 5rem;
-  }
+  /* Jump-nav anchor clearance comes from global html { scroll-padding-top } in
+     _custom.scss (DOS/Rate#6949) so offsets are never double-counted. */
 
   /* Screen only: defer off-screen layout/paint for heavy below-the-fold cards
      while preserving 100% SSR HTML, print output, find-in-page, sticky sidebar,

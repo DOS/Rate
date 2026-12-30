@@ -780,7 +780,8 @@
     min-height: 44px;
     padding: 6px 16px;
     font-weight: 600;
-    scroll-margin-top: 96px;
+    /* Extra breathing room beyond global html { scroll-padding-top } (DOS/Rate#6949). */
+    scroll-margin-top: 16px;
   }
 
   @media (min-width: 640px) {

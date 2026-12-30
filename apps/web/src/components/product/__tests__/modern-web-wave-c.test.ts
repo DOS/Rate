@@ -554,7 +554,7 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
     assert.match(clientMsgSrc, /'verifiedPriceInfoLabel'/);
   });
 
-  it('moves keyboard focus cleanly to jumped-to sections and applies combined CSS scroll-margin-top clearance', () => {
+  it('moves keyboard focus cleanly to jumped-to sections and relies on global scroll-padding-top clearance', () => {
     let focusedOpts: FocusOptions | undefined;
     let setTabIndexValue: string | null = null;
     const fakeTarget = {
@@ -579,19 +579,16 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
       'utf8'
     );
     assert.match(productScss, /:root:has\(\[data-slot='pdv-jump-shell'\]\)/);
-    for (const id of [
-      '#place-details-section',
-      '#chain-branches-section',
-      '#related-portfolio-section',
-    ]) {
-      assert.ok(
-        productScss.includes(id),
-        `_product.scss must include ${id} in extended scroll-margin-top rule`
-      );
-    }
+    assert.match(productScss, /--rate-pdv-jump-clearance:\s*3\.5rem;/);
+    // Avoid doubling clearance by summing with html { scroll-padding-top } (#6949).
+    assert.doesNotMatch(productScss, /scroll-margin-top:/);
+    const customScss = readFileSync(
+      join(webSrcDir, 'app/style/scss/_custom.scss'),
+      'utf8'
+    );
     assert.match(
-      productScss,
-      /scroll-margin-top:\s*calc\(5rem \+ var\(--rate-pdv-jump-clearance,\s*0px\)\)/
+      customScss,
+      /scroll-padding-top:\s*calc\(5rem \+ var\(--rate-pdv-jump-clearance,\s*0px\)\)/
     );
   });
 });
