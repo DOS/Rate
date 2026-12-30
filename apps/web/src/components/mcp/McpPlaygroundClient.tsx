@@ -1415,7 +1415,7 @@ export default function McpPlaygroundClient({
                   )
                 }
                 className={cn(
-                  'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                  'relative min-h-[44px] shrink-0 whitespace-nowrap border-0 bg-transparent px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
                   isActive
                     ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
                     : 'text-fg-secondary hover:text-fg-primary'
@@ -1596,7 +1596,7 @@ export default function McpPlaygroundClient({
                 <button
                   type="button"
                   onClick={handleResetArgs}
-                  className="inline-flex min-h-[44px] items-center gap-[6px] rounded-[6px] px-[10px] text-[12px] font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:min-h-[32px]"
+                  className="inline-flex min-h-[44px] items-center gap-[6px] rounded-[6px] border-0 bg-transparent px-[10px] text-[12px] font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:min-h-[32px]"
                 >
                   <RouteUiIcon
                     name="arrowCounterclockwise"
@@ -1664,7 +1664,6 @@ export default function McpPlaygroundClient({
                   onClick={() =>
                     handleCopy('curl', curlSnippet, copy.copiedCurlAnnouncement)
                   }
-                  aria-label={copy.copyCurlAriaLabel}
                   className="min-h-[44px]"
                 >
                   {copyState?.target === 'curl' && copyState.ok ? (
@@ -1750,7 +1749,7 @@ export default function McpPlaygroundClient({
                           )
                         }
                         className={cn(
-                          'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                          'relative min-h-[44px] shrink-0 whitespace-nowrap border-0 bg-transparent px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
                           isActive
                             ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
                             : 'text-fg-secondary hover:text-fg-primary'
@@ -1773,7 +1772,6 @@ export default function McpPlaygroundClient({
                         copy.copiedOutputAnnouncement
                       )
                     }
-                    aria-label={copy.copyOutputAriaLabel}
                     className="min-h-[44px]"
                   >
                     {copyState?.target === 'output' && copyState.ok ? (
@@ -2090,7 +2088,6 @@ export default function McpPlaygroundClient({
                                   copy.copiedCurlAnnouncement
                                 )
                               }
-                              aria-label={copy.completionCopyCurlAriaLabel}
                               className="min-h-[44px]"
                             >
                               {copyState?.target === 'prompt-completion-curl' &&
@@ -2150,7 +2147,7 @@ export default function McpPlaygroundClient({
                                           onClick={() =>
                                             handleApplyPromptSuggestion(val)
                                           }
-                                          className="inline-flex min-h-[44px] min-w-0 items-center break-all rounded-[8px] px-[10px] py-[6px] font-mono text-[12px] text-fg-primary transition-colors hover:bg-brand-bg/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+                                          className="inline-flex min-h-[44px] min-w-0 items-center break-all rounded-[8px] border-0 bg-transparent px-[10px] py-[6px] font-mono text-[12px] text-fg-primary transition-colors hover:bg-brand-bg/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
                                         >
                                           {val}
                                         </button>
@@ -2240,7 +2237,7 @@ export default function McpPlaygroundClient({
                       );
                       setPromptArgsError(null);
                     }}
-                    className="inline-flex min-h-[44px] items-center gap-[6px] rounded-[6px] px-[10px] text-[12px] font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:min-h-[32px]"
+                    className="inline-flex min-h-[44px] items-center gap-[6px] rounded-[6px] border-0 bg-transparent px-[10px] text-[12px] font-medium text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary sm:min-h-[32px]"
                   >
                     <RouteUiIcon
                       name="arrowCounterclockwise"
@@ -2321,7 +2318,6 @@ export default function McpPlaygroundClient({
                       copy.copiedCurlAnnouncement
                     )
                   }
-                  aria-label={copy.promptsCopyCurlAriaLabel}
                   className="min-h-[44px]"
                 >
                   {copyState?.target === 'prompt-curl' && copyState.ok ? (
@@ -2407,7 +2403,7 @@ export default function McpPlaygroundClient({
                           )
                         }
                         className={cn(
-                          'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                          'relative min-h-[44px] shrink-0 whitespace-nowrap border-0 bg-transparent px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
                           isActive
                             ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
                             : 'text-fg-secondary hover:text-fg-primary'
@@ -2430,7 +2426,6 @@ export default function McpPlaygroundClient({
                         copy.copiedOutputAnnouncement
                       )
                     }
-                    aria-label={copy.promptsCopyOutputAriaLabel}
                     className="min-h-[44px]"
                   >
                     {copyState?.target === 'prompt-output' && copyState.ok ? (
@@ -2728,7 +2723,6 @@ export default function McpPlaygroundClient({
                               copy.copiedCurlAnnouncement
                             )
                           }
-                          aria-label={copy.completionCopyCurlAriaLabel}
                           className="min-h-[44px]"
                         >
                           {copyState?.target === 'resource-completion-curl' &&
@@ -2907,7 +2901,6 @@ export default function McpPlaygroundClient({
                       copy.copiedCurlAnnouncement
                     );
                   }}
-                  aria-label={copy.resourcesCopyCurlAriaLabel}
                   className="min-h-[44px]"
                 >
                   {copyState?.target === 'resource-curl' && copyState.ok ? (
@@ -3002,7 +2995,7 @@ export default function McpPlaygroundClient({
                           )
                         }
                         className={cn(
-                          'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                          'relative min-h-[44px] shrink-0 whitespace-nowrap border-0 bg-transparent px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
                           isActive
                             ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
                             : 'text-fg-secondary hover:text-fg-primary'
@@ -3025,7 +3018,6 @@ export default function McpPlaygroundClient({
                         copy.copiedOutputAnnouncement
                       )
                     }
-                    aria-label={copy.resourcesCopyOutputAriaLabel}
                     className="min-h-[44px]"
                   >
                     {copyState?.target === 'resource-output' && copyState.ok ? (
@@ -3141,7 +3133,7 @@ export default function McpPlaygroundClient({
                           )
                         }
                         className={cn(
-                          'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                          'relative min-h-[44px] shrink-0 whitespace-nowrap border-0 bg-transparent px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
                           isActive
                             ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
                             : 'text-fg-secondary hover:text-fg-primary'
@@ -3266,7 +3258,6 @@ export default function McpPlaygroundClient({
                     copy.digestCopiedCurlAnnouncement
                   )
                 }
-                aria-label={copy.digestCopyCurlAriaLabel}
                 className="min-h-[44px]"
               >
                 {copyState?.target === 'digest-curl' && copyState.ok ? (
@@ -3439,7 +3430,7 @@ export default function McpPlaygroundClient({
                   )
                 }
                 className={cn(
-                  'relative min-h-[44px] shrink-0 whitespace-nowrap px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
+                  'relative min-h-[44px] shrink-0 whitespace-nowrap border-0 bg-transparent px-[14px] text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ink-primary',
                   isActive
                     ? 'text-ink-primary after:absolute after:inset-x-0 after:bottom-0 after:border-b-[3px] after:border-solid after:border-ink-primary after:content-[""]'
                     : 'text-fg-secondary hover:text-fg-primary'
