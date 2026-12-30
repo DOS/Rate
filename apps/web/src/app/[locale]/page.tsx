@@ -1656,7 +1656,7 @@ export default async function Home({
             <h1 className="mt-[0px]! mb-[10px]! text-[clamp(2rem,4.4vw,2.85rem)]! leading-[1.14]! font-bold! tracking-[-0.03em]! text-fg-primary! sm:mb-[12px]!">
               {tRate('home.heroTitlePrefix')}{' '}
               <span
-                className="rate-hero-highlight rounded-[var(--rate-radius-btn)] border-[1px] border-solid px-[8px] py-[2px] text-crimson sm:px-[12px] sm:py-[4px]"
+                className="rate-hero-highlight rounded-[var(--rate-radius-btn)] border-[0px] border-solid px-[6px] py-[0px] leading-[1.45] text-crimson sm:border-[1px] sm:px-[12px] sm:py-[4px] sm:leading-[1.14]"
                 style={{
                   background:
                     'linear-gradient(135deg, rgba(216, 48, 48, 0.22), rgba(225, 29, 72, 0.12))',
