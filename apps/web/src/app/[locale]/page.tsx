@@ -82,7 +82,11 @@ import {
 } from '@/lib/item-directory';
 import { formatStorageLabel } from '@/lib/category-filters';
 import type { MasterProduct } from '@repo/shared-data';
-import { HomeIcon, HomeReviewStars } from '@/components/home/HomeIcon';
+import {
+  HomeIcon,
+  HomeReviewStars,
+  HomeSpriteIcon,
+} from '@/components/home/HomeIcon';
 import HomeHeroMessages from '@/components/home/HomeHeroMessages';
 import { compactHomeHeroProducts } from '@/components/home/compact-hero-products';
 import HeroSearchSsrFacade from '@/components/home/HeroSearchSsrFacade';
@@ -1641,20 +1645,18 @@ export default async function Home({
         style={{
           background:
             'radial-gradient(circle at 20% 20%, rgba(216, 48, 48, 0.16), transparent 45%), radial-gradient(circle at 80% 15%, rgba(99, 102, 241, 0.14), transparent 42%), linear-gradient(180deg, #0f1113 0%, #141821 100%)',
-          paddingTop: '4.5rem',
-          paddingBottom: '5rem',
         }}
       >
         <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-          <div className="relative mx-auto mb-[24px] max-w-[960px] py-[8px] text-center">
-            <div className="mb-[12px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[12px] py-[8px] text-[13px] font-semibold text-fg-primary">
+          <div className="relative mx-auto mb-[16px] max-w-[960px] py-[4px] text-center sm:mb-[20px]">
+            <div className="mb-[10px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary sm:mb-[12px] sm:py-[8px]">
               <HomeIcon name="shieldCheck" className="text-ink-success" />
               <span>{tRate('home.heroBadge')}</span>
             </div>
-            <h1 className="mt-[0px]! mb-[12px]! text-[clamp(2rem,4.4vw,2.85rem)]! leading-[1.14]! font-bold! tracking-[-0.03em]! text-fg-primary!">
+            <h1 className="mt-[0px]! mb-[10px]! text-[clamp(2rem,4.4vw,2.85rem)]! leading-[1.14]! font-bold! tracking-[-0.03em]! text-fg-primary! sm:mb-[12px]!">
               {tRate('home.heroTitlePrefix')}{' '}
               <span
-                className="inline-block rounded-[var(--rate-radius-btn)] border-[1px] border-solid px-[12px] py-[4px] text-crimson"
+                className="rate-hero-highlight rounded-[var(--rate-radius-btn)] border-[0px] border-solid px-[6px] py-[0px] leading-[1.45] text-crimson sm:border-[1px] sm:px-[12px] sm:py-[4px] sm:leading-[1.14]"
                 style={{
                   background:
                     'linear-gradient(135deg, rgba(216, 48, 48, 0.22), rgba(225, 29, 72, 0.12))',
@@ -1665,7 +1667,7 @@ export default async function Home({
               </span>{' '}
               {tRate('home.heroTitleSuffix')}
             </h1>
-            <p className="mx-auto! mb-[0px]! max-w-[760px] text-[20px]! leading-[1.6]! text-fg-secondary!">
+            <p className="mx-auto! mb-[0px]! max-w-[760px] text-[17px]! leading-[1.55]! text-fg-secondary! sm:text-[19px]! sm:leading-[1.6]!">
               {tRate('home.heroSubtitle')}
             </p>
           </div>
@@ -1705,35 +1707,59 @@ export default async function Home({
           </div>
 
           {/* Live Platform Telemetry Strip */}
-          <div className="mx-auto mt-[24px] max-w-[960px] pt-[8px]">
-            <div className="grid grid-cols-2 gap-[16px] text-center md:grid-cols-4">
-              <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
-                <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-primary">
-                  {formatNumber(platformStats.masterProductsCount, locale)}
+          <div className="mx-auto mt-[20px] max-w-[960px] pt-[4px]">
+            <div className="grid grid-cols-2 gap-[12px] text-center sm:gap-[16px] md:grid-cols-4">
+              <div className="rate-tabular flex h-full flex-col items-center justify-center gap-[4px] rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[12px] text-fg-primary sm:p-[14px]">
+                <div className="inline-flex items-center gap-[6px] text-[22px] font-bold tracking-[-0.02em] text-ink-primary sm:text-[24px]">
+                  <HomeSpriteIcon
+                    name="boxSeam"
+                    className="h-[18px] w-[18px] shrink-0 opacity-85"
+                  />
+                  <span>
+                    {formatNumber(platformStats.masterProductsCount, locale)}
+                  </span>
                 </div>
                 <div className="text-[13px] text-fg-secondary">
                   {tRate('home.statProducts')}
                 </div>
               </div>
-              <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
-                <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-info">
-                  {formatNumber(platformStats.priceObservationsCount, locale)}
+              <div className="rate-tabular flex h-full flex-col items-center justify-center gap-[4px] rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[12px] text-fg-primary sm:p-[14px]">
+                <div className="inline-flex items-center gap-[6px] text-[22px] font-bold tracking-[-0.02em] text-ink-info sm:text-[24px]">
+                  <HomeSpriteIcon
+                    name="graphUpArrow"
+                    className="h-[18px] w-[18px] shrink-0 opacity-85"
+                  />
+                  <span>
+                    {formatNumber(platformStats.priceObservationsCount, locale)}
+                  </span>
                 </div>
                 <div className="text-[13px] text-fg-secondary">
                   {tRate('home.statPricePoints')}
                 </div>
               </div>
-              <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
-                <div className="text-[24px] font-bold tracking-[-0.02em] text-ink-success">
-                  {formatNumber(platformStats.totalReviewsCount, locale)}
+              <div className="rate-tabular flex h-full flex-col items-center justify-center gap-[4px] rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[12px] text-fg-primary sm:p-[14px]">
+                <div className="inline-flex items-center gap-[6px] text-[22px] font-bold tracking-[-0.02em] text-ink-success sm:text-[24px]">
+                  <HomeSpriteIcon
+                    name="checkCircleFill"
+                    className="h-[18px] w-[18px] shrink-0 opacity-85"
+                  />
+                  <span>
+                    {formatNumber(platformStats.totalReviewsCount, locale)}
+                  </span>
                 </div>
                 <div className="text-[13px] text-fg-secondary">
                   {tRate('home.statReviews')}
                 </div>
               </div>
-              <div className="rate-tabular h-full rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[16px] text-fg-primary">
-                <div className="text-[24px] font-bold tracking-[-0.02em] text-fg-primary">
-                  {formatNumber(platformStats.merchantsCount, locale)}
+              <div className="rate-tabular flex h-full flex-col items-center justify-center gap-[4px] rounded-[14px] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] p-[12px] text-fg-primary sm:p-[14px]">
+                <div className="inline-flex items-center gap-[6px] text-[22px] font-bold tracking-[-0.02em] text-fg-primary sm:text-[24px]">
+                  <HomeSpriteIcon
+                    name="shop"
+                    className="h-[18px] w-[18px] shrink-0 text-fg-secondary opacity-85"
+                  />
+                  <span>
+                    {formatNumber(platformStats.merchantsCount, locale)}
+                  </span>
                 </div>
                 <div className="text-[13px] text-fg-secondary">
                   {tRate('home.statMerchants')}
@@ -1981,66 +2007,81 @@ export default async function Home({
                 </div>
 
                 <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
-                  {popularHomeBattles.map((battle) => (
-                    <div key={battle.versusSlug}>
-                      <IntentLink
-                        href={battle.versusHref}
-                        data-slot="link"
-                        className="rate-battle-card"
-                      >
-                        <div className="rate-battle-meta">
-                          <span>
-                            #{battle.productA.rank} vs #{battle.productB.rank}
+                  {popularHomeBattles.map((battle) => {
+                    const renderSide = (side: (typeof battle)['productA']) => {
+                      const sideSrcSet = side.thumbnail
+                        ? deviceImageSrcSet(side.thumbnail)
+                        : null;
+                      return (
+                        <div className="rate-battle-side flex min-w-0 flex-col items-center gap-[8px] text-center">
+                          <span
+                            className="rate-battle-thumb inline-flex items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated"
+                            aria-hidden="true"
+                          >
+                            <ProductImage
+                              loading="lazy"
+                              decoding="async"
+                              width={48}
+                              height={48}
+                              src={side.thumbnail || null}
+                              resizeWidth={96}
+                              srcSet={sideSrcSet ?? undefined}
+                              sizes={sideSrcSet ? '48px' : undefined}
+                              alt=""
+                              fallbackCategory={side.categorySlug}
+                              fallbackSize="fill"
+                            />
                           </span>
-                          <span>
-                            {battle.scoreDelta5 > 0.05
-                              ? tHome('scoreDeltaLabel', {
-                                  delta: formatStarsText(
-                                    battle.scoreDelta5,
-                                    locale
-                                  ),
-                                })
-                              : tHome('scoreTieLabel')}
-                          </span>
-                        </div>
-
-                        <div className="rate-battle-sides">
-                          <div className="rate-battle-side">
-                            <div className="rate-battle-name">
-                              {battle.productA.name}
-                            </div>
-                            <div className="rate-battle-score">
-                              <StarRating
-                                value={battle.productA.userScore5}
-                                digits={1}
-                                size="sm"
-                              />
-                            </div>
-                          </div>
-                          <span className="rate-battle-vs" aria-hidden="true">
-                            VS
-                          </span>
-                          <div className="rate-battle-side text-right">
-                            <div className="rate-battle-name">
-                              {battle.productB.name}
-                            </div>
-                            <div className="rate-battle-score">
-                              <StarRating
-                                value={battle.productB.userScore5}
-                                digits={1}
-                                size="sm"
-                              />
-                            </div>
+                          <div className="rate-battle-name">{side.name}</div>
+                          <div className="rate-battle-score">
+                            <StarRating
+                              value={side.userScore5}
+                              digits={1}
+                              size="sm"
+                            />
                           </div>
                         </div>
+                      );
+                    };
+                    return (
+                      <div key={battle.versusSlug}>
+                        <IntentLink
+                          href={battle.versusHref}
+                          data-slot="link"
+                          className="rate-battle-card"
+                        >
+                          <div className="rate-battle-meta">
+                            <span>
+                              #{battle.productA.rank} vs #{battle.productB.rank}
+                            </span>
+                            <span>
+                              {battle.scoreDelta5 > 0.05
+                                ? tHome('scoreDeltaLabel', {
+                                    delta: formatStarsText(
+                                      battle.scoreDelta5,
+                                      locale
+                                    ),
+                                  })
+                                : tHome('scoreTieLabel')}
+                            </span>
+                          </div>
 
-                        <span className="rate-battle-cta">
-                          {tHome('view1v1ScoreBtn')}
-                          <HomeIcon name="arrowRight" />
-                        </span>
-                      </IntentLink>
-                    </div>
-                  ))}
+                          <div className="rate-battle-sides">
+                            {renderSide(battle.productA)}
+                            <span className="rate-battle-vs" aria-hidden="true">
+                              VS
+                            </span>
+                            {renderSide(battle.productB)}
+                          </div>
+
+                          <span className="rate-battle-cta">
+                            {tHome('view1v1ScoreBtn')}
+                            <HomeIcon name="arrowRight" />
+                          </span>
+                        </IntentLink>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

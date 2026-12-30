@@ -64,7 +64,7 @@ describe('Section default padding cascade layer guard (DOS/Rate#3798)', () => {
     assertLayerOrderPrecedesBlocks('bootstrap.scss', bootstrapScss, true);
   });
 
-  it('layers legacy section { padding: 80px 0 80px; } inside @layer bootstrap-reboot in tailwind.css', () => {
+  it('layers tightened section { padding-block: clamp(2rem, 4vw, 3.25rem); } inside @layer bootstrap-reboot in tailwind.css', () => {
     const tailwindNoComments = stripComments(tailwindCss);
     const rebootBlockMatch = tailwindNoComments.match(
       /@layer\s+bootstrap-reboot\s*\{([\s\S]*?)\n\}/
@@ -77,8 +77,8 @@ describe('Section default padding cascade layer guard (DOS/Rate#3798)', () => {
 
     assert.match(
       rebootBody,
-      /(?:^|\n)\s*section\s*\{[^}]*padding:\s*80px\s+0\s+80px;[^}]*\}/,
-      '@layer bootstrap-reboot must keep legacy section { padding: 80px 0 80px; } below @layer utilities'
+      /(?:^|\n)\s*section\s*\{[^}]*padding-block:\s*clamp\(2rem,\s*4vw,\s*3\.25rem\);[^}]*\}/,
+      '@layer bootstrap-reboot must keep tightened section { padding-block: clamp(2rem, 4vw, 3.25rem); } below @layer utilities'
     );
 
     // Ensure no unlayered or non-reboot section rule exists in tailwind.css.
