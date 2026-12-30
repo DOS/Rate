@@ -352,6 +352,7 @@ async function main() {
       '/.well-known/agent-card.json',
       '/.well-known/ai-plugin.json',
       '/.well-known/api-catalog',
+      '/.well-known/security.txt',
     ]) {
       const res = localeProxy(
         makeReq(`https://mcp.rate.vn${wkPath}`, {
@@ -377,6 +378,7 @@ async function main() {
   for (const [rawPath, expectedPath] of [
     ['/.WELL-KNOWN/MCP.JSON', '/.well-known/mcp.json'],
     ['/.WELL-KNOWN/API-CATALOG', '/.well-known/api-catalog'],
+    ['/.Well-Known/Security.TXT', '/.well-known/security.txt'],
   ] as const) {
     const res = localeProxy(
       makeReq(`https://mcp.rate.vn${rawPath}`, {
@@ -429,6 +431,7 @@ async function main() {
           'Allow: /.well-known/agent-card.json$',
           'Allow: /.well-known/ai-plugin.json$',
           'Allow: /.well-known/api-catalog$',
+          'Allow: /.well-known/security.txt$',
           'Allow: /llms.txt$',
           'Allow: /llms-full.txt$',
           'Disallow: /',
@@ -512,7 +515,8 @@ async function main() {
     '/v1/openapi.json',
     '/api/v1/rate/products',
     '/health',
-    '/.well-known/security.txt',
+    '/.well-known/security.txt/extra',
+    '/.well-known/unknown.txt',
     '/sitemap.xml',
     '/foo.png',
     '/mcp/extra',
