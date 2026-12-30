@@ -1096,7 +1096,10 @@ async function handleIntentParsePost(
         'Rate limit exceeded. Maximum 60 shopping intent parse requests per minute.',
         baseNoStoreHeaders,
         rateLimitCheck.retryAfterSeconds,
-        rateLimitCheck
+        {
+          ...rateLimitCheck,
+          windowSeconds: INTENT_PARSE_WINDOW_SECONDS,
+        }
       );
       if (!isUsableResponse(rlRes)) {
         throw new Error('Malformed rate limit exceeded response');
@@ -1104,10 +1107,6 @@ async function handleIntentParsePost(
       rlRes.headers.set(
         'Retry-After',
         String(rateLimitCheck.retryAfterSeconds)
-      );
-      rlRes.headers.set(
-        'RateLimit-Policy',
-        `${rateLimitCheck.limit};w=${INTENT_PARSE_WINDOW_SECONDS}`
       );
       return ensureIntentParseHeaders(rlRes, allowOriginEcho, expectedOrigin);
     }
