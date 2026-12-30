@@ -16723,6 +16723,7 @@ export async function handleMcpHttpPost(
           const safeErrorResult = buildToolCallResult(
             {
               ok: false,
+              tool: sanitizeMcpPublicText(toolName, 80),
               error:
                 'Temporary service error while reading verified catalog data. Please retry shortly.',
               canonical_citation_url: CANONICAL_RATE_ORIGIN,
