@@ -28,14 +28,6 @@
   z-index: 1;
 }
 
-.rate-product-card-actions,
-.rate-product-card-title a,
-.rate-product-card-scores > *,
-.rate-product-card-price-delta {
-  position: relative;
-  z-index: 2;
-}
-
 .rate-product-card:hover,
 .rate-product-card:has(.rate-product-card-title a:focus-visible) {
   border-color: var(--rate-border-hover);
@@ -257,6 +249,15 @@
   padding: 0.125rem 0.375rem;
   font-size: var(--rate-text-min);
   white-space: nowrap;
+}
+
+/* Keep interactive controls, title link, and tooltip badges above the overlay. */
+.rate-product-card-actions,
+.rate-product-card-title a,
+.rate-product-card-scores > *,
+.rate-product-card-price-delta {
+  position: relative;
+  z-index: 2;
 }
 
 /* Product card title phone tap targets (WCAG 2.2 2.5.8; DOS/Rate#2244).
