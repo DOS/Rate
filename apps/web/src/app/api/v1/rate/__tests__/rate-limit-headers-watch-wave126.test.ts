@@ -612,7 +612,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPost,
         BUSINESS_MUTATION_RATE_LIMIT,
         BUSINESS_MUTATION_WINDOW_SECONDS,
-        'business POST 429'
+        'business POST 429',
+        `${BUSINESS_MUTATION_RATE_LIMIT};w=${BUSINESS_MUTATION_WINDOW_SECONDS}`
       );
 
       const throttledPatch = await businessRoute.PATCH(
@@ -626,7 +627,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPatch,
         BUSINESS_MUTATION_RATE_LIMIT,
         BUSINESS_MUTATION_WINDOW_SECONDS,
-        'business PATCH 429'
+        'business PATCH 429',
+        `${BUSINESS_MUTATION_RATE_LIMIT};w=${BUSINESS_MUTATION_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -698,7 +700,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPost,
         BUSINESS_LISTING_MUTATION_RATE_LIMIT,
         BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
-        'business listings POST 429'
+        'business listings POST 429',
+        `${BUSINESS_LISTING_MUTATION_RATE_LIMIT};w=${BUSINESS_LISTING_MUTATION_WINDOW_SECONDS}`
       );
 
       const throttledPatch = await businessListingsRoute.PATCH(
@@ -712,7 +715,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPatch,
         BUSINESS_LISTING_MUTATION_RATE_LIMIT,
         BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
-        'business listings PATCH 429'
+        'business listings PATCH 429',
+        `${BUSINESS_LISTING_MUTATION_RATE_LIMIT};w=${BUSINESS_LISTING_MUTATION_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -773,7 +777,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         BUSINESS_REVIEW_REPLY_RATE_LIMIT,
         BUSINESS_REVIEW_REPLY_WINDOW_SECONDS,
-        'business review reply POST 429'
+        'business review reply POST 429',
+        `${BUSINESS_REVIEW_REPLY_RATE_LIMIT};w=${BUSINESS_REVIEW_REPLY_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
