@@ -2498,7 +2498,7 @@ export default function PlacePhotoGallerySection({
                         height={48}
                         loading="lazy"
                         decoding="async"
-                        className="h-[48px] w-[64px] rounded-[6px] object-cover"
+                        className="aspect-[4/3] h-[48px] w-[64px] rounded-[6px] object-cover"
                       />
                     ) : null}
                     <div className="flex flex-col gap-[2px] text-[12px]">

@@ -9,7 +9,7 @@
     color-mix(in srgb, var(--rate-fg-primary) 14%, transparent);
   padding: 8px;
   max-width: calc(100vw - 24px);
-  max-height: min(70vh, 420px);
+  max-height: min(70dvh, 420px);
   overflow: auto;
 }
 

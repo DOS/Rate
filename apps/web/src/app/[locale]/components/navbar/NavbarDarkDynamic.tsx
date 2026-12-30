@@ -813,7 +813,7 @@ export function NavbarDarkDynamic({
                         aria-label={tNav('categories')}
                         className={
                           categoriesOpen
-                            ? `rate-nav-mega absolute top-[calc(100%+4px)] left-0 z-[120] hidden max-h-[calc(100vh-96px)] max-w-full flex-col overflow-hidden rounded-[12px] border-[1px] border-solid border-[var(--rate-border-strong)] bg-[var(--rate-bg-surface)] text-left whitespace-normal shadow-xl min-[992px]:flex ${
+                            ? `rate-nav-mega absolute top-[calc(100%+4px)] left-0 z-[120] hidden max-h-[calc(100dvh-96px)] max-w-full flex-col overflow-hidden rounded-[12px] border-[1px] border-solid border-[var(--rate-border-strong)] bg-[var(--rate-bg-surface)] text-left whitespace-normal shadow-xl min-[992px]:flex ${
                                 menuData.groups.length <= 1
                                   ? 'w-[min(300px,calc(100vw-32px))]'
                                   : menuData.groups.length === 2
