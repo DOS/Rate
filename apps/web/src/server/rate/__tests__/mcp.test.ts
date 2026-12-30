@@ -5883,11 +5883,22 @@ async function runMcpTestSuite() {
     }
   );
   const relDbErrText = await relDbErrRes.text();
-  assert.doesNotMatch(relDbErrText, /PGRST|item_relations/i);
+  assert.doesNotMatch(relDbErrText, /PGRST|rate\.item_relations/i);
+  const relDbErrBody = JSON.parse(relDbErrText) as {
+    result: {
+      isError: boolean;
+      structuredContent: { ok: boolean; tool: string; error: string };
+    };
+  };
+  assert.equal(relDbErrBody.result.isError, true);
+  assert.equal(relDbErrBody.result.structuredContent.ok, false);
   assert.equal(
-    (JSON.parse(relDbErrText) as { result: { isError: boolean } }).result
-      .isError,
-    true
+    relDbErrBody.result.structuredContent.tool,
+    'get_item_relations'
+  );
+  assert.doesNotMatch(
+    relDbErrBody.result.structuredContent.error,
+    /PGRST|item_relations/i
   );
 
   // 17. DOS/Rate#2182: get_bank_type_facets validation, happy path, empty fallback, and error sanitization
@@ -6045,11 +6056,22 @@ async function runMcpTestSuite() {
     }
   );
   const bankFacetsErrText = await bankFacetsErrRes.text();
-  assert.doesNotMatch(bankFacetsErrText, /PGRST|get_bank_type_facets/i);
+  assert.doesNotMatch(bankFacetsErrText, /PGRST|rate\.get_bank_type_facets/i);
+  const bankFacetsErrBody = JSON.parse(bankFacetsErrText) as {
+    result: {
+      isError: boolean;
+      structuredContent: { ok: boolean; tool: string; error: string };
+    };
+  };
+  assert.equal(bankFacetsErrBody.result.isError, true);
+  assert.equal(bankFacetsErrBody.result.structuredContent.ok, false);
   assert.equal(
-    (JSON.parse(bankFacetsErrText) as { result: { isError: boolean } }).result
-      .isError,
-    true
+    bankFacetsErrBody.result.structuredContent.tool,
+    'get_bank_type_facets'
+  );
+  assert.doesNotMatch(
+    bankFacetsErrBody.result.structuredContent.error,
+    /PGRST|get_bank_type_facets/i
   );
 
   // 17. DOS/Rate#2451: Additive localized display_name across MCP tools (vi, en, cs, missing/invalid fallback)
