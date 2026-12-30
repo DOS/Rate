@@ -67,8 +67,39 @@ assert.match(contentSrc, /aria-label=\{t\('trayTitle'\)\}/);
 assert.match(contentSrc, /<IntentLink\b/);
 assert.doesNotMatch(contentSrc, /from\s+['"]@\/lib\/navigation['"]/);
 assert.doesNotMatch(contentSrc, /<Link[\s>]/);
-// #2303: the fixed tray pads the scroll area so focus is never hidden under it.
-assert.match(contentSrc, /scroll-padding-bottom/);
+// #2303, #6949: the fixed tray publishes --rate-compare-tray-offset instead of
+// directly mutating scroll-padding-bottom so mobile dock clearance is preserved.
+assert.match(contentSrc, /--rate-compare-tray-offset/);
+assert.doesNotMatch(
+  contentSrc,
+  /(?:setProperty|removeProperty)\(\s*['"]scroll-padding-bottom['"]/
+);
+assert.match(
+  contentSrc,
+  /calc\(var\(--rate-mobile-dock-offset, 0px\) \+ \$\{trayClearancePx\}px\)/
+);
+
+const styleScss = readFileSync(
+  new URL('../../../app/style/scss/style.scss', import.meta.url),
+  'utf8'
+);
+assert.match(styleScss, /body\s*\{[\s\S]*?overflow-x:\s*clip\s*!important;/);
+assert.doesNotMatch(styleScss, /body\s*\{[\s\S]*?overflow-x:\s*hidden\b/);
+
+const customScss = readFileSync(
+  new URL('../../../app/style/scss/_custom.scss', import.meta.url),
+  'utf8'
+);
+assert.match(
+  customScss,
+  /scroll-padding-top:\s*calc\(5rem \+ var\(--rate-pdv-jump-clearance,\s*0px\)\)/
+);
+assert.match(
+  customScss,
+  /scroll-padding-bottom:\s*max\(\s*var\(--rate-mobile-dock-offset,\s*0px\),\s*var\(--rate-compare-tray-offset,\s*0px\),\s*env\(safe-area-inset-bottom,\s*0px\)\s*\)/
+);
+assert.doesNotMatch(customScss, /#main-content\s*\{[^}]*scroll-margin-top:/);
+assert.match(customScss, /\.rate-island-fallback\s*\{\s*min-height:\s*100svh;/);
 // #3911: honor #rate-compare-tray skip-link hash if activated before lazy mount.
 assert.match(
   contentSrc,

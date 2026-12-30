@@ -267,11 +267,22 @@
   }
 }
 
+// Ensure anchor jumps and focused controls clear the sticky navbar, optional
+// PDP jump bar, mobile dock, and compare tray (DOS/Rate#6949, #2303).
+html {
+  scroll-padding-top: calc(5rem + var(--rate-pdv-jump-clearance, 0px));
+  scroll-padding-bottom: max(
+    var(--rate-mobile-dock-offset, 0px),
+    var(--rate-compare-tray-offset, 0px),
+    env(safe-area-inset-bottom, 0px)
+  );
+}
+
 // A client-only page body (login, register, inspect) mounts after the
 // first paint. Its Suspense fallback fills the screen, so the footer starts
 // below the fold before and after it mounts instead of jumping (DOS/Rate#763).
 .rate-island-fallback {
-  min-height: 100vh;
+  min-height: 100svh;
 }
 
 // Skip link (DOS/Rate#764): hidden until it has focus, then shows above the
@@ -291,13 +302,9 @@
 
 // The skip link focuses <main> (tabindex -1) so the next Tab starts in the
 // content; the landmark itself is not a control and needs no focus ring.
+// Top clearance comes from html { scroll-padding-top } above (DOS/Rate#6949).
 #main-content:focus {
   outline: none;
-}
-
-// Leave room for the sticky navbar when jumping to #main-content (DOS/Rate#764).
-#main-content {
-  scroll-margin-top: 5rem;
 }
 
 // Phone header at 320px: brand, icon group and menu toggle need 327px of

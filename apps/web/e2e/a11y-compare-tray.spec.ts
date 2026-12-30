@@ -62,11 +62,15 @@ test.describe('with items in the tray', () => {
     await page.goto('/deals');
     await page.getByRole('button', { name: /xóa tất cả|clear all/i }).click();
     await expect(page.getByTestId('compare-tray-bar')).toHaveCount(0);
-    expect(
-      await page.evaluate(
-        () => document.documentElement.style.scrollPaddingBottom
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          document.documentElement.style.getPropertyValue(
+            '--rate-compare-tray-offset'
+          )
+        )
       )
-    ).toBe('');
+      .toBe('');
   });
 });
 

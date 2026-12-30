@@ -240,7 +240,7 @@ export default async function MethodologyPage({
 
       <section
         id="automated-benchmark"
-        className="scroll-mt-[88px] border-t-[1px] border-solid border-border-subtle bg-surface-subtle py-[36px] sm:py-[48px]"
+        className="scroll-mt-[8px] border-t-[1px] border-solid border-border-subtle bg-surface-subtle py-[36px] sm:py-[48px]"
       >
         <div className="mx-auto w-full max-w-[1140px] px-[12px] sm:px-[16px]">
           <h2 className="mt-[0px] mb-[8px] text-[22px] font-bold text-fg-primary">
@@ -258,7 +258,7 @@ export default async function MethodologyPage({
               <Card
                 key={bench.slug}
                 id={bench.slug}
-                className="scroll-mt-[88px]"
+                className="scroll-mt-[8px]"
               >
                 <CardContent className="p-[20px]">
                   <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">

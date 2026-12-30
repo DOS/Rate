@@ -299,7 +299,16 @@ describe('PDV mobile CLS elimination and below-fold CSS containment (DOS/Rate#39
       '#offers-table must not apply content-visibility: auto (preserves body.innerText() price verdicts)'
     );
 
-    // Anchor scroll-margin-top must remain active on all jump targets.
+    // Anchor clearance comes from global html { scroll-padding-top } in
+    // _custom.scss (DOS/Rate#6949) so offsets are never double-counted.
+    const customScss = readFileSync(
+      join(webSrcDir, 'app/style/scss/_custom.scss'),
+      'utf8'
+    );
+    assert.match(
+      customScss,
+      /html\s*\{[^}]*scroll-padding-top:\s*calc\(5rem \+ var\(--rate-pdv-jump-clearance,\s*0px\)\)/
+    );
     for (const id of [
       '#offers-table',
       '#pdv-price-history',
@@ -307,10 +316,10 @@ describe('PDV mobile CLS elimination and below-fold CSS containment (DOS/Rate#39
       '#specs-section',
       '#jreviews-section',
     ]) {
-      assert.match(
+      assert.doesNotMatch(
         compiledProductCss,
-        new RegExp(`${id}[^\\{]*\\{[^\\}]*scroll-margin-top:5rem`),
-        `${id} must preserve scroll-margin-top: 5rem`
+        new RegExp(`${id}[^\\{]*\\{[^\\}]*scroll-margin-top:`),
+        `${id} must not duplicate scroll-margin-top on top of global scroll-padding-top`
       );
     }
   });
