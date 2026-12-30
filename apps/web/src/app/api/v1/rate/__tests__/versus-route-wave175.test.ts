@@ -786,12 +786,17 @@ describe('Wave 175: /api/v1/rate/versus 503 outages, URL bounds, nosniff, and te
                 500,
                 'polluted Object.prototype.name must not forge 503'
               );
-              const body = (await res.json()) as { ok: boolean; error: string };
+              const body = (await res.json()) as {
+                ok: boolean;
+                error: string;
+                code: string;
+              };
               assert.equal(body.ok, false);
               assert.equal(
                 body.error,
                 'Failed to compute 1v1 Head-to-Head Rate versus verdict'
               );
+              assert.equal(body.code, 'INTERNAL_ERROR');
             }
           );
         }

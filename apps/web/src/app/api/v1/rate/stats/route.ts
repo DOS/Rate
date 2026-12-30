@@ -633,7 +633,8 @@ export async function GET(request?: Request) {
         500,
         'Failed to fetch platform stats',
         safeIsError(error) ? error : undefined,
-        PUBLIC_API_ERROR_HEADERS
+        PUBLIC_API_ERROR_HEADERS,
+        'INTERNAL_ERROR'
       );
     }
   }
@@ -764,7 +765,8 @@ async function handleStatsGet(request?: Request): Promise<NextResponse> {
       500,
       'Failed to fetch platform stats',
       safeIsError(error) ? error : undefined,
-      PUBLIC_API_ERROR_HEADERS
+      PUBLIC_API_ERROR_HEADERS,
+      'INTERNAL_ERROR'
     );
   }
 }

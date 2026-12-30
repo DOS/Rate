@@ -284,6 +284,7 @@ async function testRoute400Responses() {
     ok: false,
     error:
       'Missing or invalid ?slugs= parameter (provide 1 to 4 comma-separated master product slugs)',
+    code: 'INVALID_QUERY',
   });
 
   const invalidCompareRes = await compareRoute.GET(
@@ -303,6 +304,7 @@ async function testRoute400Responses() {
     ok: false,
     error:
       'Missing or invalid ?slugs= parameter (provide 1 to 4 comma-separated master product slugs)',
+    code: 'INVALID_QUERY',
   });
 }
 

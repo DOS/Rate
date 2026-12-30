@@ -424,6 +424,7 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
                 assert.deepEqual(await res.json(), {
                   ok: false,
                   error: 'Failed to optimize combo cart',
+                  code: 'INTERNAL_ERROR',
                 });
               }
             );
@@ -453,6 +454,7 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
             assert.deepEqual(await res.json(), {
               ok: false,
               error: 'Failed to optimize combo cart',
+              code: 'INTERNAL_ERROR',
             });
           }
         );
@@ -463,6 +465,10 @@ describe('Wave 177: /api/v1/rate/combo-cart 503 outages, URL bounds, and nosniff
           );
           const revokedRes = await route.GET(revokedReq);
           assertErrorResponseInvariants(revokedRes, 500, 'revoked Proxy');
+          assert.equal(
+            ((await revokedRes.json()) as { code?: string }).code,
+            'INTERNAL_ERROR'
+          );
 
           const throwingNextUrlReq = {
             headers: new Headers({ 'x-forwarded-for': '198.51.100.183' }),

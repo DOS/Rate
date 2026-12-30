@@ -590,7 +590,8 @@ export async function GET(request: NextRequest) {
         500,
         'Failed to optimize combo cart',
         safeIsError(error) ? error : undefined,
-        fallbackHeaders
+        fallbackHeaders,
+        'INTERNAL_ERROR'
       );
     }
   }
@@ -763,7 +764,8 @@ async function handleComboCartGet(request: NextRequest) {
       500,
       'Failed to optimize combo cart',
       safeIsError(error) ? error : undefined,
-      errorHeaders
+      errorHeaders,
+      'INTERNAL_ERROR'
     );
   }
 }
