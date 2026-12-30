@@ -299,7 +299,7 @@ export default async function CategoriesPage({ params }: PageProps) {
       locale={resolvedLocale}
       populatedCategorySlugs={populatedCategorySlugs}
     >
-      <div className="min-h-screen bg-canvas pb-[48px]">
+      <div className="min-h-svh bg-canvas pb-[48px]">
         <JsonLd data={structuredData} />
 
         {/* Compact Dark Obsidian Header */}
