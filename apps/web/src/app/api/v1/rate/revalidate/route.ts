@@ -199,6 +199,7 @@ const REVALIDATE_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers':
     'Content-Type, Authorization, X-Rate-Revalidate-Token',
   'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 const RevalidateRequestSchema = z
