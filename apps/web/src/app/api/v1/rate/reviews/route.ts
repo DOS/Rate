@@ -774,7 +774,8 @@ async function handleReviewsGet(request: NextRequest): Promise<NextResponse> {
       return rateLimitExceededResponse(
         verdict.message,
         REVIEWS_GET_ERROR_HEADERS,
-        60
+        60,
+        { windowSeconds: 60 }
       );
     }
 

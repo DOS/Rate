@@ -405,6 +405,19 @@ describe('Wave 181: GET /api/v1/rate/reviews 503 outages, URL bounds, nosniff, a
             assert.ok(res429, 'expected 429 after 60 GET requests');
             assertGetErrorInvariants(res429, 429, 'GET 429');
             assert.equal(res429.headers.get('retry-after'), '60');
+            assert.equal(res429.headers.get('ratelimit-limit'), '60');
+            assert.equal(res429.headers.get('ratelimit-remaining'), '0');
+            assert.equal(res429.headers.get('ratelimit-reset'), '60');
+            assert.equal(res429.headers.get('ratelimit-policy'), '60;w=60');
+            const exposed429 = (
+              res429.headers.get('access-control-expose-headers') ?? ''
+            )
+              .split(',')
+              .map((h) => h.trim().toLowerCase());
+            assert.ok(
+              exposed429.includes('ratelimit-policy'),
+              'GET 429 must expose RateLimit-Policy in Access-Control-Expose-Headers'
+            );
             const body429 = (await res429.json()) as {
               ok: boolean;
               code: string;
