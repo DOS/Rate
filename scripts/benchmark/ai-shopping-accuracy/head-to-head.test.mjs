@@ -7,12 +7,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  CANONICAL_RATE_CATEGORIES,
   extractCitationUrls,
   extractFakeSaleSignals,
   extractIsoTimestamps,
   extractJsonObjectFromText,
   normalizeLlmShoppingOutput,
   parseFlexibleVndPrice,
+  parseRateCanonicalUrlParts,
   parseVietnameseVndExpressions,
 } from './llm-adapter.mjs';
 import {
@@ -3032,5 +3034,105 @@ test('issue #6339: redactAndBoundErrorText redacts escaped single-quoted credent
       assert.equal(out, expected, `${label}: unexpected output`);
       assert.ok(elapsedMs < 20, `${label}: took ${elapsedMs.toFixed(2)}ms (expected < 20ms)`);
     }
+  }
+});
+
+test('issue #6819: CANONICAL_RATE_CATEGORIES stays in exact parity with ALL_CANONICAL_CATEGORY_SLUGS', () => {
+  const sourcePath = path.resolve(
+    __dirname,
+    '../../../apps/web/src/lib/canonical-category-slugs.ts'
+  );
+  const source = fs.readFileSync(sourcePath, 'utf8');
+  const match =
+    /export const ALL_CANONICAL_CATEGORY_SLUGS\s*:\s*readonly\s+CanonicalCategorySlug\[\]\s*=\s*\[([\s\S]*?)\]\s*as const;/.exec(
+      source
+    );
+  assert.ok(match, 'Failed to locate ALL_CANONICAL_CATEGORY_SLUGS array literal');
+
+  // Ensure the array body only contains single-quoted slug literals and commas/whitespace.
+  const withoutStrings = match[1].replace(/'[a-z0-9-]+'/g, '').replace(/[\s,]/g, '');
+  assert.equal(
+    withoutStrings,
+    '',
+    `Unexpected tokens in ALL_CANONICAL_CATEGORY_SLUGS: ${withoutStrings}`
+  );
+
+  const canonicalSlugs = [...match[1].matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]);
+  assert.ok(canonicalSlugs.length > 0, 'ALL_CANONICAL_CATEGORY_SLUGS must not be empty');
+  const canonicalSet = new Set(canonicalSlugs);
+  assert.equal(
+    canonicalSet.size,
+    canonicalSlugs.length,
+    'ALL_CANONICAL_CATEGORY_SLUGS must not contain duplicate slugs'
+  );
+
+  const missingInAdapter = [...canonicalSet].filter(
+    (slug) => !CANONICAL_RATE_CATEGORIES.has(slug)
+  );
+  const extraInAdapter = [...CANONICAL_RATE_CATEGORIES].filter(
+    (slug) => !canonicalSet.has(slug)
+  );
+  assert.deepEqual(
+    { missingInAdapter, extraInAdapter },
+    { missingInAdapter: [], extraInAdapter: [] },
+    'CANONICAL_RATE_CATEGORIES must exactly match ALL_CANONICAL_CATEGORY_SLUGS'
+  );
+
+  // Explicit regression checks for newly synced and removed stale categories.
+  assert.deepEqual(
+    parseRateCanonicalUrlParts('https://rate.vn/air-conditioners/daikin-ftkb25'),
+    {
+      category: 'air-conditioners',
+      slug: 'daikin-ftkb25',
+      directCategoryRoot: true,
+    }
+  );
+  assert.deepEqual(
+    parseRateCanonicalUrlParts('https://rate.vn/vi/air-conditioners/daikin-ftkb25'),
+    {
+      category: 'air-conditioners',
+      slug: 'daikin-ftkb25',
+      directCategoryRoot: false,
+    }
+  );
+  assert.equal(
+    parseRateCanonicalUrlParts('https://rate.vn/keyboards/logitech-mx-keys'),
+    null
+  );
+  assert.equal(
+    parseRateCanonicalUrlParts('https://rate.vn/vi/keyboards/logitech-mx-keys'),
+    null
+  );
+
+  for (const slug of canonicalSet) {
+    assert.deepEqual(
+      parseRateCanonicalUrlParts(`https://rate.vn/${slug}/sample-item`),
+      {
+        category: slug,
+        slug: 'sample-item',
+        directCategoryRoot: true,
+      },
+      `Expected canonical category "${slug}" to be accepted`
+    );
+  }
+
+  for (const staleSlug of [
+    'keyboards',
+    'mice',
+    'speakers',
+    'routers',
+    'power-banks',
+    'chargers',
+    'ssds',
+    'gpus',
+    'cpus',
+    'smart-home',
+    'appliances',
+  ]) {
+    assert.equal(
+      parseRateCanonicalUrlParts(`https://rate.vn/${staleSlug}/sample-item`),
+      null,
+      `Expected stale category "${staleSlug}" to be rejected`
+    );
   }
 });

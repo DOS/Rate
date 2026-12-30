@@ -19,26 +19,47 @@ import {
   parseVndPrice,
 } from './scorer.mjs';
 
-const CANONICAL_RATE_CATEGORIES = new Set([
+// Keep in exact parity with `ALL_CANONICAL_CATEGORY_SLUGS` in
+// `apps/web/src/lib/canonical-category-slugs.ts`.
+export const CANONICAL_RATE_CATEGORIES = new Set([
   'smartphones',
-  'laptops',
   'tablets',
-  'earbuds',
+  'laptops',
   'smartwatches',
-  'monitors',
+  'earbuds',
   'tvs',
+  'air-conditioners',
+  'refrigerators',
+  'washing-machines',
+  'air-purifiers',
+  'bank-savings',
+  'internet-telecom',
+  'supplements',
+  'cosmetics',
+  'mother-baby',
+  'restaurants',
+  'cafes',
+  'hotels',
+  'homestays',
+  'dental-clinics',
+  'gyms-fitness',
+  'spas-aesthetics',
+  'english-centers',
+  'credit-cards',
+  'monitors',
   'cameras',
-  'keyboards',
-  'mice',
-  'speakers',
-  'routers',
-  'power-banks',
-  'chargers',
-  'ssds',
-  'gpus',
-  'cpus',
-  'smart-home',
-  'appliances',
+  'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
+  'chains',
+  'banks',
+  'bank-branches',
+  'hosting-providers',
+  'telecom-providers',
+  'hospitals-clinics',
+  'schools',
 ]);
 
 const VALID_PRICE_TRUTH_VERDICTS = new Set([
@@ -562,7 +583,7 @@ function cleanExtractedUrl(rawUrl) {
   return url;
 }
 
-function parseRateCanonicalUrlParts(urlStr) {
+export function parseRateCanonicalUrlParts(urlStr) {
   try {
     const parsed = new URL(urlStr);
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
