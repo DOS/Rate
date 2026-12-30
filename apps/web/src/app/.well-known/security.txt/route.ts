@@ -49,6 +49,8 @@ function buildSecurityTxtBody(): string {
     `Expires: ${expires}`,
     'Preferred-Languages: vi, en',
     'Canonical: https://rate.vn/.well-known/security.txt',
+    'Canonical: https://api.rate.vn/.well-known/security.txt',
+    'Canonical: https://mcp.rate.vn/.well-known/security.txt',
     'Policy: https://github.com/DOS/Rate/blob/main/SECURITY.md',
     '',
   ].join('\n');
