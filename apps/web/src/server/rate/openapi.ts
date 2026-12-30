@@ -2886,7 +2886,21 @@ function buildBaseRateOpenApiSpec(
               'An Item slug with several sizes (`code: "SIZE_REQUIRED"`), an account without a confirmed email (`code: "EMAIL_NOT_VERIFIED"`), or a non-retail place/organization entity (`code: "NON_RETAIL_ENTITY"`).'
             ),
             '429': errorResponse(
-              'More than 100 active alerts (`code: "RATE_LIMITED"`).'
+              'More than 100 active alerts (`code: "RATE_LIMITED"`). Enforced by the `rate.upsert_price_alert` database quota cap (SQLSTATE `54000`), not a sliding-window HTTP rate limiter, so `RateLimit-*` headers (`RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`) are omitted.',
+              {
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying after hitting the 100-active-alert quota.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes `Retry-After` to cross-origin browsers on 429 responses (omitting `RateLimit-*`).',
+                  schema: { type: 'string', example: 'Retry-After' },
+                },
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+              }
             ),
             '502': errorResponse(
               'The alert could not be stored (database error); nothing was saved.'

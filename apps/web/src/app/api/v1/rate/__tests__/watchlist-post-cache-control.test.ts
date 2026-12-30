@@ -375,6 +375,41 @@ async function testBehavioralCacheHeaders() {
       resRpcReject,
       `POST RPC ${sqlstate} (${expectedStatus})`
     );
+    if (expectedStatus === 429) {
+      assert.equal(resRpcReject.headers.get('retry-after'), '60');
+      assert.equal(
+        resRpcReject.headers.get('access-control-expose-headers'),
+        'Retry-After'
+      );
+      assert.equal(
+        resRpcReject.headers.get('cache-control'),
+        'private, no-store'
+      );
+      assert.equal(
+        resRpcReject.headers.get('x-content-type-options'),
+        'nosniff'
+      );
+      for (const rlHeader of [
+        'ratelimit-limit',
+        'ratelimit-remaining',
+        'ratelimit-reset',
+        'ratelimit-policy',
+      ]) {
+        assert.equal(
+          resRpcReject.headers.get(rlHeader),
+          null,
+          `POST RPC 54000 (429) must omit ${rlHeader}`
+        );
+      }
+      for (const [headerName] of resRpcReject.headers.entries()) {
+        assert.ok(
+          !headerName.toLowerCase().startsWith('ratelimit-'),
+          `POST RPC 54000 (429) must emit zero RateLimit-* headers, found ${headerName}`
+        );
+      }
+      const body429 = (await resRpcReject.json()) as { code?: string };
+      assert.equal(body429.code, 'RATE_LIMITED');
+    }
   }
 
   // 12. POST 502 PERSIST_FAILED
@@ -475,6 +510,11 @@ function testStaticRouteSource() {
     src,
     /const\s+WATCHLIST_POST_HEADERS\b[\s\S]*?'Cache-Control':\s*'private, no-store'/,
     'watchlist/route.ts must declare WATCHLIST_POST_HEADERS with private, no-store'
+  );
+  assert.match(
+    src,
+    /function\s+buildWatchlist429Headers\s*\(/,
+    'watchlist/route.ts must declare buildWatchlist429Headers()'
   );
 
   const postStart = src.indexOf('export async function POST(');

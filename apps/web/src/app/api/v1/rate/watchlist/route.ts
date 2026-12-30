@@ -449,6 +449,19 @@ const WATCHLIST_POST_HEADERS: Record<string, string> = {
   'Cache-Control': 'private, no-store',
 };
 
+function buildWatchlist429Headers(): Record<string, string> {
+  const headers: Record<string, string> = { ...WATCHLIST_POST_HEADERS };
+  delete headers['RateLimit-Limit'];
+  delete headers['RateLimit-Remaining'];
+  delete headers['RateLimit-Reset'];
+  delete headers['RateLimit-Policy'];
+  headers['Retry-After'] = '60';
+  headers['X-Content-Type-Options'] = 'nosniff';
+  headers['Cache-Control'] = 'private, no-store';
+  headers['Access-Control-Expose-Headers'] = 'Retry-After';
+  return headers;
+}
+
 const WATCHLIST_GET_ERROR_HEADERS: Record<string, string> = {
   ...WATCHLIST_CORS_HEADERS,
   'Cache-Control': 'no-store',
@@ -1308,7 +1321,7 @@ export async function POST(request: NextRequest) {
           status: rejection.status,
           headers:
             rejection.status === 429
-              ? { ...WATCHLIST_POST_HEADERS, 'Retry-After': '60' }
+              ? buildWatchlist429Headers()
               : WATCHLIST_POST_HEADERS,
         }
       );
