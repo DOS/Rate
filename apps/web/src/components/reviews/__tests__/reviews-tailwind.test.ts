@@ -409,8 +409,8 @@ function main() {
     );
     assert.match(
       jreviewsSrc,
-      /<p className="mb-\[8px\]! text-status-warn-fg!">/,
-      'JReviewsSection delete-confirm prompt must override style.scss paragraph color'
+      /<DialogDescription id=\{`review-delete-desc-\$\{rev\.id\}`\}>/,
+      'JReviewsSection delete-confirm prompt must use DialogDescription (unlayered .description overrides style.scss paragraph color)'
     );
   }
 
