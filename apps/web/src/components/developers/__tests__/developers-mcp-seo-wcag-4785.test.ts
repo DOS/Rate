@@ -17,6 +17,12 @@ import {
   buildMerchantDetailJsonLd,
   developersWebApiJsonLd,
 } from '../../../lib/seo';
+import {
+  MCP_PROMPT_DEFINITIONS,
+  MCP_RESOURCE_DEFINITIONS,
+  MCP_RESOURCE_TEMPLATE_DEFINITIONS,
+  MCP_TOOL_DEFINITIONS,
+} from '../../../server/rate/mcp';
 import ClientMessagesDeltaProvider from '../../providers/ClientMessagesDeltaProvider';
 import ApiPlaygroundClient, {
   clearPlaygroundTimer,
@@ -518,5 +524,73 @@ describe('/developers & /mcp SEO, Speakable, WCAG 2.2 AA, and live region (DOS/R
       /path:\s*'https:\/\/api\.rate\.vn\/v1\/(?:combo-cart|og)/,
       'ApiPlaygroundClient.tsx must not switch playground fetch paths cross-origin'
     );
+  });
+
+  it('renders a dynamic 4-counter MCP surface summary strip (21/4/9/6) with localized labels on /mcp (DOS/Rate#6727)', () => {
+    const src = readFileSync(
+      join(webSrcDir, 'app/[locale]/mcp/page.tsx'),
+      'utf8'
+    );
+
+    // Keep published MCP surface counts strictly unchanged
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
+    assert.equal(MCP_RESOURCE_DEFINITIONS.length, 4);
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 6);
+
+    // All 4 definition arrays are imported and wired dynamically into surfaceSummaryItems
+    for (const defName of [
+      'MCP_TOOL_DEFINITIONS',
+      'MCP_RESOURCE_DEFINITIONS',
+      'MCP_RESOURCE_TEMPLATE_DEFINITIONS',
+      'MCP_PROMPT_DEFINITIONS',
+    ] as const) {
+      assert.match(
+        src,
+        new RegExp(
+          `import\\s*\\{[\\s\\S]*?\\b${defName}\\b[\\s\\S]*?\\}\\s*from\\s*'@/server/rate/mcp'`
+        ),
+        `mcp/page.tsx must import ${defName} from @/server/rate/mcp`
+      );
+      assert.match(
+        src,
+        new RegExp(`count:\\s*${defName}\\.length`),
+        `mcp/page.tsx must derive summary count dynamically from ${defName}.length`
+      );
+    }
+
+    // Localized labels declared in interface, vi, and en copy
+    for (const labelKey of [
+      'surfaceToolsLabel',
+      'surfaceResourcesLabel',
+      'surfaceResourceTemplatesLabel',
+      'surfacePromptsLabel',
+    ] as const) {
+      const matches = src.match(new RegExp(`\\b${labelKey}:`, 'g')) ?? [];
+      assert.equal(
+        matches.length,
+        3,
+        `mcp/page.tsx must declare ${labelKey} in interface, vi, and en copy`
+      );
+    }
+
+    // Responsive 2x2 mobile / 4-col sm+ semantic <dl> strip using design tokens
+    const dlMatch = src.match(
+      /<dl[\s\S]*?data-testid="mcp-surface-summary"[\s\S]*?<\/dl>/
+    );
+    assert.ok(
+      dlMatch,
+      'mcp/page.tsx must render <dl data-testid="mcp-surface-summary">'
+    );
+    const dl = dlMatch[0];
+    assert.match(dl, /\bgrid-cols-2\b/);
+    assert.match(dl, /\bsm:grid-cols-4\b/);
+    assert.match(dl, /\bborder-border-subtle\b/);
+    assert.match(dl, /\bbg-elevated\b/);
+    assert.match(dl, /\btext-fg-secondary\b/);
+    assert.match(dl, /\btext-fg-primary\b/);
+    assert.match(dl, /\bmin-w-0\b/);
+    assert.match(dl, /<dt\b/);
+    assert.match(dl, /<dd\b/);
   });
 });
