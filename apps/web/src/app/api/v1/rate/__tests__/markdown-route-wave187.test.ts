@@ -809,6 +809,7 @@ describe('Wave 187: GET /api/v1/rate/markdown control-char query guards and comb
             assert.ok(Number(res500.headers.get('ratelimit-reset')) >= 1);
             assert.deepEqual(await res500.json(), {
               ok: false,
+              code: 'INTERNAL_ERROR',
               error: 'Failed to render Markdown view',
             });
           }

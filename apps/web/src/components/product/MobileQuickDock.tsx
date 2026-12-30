@@ -902,7 +902,7 @@ export default function MobileQuickDock({
               className={cn(dockActionBase, dockActionPrimary)}
             >
               <SpriteIcon
-                name="star"
+                name="starFill"
                 className="shrink-0 text-[14px]"
                 aria-hidden="true"
               />

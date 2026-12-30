@@ -319,7 +319,10 @@ function shapeSignals(signals: BuyOrWaitSignals): Record<string, unknown> {
   };
 }
 
-export function formatBuyOrWaitMarkdown(result: BuyOrWaitResult): string {
+export function formatBuyOrWaitMarkdown(
+  result: BuyOrWaitResult,
+  options?: { readonly freshnessSource?: 'cache_snapshot' }
+): string {
   const locale = result.locale;
   const safeSlug = sanitizeOutputText(result.slug, MAX_BUY_OR_WAIT_SLUG_CHARS);
   const canonicalUrl = encodeMarkdownLinkUrl(
@@ -397,11 +400,15 @@ export function formatBuyOrWaitMarkdown(result: BuyOrWaitResult): string {
     }
   }
 
+  const updatedLabel =
+    options?.freshnessSource === 'cache_snapshot'
+      ? 'unknown'
+      : sanitizeOutputText(result.observedAt, 64);
   lines.push('');
   lines.push(
     locale === 'vi'
-      ? `Nguồn: [rate.vn](${canonicalUrl}) | Cập nhật: ${sanitizeOutputText(result.observedAt, 64)}`
-      : `Source: [rate.vn](${canonicalUrl}) | Updated: ${sanitizeOutputText(result.observedAt, 64)}`
+      ? `Nguồn: [rate.vn](${canonicalUrl}) | Cập nhật: ${updatedLabel}`
+      : `Source: [rate.vn](${canonicalUrl}) | Updated: ${updatedLabel}`
   );
 
   const joined = stripTypographicDashes(lines.join('\n'));
@@ -481,6 +488,7 @@ export async function executeAdviseBuyOrWait(
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -500,6 +508,7 @@ export async function executeAdviseBuyOrWait(
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -507,7 +516,10 @@ export async function executeAdviseBuyOrWait(
 
   const data = serviceResult.data;
   const canonicalUrl = toCanonicalRateCitationUrl(data.canonicalUrl);
-  const observedAt = resolveValidIsoTimestamp(data.observedAt) ?? snapshotAt;
+  const dbObservedAt = resolveValidIsoTimestamp(data.observedAt);
+  const usedCacheSnapshot =
+    serviceResult.freshnessSource === 'cache_snapshot' || dbObservedAt === null;
+  const observedAt = dbObservedAt ?? snapshotAt;
   const sanitizedReasons = data.reasons
     .slice(0, 4)
     .map((reason) => sanitizeOutputText(reason, 280));
@@ -536,8 +548,12 @@ export async function executeAdviseBuyOrWait(
     reasons: sanitizedReasons,
     signals: shapeSignals(normalizedResult.signals),
     degraded: Boolean(serviceResult.degraded),
-    summary_markdown: formatBuyOrWaitMarkdown(normalizedResult),
+    summary_markdown: formatBuyOrWaitMarkdown(
+      normalizedResult,
+      usedCacheSnapshot ? { freshnessSource: 'cache_snapshot' } : undefined
+    ),
     canonical_citation_url: canonicalUrl,
     observed_at: observedAt,
+    ...(usedCacheSnapshot ? { freshness_source: 'cache_snapshot' } : {}),
   });
 }

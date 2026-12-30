@@ -1880,21 +1880,31 @@ function formatMarkdownItemLine(
     parts.push(formatCatalogValue(price, currency, locale));
   }
 
+  const ratingSource = firstNonEmptyString(rec, ['rating_source']);
   const stars = firstFiniteNumber(rec, [
     'bayesian_rating_5',
     'rating_5',
     'average_rating_5',
     'user_rating_5',
   ]);
+  const hasExpertField =
+    firstFiniteNumber(rec, ['expert_rating_10', 'expert_score_10']) !== null;
   if (stars !== null && stars > 0) {
-    parts.push(formatStarsText(stars, locale, 1));
+    parts.push(
+      ratingSource === 'expert' && !hasExpertField
+        ? `${expertLabel}: ${formatStarsText(stars, locale, 1)}`
+        : formatStarsText(stars, locale, 1)
+    );
   }
 
-  const expertRaw = firstFiniteNumber(rec, [
-    'expert_rating_10',
-    'expert_score_10',
-    'jreviews_score_10',
-  ]);
+  // When rating_source is present, jreviews_score_10 is already represented by
+  // rating_5 with explicit provenance, so avoid duplicating or mislabeling it.
+  const expertRaw = firstFiniteNumber(
+    rec,
+    ratingSource !== null
+      ? ['expert_rating_10', 'expert_score_10']
+      : ['expert_rating_10', 'expert_score_10', 'jreviews_score_10']
+  );
   if (expertRaw !== null && expertRaw > 0) {
     const expertStars = formatExpertStarsText(expertRaw, locale);
     if (expertStars) {

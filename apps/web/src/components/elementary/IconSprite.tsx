@@ -25,6 +25,7 @@ import {
  */
 export const SPRITE_ICON_NAMES = Object.freeze([
   'star',
+  'starFill',
   'patchCheckFill',
   'bell',
   'bellFill',
@@ -100,7 +101,7 @@ const MAX_REF_PROTO_DEPTH = 32;
 const STAR_ROW_INDICES = Object.freeze([0, 1, 2, 3, 4] as const);
 
 /** Bump when a symbol in the file changes: the file is cached for a day. */
-const SPRITE_URL = '/img/icons.svg?v=3';
+const SPRITE_URL = '/img/icons.svg?v=4';
 
 const iconHref = (name: SpriteIconName) => `${SPRITE_URL}#rate-icon-${name}`;
 

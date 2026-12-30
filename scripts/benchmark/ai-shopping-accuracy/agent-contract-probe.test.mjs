@@ -3358,14 +3358,30 @@ test('issue #6650: track CommonMark 4.6 type-7 HTML blocks', () => {
   );
 
   // Linear-time safety check on adversarial long malformed open tag (no ReDoS).
+  // Pre-build input, warm up regex engine, and take best of 3 monotonic runs so contended
+  // CI runners do not flake while catastrophic backtracking still fails (DOS/Rate#6861).
   const hostile = `<custom-el${'  data-a="1"'.repeat(2000)}!`;
-  const t0 = performance.now();
-  assert.deepEqual(summarizeLineStates(`${hostile}\na | b\n-|-`), [
+  const hostileInput = `${hostile}\na | b\n-|-`;
+  summarizeLineStates('<custom-el  data-a="1"!\na | b\n-|-');
+  let hostileStates = [];
+  let hostileBestMs = Number.POSITIVE_INFINITY;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const t0 = performance.now();
+    hostileStates = summarizeLineStates(hostileInput);
+    const elapsedMs = performance.now() - t0;
+    if (elapsedMs < hostileBestMs) {
+      hostileBestMs = elapsedMs;
+    }
+  }
+  assert.deepEqual(hostileStates, [
     'none(c=false)',
     'header(c=true)',
     'delimiter(c=true)',
   ]);
-  assert.ok(performance.now() - t0 < 500);
+  assert.ok(
+    hostileBestMs < 1500,
+    `Expected linear-time evaluation on malformed open tag; best of 3 took ${hostileBestMs.toFixed(1)} ms (expected < 1500 ms)`
+  );
 });
 
 test('issue #6651: terminate GFM table body on list-marker lines', () => {

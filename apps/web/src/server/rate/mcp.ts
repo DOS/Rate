@@ -2645,6 +2645,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: ['string', 'null'],
         description: 'Newest ISO-8601 UTC deal price observation timestamp.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
       deals: {
         type: 'array',
         items: { type: 'object' },
@@ -2856,6 +2860,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'object',
         description: 'Applied province, district, and sort filters.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
     }),
     annotations: READ_ONLY_ANNOTATIONS(
       'Get Brand Chain Branches & Location Facets'
@@ -2896,6 +2904,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       district_count: {
         type: 'integer',
         description: 'Number of district facets returned.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Place Location Facets'),
@@ -2944,6 +2956,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'integer',
         description: 'Count of incoming relations returned.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Item Relations Graph'),
   },
@@ -2971,6 +2987,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       total_banks: {
         type: 'integer',
         description: 'Sum of published banks across all returned facets.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Bank Type Facets'),
@@ -3065,6 +3085,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         description:
           'Approved catalog listings with 5-star buyer ratings and citation URLs.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Verified Business Profile'),
   },
@@ -3102,6 +3126,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         items: { type: 'object' },
         description:
           'Verified store listings with optional localized display_name.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Merchant Trust Profile'),
@@ -3150,6 +3178,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         description:
           'Ranked items with 5-star combined, buyer, and expert ratings, review counts, and floor prices.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Category Leaderboard Rankings'),
   },
@@ -3173,6 +3205,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: ['object', 'null'],
         description:
           'Public reviewer profile with rank tier, trust XP, achievements, and 5-star recent reviews, or null.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Get Public Reviewer Profile'),
@@ -3349,6 +3385,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'string',
         description: 'Recommended citation guidance for AI assistants.',
       },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
+      },
     }),
     annotations: READ_ONLY_ANNOTATIONS(
       'Verify Product Origin, Barcode & Certifications'
@@ -3402,6 +3442,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       freshness: {
         type: 'string',
         description: 'Newest verified offer ISO timestamp or "unknown".',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS(
@@ -3479,6 +3523,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         type: 'string',
         description:
           'Bounded Markdown advice summary with canonical rate.vn citation URL.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Advise Buy or Wait'),
@@ -10502,6 +10550,19 @@ async function executeGetGenuineDeals(
         resolveValidIsoTimestamp(safeGetOwn(deal, 'price_observed_at')) ??
         resolveValidIsoTimestamp(safeGetOwn(deal, 'observed_at'));
       const effectiveDealObservedAt = sourceDealObservedAt ?? radarObservedAt;
+      const dealUsesCacheSnapshot = sourceDealObservedAt === null;
+      const jreviewsScore10 = toSafeFiniteNumberOrNull(
+        safeGetOwn(deal, 'jreviewsScore10')
+      );
+      const rating5 = expertScore10ToStars5(jreviewsScore10);
+      const rawRatingSource = safeGetOwn(deal, 'ratingSource');
+      const ratingSource =
+        rawRatingSource === 'expert' ||
+        rawRatingSource === 'buyer' ||
+        rawRatingSource === 'marketplace' ||
+        rawRatingSource === 'none'
+          ? rawRatingSource
+          : 'none';
       return {
         id: sanitizeMcpPublicText(safeGetOwn(deal, 'id'), 128),
         verdict: safeGetOwn(deal, 'verdict') ?? null,
@@ -10548,25 +10609,31 @@ async function executeGetGenuineDeals(
           safeGetOwn(deal, 'marketOfferCount'),
           0
         ),
-        jreviews_score_10: toSafeFiniteNumberOrNull(
-          safeGetOwn(deal, 'jreviewsScore10')
-        ),
+        jreviews_score_10: jreviewsScore10,
+        rating_5: rating5,
+        rating_display: formatMcpStars5Display(rating5),
+        rating_source: ratingSource,
         offer_url: sanitizeExternalOfferUrl(safeGetOwn(deal, 'offerUrl')),
         canonical_citation_url: buildCanonicalRateUrl(
           safeStringOrEmpty(safeGetOwn(deal, 'productHref'))
         ),
         price_observed_at: effectiveDealObservedAt,
         observed_at: effectiveDealObservedAt,
+        ...(dealUsesCacheSnapshot
+          ? { freshness_source: 'cache_snapshot' as const }
+          : {}),
       };
     });
 
   const newestDealPriceObserved = resolveNewestFreshnessIso(
-    filteredDeals.map((d) => d.price_observed_at)
+    filteredDeals
+      .filter((d) => d.freshness_source !== 'cache_snapshot')
+      .map((d) => d.price_observed_at)
   );
   const summaryPriceObservedAt =
     newestDealPriceObserved !== DATA_FRESHNESS_UNKNOWN
       ? newestDealPriceObserved
-      : radarObservedAt;
+      : null;
 
   return buildToolCallResult({
     ok: true,
@@ -10589,6 +10656,7 @@ async function executeGetGenuineDeals(
     max_limit: MAX_MCP_RESULT_ITEMS,
     canonical_citation_url: buildCanonicalRateUrl('/deals'),
     observed_at: radarObservedAt,
+    freshness_source: 'cache_snapshot',
     ...(filteredDeals.length > 0
       ? { price_observed_at: summaryPriceObservedAt }
       : {}),
@@ -11548,6 +11616,7 @@ async function executeGetChainBranches(
       },
       canonical_citation_url: buildCanonicalRateUrl('/chains'),
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
     });
   }
 
@@ -11651,6 +11720,9 @@ async function executeGetChainBranches(
     safeGetOwn(payload, 'filtered_total'),
     0
   );
+  const chainObservedAt = resolveValidIsoTimestamp(
+    safeGetOwn(chain, 'updated_at')
+  );
 
   return buildToolCallResult({
     ok: true,
@@ -11692,7 +11764,8 @@ async function executeGetChainBranches(
       sort: rawArgs.sort,
     },
     canonical_citation_url: chainCitationUrl,
-    observed_at: snapshotAt,
+    observed_at: chainObservedAt ?? snapshotAt,
+    ...(chainObservedAt ? {} : { freshness_source: 'cache_snapshot' }),
   });
 }
 
@@ -11727,6 +11800,7 @@ async function executeGetPlaceLocationFacets(
     district_count: districts.length,
     canonical_citation_url: buildCanonicalRateUrl(`/${rawArgs.category}`),
     observed_at: snapshotAt,
+    freshness_source: 'cache_snapshot',
   });
 }
 
@@ -11767,6 +11841,7 @@ async function executeGetBankTypeFacets(
     total_banks: totalBanks,
     canonical_citation_url: buildCanonicalRateUrl('/banks'),
     observed_at: snapshotAt,
+    freshness_source: 'cache_snapshot',
   });
 }
 
@@ -11879,6 +11954,8 @@ async function executeGetItemRelations(
   let itemSummary: Record<string, unknown> | null = null;
   let citationUrl = CANONICAL_RATE_ORIGIN;
   let observedAt = snapshotAt;
+  let freshnessSource: 'product_updated_at' | 'cache_snapshot' =
+    'cache_snapshot';
 
   if (resolvedItem) {
     const categorySlug = await resolveCategorySlugForRateItem(
@@ -11886,7 +11963,9 @@ async function executeGetItemRelations(
       readers
     );
     citationUrl = buildCategoryItemCitationUrl(categorySlug, resolvedItem.slug);
-    observedAt = resolveProductObservedAt(resolvedItem, snapshotAt).observedAt;
+    const resolvedObs = resolveProductObservedAt(resolvedItem, snapshotAt);
+    observedAt = resolvedObs.observedAt;
+    freshnessSource = resolvedObs.freshnessSource;
     itemSummary = {
       id: resolvedItem.id,
       slug: sanitizeMcpPublicText(resolvedItem.slug, 120),
@@ -11920,10 +11999,9 @@ async function executeGetItemRelations(
     if (storedProduct) {
       const categorySlug = getMasterProductCategorySlug(storedProduct);
       citationUrl = buildCanonicalRateUrl(getMasterProductHref(storedProduct));
-      observedAt = resolveProductObservedAt(
-        storedProduct,
-        snapshotAt
-      ).observedAt;
+      const resolvedObs = resolveProductObservedAt(storedProduct, snapshotAt);
+      observedAt = resolvedObs.observedAt;
+      freshnessSource = resolvedObs.freshnessSource;
       const rawMasterItemId =
         compareItemId ??
         (typeof (storedProduct as { item_id?: unknown }).item_id === 'string'
@@ -11965,6 +12043,7 @@ async function executeGetItemRelations(
       incoming_count: 0,
       canonical_citation_url: CANONICAL_RATE_ORIGIN,
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
     });
   }
 
@@ -12112,6 +12191,9 @@ async function executeGetItemRelations(
     incoming_count: incomingRelations.length,
     canonical_citation_url: citationUrl,
     observed_at: observedAt,
+    ...(freshnessSource === 'cache_snapshot'
+      ? { freshness_source: 'cache_snapshot' }
+      : {}),
   });
 }
 
@@ -12422,6 +12504,7 @@ async function executeGetBusinessProfile(
       approved_listings: [],
       canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/businesses`,
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
     });
   }
 
@@ -12555,6 +12638,8 @@ async function executeGetBusinessProfile(
     )
   );
   setOwnProperty(formattedBusiness, 'approved_listing_count', approvedCount);
+  const isBusinessSnapshotFallback =
+    safeGetOwn(formattedBusiness, 'freshness_source') === 'cache_snapshot';
 
   return buildToolCallResult({
     ok: true,
@@ -12572,6 +12657,9 @@ async function executeGetBusinessProfile(
       'canonical_citation_url'
     ),
     observed_at: safeGetOwn(formattedBusiness, 'observed_at'),
+    ...(isBusinessSnapshotFallback
+      ? { freshness_source: 'cache_snapshot' }
+      : {}),
   });
 }
 
@@ -12603,6 +12691,7 @@ async function executeGetMerchantTrustProfile(
       listing_count: 0,
       canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/merchants`,
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
     });
   }
 
@@ -12616,9 +12705,10 @@ async function executeGetMerchantTrustProfile(
     safeId || safeSlug,
     `${CANONICAL_RATE_ORIGIN}/merchants`
   );
-  const observedAt =
-    resolveValidIsoTimestamp(safeGetOwn(profileRec, 'updated_at')) ??
-    snapshotAt;
+  const dbObservedAt = resolveValidIsoTimestamp(
+    safeGetOwn(profileRec, 'updated_at')
+  );
+  const observedAt = dbObservedAt ?? snapshotAt;
   const { dosafeRiskScore, reviewRiskScore, riskScore, trustScore } =
     resolveSafeMerchantRiskBundle(merchantProfile);
   const storeRating5 = resolveDisplayFiveStarRating(
@@ -12746,6 +12836,7 @@ async function executeGetMerchantTrustProfile(
     trust_score: trustScore,
     canonical_citation_url: canonicalUrl,
     observed_at: observedAt,
+    ...(dbObservedAt ? {} : { freshness_source: 'cache_snapshot' }),
   };
 
   return buildToolCallResult({
@@ -12762,6 +12853,7 @@ async function executeGetMerchantTrustProfile(
     listings,
     canonical_citation_url: canonicalUrl,
     observed_at: observedAt,
+    ...(dbObservedAt ? {} : { freshness_source: 'cache_snapshot' }),
   });
 }
 
@@ -12959,6 +13051,16 @@ async function executeGetCategoryLeaderboard(
   if (category !== 'all') qs.set('cat', category);
   if (criterion !== 'combined') qs.set('criterion', criterion);
   const leaderboardCitationUrl = `${CANONICAL_RATE_ORIGIN}/leaderboard${qs.toString() ? `?${qs.toString()}` : ''}`;
+  const newestLeaderboardObservedAt = resolveNewestFreshnessIso(
+    slicedRanked.flatMap((entry) => [
+      safeGetOwn(entry.product, 'price_observed_at'),
+      safeGetOwn(entry.product, 'observed_at'),
+      safeGetOwn(entry.product, 'last_crawled_at'),
+      safeGetOwn(entry.product, 'updated_at'),
+    ])
+  );
+  const hasRealLeaderboardTimestamp =
+    newestLeaderboardObservedAt !== DATA_FRESHNESS_UNKNOWN;
 
   return buildToolCallResult({
     ok: true,
@@ -12973,7 +13075,12 @@ async function executeGetCategoryLeaderboard(
     returned_count: topItems.length,
     items: topItems,
     canonical_citation_url: leaderboardCitationUrl,
-    observed_at: snapshotAt,
+    observed_at: hasRealLeaderboardTimestamp
+      ? newestLeaderboardObservedAt
+      : snapshotAt,
+    ...(hasRealLeaderboardTimestamp
+      ? {}
+      : { freshness_source: 'cache_snapshot' }),
   });
 }
 
@@ -12995,6 +13102,7 @@ async function executeGetReviewerProfile(
       reviewer: null,
       canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/requests`,
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
     });
   }
 
@@ -13208,6 +13316,15 @@ async function executeGetReviewerProfile(
     canonical_citation_url: canonicalUrl,
   };
 
+  const newestReviewerObservedAt = resolveNewestFreshnessIso([
+    reviewerPayload.created_at,
+    ...unlockedAchievements.map((entry) => entry.unlocked_at),
+    ...recentReviews.map((entry) => entry.created_at),
+    ...recentExpertScores.map((entry) => entry.published_at),
+  ]);
+  const hasRealReviewerTimestamp =
+    newestReviewerObservedAt !== DATA_FRESHNESS_UNKNOWN;
+
   return buildToolCallResult({
     ok: true,
     tool: 'get_reviewer_profile',
@@ -13215,7 +13332,10 @@ async function executeGetReviewerProfile(
     slug: safeSlug,
     reviewer: reviewerPayload,
     canonical_citation_url: canonicalUrl,
-    observed_at: snapshotAt,
+    observed_at: hasRealReviewerTimestamp
+      ? newestReviewerObservedAt
+      : snapshotAt,
+    ...(hasRealReviewerTimestamp ? {} : { freshness_source: 'cache_snapshot' }),
   });
 }
 
@@ -13571,6 +13691,31 @@ async function readOriginProfileAllowingMissingSchema(
   }
 }
 
+function resolveOriginObservedAt(
+  profile: ProductOriginProfile,
+  canonicalOrigin: ReturnType<typeof resolveCanonicalDisplayOrigin>,
+  product: MasterProduct | null | undefined,
+  snapshotAt: string
+): {
+  observed_at: string;
+  freshness_source?: 'cache_snapshot';
+} {
+  const newest = resolveNewestFreshnessIso([
+    canonicalOrigin?.verifiedAt,
+    profile.originProfile?.verifiedAt,
+    ...profile.identifiers.map((id) => safeGetOwn(id, 'verifiedAt')),
+    ...profile.certifications.map((cert) => safeGetOwn(cert, 'updatedAt')),
+    product ? safeGetOwn(product, 'updated_at') : undefined,
+    product ? safeGetOwn(product, 'observed_at') : undefined,
+    product ? safeGetOwn(product, 'price_observed_at') : undefined,
+    product ? safeGetOwn(product, 'last_crawled_at') : undefined,
+  ]);
+  if (newest !== DATA_FRESHNESS_UNKNOWN) {
+    return { observed_at: newest };
+  }
+  return { observed_at: snapshotAt, freshness_source: 'cache_snapshot' };
+}
+
 async function executeVerifyProductOrigin(
   rawArgs: z.infer<typeof VerifyProductOriginInputSchema>,
   readers: McpDataReaders
@@ -13593,6 +13738,7 @@ async function executeVerifyProductOrigin(
         canonical_citation_url: inspectUrl,
         attribution_hint: buildOriginAttributionHint(false, inspectUrl),
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -13632,6 +13778,7 @@ async function executeVerifyProductOrigin(
         canonical_citation_url: inspectUrl,
         attribution_hint: buildOriginAttributionHint(false, inspectUrl),
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       });
     }
 
@@ -13655,6 +13802,7 @@ async function executeVerifyProductOrigin(
         canonical_citation_url: inspectUrl,
         attribution_hint: buildOriginAttributionHint(false, inspectUrl),
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       });
     }
     const mp = uidResult.masterProduct;
@@ -13726,7 +13874,12 @@ async function executeVerifyProductOrigin(
       dos_chain_attestation: formattedAttestation,
       canonical_citation_url: canonicalCitationUrl,
       attribution_hint: buildOriginAttributionHint(true, canonicalCitationUrl),
-      observed_at: snapshotAt,
+      ...resolveOriginObservedAt(
+        effectiveProfile,
+        canonicalOrigin,
+        mp,
+        snapshotAt
+      ),
     });
   }
 
@@ -13747,6 +13900,7 @@ async function executeVerifyProductOrigin(
           canonical_citation_url: inspectUrl,
           attribution_hint: buildOriginAttributionHint(false, inspectUrl),
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -13788,6 +13942,7 @@ async function executeVerifyProductOrigin(
         canonical_citation_url: inspectCodeUrl,
         attribution_hint: buildOriginAttributionHint(false, inspectCodeUrl),
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       });
     }
 
@@ -13925,7 +14080,12 @@ async function executeVerifyProductOrigin(
       dos_chain_attestation: formatOriginAttestationForMcp(mergedAttestation),
       canonical_citation_url: canonicalCitationUrl,
       attribution_hint: buildOriginAttributionHint(true, canonicalCitationUrl),
-      observed_at: snapshotAt,
+      ...resolveOriginObservedAt(
+        effectiveProfile,
+        canonicalOrigin,
+        null,
+        snapshotAt
+      ),
     });
   }
 
@@ -13949,6 +14109,7 @@ async function executeVerifyProductOrigin(
         canonical_citation_url: inspectUrl,
         attribution_hint: buildOriginAttributionHint(false, inspectUrl),
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -14001,6 +14162,7 @@ async function executeVerifyProductOrigin(
           canonical_citation_url: inspectUrl,
           attribution_hint: buildOriginAttributionHint(false, inspectUrl),
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -14032,6 +14194,7 @@ async function executeVerifyProductOrigin(
       canonical_citation_url: inspectUrl,
       attribution_hint: buildOriginAttributionHint(false, inspectUrl),
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
     });
   }
 
@@ -14117,7 +14280,12 @@ async function executeVerifyProductOrigin(
     ),
     canonical_citation_url: canonicalCitationUrl,
     attribution_hint: buildOriginAttributionHint(true, canonicalCitationUrl),
-    observed_at: snapshotAt,
+    ...resolveOriginObservedAt(
+      effectiveProfile,
+      canonicalOrigin,
+      matchedProduct,
+      snapshotAt
+    ),
   });
 }
 
@@ -17107,7 +17275,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '- Localized Display Names (`?locale=vi|en`): Product/chain endpoints return additive `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) return `product_display_name`.',
       `- [MCP Hub](${CANONICAL_RATE_ORIGIN}/mcp) | [Developer Portal](${CANONICAL_RATE_ORIGIN}/developers) | [Scoring Methodology](https://rate.vn/methodology)`,
-      `- [OpenAPI 3.1.0 Specification](${CANONICAL_API_ORIGIN}/v1/openapi.json): Canonical spec (alias: https://rate.vn/api/v1/rate/openapi.json) covering \`/products\`, \`/products/{slug}\`, \`/item-size/{slug}\`, \`/chains/{slug}/branches\`, \`/businesses\`, \`/businesses/{slug}\`, \`/compare\`, \`/versus\`, \`/combo-cart\`, \`/deals\`, \`/inspect\`, \`/origin-lookup\`, \`/origin-evidence/{uid}\`, \`/lookup\`, \`/watchlist\`, \`/extension/lookup\`, \`/leaderboard\`, \`/merchants\`, \`/merchants/directory\`, \`/merchants/{id}\`, \`/stats\` (\`?locale=vi|en\` \`display_name\`; \`/stats\` \`recentReviewsSample\` & \`/merchants/{id}\` \`recent_reviews\` \`product_display_name\`).`,
+      `- [OpenAPI 3.1.0 Specification](${CANONICAL_API_ORIGIN}/v1/openapi.json): Canonical spec (alias: https://rate.vn/api/v1/rate/openapi.json) covering \`/products\`, \`/products/{slug}\`, \`/item-size/{slug}\`, \`/chains/{slug}/branches\`, \`/businesses\`, \`/businesses/{slug}\`, \`/compare\`, \`/versus\`, \`/combo-cart\`, \`/deals\`, \`/inspect\`, \`/origin-lookup\`, \`/origin-evidence/{uid}\`, \`/lookup\`, \`/markdown\`, \`/requests\`, \`/reviews\`, \`/ai-digest\`, \`/buy-or-wait\`, \`/watchlist\`, \`/watchlist/intent-parse\`, \`/watchlist/intent-match\`, \`/watchlist/intent-check\`, \`/extension/lookup\`, \`/leaderboard\`, \`/merchants\`, \`/merchants/directory\`, \`/merchants/{id}\`, \`/stats\`, \`/openapi\` (\`?locale=vi|en\` \`display_name\`; \`/stats\` \`recentReviewsSample\` & \`/merchants/{id}\` \`recent_reviews\` \`product_display_name\`).`,
       `- [Product Origin & GTIN Lookup API](${CANONICAL_API_ORIGIN}/v1/origin-lookup): Zero-PII barcode lookup (\`?code=<gtin>\`) + DOS Chain evidence (\`${CANONICAL_API_ORIGIN}/v1/origin-evidence/{uid}.json\`).`,
       '- [Categories Directory](https://rate.vn/categories) | [Brand Chains Hub](https://rate.vn/chains) | [Verified Businesses](https://rate.vn/businesses) (`/api/v1/rate/businesses`) | [Deal Hub](https://rate.vn/deals) | [URL & Origin Inspector](https://rate.vn/inspect) | [Leaderboard](https://rate.vn/leaderboard)',
       `- [Chain Branches API](${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches): Paginated \`GET ${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\` (\`?locale=vi|en\` adds \`display_name\` on \`chain\` and \`data.branches[]\`).`,

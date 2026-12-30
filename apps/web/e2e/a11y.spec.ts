@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { waitForRouteReady } from './leaderboard-ready';
 
 // WCAG 2.2 A/AA checks with axe on every public page (seeded in
 // apps/web/e2e/seed.sql), color-contrast included (DOS/Rate#362), at desktop
@@ -77,7 +78,7 @@ for (const theme of THEMES) {
         const res = await page.goto(path);
         expect(res?.status()).toBe(status);
         // Scan the hydrated page: effects add DOM after load.
-        await page.waitForLoadState('networkidle');
+        await waitForRouteReady(page, path);
         const { violations } = await new AxeBuilder({ page })
           .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
           .analyze();
@@ -94,12 +95,10 @@ for (const theme of THEMES) {
   }
 }
 
-// DOS/Rate#3088: the same card CTA text for every product made a screen reader's links
-// list read "Xem chi tiet" 37 times (WCAG 2.4.4). Each CTA now carries an aria-label with
+// DOS/Rate#3088: repeated generic CTA text across cards/rows made a screen reader's
+// links list ambiguous (WCAG 2.4.4). Each remaining CTA carries an aria-label with
 // the item name that still contains the visible text (WCAG 2.5.3).
 const CTA_LABELS: [string, string][] = [
-  ['productCard', 'viewDetails'],
-  ['productCard', 'priceHistory'],
   ['rate.home', 'viewMerchantAuditBtn'],
   ['leaderboard', 'viewAuditDetailBtn'],
   ['leaderboard', 'view1v1DeepBtn'],
@@ -133,7 +132,7 @@ for (const lang of ['vi', 'en'] as const) {
         .context()
         .addCookies([{ name: 'NEXT_LOCALE', value: lang, url: baseURL! }]);
       await page.goto(path);
-      await page.waitForLoadState('networkidle');
+      await waitForRouteReady(page, path);
       const found = await page.evaluate((texts) => {
         const bad: string[] = [];
         let count = 0;
@@ -152,7 +151,7 @@ for (const lang of ['vi', 'en'] as const) {
         return { count, bad: bad.slice(0, 5) };
       }, visibleTexts);
       expect(found.bad).toEqual([]);
-      if (path === '/smartphones') expect(found.count).toBeGreaterThan(0);
+      if (path === '/merchants') expect(found.count).toBeGreaterThan(0);
     });
   }
 }

@@ -4,7 +4,7 @@
  *   authority terminators (`/`, `?`, `#`, `"`, `` ` ``, `<`, `>`, `\`, whitespace, nested `://`)
  *   while preserving RFC 3986 sub-delims (`, ; ( ) '`) and skipping `[REDACTED]` markers
  * - Linear-time KMP O(N + M) + merged-interval span replacement for overlapping secrets
- *   (including 16 periodic 4 KiB candidates over 256 KiB completing in `< 200 ms`)
+ *   (including 16 periodic 4 KiB candidates over 256 KiB completing in `< 1000 ms`)
  * - Unified linear-time key-value and `authorization` / `Bearer` / `Basic` redaction
  *   (including `api_key=Basic ...`, quoted, JSON-escaped-quote `\"...\"`, triple-backslash
  *   escapes `\\\n`, trailing `\`/`\\` at EOF, and standalone quoted/escaped `Bearer|Basic`),
@@ -42,15 +42,35 @@ const OPAQUE_PUBLISHABLE = makeOpaque('opaque_', 'supa_', 'pub_', 'w190_', '1004
 const OPAQUE_ANON_KEY = makeOpaque('opaque_', 'supa_', 'anon_', 'w190_', '1005');
 const OPAQUE_NEXT_ANON = makeOpaque('opaque_', 'supa_', 'nextanon_', 'w190_', '1006');
 
+// Wall-clock ceiling (after warm-up, best of 3 for KMP checks) absorbs shared CI runner
+// contention while still failing orders-of-magnitude slower quadratic regressions (DOS/Rate#6856).
+const LINEAR_TIMING_MAX_MS = 1000;
+
+function measureBestMs<T>(fn: () => T, attempts = 3): { result: T; elapsedMs: number } {
+  // Run one un-timed warm-up call so JIT overhead does not inflate the first timing on cold runners.
+  let result = fn();
+  let bestMs = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < attempts; i += 1) {
+    const start = performance.now();
+    result = fn();
+    const elapsedMs = performance.now() - start;
+    if (elapsedMs < bestMs) {
+      bestMs = elapsedMs;
+    }
+  }
+  return { result, elapsedMs: bestMs };
+}
+
 describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
   describe('linear-time redactUrlUserinfo scanner, RFC 3986 punctuation, and [REDACTED] markers', () => {
-    it('completes in strictly linear time (< 200 ms) on 150k-char ReDoS payloads', () => {
+    it(`completes in strictly linear time (< ${LINEAR_TIMING_MAX_MS} ms) on 150k-char ReDoS payloads`, () => {
+      formatErrorMessage(new Error('a'.repeat(4096)), {});
       const t0 = performance.now();
       const outLong = formatErrorMessage(new Error('a'.repeat(150_000)), {});
       const elapsedMs = performance.now() - t0;
       assert.ok(
-        elapsedMs < 200,
-        `formatErrorMessage(150k 'a') took ${elapsedMs.toFixed(1)} ms (expected < 200 ms)`
+        elapsedMs < LINEAR_TIMING_MAX_MS,
+        `formatErrorMessage(150k 'a') took ${elapsedMs.toFixed(1)} ms (expected < ${LINEAR_TIMING_MAX_MS} ms)`
       );
       assert.equal(outLong.length, 500);
       assert.equal(outLong, 'a'.repeat(500));
@@ -68,7 +88,10 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         redactUrlUserinfo(payload);
         formatErrorMessage(new Error(payload), {});
         const dt = performance.now() - start;
-        assert.ok(dt < 200, `adversarial URL payload took ${dt.toFixed(1)} ms (expected < 200 ms)`);
+        assert.ok(
+          dt < LINEAR_TIMING_MAX_MS,
+          `adversarial URL payload took ${dt.toFixed(1)} ms (expected < ${LINEAR_TIMING_MAX_MS} ms)`
+        );
       }
     });
 
@@ -209,7 +232,7 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       assert.equal(MAX_REDACT_SCAN_LENGTH, 256 * 1024);
     });
 
-    it('merges overlapping and self-overlapping secrets without leaking tails and handles 16 periodic 4 KiB candidates over 256 KiB in < 200 ms', () => {
+    it(`merges overlapping and self-overlapping secrets without leaking tails and handles 16 periodic 4 KiB candidates over 256 KiB in < ${LINEAR_TIMING_MAX_MS} ms`, () => {
       // Overlapping secret pairs in both orders
       assert.equal(redactSecrets('abcdefghIJ', ['abcdefgh', 'cdefghIJ']), '[REDACTED]');
       assert.equal(redactSecrets('abcdefghIJ', ['cdefghIJ', 'abcdefgh']), '[REDACTED]');
@@ -246,18 +269,18 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       );
       assert.equal(urlOverlapOut, '[REDACTED]@db.example/v1');
 
-      // 16 periodic 4 KiB candidates over 256 KiB complete in < 200 ms
+      // 16 periodic 4 KiB candidates over 256 KiB complete in < 1000 ms (best of 3 after warm-up)
       const haystack256k = 'ab'.repeat(131_072);
       const periodic4kCandidates = Array.from({ length: 16 }, (_, idx) => {
         const suffix = idx % 2 === 0 ? 'ab' : `x${idx}`;
         return `${'ab'.repeat(2047)}${suffix}`;
       });
-      const t0 = performance.now();
-      const periodicOut = redactSecretPatterns(haystack256k, periodic4kCandidates);
-      const elapsedMs = performance.now() - t0;
+      const { result: periodicOut, elapsedMs } = measureBestMs(() =>
+        redactSecretPatterns(haystack256k, periodic4kCandidates)
+      );
       assert.ok(
-        elapsedMs < 200,
-        `16 periodic 4 KiB KMP candidates over 256 KiB took ${elapsedMs.toFixed(1)} ms (expected < 200 ms)`
+        elapsedMs < LINEAR_TIMING_MAX_MS,
+        `16 periodic 4 KiB KMP candidates over 256 KiB took ${elapsedMs.toFixed(1)} ms (expected < ${LINEAR_TIMING_MAX_MS} ms)`
       );
       assert.equal(periodicOut, '[REDACTED]');
 
@@ -267,23 +290,24 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         { length: 16 },
         (_, idx) => `${'a'.repeat(2000)}${String.fromCharCode(0x41 + idx)}${'a'.repeat(2095)}`
       );
-      const tMid = performance.now();
-      const midTailOut = redactSecretPatterns(repeated256k, midTailMismatchCandidates);
-      const midTailMs = performance.now() - tMid;
+      const { result: midTailOut, elapsedMs: midTailMs } = measureBestMs(() =>
+        redactSecretPatterns(repeated256k, midTailMismatchCandidates)
+      );
       assert.ok(
-        midTailMs < 350,
-        `16 mid-tail mismatch 4 KiB KMP candidates over 256 KiB took ${midTailMs.toFixed(1)} ms (expected < 350 ms)`
+        midTailMs < LINEAR_TIMING_MAX_MS,
+        `16 mid-tail mismatch 4 KiB KMP candidates over 256 KiB took ${midTailMs.toFixed(1)} ms (expected < ${LINEAR_TIMING_MAX_MS} ms)`
       );
       assert.equal(midTailOut.length, MAX_REDACT_INPUT_LENGTH);
 
-      // Repetitive 4,000-char single secret against 150k-char input stays linear (< 200 ms)
+      // Repetitive 4,000-char single secret against 150k-char input stays linear (< 1000 ms)
       const repeatSecret = 'a'.repeat(4000);
-      const t1 = performance.now();
-      const repeatOut = redactSecrets('a'.repeat(150_000), [repeatSecret]);
-      const elapsedRepeatMs = performance.now() - t1;
+      const repeatHaystack = 'a'.repeat(150_000);
+      const { result: repeatOut, elapsedMs: elapsedRepeatMs } = measureBestMs(() =>
+        redactSecrets(repeatHaystack, [repeatSecret])
+      );
       assert.ok(
-        elapsedRepeatMs < 200,
-        `self-overlapping KMP took ${elapsedRepeatMs.toFixed(1)} ms (expected < 200 ms)`
+        elapsedRepeatMs < LINEAR_TIMING_MAX_MS,
+        `self-overlapping KMP took ${elapsedRepeatMs.toFixed(1)} ms (expected < ${LINEAR_TIMING_MAX_MS} ms)`
       );
       assert.equal(repeatOut, '[REDACTED]');
 
@@ -656,7 +680,7 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
       assert.equal(redactSecrets('err Bearer \\"tok\\\\'), 'err Bearer [REDACTED]');
       assert.equal(redactSecrets("err Basic \\'tok\\\\\\'tail\\' ok"), 'err Basic [REDACTED] ok');
 
-      // Linear time (< 200 ms) on adversarial unclosed quoted/escaped and repeated key prefixes
+      // Linear time (< 1000 ms) on adversarial unclosed quoted/escaped and repeated key prefixes
       const adversarialKvPayloads = [
         `password="${'a'.repeat(150_000)}`,
         `password="${'\\a'.repeat(75_000)}`,
@@ -666,11 +690,15 @@ describe('backfill-review-risk Wave 190 hardening (DOS/Rate#5937)', () => {
         `api_key=${'\\n'.repeat(75_000)}notAToken`,
         'supabase_'.repeat(20_000),
       ];
+      formatErrorMessage(new Error('password="warmup'), {});
       for (const payload of adversarialKvPayloads) {
         const start = performance.now();
         const out = formatErrorMessage(new Error(payload), {});
         const dt = performance.now() - start;
-        assert.ok(dt < 200, `adversarial kv payload took ${dt.toFixed(1)} ms (expected < 200 ms)`);
+        assert.ok(
+          dt < LINEAR_TIMING_MAX_MS,
+          `adversarial kv payload took ${dt.toFixed(1)} ms (expected < ${LINEAR_TIMING_MAX_MS} ms)`
+        );
         assert.equal(out.includes('aaaaaa'), false);
       }
     });

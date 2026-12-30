@@ -110,6 +110,7 @@ export type BuyOrWaitServiceResult =
       readonly ok: true;
       readonly data: BuyOrWaitResult;
       readonly degraded: boolean;
+      readonly freshnessSource?: 'cache_snapshot';
     }
   | {
       readonly ok: false;
@@ -306,7 +307,10 @@ function resolveFreshTimestampIso(
   offers: readonly MerchantOffer[],
   historyPoints: readonly unknown[],
   fallbackIso: string
-): string {
+): {
+  readonly observedAt: string;
+  readonly freshnessSource?: 'cache_snapshot';
+} {
   let latestMs: number | null = null;
   const consider = (raw: unknown): void => {
     if (typeof raw !== 'string') return;
@@ -329,10 +333,12 @@ function resolveFreshTimestampIso(
     consider(safeReadOwnProp(pt, 'recorded_at'));
   }
   if (latestMs !== null) {
-    return new Date(latestMs).toISOString();
+    return { observedAt: new Date(latestMs).toISOString() };
   }
   consider(safeReadOwnProp(product, 'updated_at'));
-  return latestMs !== null ? new Date(latestMs).toISOString() : fallbackIso;
+  return latestMs !== null
+    ? { observedAt: new Date(latestMs).toISOString() }
+    : { observedAt: fallbackIso, freshnessSource: 'cache_snapshot' };
 }
 
 export async function executeBuyOrWaitAdvice(
@@ -484,7 +490,7 @@ export async function executeBuyOrWaitAdvice(
     : [];
   const windowTruncated =
     safeReadOwnProp(historyWindow, 'windowTruncated') === true;
-  const observedAt = resolveFreshTimestampIso(
+  const { observedAt, freshnessSource } = resolveFreshTimestampIso(
     product,
     offers,
     historyPoints,
@@ -516,5 +522,6 @@ export async function executeBuyOrWaitAdvice(
     ok: true,
     data,
     degraded: windowTruncated,
+    ...(freshnessSource ? { freshnessSource } : {}),
   };
 }
