@@ -104,6 +104,7 @@ const MAX_PANEL_TEXT_LENGTH = 500;
 const MAX_SPEC_TEXT_LENGTH = 200;
 const MAX_RETRY_AFTER_SECONDS = 86_400;
 const MAX_JSON_RESPONSE_BYTES = 512 * 1024;
+const UI_THEME_STORAGE_KEY = 'uiTheme';
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -591,7 +592,7 @@ async function fetchAndRenderDealRadar(
             <div class="offer-item">
               <div>
                 <div class="offer-shop">
-                  <a href="${resolveSafeApiRelativeUrl(safeSettings.apiBaseUrl, productHref)}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
+                  <a href="${resolveSafeApiRelativeUrl(safeSettings.apiBaseUrl, productHref)}" target="_blank" rel="noopener noreferrer" style="color:var(--text-main);text-decoration:none;">
                     ${contentTextHtml(productName)}
                   </a>
                 </div>
@@ -599,7 +600,7 @@ async function fetchAndRenderDealRadar(
                   ${escapeHtml(platformText)} (${contentTextHtml(merchantName)}) - ${escapeHtml(t('radarSavings', [formatPrice(savingsVnd, itemCurrency, uiLocale), formatSafeNumber(savingsPct, { min: 0, max: 100 }, uiLocale)]))}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price"${dealOfferAriaAttr} style="text-decoration:none;color:#34d399;">
+              <a href="${escapeSafeExternalHref(offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price"${dealOfferAriaAttr} style="text-decoration:none;color:var(--green-text);">
                 ${escapeHtml(formattedDealPrice)}
               </a>
             </div>
@@ -610,7 +611,7 @@ async function fetchAndRenderDealRadar(
     }
     if (spreads.length > 0) {
       sections.push(`
-        <div class="card-title" style="color:#60a5fa;"><span aria-hidden="true">📊 </span>${escapeHtml(t('radarSpreadTitle'))}</div>
+        <div class="card-title" style="color:var(--blue-text);"><span aria-hidden="true">📊 </span>${escapeHtml(t('radarSpreadTitle'))}</div>
         ${spreads
           .slice(0, 2)
           .map((s) => {
@@ -650,11 +651,11 @@ async function fetchAndRenderDealRadar(
             <div class="offer-item">
               <div>
                 <div class="offer-shop">${contentTextHtml(productName)}</div>
-                <div class="offer-meta" style="color:#93c5fd;">
+                <div class="offer-meta" style="color:var(--blue-text);">
                   ${escapeHtml(t('radarSpreadVersus', [cheapestPlatform, formatPrice(minPrice, itemCurrency, uiLocale), priciestPlatform, formatPrice(maxPrice, itemCurrency, uiLocale)]))}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(cheapestOfferUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price"${spreadOfferAriaAttr} style="text-decoration:none;color:#60a5fa;">
+              <a href="${escapeSafeExternalHref(cheapestOfferUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price"${spreadOfferAriaAttr} style="text-decoration:none;color:var(--blue-text);">
                 ${escapeHtml(spreadAmountLabel)}
               </a>
             </div>
@@ -665,7 +666,7 @@ async function fetchAndRenderDealRadar(
     }
     if (traps.length > 0) {
       sections.push(`
-        <div class="card-title" style="color:#f87171;"><span aria-hidden="true">⚠️ </span>${escapeHtml(t('radarTrapsTitle'))}</div>
+        <div class="card-title" style="color:var(--danger-text);"><span aria-hidden="true">⚠️ </span>${escapeHtml(t('radarTrapsTitle'))}</div>
         ${traps
           .slice(0, 2)
           .map((trap) => {
@@ -693,11 +694,11 @@ async function fetchAndRenderDealRadar(
             <div class="offer-item">
               <div>
                 <div class="offer-shop">${contentTextHtml(productName)}</div>
-                <div class="offer-meta" style="color:#fca5a5;">
+                <div class="offer-meta" style="color:var(--accent-text);">
                   ${escapeHtml(platformText)} - ${escapeHtml(t('radarTrapMarkup', [formatSafeNumber(fakeMarkupPct, { min: 0, max: 10000 }, uiLocale), formatPrice(priceOriginal, itemCurrency, uiLocale)]))}
                 </div>
               </div>
-              <span class="offer-price" style="color:#f87171;">${escapeHtml(formatPrice(priceCurrent, itemCurrency, uiLocale))}</span>
+              <span class="offer-price" style="color:var(--danger-text);">${escapeHtml(formatPrice(priceCurrent, itemCurrency, uiLocale))}</span>
             </div>
           `;
           })
@@ -711,7 +712,7 @@ async function fetchAndRenderDealRadar(
           .map((section, idx) =>
             idx === 0
               ? `<div>${section}</div>`
-              : `<div style="margin-top:10px;padding-top:8px;border-top:1px solid #2a2f3a;">${section}</div>`
+              : `<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);">${section}</div>`
           )
           .join('')}
       </div>
@@ -1596,7 +1597,7 @@ function renderPanelContent(
     root.innerHTML = `
       <div class="card">
         <div class="card-title">${escapeHtml(t('noProductTitle'))}</div>
-        <p style="color: #9ca3af;">
+        <p style="color: var(--text-muted);">
           ${tHtml('noProductBody', [
             `<strong>${t('noProductStores')
               .split(', ')
@@ -1962,21 +1963,21 @@ function renderPanelContent(
     );
   const merchantBaitWarningHtml =
     merchant && merchant.bait_price_warning
-      ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);font-size:12px;color:#fcd34d;">
+      ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--border-amber);background:var(--surface-amber);font-size:12px;color:var(--amber-text);">
           <strong>${escapeHtml(t('baitWarningPill'))}</strong>
           ${
             merchant.community_bait_reporters_90d >= 3
-              ? `<div style="margin-top:2px;color:#fde68a;">${escapeHtml(t('baitWarningCommunityDetail', [String(merchant.community_bait_reporters_90d)]))}</div>`
+              ? `<div style="margin-top:2px;color:var(--amber-text);">${escapeHtml(t('baitWarningCommunityDetail', [String(merchant.community_bait_reporters_90d)]))}</div>`
               : ''
           }
         </div>`
       : '';
   const merchantBaitFormHtml = merchantHasValidId
     ? `<div style="margin-top:10px;">
-        <button type="button" data-bait-report-toggle="true" style="width:100%;cursor:pointer;padding:6px 10px;border-radius:7px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.1);color:#fcd34d;font-size:12px;font-weight:600;">
+        <button type="button" data-bait-report-toggle="true" style="width:100%;cursor:pointer;padding:6px 10px;border-radius:7px;border:1px solid var(--border-amber);background:var(--surface-amber);color:var(--amber-text);font-size:12px;font-weight:600;">
           ${escapeHtml(t('baitReportToggle'))}
         </button>
-        <div data-bait-report-panel="true" style="display:none;margin-top:8px;padding:10px;border-radius:8px;border:1px solid #2a2f3a;background:#12151c;font-size:12px;color:#e5e7eb;">
+        <div data-bait-report-panel="true" style="display:none;margin-top:8px;padding:10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card-alt);font-size:12px;color:var(--text-main);">
           <label style="display:flex;gap:6px;align-items:flex-start;margin-bottom:6px;cursor:pointer;">
             <input type="radio" name="rate-ext-bait-reason" value="messaged_out_of_stock" checked />
             <span>${escapeHtml(t('baitReportReasonOos'))}</span>
@@ -1989,8 +1990,8 @@ function renderPanelContent(
             <input type="radio" name="rate-ext-bait-reason" value="bait_switch_model" />
             <span>${escapeHtml(t('baitReportReasonSwitch'))}</span>
           </label>
-          <input type="text" inputmode="numeric" data-bait-quoted-input="true" placeholder="${escapeHtml(t('baitReportQuotedPlaceholder'))}" style="display:none;width:100%;box-sizing:border-box;margin-bottom:8px;padding:6px 8px;border-radius:6px;border:1px solid #2a2f3a;background:#0b0d12;color:#f3f4f6;font-size:12px;" />
-          <button type="button" data-bait-submit-btn="true" style="width:100%;cursor:pointer;padding:7px 10px;border-radius:6px;border:0;background:#ff2e29;color:#fff;font-size:12px;font-weight:600;">
+          <input type="text" inputmode="numeric" data-bait-quoted-input="true" placeholder="${escapeHtml(t('baitReportQuotedPlaceholder'))}" style="display:none;width:100%;box-sizing:border-box;margin-bottom:8px;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg-input);color:var(--text-main);font-size:12px;" />
+          <button type="button" data-bait-submit-btn="true" style="width:100%;cursor:pointer;padding:7px 10px;border-radius:6px;border:0;background:var(--accent);color:#fff;font-size:12px;font-weight:600;">
             ${escapeHtml(t('baitReportSubmit'))}
           </button>
           <div data-bait-feedback="true" style="margin-top:6px;font-size:11px;line-height:1.4;"></div>
@@ -2005,7 +2006,7 @@ function renderPanelContent(
         <div class="stats-grid">
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('merchantTrustScore'))}</div>
-            <div class="stat-val" style="color: ${merchantNoTrust ? '#9ca3af' : merchantTrustColor(merchant)};">${escapeHtml(merchantNoTrust ? t('noDataYet') : `${formatSafeNumber(merchant.trust_score, { min: 0, max: 100 }, uiLocale)}/100`)}</div>
+            <div class="stat-val" style="color: ${merchantNoTrust ? 'var(--text-muted)' : merchantTrustColor(merchant)};">${escapeHtml(merchantNoTrust ? t('noDataYet') : `${formatSafeNumber(merchant.trust_score, { min: 0, max: 100 }, uiLocale)}/100`)}</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('merchantRiskPair'))}</div>
@@ -2018,7 +2019,7 @@ function renderPanelContent(
             <div class="stat-val">${escapeHtml(riskScoreText(merchant.pricing_risk_score))}</div>
             ${
               merchant.pricing_risk_reason
-                ? `<div class="stat-sub" style="font-size:11px;color:#9ca3af;margin-top:2px;">${escapeHtml(merchant.pricing_risk_reason)}</div>`
+                ? `<div class="stat-sub" style="font-size:11px;color:var(--text-muted);margin-top:2px;">${escapeHtml(merchant.pricing_risk_reason)}</div>`
                 : ''
             }
           </div>`
@@ -2050,7 +2051,7 @@ function renderPanelContent(
         <div class="stats-grid">
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('historyLow'))}</div>
-            <div class="stat-val" style="color: #34d399;">${escapeHtml(formatPrice(historyLow, lookupCurrency, uiLocale))}</div>
+            <div class="stat-val" style="color: var(--green-text);">${escapeHtml(formatPrice(historyLow, lookupCurrency, uiLocale))}</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('historyHigh'))}</div>
@@ -2104,11 +2105,11 @@ function renderPanelContent(
         <div class="stats-grid">
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('leaderboardRank'))}</div>
-            <div class="stat-val" style="color: #ff6b6b;">#${formatSafeNumber(safePositiveSafeInt(safeGetOwn(overallBadge, 'rank')), { min: 1 }, uiLocale)} / ${formatSafeNumber(safePositiveSafeInt(safeGetOwn(overallBadge, 'totalInCategory')), { min: 1 }, uiLocale)}</div>
+            <div class="stat-val" style="color: var(--accent-text);">#${formatSafeNumber(safePositiveSafeInt(safeGetOwn(overallBadge, 'rank')), { min: 1 }, uiLocale)} / ${formatSafeNumber(safePositiveSafeInt(safeGetOwn(overallBadge, 'totalInCategory')), { min: 1 }, uiLocale)}</div>
           </div>
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('leaderboardScore'))}</div>
-            <div class="stat-val" style="color: #fbbf24;">★ ${formatSafeNumber(resolveStandingScore5(overallBadge), { min: 0, max: 5, decimals: 1 }, uiLocale)} / 5</div>
+            <div class="stat-val" style="color: var(--amber-text);">★ ${formatSafeNumber(resolveStandingScore5(overallBadge), { min: 0, max: 5, decimals: 1 }, uiLocale)} / 5</div>
           </div>
         </div>
         ${
@@ -2121,7 +2122,7 @@ function renderPanelContent(
                       safeGetOwn(sr, 'criterion'),
                       64
                     );
-                    return `<span style="font-size: 13px;background:#181c24;border:1px solid #2a2f3a;color:#e5e7eb;padding:3px 7px;border-radius:6px;"><span aria-hidden="true">🏆 </span>#${formatSafeNumber(srRank, { min: 1 }, uiLocale)} ${escapeHtml(focusLabel(srCriterion))} (★ ${formatSafeNumber(resolveStandingScore5(sr), { min: 0, max: 5, decimals: 1 }, uiLocale)})</span>`;
+                    return `<span style="font-size: 13px;background:var(--bg-card-alt);border:1px solid var(--border);color:var(--text-main);padding:3px 7px;border-radius:6px;"><span aria-hidden="true">🏆 </span>#${formatSafeNumber(srRank, { min: 1 }, uiLocale)} ${escapeHtml(focusLabel(srCriterion))} (★ ${formatSafeNumber(resolveStandingScore5(sr), { min: 0, max: 5, decimals: 1 }, uiLocale)})</span>`;
                   })
                   .join('')}
               </div>`
@@ -2242,7 +2243,7 @@ function renderPanelContent(
       : radarSig.verdict === 'fake_sale_trap'
         ? `<span class="verdict-pill verdict-inflated_fake_sale" style="margin-left:6px;"><span aria-hidden="true">🚨 </span>${escapeHtml(t('radarPillTrap', [formatSafeNumber(radarSig.fakeMarkupPct, { min: 0, max: 10000 }, uiLocale)]))}</span>`
         : radarSpreadPct !== null && radarSpreadPct >= 5
-          ? `<span class="verdict-pill" style="margin-left:6px;background:#1e293b;color:#38bdf8;border:1px solid #0284c7;"><span aria-hidden="true">📊 </span>${escapeHtml(t('radarPillSpread', [formatSafeNumber(radarSpreadPct, { min: 0, max: 10000 }, uiLocale)]))}</span>`
+          ? `<span class="verdict-pill" style="margin-left:6px;background:var(--surface-blue);color:var(--blue-text);border:1px solid var(--border-blue);"><span aria-hidden="true">📊 </span>${escapeHtml(t('radarPillSpread', [formatSafeNumber(radarSpreadPct, { min: 0, max: 10000 }, uiLocale)]))}</span>`
           : ''
     : '';
 
@@ -2314,7 +2315,7 @@ function renderPanelContent(
       ? `
     <div class="card">
       <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center;">
-        <span class="verdict-pill" style="background:#1e293b;color:#e5e7eb;border:1px solid #334155;">${escapeHtml(t(categoryNameMap[categorySlug] ?? 'categoryFallback'))}</span>
+        <span class="verdict-pill" style="background:var(--bg-card-alt);color:var(--text-main);border:1px solid var(--border);">${escapeHtml(t(categoryNameMap[categorySlug] ?? 'categoryFallback'))}</span>
       </div>
       <div class="product-name">${contentTextHtml(entityName)}</div>
       ${renderActionRowsHtml(actionLinks)}
@@ -2336,7 +2337,7 @@ function renderPanelContent(
         ${radarPillHtml}
       </div>
       <div class="product-name">${contentTextHtml(entityName)}</div>
-      <p style="color: #d1d5db; font-size: 13px;">${contentTextHtml(verdict.explanation)}</p>
+      <p style="color: var(--text-subtle); font-size: 13px;">${contentTextHtml(verdict.explanation)}</p>
       <div class="stats-grid">
         <div class="stat-box">
           <div class="stat-label">${escapeHtml(t('observedPrice'))}</div>
@@ -2506,14 +2507,14 @@ function renderPanelContent(
           '/'
         );
         const safeHref = toSafeDomExternalHref(deepUrl, fallbackUrl);
-        feedbackEl.style.color = '#fcd34d';
+        feedbackEl.style.color = 'var(--amber-text)';
         feedbackEl.textContent = '';
         if (safeHref && typeof document.createElement === 'function') {
           const link = document.createElement('a');
           link.href = safeHref;
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
-          link.style.color = '#ff6b66';
+          link.style.color = 'var(--accent-text)';
           link.style.textDecoration = 'underline';
           link.style.fontWeight = '600';
           link.textContent = `${t(ctaKey)} ↗`;
@@ -2564,7 +2565,7 @@ function renderPanelContent(
             const rawCode = rec ? safeGetOwn(rec, 'code') : '';
             const errCode = typeof rawCode === 'string' ? rawCode.trim() : '';
             if (ok) {
-              feedbackEl.style.color = '#34d399';
+              feedbackEl.style.color = 'var(--green-text)';
               feedbackEl.textContent = t('baitReportSuccess');
               return;
             }
@@ -2576,7 +2577,7 @@ function renderPanelContent(
               renderBaitReportWebLink('baitReportCrossSiteCta');
               return;
             }
-            feedbackEl.style.color = '#f87171';
+            feedbackEl.style.color = 'var(--danger-text)';
             if (status === 403 && errCode === 'REPORT_DISMISSED') {
               feedbackEl.textContent = t('baitReportDismissedErr');
             } else if (
@@ -2591,7 +2592,7 @@ function renderPanelContent(
             }
           })
           .catch(() => {
-            feedbackEl.style.color = '#f87171';
+            feedbackEl.style.color = 'var(--danger-text)';
             feedbackEl.textContent = t('baitReportGenericErr');
           })
           .finally(() => {
@@ -2643,14 +2644,14 @@ function renderPanelContent(
         );
         const candidateUrl = targetUrl.trim() || loginFallbackUrl;
         const safeHref = toSafeDomExternalHref(candidateUrl, loginFallbackUrl);
-        socialFeedbackEl.style.color = '#fcd34d';
+        socialFeedbackEl.style.color = 'var(--amber-text)';
         socialFeedbackEl.textContent = `${t(messageKey)} `;
         if (safeHref && typeof document.createElement === 'function') {
           const link = document.createElement('a');
           link.href = safeHref;
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
-          link.style.color = '#ff6b66';
+          link.style.color = 'var(--accent-text)';
           link.style.textDecoration = 'underline';
           link.style.fontWeight = '600';
           link.textContent = `${t(ctaKey)} ↗`;
@@ -2674,7 +2675,7 @@ function renderPanelContent(
             }
           }
           if (!validHttps) {
-            socialFeedbackEl.style.color = '#f87171';
+            socialFeedbackEl.style.color = 'var(--danger-text)';
             socialFeedbackEl.textContent = t('socialLinkInvalidUrl');
             return;
           }
@@ -2701,7 +2702,7 @@ function renderPanelContent(
 
             if (ok) {
               socialInput.value = '';
-              socialFeedbackEl.style.color = '#34d399';
+              socialFeedbackEl.style.color = 'var(--green-text)';
               socialFeedbackEl.textContent = t('socialLinkSuccess');
               return;
             }
@@ -2726,7 +2727,7 @@ function renderPanelContent(
               );
               return;
             }
-            socialFeedbackEl.style.color = '#f87171';
+            socialFeedbackEl.style.color = 'var(--danger-text)';
             if (status === 409 && errCode === 'DUPLICATE_LINK') {
               socialFeedbackEl.textContent = t('socialLinkDuplicate');
             } else if (status === 429) {
@@ -2742,7 +2743,7 @@ function renderPanelContent(
               socialFeedbackEl.textContent = t('socialLinkNetworkError');
             }
           } catch {
-            socialFeedbackEl.style.color = '#f87171';
+            socialFeedbackEl.style.color = 'var(--danger-text)';
             socialFeedbackEl.textContent = t('socialLinkNetworkError');
           } finally {
             socialSubmitBtn.disabled = false;
@@ -3073,7 +3074,7 @@ function renderQuickQueryLoading(root: HTMLElement, query: string): void {
   };
   root.innerHTML = `
     <div class="card">
-      <p style="color: #9ca3af;">${escapeHtml(t('quickLookupLoading', [cleanQuery]))}</p>
+      <p style="color: var(--text-muted);">${escapeHtml(t('quickLookupLoading', [cleanQuery]))}</p>
     </div>
   `;
 }
@@ -3143,6 +3144,7 @@ async function runQuickQuery(query: string): Promise<void> {
 document.addEventListener('DOMContentLoaded', () => {
   const btnLangVi = document.getElementById('btn-lang-vi');
   const btnLangEn = document.getElementById('btn-lang-en');
+  const btnThemeToggle = document.getElementById('btn-theme-toggle');
   const btnRefresh = document.getElementById('btn-refresh');
   const formQuickInspect = document.getElementById(
     'form-quick-inspect'
@@ -3204,14 +3206,35 @@ document.addEventListener('DOMContentLoaded', () => {
     void loadSidePanel(undefined, STALE_FULL_LOOKUP_RETRIES);
   };
   let displayedUiLocale: ExtensionUiLocale = 'vi';
+  let displayedUiTheme: 'light' | 'dark' = 'light';
+  let themeMutationSeq = 0;
+  let themeSaveInFlight = 0;
   let localeMutationSeq = 0;
   let localeHydrated = false;
+  const syncSidepanelThemeUi = (theme: 'light' | 'dark') => {
+    displayedUiTheme = theme;
+    try {
+      const rootEl = document.documentElement;
+      if (rootEl && rootEl.classList && typeof rootEl.classList.toggle === 'function') {
+        rootEl.classList.toggle('dark', theme === 'dark');
+      }
+    } catch {
+      // Ignore read-only documentElement mocks.
+    }
+    const toggleLabel = t(
+      theme === 'dark' ? 'themeToggleToLightAria' : 'themeToggleToDarkAria'
+    );
+    btnThemeToggle?.setAttribute('aria-pressed', String(theme === 'dark'));
+    btnThemeToggle?.setAttribute('aria-label', toggleLabel);
+    btnThemeToggle?.setAttribute('title', toggleLabel);
+  };
   const syncSidepanelLangUi = (locale: ExtensionUiLocale) => {
     displayedUiLocale = locale;
     setUiLocale(locale);
     btnLangVi?.setAttribute('aria-pressed', String(locale === 'vi'));
     btnLangEn?.setAttribute('aria-pressed', String(locale === 'en'));
     applyDocumentMessages(document);
+    syncSidepanelThemeUi(displayedUiTheme);
   };
   const applyManualLocaleSelection = (locale: ExtensionUiLocale) => {
     if (localeHydrated && displayedUiLocale === locale) return;
@@ -3230,6 +3253,29 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   btnLangEn?.addEventListener('click', () => {
     applyManualLocaleSelection('en');
+  });
+  btnThemeToggle?.addEventListener('click', () => {
+    const nextTheme: 'light' | 'dark' =
+      displayedUiTheme === 'dark' ? 'light' : 'dark';
+    themeMutationSeq += 1;
+    syncSidepanelThemeUi(nextTheme);
+    try {
+      const setFn = chrome?.storage?.local?.set;
+      if (typeof setFn === 'function') {
+        themeSaveInFlight += 1;
+        void Promise.resolve(
+          setFn.call(chrome.storage.local, {
+            [UI_THEME_STORAGE_KEY]: nextTheme,
+          })
+        )
+          .catch(() => {})
+          .finally(() => {
+            themeSaveInFlight = Math.max(0, themeSaveInFlight - 1);
+          });
+      }
+    } catch {
+      themeSaveInFlight = Math.max(0, themeSaveInFlight - 1);
+    }
   });
   const hydrationLocaleSeq = localeMutationSeq;
   void hydrateUiLocale('vi').then((locale) => {
@@ -3307,6 +3353,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const finishStorageHydration = (rawStored: unknown) => {
     const stored = isPlainRecord(rawStored) ? rawStored : null;
+    if (themeMutationSeq === 0) {
+      const rawTheme = safeGetOwn(stored, UI_THEME_STORAGE_KEY);
+      syncSidepanelThemeUi(rawTheme === 'dark' ? 'dark' : 'light');
+    }
     if (!apiBaseHydrated) {
       apiBaseHydrated = true;
       const storedApiBase = safeGetOwn(stored, 'apiBaseUrl');
@@ -3386,6 +3436,7 @@ document.addEventListener('DOMContentLoaded', () => {
           'checkoutGuardEnabled',
           'apiBaseUrl',
           PINNED_ALERTS_STORAGE_KEY,
+          UI_THEME_STORAGE_KEY,
         ])
       );
     } catch {
@@ -3479,6 +3530,14 @@ document.addEventListener('DOMContentLoaded', () => {
           rerenderForLocale();
         }
       }
+    }
+
+    const themeChange = safeGetOwn(changes, UI_THEME_STORAGE_KEY);
+    if (themeChange !== undefined && themeSaveInFlight === 0) {
+      themeMutationSeq += 1;
+      syncSidepanelThemeUi(
+        safeGetOwn(themeChange, 'newValue') === 'dark' ? 'dark' : 'light'
+      );
     }
 
     const optInChange = safeGetOwn(changes, 'crowdContributeOptIn');

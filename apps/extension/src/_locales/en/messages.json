@@ -903,6 +903,15 @@
   "langToggleAria": {
     "message": "Switch interface language"
   },
+  "themeToggleToDarkAria": {
+    "message": "Switch to dark theme"
+  },
+  "themeToggleToLightAria": {
+    "message": "Switch to light theme"
+  },
+  "advancedSettingsTitle": {
+    "message": "Advanced"
+  },
   "onboardingStep1Badge": {
     "message": "Welcome to Rate"
   },
