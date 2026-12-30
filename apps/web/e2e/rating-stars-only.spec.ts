@@ -39,9 +39,15 @@ async function waitForPageReady(page: Page, path: string): Promise<void> {
   if (isLeaderboardPath(path)) {
     await waitForLeaderboardReady(page, path);
     if (new URL(path, 'http://localhost').searchParams.has('cat')) {
-      // Wait for the Top 3 podium dark surface that renders once
-      // /api/leaderboard-rows resolves, matching dark-hero-contrast.spec.ts.
-      await expect(page.locator('.rate-scoreboard-dark').first()).toBeVisible();
+      // Wait for the category tab fetch (/api/leaderboard-rows) to settle;
+      // some seeded categories (for example tablets) can have 0 ranked rows
+      // and omit the .rate-scoreboard-dark podium.
+      await expect(
+        page.getByTestId('leaderboard-category-loading')
+      ).toHaveCount(0);
+      await expect(
+        page.getByTestId('leaderboard-category-error')
+      ).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready);
     }
     return;
