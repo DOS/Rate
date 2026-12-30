@@ -1344,7 +1344,8 @@ async function handleMarkdownGet(request: NextRequest | Request) {
     if (!cleanPath) {
       return markdownJsonErrorResponse(
         400,
-        'Invalid or non-negotiable path parameter'
+        'Invalid or non-negotiable path parameter',
+        { code: 'INVALID_QUERY' }
       );
     }
 
@@ -1998,7 +1999,8 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       if (!isPlainRecord(rawRadar)) {
         return markdownJsonErrorResponse(
           500,
-          'Failed to load deal radar data.'
+          'Failed to load deal radar data.',
+          { code: 'INTERNAL_ERROR' }
         );
       }
       const radar = rawRadar as unknown as CrossPlatformDealRadarResponse;
@@ -2980,7 +2982,8 @@ async function handleMarkdownGet(request: NextRequest | Request) {
 
     return markdownJsonErrorResponse(
       400,
-      'Invalid or non-negotiable path parameter'
+      'Invalid or non-negotiable path parameter',
+      { code: 'INVALID_QUERY' }
     );
   } catch (error) {
     if (safeIsRateDataUnavailableError(error)) {
@@ -2996,6 +2999,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       );
     }
     return markdownJsonErrorResponse(500, 'Failed to render Markdown view', {
+      code: 'INTERNAL_ERROR',
       ...(comboRateLimitHeaders ? { extraHeaders: comboRateLimitHeaders } : {}),
     });
   }
@@ -3022,7 +3026,9 @@ export async function GET(request: NextRequest | Request) {
           'Markdown view is temporarily unavailable',
           { code: 'SERVICE_UNAVAILABLE' }
         )
-      : markdownJsonErrorResponse(500, 'Failed to render Markdown view');
+      : markdownJsonErrorResponse(500, 'Failed to render Markdown view', {
+          code: 'INTERNAL_ERROR',
+        });
   }
 
   try {
