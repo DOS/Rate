@@ -17,6 +17,7 @@ import {
   formatPlaceLocationDisplay,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
+  isGenericPlaceBrandPlaceholder,
   resolveCardPricePair,
   sanitizePlaceAdminCode,
 } from '@/lib/place-details';
@@ -158,7 +159,6 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
@@ -382,6 +382,42 @@ export function pickCatalogVersusPair<T extends { slug: string }>(
     for (let j = i + 1; j < rows.length; j++) {
       const b = rows[j];
       if (!b || !canBeCatalogPageVersusSide(b.slug, itemSlugBySlug)) continue;
+      if (isValidCatalogPageVersusPair(a.slug, b.slug, itemSlugBySlug)) {
+        return [a, b];
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeVersusBadgeBrand(brand: string | null | undefined): string {
+  if (typeof brand !== 'string') return '';
+  return brand.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * Picks two catalog rows for the auto-generated `1v1: brandA vs brandB`
+ * quick link, skipping generic standalone placeholders (`Independent`,
+ * `Độc lập`, `Nezávislé`) and duplicate brand names (DOS/Rate#6920).
+ */
+export function pickCatalogVersusBadgePair<
+  T extends { slug: string; brand?: string | null },
+>(
+  rows: readonly T[],
+  itemSlugBySlug?: Readonly<Record<string, string>> | null
+): [T, T] | null {
+  const namedRows = rows.filter(
+    (row) => row && !isGenericPlaceBrandPlaceholder(row.brand)
+  );
+  for (let i = 0; i < namedRows.length; i++) {
+    const a = namedRows[i];
+    if (!a || !canBeCatalogPageVersusSide(a.slug, itemSlugBySlug)) continue;
+    const brandA = normalizeVersusBadgeBrand(a.brand);
+    for (let j = i + 1; j < namedRows.length; j++) {
+      const b = namedRows[j];
+      if (!b || !canBeCatalogPageVersusSide(b.slug, itemSlugBySlug)) continue;
+      const brandB = normalizeVersusBadgeBrand(b.brand);
+      if (!brandA || !brandB || brandA === brandB) continue;
       if (isValidCatalogPageVersusPair(a.slug, b.slug, itemSlugBySlug)) {
         return [a, b];
       }
@@ -635,8 +671,6 @@ export async function CategoryCatalogContent({
   const activeTelecomProviderType = isTelecomProviderCatalog
     ? sanitizeTelecomProviderType(getSingleParam(rawSearch.type))
     : null;
-  const activeTypeFilter =
-    activeBankType ?? activeHostingProviderType ?? activeTelecomProviderType;
 
   const visibleSortOptions = isOrganizationCatalog
     ? SORT_OPTIONS.filter(
@@ -905,8 +939,8 @@ export async function CategoryCatalogContent({
   const toolbarFacadeSelectWidthClass = toolbarValidCandidates.some(
     (p) => p.name.length >= 22
   )
-    ? 'w-[190px] max-w-[190px]'
-    : 'w-auto max-w-[190px]';
+    ? 'w-full max-w-full min-w-0 sm:w-[320px] sm:max-w-[360px]'
+    : 'w-full max-w-full min-w-0 sm:w-auto sm:max-w-[360px]';
   const hasToolbarVersusPair =
     Boolean(toolbarDefaultSlugA && toolbarDefaultSlugB) &&
     isValidCatalogPageVersusPair(
@@ -915,7 +949,7 @@ export async function CategoryCatalogContent({
       toolbarItemSlugBySlug
     );
   const quickCompareSlugs = buildCatalogQuickCompareSlugs(products);
-  const versusPair = pickCatalogVersusPair(products, itemSlugBySlug);
+  const versusPair = pickCatalogVersusBadgePair(products, itemSlugBySlug);
   const versusPairA = versusPair?.[0];
   const versusPairB = versusPair?.[1];
 
@@ -1353,141 +1387,10 @@ export async function CategoryCatalogContent({
           </div>
         </div>
 
-        {/* Top Hero Search Bar */}
-        <div className="relative z-2 mt-[12px] flex flex-col">
-          <div className="rate-catalog-wide">
-            <Card className="p-[12px] shadow-xs">
-              <form method="GET" action={basePath}>
-                {categorySlug !== defaultCategorySlug && (
-                  <input type="hidden" name="category" value={categorySlug} />
-                )}
-                {sortParam !== 'default' && (
-                  <input type="hidden" name="sort" value={sortParam} />
-                )}
-                {minRating > 0 && (
-                  <input
-                    type="hidden"
-                    name="rating"
-                    value={String(minRating)}
-                  />
-                )}
-                {minPrice > 0 && (
-                  <input
-                    type="hidden"
-                    name="minPrice"
-                    value={String(minPrice)}
-                  />
-                )}
-                {maxPrice > 0 && (
-                  <input
-                    type="hidden"
-                    name="maxPrice"
-                    value={String(maxPrice)}
-                  />
-                )}
-                {ramGb.length > 0 && (
-                  <input type="hidden" name="ram" value={ramGb.join(',')} />
-                )}
-                {storageGb.length > 0 && (
-                  <input
-                    type="hidden"
-                    name="storage"
-                    value={storageGb.join(',')}
-                  />
-                )}
-                {has5g && <input type="hidden" name="has5g" value="1" />}
-                {highRefresh && (
-                  <input type="hidden" name="highRefresh" value="1" />
-                )}
-                {bigBattery && (
-                  <input type="hidden" name="bigBattery" value="1" />
-                )}
-                {fastCharge && (
-                  <input type="hidden" name="fastCharge" value="1" />
-                )}
-                {hasNfc && <input type="hidden" name="hasNfc" value="1" />}
-                {compactScreen && (
-                  <input type="hidden" name="compactScreen" value="1" />
-                )}
-                {activeRelationEntries.map(([relationType, values]) => (
-                  <input
-                    key={relationType}
-                    type="hidden"
-                    name={relationFilterParamName(relationType)}
-                    value={values.join(',')}
-                  />
-                ))}
-                {activeSector && (
-                  <input type="hidden" name="sector" value={activeSector} />
-                )}
-                {activeTypeFilter && (
-                  <input type="hidden" name="type" value={activeTypeFilter} />
-                )}
-                {activeProvince && (
-                  <input type="hidden" name="province" value={activeProvince} />
-                )}
-                {activeDistrict && (
-                  <input type="hidden" name="district" value={activeDistrict} />
-                )}
-                <div className="grid grid-cols-1 items-center gap-[8px] lg:grid-cols-12">
-                  <div className="lg:col-span-5">
-                    <div className="flex items-center gap-[8px]">
-                      {/* The caption labels the input, not only sits
-                          next to it (DOS/Rate#1077). */}
-                      <label
-                        htmlFor="catalog-search-q"
-                        className="mb-[0px]! shrink-0 text-[13px] font-semibold whitespace-nowrap text-fg-primary"
-                      >
-                        {t('page.searchLabel')}
-                      </label>
-                      <Input
-                        id="catalog-search-q"
-                        type="text"
-                        name="q"
-                        defaultValue={q}
-                        className="font-medium placeholder:text-fg-muted!"
-                        placeholder={schema.searchPlaceholder}
-                      />
-                    </div>
-                  </div>
-                  <div className="lg:col-span-4">
-                    <div className="flex items-center gap-[8px]">
-                      <label
-                        htmlFor="catalog-search-brands"
-                        className="mb-[0px]! shrink-0 text-[13px] font-semibold whitespace-nowrap text-fg-primary"
-                      >
-                        {t('page.brandLabel')}
-                      </label>
-                      <Input
-                        id="catalog-search-brands"
-                        type="text"
-                        name="brands"
-                        defaultValue={activeBrands.join(',')}
-                        className="font-medium placeholder:text-fg-muted!"
-                        placeholder="Apple, Samsung, Xiaomi..."
-                      />
-                    </div>
-                  </div>
-                  <div className="lg:col-span-3">
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      size="default"
-                      className="w-full"
-                    >
-                      <CatalogUiIcon name="search" aria-hidden="true" />
-                      {t('page.searchBtn')}
-                    </Button>
-                  </div>
-                </div>
-              </form>
-            </Card>
-          </div>
-        </div>
-
         {/* Full-width catalog (DOS/Rate#1132): a fixed-width filter sidebar
         that sticks under the navbar, and results that take the rest of the
-        width up to the .rate-catalog-wide cap. */}
+        width up to the .rate-catalog-wide cap. Keyword and brand filters live
+        in the sidebar (and mobile drawer) without a duplicate top bar (#6920). */}
         <section className="rate-catalog-section">
           <div className="rate-catalog-wide">
             <div className="rate-catalog-layout">

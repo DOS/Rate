@@ -112,6 +112,7 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     formatCatalogPriceChip,
     isValidCatalogPageVersusPair,
     lookupCatalogPageOwnSlug,
+    pickCatalogVersusBadgePair,
     pickCatalogVersusPair,
   } = await import('../../app/[locale]/smartphones/page');
   const {
@@ -346,6 +347,53 @@ async function runCatalogSyncGuardsAndI18nSuite() {
   assert.equal(
     pickCatalogVersusPair([{ slug: 'alpha-vs' }, { slug: 'beta-vs' }], {}),
     null
+  );
+
+  // DOS/Rate#6920: pickCatalogVersusBadgePair skips generic standalone
+  // placeholders (`Independent`, `Độc lập`, `Nezávislé`) and duplicate brands.
+  assert.equal(
+    pickCatalogVersusBadgePair(
+      [
+        { slug: 'hotel-a', brand: 'Independent' },
+        { slug: 'hotel-b', brand: 'Independent' },
+      ],
+      {}
+    ),
+    null
+  );
+  assert.equal(
+    pickCatalogVersusBadgePair(
+      [
+        { slug: 'hotel-a', brand: 'Độc lập' },
+        { slug: 'hotel-b', brand: 'Nezávislé' },
+        { slug: 'hotel-c', brand: 'Muong Thanh' },
+      ],
+      {}
+    ),
+    null
+  );
+  assert.equal(
+    pickCatalogVersusBadgePair(
+      [
+        { slug: 'hotel-a', brand: 'Muong Thanh' },
+        { slug: 'hotel-b', brand: 'muong thanh' },
+      ],
+      {}
+    ),
+    null
+  );
+  const pickedHotelBadgePair = pickCatalogVersusBadgePair(
+    [
+      { slug: 'hotel-ind-1', brand: 'Independent' },
+      { slug: 'hotel-ic', brand: 'InterContinental' },
+      { slug: 'hotel-ind-2', brand: 'Độc lập' },
+      { slug: 'hotel-mt', brand: 'Muong Thanh' },
+    ],
+    {}
+  );
+  assert.deepEqual(
+    pickedHotelBadgePair?.map((r) => r.brand),
+    ['InterContinental', 'Muong Thanh']
   );
 
   // CategoryCatalogToolbar SSR skips unparseable rows and hides picker if none parseable.
@@ -721,6 +769,27 @@ async function runCatalogSyncGuardsAndI18nSuite() {
     catalogToolbarSrc,
     /<IntentLink[\s\S]{0,220}data-testid="catalog-1v1-go-btn"/,
     'CategoryCatalogToolbar 1v1 Go button must render as IntentLink'
+  );
+  // DOS/Rate#6920: quick 1v1 selects use responsive full-width mobile / generous desktop caps.
+  assert.equal(
+    catalogToolbarSrc.includes('max-w-[190px]'),
+    false,
+    'CategoryCatalogToolbar must not cap quick 1v1 selects at 190px'
+  );
+  assert.match(
+    catalogToolbarSrc,
+    /sm:max-w-\[360px\]/,
+    'CategoryCatalogToolbar quick 1v1 selects must allow legible desktop width'
+  );
+  assert.equal(
+    categoryPageSrc.includes('max-w-[190px]'),
+    false,
+    'smartphones/page.tsx SSR toolbar facade must not cap quick 1v1 selects at 190px'
+  );
+  assert.equal(
+    categoryPageSrc.includes('Apple, Samsung, Xiaomi'),
+    false,
+    'smartphones/page.tsx must not hardcode smartphone brand placeholder across non-tech catalogs'
   );
 }
 

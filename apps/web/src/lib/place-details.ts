@@ -15,6 +15,7 @@ import {
   formatPlaceReferencePriceRange,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
+  isGenericPlaceBrandPlaceholder,
   resolvePlaceAdminLocale,
   sanitizePlaceAdminCode,
   sanitizePlacePriceUnit,
@@ -41,6 +42,7 @@ export {
   formatPlaceReferencePriceRange,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
+  isGenericPlaceBrandPlaceholder,
   sanitizePlaceAdminCode,
   sanitizePlacePriceUnit,
 };

@@ -275,9 +275,9 @@ async function main() {
   assert.ok(
     catalogPageSrc.includes('activeHostingProviderType') &&
       catalogPageSrc.includes('activeTelecomProviderType') &&
-      catalogPageSrc.includes(
-        '<input type="hidden" name="type" value={activeTypeFilter}'
-      )
+      catalogPageSrc.includes('buildFilterHref(basePath, rawSearch, {') &&
+      catalogPageSrc.includes('hosting-providers-type-strip') &&
+      catalogPageSrc.includes('telecom-providers-type-strip')
   );
   assert.equal(
     getMasterProductCategorySlug({

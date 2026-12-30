@@ -313,6 +313,28 @@ const STANDALONE_PLACE_BRAND_LABELS = {
   en: 'Independent',
 } as const;
 
+const GENERIC_PLACE_BRAND_PLACEHOLDERS: ReadonlySet<string> = new Set([
+  'independent',
+  'độc lập',
+  'doc lap',
+  'nezávislé',
+  'nezavisle',
+]);
+
+/**
+ * True when a stored brand is empty or a generic standalone-place placeholder
+ * such as `Independent` / `Độc lập` / `Nezávislé` (DOS/Rate#3003, DOS/Rate#6920).
+ */
+export function isGenericPlaceBrandPlaceholder(brand: unknown): boolean {
+  if (typeof brand !== 'string') return true;
+  const normalized = brand
+    .normalize('NFC')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return !normalized || GENERIC_PLACE_BRAND_PLACEHOLDERS.has(normalized);
+}
+
 const NUMBERED_VIETNAM_DISTRICT_RE = /^(?:quan[-_]*|q[-_]*)(\d+)$/;
 const MIN_VIETNAM_NUMBERED_DISTRICT = 1;
 const MAX_VIETNAM_NUMBERED_DISTRICT = 12;
