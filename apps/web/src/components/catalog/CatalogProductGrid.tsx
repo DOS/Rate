@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocale } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import ProductCard from '@/components/product/ProductCard';
@@ -89,7 +89,12 @@ export default function CatalogProductGrid({
     resetKey: effectiveResetKey,
     count: safeInitialCount,
   }));
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const focusCardIndexRef = useRef<number | null>(null);
 
+  const isExpandedForCurrentKey =
+    expandedState.resetKey === effectiveResetKey &&
+    expandedState.count > safeInitialCount;
   const visibleCount =
     expandedState.resetKey === effectiveResetKey
       ? expandedState.count
@@ -97,8 +102,21 @@ export default function CatalogProductGrid({
   const visibleItems = items.slice(0, visibleCount);
   const remainingCount = Math.max(0, items.length - visibleItems.length);
 
+  useEffect(() => {
+    const targetIdx = focusCardIndexRef.current;
+    if (targetIdx === null) return;
+    focusCardIndexRef.current = null;
+    const cardWrapper = gridRef.current?.children[targetIdx] as
+      HTMLElement | undefined;
+    if (!cardWrapper) return;
+    const link = cardWrapper.querySelector<HTMLElement>(
+      '.rate-product-card-title a'
+    );
+    (link ?? cardWrapper).focus();
+  }, [visibleItems.length]);
+
   const gridNode = (
-    <div className="rate-catalog-grid">
+    <div ref={gridRef} className="rate-catalog-grid">
       {visibleItems.map((item) => (
         <div key={item.key}>
           <ProductCard
@@ -109,7 +127,9 @@ export default function CatalogProductGrid({
     </div>
   );
 
-  if (remainingCount === 0) {
+  // Preserve byte-for-byte SSR parity when the full list fits within the
+  // initial slice and the user has not expanded it via "Show more".
+  if (remainingCount === 0 && !isExpandedForCurrentKey) {
     return gridNode;
   }
 
@@ -121,6 +141,7 @@ export default function CatalogProductGrid({
   );
 
   const handleShowMore = () => {
+    focusCardIndexRef.current = visibleItems.length;
     setExpandedState((prev) => {
       const baseCount =
         prev.resetKey === effectiveResetKey ? prev.count : safeInitialCount;
@@ -144,17 +165,19 @@ export default function CatalogProductGrid({
         >
           {copy.showingLabel}
         </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="min-h-[44px] min-w-[200px] px-[20px] text-[14px] font-semibold"
-          onClick={handleShowMore}
-          aria-label={copy.ariaLabel}
-          data-testid="catalog-show-more-btn"
-        >
-          {copy.showMoreLabel}
-        </Button>
+        {remainingCount > 0 && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-[44px] min-w-[200px] px-[20px] text-[14px] font-semibold"
+            onClick={handleShowMore}
+            aria-label={copy.ariaLabel}
+            data-testid="catalog-show-more-btn"
+          >
+            {copy.showMoreLabel}
+          </Button>
+        )}
       </div>
     </>
   );

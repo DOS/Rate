@@ -426,6 +426,12 @@ function buildFakeHubTree(withFacadeMarker: boolean) {
     })
   );
   const hubOpenLaptopsSpan = hubOpenLaptopsBtn.append(new FakeElement('span'));
+  const showAllBtn = view.append(
+    new FakeElement('button', {
+      type: 'button',
+      'data-testid': 'leaderboard-hub-show-all-btn',
+    })
+  );
 
   return {
     container,
@@ -441,6 +447,7 @@ function buildFakeHubTree(withFacadeMarker: boolean) {
     cardHeading,
     hubOpenLaptopsBtn,
     hubOpenLaptopsSpan,
+    showAllBtn,
   };
 }
 
@@ -1031,6 +1038,12 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
     );
     assert.deepEqual(
       detectLeaderboardHubFacadeControl(
+        facadeTree.showAllBtn as unknown as EventTarget
+      ),
+      { kind: 'show-all' }
+    );
+    assert.deepEqual(
+      detectLeaderboardHubFacadeControl(
         facadeTree.quickSmartphonesBtn as unknown as EventTarget
       ),
       { kind: 'category-quick', slug: 'smartphones' }
@@ -1347,6 +1360,27 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
       t.mock.timers.runAll();
       assert.equal(liveInlineHub.inlineHubBtn.clickCount, 1);
       cancelInline();
+
+      // Clicking show-all clears prior conflicting intents and replays expand click.
+      facadeTree.searchInput.value = 'tv';
+      facadeTree.container.dispatch('input', facadeTree.searchInput);
+      facadeTree.container.dispatch('click', facadeTree.pickerTriggerBtn);
+      assert.equal(pending.openPicker, true);
+      facadeTree.container.dispatch('click', facadeTree.showAllBtn);
+      assert.equal(pending.showAll, true);
+      assert.equal(pending.openPicker, false);
+      assert.equal(pending.selectHub, false);
+      assert.equal(pending.selectCategorySlug, null);
+      assert.equal(pending.searchQuery, null);
+      assert.deepEqual(pending.focusControl, { kind: 'show-all' });
+      const liveShowAll = buildFakeHubTree(false);
+      const cancelShowAll = replayPendingLeaderboardHubInteraction(
+        liveShowAll.container as unknown as HTMLElement,
+        pending
+      );
+      t.mock.timers.runAll();
+      assert.equal(liveShowAll.showAllBtn.clickCount, 1);
+      cancelShowAll();
 
       // P2 #2: focusout blur (relatedTarget: null while connected) clears focusControl;
       // tabbing onto an <a href> inside container clears focusControl; Tab keydown is ignored.
