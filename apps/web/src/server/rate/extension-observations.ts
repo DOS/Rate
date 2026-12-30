@@ -33,6 +33,7 @@ const BASE_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers': 'Content-Type, X-Rate-Extension-Version',
   'Cache-Control': 'no-store',
   Vary: 'Origin',
+  'X-Content-Type-Options': 'nosniff',
 };
 
 const UNSAFE_OBJECT_KEYS = new Set([
