@@ -15679,7 +15679,10 @@ export async function handleMcpHttpPost(
             200,
             requestId,
             -32602,
-            'Invalid params for initialize'
+            'Invalid params for initialize',
+            undefined,
+            undefined,
+            activeProtocolVersion
           );
         }
         const requestedVersion = parsedInit.data.protocolVersion;
@@ -15926,26 +15929,38 @@ export async function handleMcpHttpPost(
       }
 
       if (method === 'completion/complete') {
-        const completionOutcome = await resolveMcpCompletion(rawParams, {
-          getCachedMasterProducts: readers.getCachedMasterProducts,
-          listPublicBusinesses: readers.listPublicBusinesses,
-        });
-        if (completionOutcome.kind === 'invalid_params') {
+        try {
+          const completionOutcome = await resolveMcpCompletion(rawParams, {
+            getCachedMasterProducts: readers.getCachedMasterProducts,
+            listPublicBusinesses: readers.listPublicBusinesses,
+          });
+          if (completionOutcome.kind === 'invalid_params') {
+            return jsonRpcErrorResponse(
+              200,
+              requestId,
+              -32602,
+              completionOutcome.message,
+              undefined,
+              undefined,
+              activeProtocolVersion
+            );
+          }
+          return jsonRpcResultResponse(
+            requestId,
+            completionOutcome.result as unknown as Record<string, unknown>,
+            activeProtocolVersion
+          );
+        } catch {
           return jsonRpcErrorResponse(
             200,
             requestId,
-            -32602,
-            completionOutcome.message,
+            -32603,
+            'Temporary service error while resolving completion suggestions. Please retry shortly.',
             undefined,
             undefined,
             activeProtocolVersion
           );
         }
-        return jsonRpcResultResponse(
-          requestId,
-          completionOutcome.result as unknown as Record<string, unknown>,
-          activeProtocolVersion
-        );
       }
 
       if (method === 'tools/list') {
