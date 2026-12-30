@@ -1069,7 +1069,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPost,
         PLACE_CLAIM_CREATE_RATE_LIMIT,
         PLACE_CLAIM_CREATE_WINDOW_SECONDS,
-        'places claim POST 429'
+        'places claim POST 429',
+        `${PLACE_CLAIM_CREATE_RATE_LIMIT};w=${PLACE_CLAIM_CREATE_WINDOW_SECONDS}`
       );
 
       for (let i = 1; i <= PLACE_CLAIM_VERIFY_RATE_LIMIT; i += 1) {
@@ -1101,7 +1102,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPatch,
         PLACE_CLAIM_VERIFY_RATE_LIMIT,
         PLACE_CLAIM_VERIFY_WINDOW_SECONDS,
-        'places claim PATCH 429'
+        'places claim PATCH 429',
+        `${PLACE_CLAIM_VERIFY_RATE_LIMIT};w=${PLACE_CLAIM_VERIFY_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
