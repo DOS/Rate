@@ -347,7 +347,13 @@ export async function GET(request: NextRequest | Request) {
         500,
         'Failed to compute buy-or-wait advice',
         safeIsError(error) ? error : undefined,
-        NO_STORE_CORS_HEADERS
+        {
+          ...NO_STORE_CORS_HEADERS,
+          ...buildPublicPolicyRateLimitHeaders(
+            RATE_LIMIT_MAX_REQUESTS,
+            RATE_LIMIT_WINDOW_SECONDS
+          ),
+        }
       );
     }
   }

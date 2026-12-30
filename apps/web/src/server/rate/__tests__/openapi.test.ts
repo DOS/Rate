@@ -6127,9 +6127,13 @@ async function main() {
             String(headers['RateLimit-Limit']?.description ?? ''),
             /60\/60\/60\/60;w=60/
           );
-          assert.match(
+          assert.doesNotMatch(
             String(headers['RateLimit-Limit']?.description ?? ''),
             /120\/120\/60\/120;w=60/
+          );
+          assert.doesNotMatch(
+            String(headers['RateLimit-Remaining']?.description ?? ''),
+            /`120`/
           );
         }
         if (status === '503') {
