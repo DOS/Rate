@@ -238,6 +238,7 @@
 
 /* Home merchant trust cards. */
 .rate-merchant-card {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
@@ -302,7 +303,7 @@
 
 .rate-merchant-metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   margin: 0;
   border: 1px solid var(--rate-border-subtle);
   border-radius: 10px;
@@ -313,7 +314,7 @@
 }
 
 .rate-merchant-metrics > div + div {
-  border-left: 1px solid var(--rate-border-subtle);
+  border-top: 1px solid var(--rate-border-subtle);
 }
 
 .rate-merchant-metrics dt {
@@ -350,14 +351,14 @@
   text-overflow: ellipsis;
 }
 
-@media (max-width: 575.98px) {
+@container (min-width: 24rem) {
   .rate-merchant-metrics {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .rate-merchant-metrics > div + div {
-    border-left: 0;
-    border-top: 1px solid var(--rate-border-subtle);
+    border-top: 0;
+    border-left: 1px solid var(--rate-border-subtle);
   }
 }
 
