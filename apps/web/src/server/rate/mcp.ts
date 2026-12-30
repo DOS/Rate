@@ -10530,6 +10530,18 @@ async function executeGetGenuineDeals(
         resolveValidIsoTimestamp(safeGetOwn(deal, 'price_observed_at')) ??
         resolveValidIsoTimestamp(safeGetOwn(deal, 'observed_at'));
       const effectiveDealObservedAt = sourceDealObservedAt ?? radarObservedAt;
+      const jreviewsScore10 = toSafeFiniteNumberOrNull(
+        safeGetOwn(deal, 'jreviewsScore10')
+      );
+      const rating5 = expertScore10ToStars5(jreviewsScore10);
+      const rawRatingSource = safeGetOwn(deal, 'ratingSource');
+      const ratingSource =
+        rawRatingSource === 'expert' ||
+        rawRatingSource === 'buyer' ||
+        rawRatingSource === 'marketplace' ||
+        rawRatingSource === 'none'
+          ? rawRatingSource
+          : 'none';
       return {
         id: sanitizeMcpPublicText(safeGetOwn(deal, 'id'), 128),
         verdict: safeGetOwn(deal, 'verdict') ?? null,
@@ -10576,9 +10588,10 @@ async function executeGetGenuineDeals(
           safeGetOwn(deal, 'marketOfferCount'),
           0
         ),
-        jreviews_score_10: toSafeFiniteNumberOrNull(
-          safeGetOwn(deal, 'jreviewsScore10')
-        ),
+        jreviews_score_10: jreviewsScore10,
+        rating_5: rating5,
+        rating_display: formatMcpStars5Display(rating5),
+        rating_source: ratingSource,
         offer_url: sanitizeExternalOfferUrl(safeGetOwn(deal, 'offerUrl')),
         canonical_citation_url: buildCanonicalRateUrl(
           safeStringOrEmpty(safeGetOwn(deal, 'productHref'))

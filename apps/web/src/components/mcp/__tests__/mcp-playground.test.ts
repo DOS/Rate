@@ -349,7 +349,7 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
     assert.doesNotMatch(parsedAudit.markdown, /expert_rating_10/);
     assert.doesNotMatch(parsedAudit.markdown, /8\.8/);
 
-    // Verify actual get_genuine_deals server fields render title, price, expert stars, and URL
+    // Verify actual get_genuine_deals server fields render title, price, provenance-aware stars once, and URL
     const dealsPayload = {
       jsonrpc: '2.0',
       id: 4,
@@ -358,14 +358,27 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
           {
             type: 'text',
             text: JSON.stringify({
-              returned_count: 1,
+              returned_count: 2,
               deals: [
                 {
                   product_name: 'Galaxy S25 Ultra',
                   price_current_vnd: 27490000,
                   jreviews_score_10: 9.0,
+                  rating_5: 4.5,
+                  rating_display: '★ 4.5/5',
+                  rating_source: 'expert',
                   canonical_citation_url:
                     'https://rate.vn/smartphones/samsung-galaxy-s25-ultra',
+                },
+                {
+                  product_name: 'iPhone 16 Pro',
+                  price_current_vnd: 25990000,
+                  jreviews_score_10: 8.7,
+                  rating_5: 4.4,
+                  rating_display: '★ 4.4/5',
+                  rating_source: 'buyer',
+                  canonical_citation_url:
+                    'https://rate.vn/smartphones/apple-iphone-16-pro',
                 },
               ],
             }),
@@ -382,7 +395,20 @@ describe('MCP Playground (DOS/Rate#5956)', () => {
     assert.match(parsedDeals.markdown, /\*\*Galaxy S25 Ultra\*\*/);
     assert.match(parsedDeals.markdown, /27,490,000 VND/);
     assert.match(parsedDeals.markdown, /Expert: ★ 4\.5/);
+    assert.equal(
+      (parsedDeals.markdown.match(/4\.5/g) ?? []).length,
+      1,
+      'expert deal rating must render once'
+    );
     assert.doesNotMatch(parsedDeals.markdown, /9\.0/);
+    assert.match(parsedDeals.markdown, /\*\*iPhone 16 Pro\*\*/);
+    assert.match(parsedDeals.markdown, /\| ★ 4\.4 \|/);
+    assert.doesNotMatch(parsedDeals.markdown, /Expert: ★ 4\.4/);
+    assert.equal(
+      (parsedDeals.markdown.match(/4\.4/g) ?? []).length,
+      1,
+      'buyer deal rating must render once without Expert label'
+    );
     assert.match(
       parsedDeals.markdown,
       /https:\/\/rate\.vn\/smartphones\/samsung-galaxy-s25-ultra/
