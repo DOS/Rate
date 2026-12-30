@@ -2238,16 +2238,9 @@ export async function POST(request: NextRequest) {
         {
           limit: safeLimit,
           resetSeconds: safeResetSeconds,
+          windowSeconds: UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS,
         }
       );
-      const policyHeaders = buildPublicPolicyRateLimitHeaders(
-        safeLimit,
-        UNSUBSCRIBE_RATE_LIMIT_WINDOW_SECONDS
-      );
-      const policyValue =
-        readSafeStringHeader(policyHeaders, 'RateLimit-Policy') ??
-        UNSUBSCRIBE_RATE_LIMIT_POLICY;
-      rateLimitRes.headers.set('RateLimit-Policy', policyValue);
       rateLimitRes.headers.set('Cache-Control', 'no-store');
       rateLimitRes.headers.set('X-Content-Type-Options', 'nosniff');
       rateLimitRes.headers.set(
