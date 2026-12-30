@@ -605,10 +605,55 @@ async function main() {
   assert.ok(og200?.headers?.['Cache-Control']);
   assert.ok(og200?.headers?.['Content-Disposition']);
   assert.ok(og200?.headers?.['X-Content-Type-Options']);
+  assert.ok(
+    og200?.headers?.['X-Rate-Data-Freshness'],
+    '/og 200 must document X-Rate-Data-Freshness'
+  );
   assert.ok(ogGet.responses['400']);
+  assert.equal(
+    ogGet.responses['400']?.headers?.['X-Rate-Data-Freshness']?.schema?.example,
+    'unknown',
+    '/og 400 must document X-Rate-Data-Freshness: unknown'
+  );
   assert.ok(ogGet.responses['404']);
+  assert.equal(
+    ogGet.responses['404']?.headers?.['X-Rate-Data-Freshness']?.schema?.example,
+    'unknown',
+    '/og 404 must document X-Rate-Data-Freshness: unknown'
+  );
   assert.ok(ogGet.responses['429']?.headers?.['Retry-After']);
+  assert.equal(
+    ogGet.responses['429']?.headers?.['X-Rate-Data-Freshness']?.schema?.example,
+    'unknown',
+    '/og 429 must document X-Rate-Data-Freshness: unknown'
+  );
+  assert.equal(
+    ogGet.responses['429']?.headers?.['Access-Control-Expose-Headers']?.schema
+      ?.example,
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+    '/og 429 must expose X-Rate-Data-Freshness in Access-Control-Expose-Headers'
+  );
+  assert.match(
+    ogGet.responses['429']?.description ?? '',
+    /X-Rate-Data-Freshness: unknown/,
+    '/og 429 description must document X-Rate-Data-Freshness: unknown'
+  );
+  assert.match(
+    ogGet.description ?? '',
+    /X-Rate-Data-Freshness/,
+    '/og description must document X-Rate-Data-Freshness on 429'
+  );
   assert.ok(ogGet.responses['500']);
+  assert.equal(
+    ogGet.responses['500']?.headers?.['X-Rate-Data-Freshness']?.schema?.example,
+    'unknown',
+    '/og 500 must document X-Rate-Data-Freshness: unknown'
+  );
+  assert.equal(
+    ogGet.responses['503']?.headers?.['X-Rate-Data-Freshness']?.schema?.example,
+    'unknown',
+    '/og 503 must document X-Rate-Data-Freshness: unknown'
+  );
 
   // 2. /api/v1/rate/item-size/{slug}
   const itemSizeGet = spec.paths['/api/v1/rate/item-size/{slug}']?.get;

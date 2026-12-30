@@ -1874,7 +1874,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render dynamic PNG OpenGraph and 4:5 social truth cards for products, versus, deals, combos, and businesses',
           description:
-            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Fail-fast validates bounded request URLs before charging the 60/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Also applies strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, lone surrogates, or query strings exceeding 512 chars (800 chars for `type=combo`) return HTTP 400 (`INVALID_QUERY`). All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance); advertises `RateLimit-Policy: 60;w=60` on 200, 400, 404, 429, 500, and 503 responses (plus per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` on degraded `no-store` renders and post-limiter error responses), and 429 returns `code: "RATE_LIMIT_EXCEEDED"` with `Retry-After`, `RateLimit-*`, `RateLimit-Policy: 60;w=60`, and `Access-Control-Expose-Headers` exposing `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy`. Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across all 5 card types (`product`, `versus`, `deals`, `combo`, `business`) when upstream data is temporarily unavailable. Every response includes `X-Content-Type-Options: nosniff`, and error responses include `X-Robots-Tag: noindex, nofollow`.',
+            'Renders a PNG truth card (`1200x630` for `format=og` or `1080x1350` for `format=social`) using verified catalog, Deal Radar, 1v1 versus, combo-cart, or business directory data. Fail-fast validates bounded request URLs before charging the 60/min rate limiter (<= 8,192 chars, <= 64 query params, `http:`/`https:` scheme, rejecting protocol-relative, backslash-prefixed, ASCII control-char, or raw UTF-16 lone-surrogate inputs with HTTP 400 `INVALID_QUERY` and `Cache-Control: no-store`). Also applies strict query parameter validation (`parseOgTruthCardQuery`): unknown keys, duplicate keys, empty values, whitespace/control chars, lone surrogates, or query strings exceeding 512 chars (800 chars for `type=combo`) return HTTP 400 (`INVALID_QUERY`). All ratings render strictly on the 5-star scale. Limited to 60 renders per minute per client IP (counted per server instance); advertises `RateLimit-Policy: 60;w=60` on 200, 400, 404, 429, 500, and 503 responses (plus per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` on degraded `no-store` renders and post-limiter error responses), and 429 returns `code: "RATE_LIMIT_EXCEEDED"` with `Retry-After`, `RateLimit-*`, `RateLimit-Policy: 60;w=60`, `X-Rate-Data-Freshness: unknown`, and `Access-Control-Expose-Headers` exposing `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`, and `X-Rate-Data-Freshness`. Returns guarded HTTP 503 (`SERVICE_UNAVAILABLE`, `Cache-Control: no-store`) across all 5 card types (`product`, `versus`, `deals`, `combo`, `business`) when upstream data is temporarily unavailable. Every response includes `X-Content-Type-Options: nosniff`, and error responses include `X-Robots-Tag: noindex, nofollow`.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1996,7 +1996,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Rendered PNG truth card image (`image/png`) with `X-Content-Type-Options: nosniff` and `RateLimit-Policy: 60;w=60` (degraded `no-store` renders also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
+                'Rendered PNG truth card image (`image/png`) with `X-Content-Type-Options: nosniff`, `X-Rate-Data-Freshness`, and `RateLimit-Policy: 60;w=60` (degraded `no-store` renders also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=3600, stale-while-revalidate=86400',
@@ -2025,6 +2025,7 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`). Degraded `no-store` renders also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`.',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: RATE_DATA_FRESHNESS_HEADER_SPEC,
               },
               content: {
                 'image/png': {
@@ -2033,7 +2034,7 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '400': errorResponse(
-              'Invalid or malformed request URL (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative/backslash prefix, ASCII control characters, or raw UTF-16 lone surrogates; rejected fail-fast before charging the 60/min rate limiter) or invalid/unsupported OG truth card query parameters (`code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when rejected after rate limiting).',
+              'Invalid or malformed request URL (exceeding 8,192 chars, exceeding 64 query parameters, non-`http:`/`https:` scheme, protocol-relative/backslash prefix, ASCII control characters, or raw UTF-16 lone surrogates; rejected fail-fast before charging the 60/min rate limiter) or invalid/unsupported OG truth card query parameters (`code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `X-Rate-Data-Freshness: unknown`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when rejected after rate limiting).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2050,10 +2051,16 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 400 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
               }
             ),
             '404': errorResponse(
-              'Catalog entity not found for OG truth card. Always returned with `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (degraded `no-store` misses also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
+              'Catalog entity not found for OG truth card. Always returned with `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `X-Rate-Data-Freshness: unknown`, and `RateLimit-Policy: 60;w=60` (degraded `no-store` misses also emit per-caller `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset`).',
               {
                 'Cache-Control': {
                   description:
@@ -2077,10 +2084,16 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 404 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
               }
             ),
             '429': errorResponse(
-              'More than 60 OG card renders per minute from this client IP (counted per server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, and `RateLimit-Policy: 60;w=60` (all exposed in `Access-Control-Expose-Headers`).',
+              'More than 60 OG card renders per minute from this client IP (counted per server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 60;w=60`, and `X-Rate-Data-Freshness: unknown` (all exposed in `Access-Control-Expose-Headers`).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2116,19 +2129,25 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
                 'Access-Control-Expose-Headers': {
                   description:
-                    'Exposes retry and rate-limit response headers to browser clients.',
+                    'Exposes retry, rate-limit, and freshness response headers to browser clients.',
                   schema: {
                     type: 'string',
                     example:
-                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
                   },
                 },
               }
             ),
             '500': errorResponse(
-              'Failed to generate OG truth card. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when evaluated after rate limiting).',
+              'Failed to generate OG truth card. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `X-Rate-Data-Freshness: unknown`, and `RateLimit-Policy: 60;w=60` (plus per-caller `RateLimit-*` when evaluated after rate limiting).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2144,11 +2163,17 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 500 responses.',
+                  schema: { type: 'string', example: 'unknown' },
                 },
               }
             ),
             '503': errorResponse(
-              'Upstream catalog, Deal Radar, versus, combo-cart, or business directory data is temporarily unavailable across any of the 5 OG truth card types (`product`, `versus`, `deals`, `combo`, `business`; `code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `RateLimit-Policy: 60;w=60`).',
+              'Upstream catalog, Deal Radar, versus, combo-cart, or business directory data is temporarily unavailable across any of the 5 OG truth card types (`product`, `versus`, `deals`, `combo`, `business`; `code: "SERVICE_UNAVAILABLE"`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex, nofollow`, `X-Rate-Data-Freshness: unknown`, `RateLimit-Policy: 60;w=60`).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2164,6 +2189,12 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 503 responses.',
+                  schema: { type: 'string', example: 'unknown' },
                 },
               }
             ),

@@ -35,6 +35,13 @@ import {
   type RateLimitCheckResult,
 } from '@/server/rate/api-handler';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  resolveNewestFreshnessIso,
+  safeExtractComboCartFreshness,
+  safeExtractRecordsFreshness,
+} from '@/server/rate/agent-telemetry';
+import {
   getCachedCatalogSlugResolution,
   getCachedCategorySlugById,
   getCachedItemVariants,
@@ -164,12 +171,14 @@ const OG_PUBLIC_HEADERS: Record<string, string> = buildNullProtoHeaders({
     OG_RATE_LIMIT_WINDOW_SECONDS
   ),
   'X-Content-Type-Options': 'nosniff',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 });
 
 const OG_ERROR_HEADERS: Record<string, string> = buildNullProtoHeaders({
   ...OG_PUBLIC_HEADERS,
   'Cache-Control': 'no-store',
   'X-Robots-Tag': 'noindex, nofollow',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 });
 
 function buildNullProtoErrorBody(
@@ -306,8 +315,9 @@ function buildOgRateLimitResponse(
   setOwnProperty(
     headers,
     'Access-Control-Expose-Headers',
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
   );
+  setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   setOwnProperty(headers, 'X-Content-Type-Options', 'nosniff');
   setOwnProperty(headers, 'X-Robots-Tag', 'noindex, nofollow');
@@ -768,6 +778,7 @@ type BusinessTruthCardResolution =
       readonly status: 'ok';
       readonly card: BusinessTruthCardData;
       readonly degraded?: boolean;
+      readonly dataFreshness?: string;
     }
   | { readonly status: 'not_found' }
   | { readonly status: 'degraded' };
@@ -775,21 +786,25 @@ type BusinessTruthCardResolution =
 export interface ProductTruthCardResolution {
   readonly card: ProductTruthCardData | null;
   readonly degraded: boolean;
+  readonly dataFreshness?: string;
 }
 
 export interface VersusTruthCardResolution {
   readonly card: VersusTruthCardData | null;
   readonly degraded: boolean;
+  readonly dataFreshness?: string;
 }
 
 export interface DealsTruthCardResolution {
   readonly card: DealsTruthCardData;
   readonly degraded: boolean;
+  readonly dataFreshness?: string;
 }
 
 export interface ComboTruthCardResolution {
   readonly card: ComboTruthCardData | null;
   readonly degraded: boolean;
+  readonly dataFreshness?: string;
 }
 
 export interface OgTruthCardResolvers {
@@ -1068,6 +1083,11 @@ async function defaultResolveProductTruthCardWithStatus(
     degraded = true;
   }
 
+  const dataFreshness = resolveNewestFreshnessIso([
+    safeExtractRecordsFreshness(product),
+    safeExtractRecordsFreshness(offers, undefined, { chunked: true }),
+  ]);
+
   return {
     card: {
       type: 'product',
@@ -1099,6 +1119,7 @@ async function defaultResolveProductTruthCardWithStatus(
       hasFakeSaleTrap: isNonRetail ? false : radarSignal.fakeSaleTrap !== null,
     },
     degraded,
+    dataFreshness,
   };
 }
 
@@ -1320,6 +1341,7 @@ async function defaultResolveVersusTruthCardWithStatus(
           : overall.delta,
     },
     degraded,
+    dataFreshness: safeExtractRecordsFreshness([prodA, prodB]),
   };
 }
 
@@ -1528,6 +1550,7 @@ async function defaultResolveDealsTruthCardWithStatus(
       topDeals,
     },
     degraded,
+    dataFreshness: safeExtractRecordsFreshness(radar),
   };
 }
 
@@ -1776,6 +1799,7 @@ async function defaultResolveComboTruthCardWithStatus(
       snapshotTimestampIso: new Date().toISOString(),
     },
     degraded,
+    dataFreshness: safeExtractComboCartFreshness(res),
   };
 }
 
@@ -2136,7 +2160,23 @@ async function defaultResolveBusinessTruthCard(
       reviewCount: hasValidRating ? validReviewCount : 0,
     },
     ...(degraded ? { degraded: true } : {}),
+    dataFreshness: resolveNewestFreshnessIso([
+      safeExtractRecordsFreshness(business),
+      safeExtractRecordsFreshness(listings, undefined, { chunked: true }),
+    ]),
   };
+}
+
+function readSanitizedDataFreshness(record: Record<string, unknown>): string {
+  try {
+    const prop = tryReadOgOwnProp(record, 'dataFreshness');
+    if (!prop.ok || !prop.present || typeof prop.value !== 'string') {
+      return DATA_FRESHNESS_UNKNOWN;
+    }
+    return resolveNewestFreshnessIso([prop.value]);
+  } catch {
+    return DATA_FRESHNESS_UNKNOWN;
+  }
 }
 
 function isMatchingOgCardRecord<T extends OgTruthCardData>(
@@ -2151,38 +2191,65 @@ function isMatchingOgCardRecord<T extends OgTruthCardData>(
 function unwrapTruthCardResolution<T extends OgTruthCardData>(
   res: unknown,
   expectedType: T['type']
-): { readonly card: T | null; readonly degraded: boolean } {
+): {
+  readonly card: T | null;
+  readonly degraded: boolean;
+  readonly dataFreshness: string;
+} {
   if (res === null || res === undefined) {
-    return { card: null, degraded: false };
+    return {
+      card: null,
+      degraded: false,
+      dataFreshness: DATA_FRESHNESS_UNKNOWN,
+    };
   }
   if (!isSafeOgPlainRecord(res)) {
-    return { card: null, degraded: true };
+    return {
+      card: null,
+      degraded: true,
+      dataFreshness: DATA_FRESHNESS_UNKNOWN,
+    };
   }
   const cardProp = tryReadOgOwnProp(res, 'card');
   if (!cardProp.ok) {
-    return { card: null, degraded: true };
+    return {
+      card: null,
+      degraded: true,
+      dataFreshness: DATA_FRESHNESS_UNKNOWN,
+    };
   }
+  const dataFreshness = readSanitizedDataFreshness(res);
   if (cardProp.present) {
     const degradedProp = tryReadOgOwnProp(res, 'degraded');
     const degraded = isMalformedOrTrueDegradedFlag(degradedProp);
     if (cardProp.value === null || cardProp.value === undefined) {
-      return { card: null, degraded };
+      return { card: null, degraded, dataFreshness };
     }
     if (!isMatchingOgCardRecord<T>(cardProp.value, expectedType)) {
-      return { card: null, degraded: true };
+      return {
+        card: null,
+        degraded: true,
+        dataFreshness: DATA_FRESHNESS_UNKNOWN,
+      };
     }
     return {
       card: cardProp.value,
       degraded,
+      dataFreshness,
     };
   }
   if (!isMatchingOgCardRecord<T>(res, expectedType)) {
-    return { card: null, degraded: true };
+    return {
+      card: null,
+      degraded: true,
+      dataFreshness: DATA_FRESHNESS_UNKNOWN,
+    };
   }
   const degradedProp = tryReadOgOwnProp(res, 'degraded');
   return {
     card: res,
     degraded: isMalformedOrTrueDegradedFlag(degradedProp),
+    dataFreshness,
   };
 }
 
@@ -2286,6 +2353,7 @@ export async function handleOgTruthCardRequest(
 
     let cardData: OgTruthCardData | null = null;
     let cardCacheControl: string | undefined;
+    let cardDataFreshness = DATA_FRESHNESS_UNKNOWN;
     if (parsed.type === 'product') {
       const resolveProduct = resolveOgResolverFn(
         safeResolvers,
@@ -2305,6 +2373,7 @@ export async function handleOgTruthCardRequest(
         'product'
       );
       cardData = resolvedProduct.card;
+      cardDataFreshness = resolvedProduct.dataFreshness;
       if (resolvedProduct.degraded) {
         cardCacheControl = 'no-store';
       }
@@ -2327,6 +2396,7 @@ export async function handleOgTruthCardRequest(
         'versus'
       );
       cardData = resolvedVersus.card;
+      cardDataFreshness = resolvedVersus.dataFreshness;
       if (resolvedVersus.degraded) {
         cardCacheControl = 'no-store';
       }
@@ -2349,6 +2419,7 @@ export async function handleOgTruthCardRequest(
         'combo'
       );
       cardData = resolvedCombo.card;
+      cardDataFreshness = resolvedCombo.dataFreshness;
       if (resolvedCombo.degraded) {
         cardCacheControl = 'no-store';
       }
@@ -2406,6 +2477,7 @@ export async function handleOgTruthCardRequest(
               cardCacheControl = 'no-store';
             } else {
               cardData = cardProp.value;
+              cardDataFreshness = readSanitizedDataFreshness(businessRes);
               if (isMalformedOrTrueDegradedFlag(degradedProp)) {
                 cardCacheControl = 'no-store';
               }
@@ -2418,6 +2490,7 @@ export async function handleOgTruthCardRequest(
           isMatchingOgCardRecord<BusinessTruthCardData>(businessRes, 'business')
         ) {
           cardData = businessRes;
+          cardDataFreshness = readSanitizedDataFreshness(businessRes);
           const degradedProp = tryReadOgOwnProp(businessRes, 'degraded');
           if (isMalformedOrTrueDegradedFlag(degradedProp)) {
             cardCacheControl = 'no-store';
@@ -2446,6 +2519,7 @@ export async function handleOgTruthCardRequest(
         'deals'
       );
       cardData = resolvedDeals.card;
+      cardDataFreshness = resolvedDeals.dataFreshness;
       if (resolvedDeals.degraded || !cardData) {
         cardCacheControl = 'no-store';
       }
@@ -2471,6 +2545,7 @@ export async function handleOgTruthCardRequest(
         ? buildRateLimitHeaders(rateLimitCheck)
         : {}),
       'X-Content-Type-Options': 'nosniff',
+      [DATA_FRESHNESS_HEADER]: cardDataFreshness,
     });
 
     return await renderOgTruthCardHttpResponse(cardData, {
