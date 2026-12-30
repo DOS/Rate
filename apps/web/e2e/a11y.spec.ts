@@ -150,7 +150,7 @@ for (const lang of ['vi', 'en'] as const) {
         return { count, bad: bad.slice(0, 5) };
       }, visibleTexts);
       expect(found.bad).toEqual([]);
-      if (path === '/leaderboard') expect(found.count).toBeGreaterThan(0);
+      if (path === '/merchants') expect(found.count).toBeGreaterThan(0);
     });
   }
 }

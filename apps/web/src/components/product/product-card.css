@@ -28,6 +28,14 @@
   z-index: 1;
 }
 
+.rate-product-card-actions,
+.rate-product-card-title a,
+.rate-product-card-scores > *,
+.rate-product-card-price-delta {
+  position: relative;
+  z-index: 2;
+}
+
 .rate-product-card:hover,
 .rate-product-card:has(.rate-product-card-title a:focus-visible) {
   border-color: var(--rate-border-hover);
@@ -110,8 +118,6 @@
 }
 
 .rate-product-card-actions {
-  position: relative;
-  z-index: 2;
   display: flex;
   justify-content: flex-end;
   flex-shrink: 0;
@@ -166,8 +172,6 @@
 }
 
 .rate-product-card-title a {
-  position: relative;
-  z-index: 2;
   color: var(--rate-fg-primary);
   text-decoration: none;
 }
@@ -217,12 +221,6 @@
   grid-row: 5;
 }
 
-.rate-product-card-sizes [data-slot='badge']:hover {
-  color: var(--rate-crimson-text);
-  border-color: var(--rate-border-hover);
-  background-color: var(--rate-surface-hover);
-}
-
 .rate-product-card-footer {
   margin-top: auto;
   padding-top: 0.75rem;
@@ -259,13 +257,6 @@
   padding: 0.125rem 0.375rem;
   font-size: var(--rate-text-min);
   white-space: nowrap;
-}
-
-.rate-product-card-price-aside {
-  font-size: var(--rate-text-min);
-  line-height: 1.35;
-  color: var(--rate-fg-muted);
-  font-variant-numeric: tabular-nums;
 }
 
 /* Product card title phone tap targets (WCAG 2.2 2.5.8; DOS/Rate#2244).
