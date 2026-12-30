@@ -70,17 +70,21 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 
+export const EMAIL_UNSUBSCRIBE_IP_LIMIT = 120;
+export const EMAIL_UNSUBSCRIBE_UID_LIMIT = 20;
+export const EMAIL_UNSUBSCRIBE_WINDOW_SECONDS = 60;
+
 export const emailUnsubscribePostRateLimiter =
   new BoundedSlidingWindowRateLimiter({
-    windowMs: 60_000,
-    maxRequests: 120,
+    windowMs: EMAIL_UNSUBSCRIBE_WINDOW_SECONDS * 1_000,
+    maxRequests: EMAIL_UNSUBSCRIBE_IP_LIMIT,
     maxBuckets: 5_000,
   });
 
 export const emailUnsubscribeUidRateLimiter =
   new BoundedSlidingWindowRateLimiter({
-    windowMs: 60_000,
-    maxRequests: 20,
+    windowMs: EMAIL_UNSUBSCRIBE_WINDOW_SECONDS * 1_000,
+    maxRequests: EMAIL_UNSUBSCRIBE_UID_LIMIT,
     maxBuckets: 5_000,
   });
 
@@ -1600,9 +1604,13 @@ export async function handleEmailUnsubscribePost(
   const clientKey = safeClientRateLimitKey(request);
   const ipRateLimitExceeded = () =>
     rateLimitExceededResponse(
-      'Rate limit exceeded. Maximum 120 unverified unsubscribe requests per minute per client IP.',
+      `Rate limit exceeded. Maximum ${EMAIL_UNSUBSCRIBE_IP_LIMIT} unverified unsubscribe requests per minute per client IP.`,
       EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
-      60
+      EMAIL_UNSUBSCRIBE_WINDOW_SECONDS,
+      {
+        limit: EMAIL_UNSUBSCRIBE_IP_LIMIT,
+        windowSeconds: EMAIL_UNSUBSCRIBE_WINDOW_SECONDS,
+      }
     );
   const checkIpRateLimit = (): NextResponse | null => {
     if (!safeLimiterAllow(ipLimiter, clientKey)) {
@@ -1617,9 +1625,13 @@ export async function handleEmailUnsubscribePost(
     }
     if (!safeLimiterPeekAllowed(uidLimiter, preVerifiedQuery.payload.uid)) {
       return rateLimitExceededResponse(
-        'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
+        `Rate limit exceeded. Maximum ${EMAIL_UNSUBSCRIBE_UID_LIMIT} unsubscribe requests per minute per account.`,
         EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
-        60
+        EMAIL_UNSUBSCRIBE_WINDOW_SECONDS,
+        {
+          limit: EMAIL_UNSUBSCRIBE_UID_LIMIT,
+          windowSeconds: EMAIL_UNSUBSCRIBE_WINDOW_SECONDS,
+        }
       );
     }
   } else {
@@ -1660,9 +1672,13 @@ export async function handleEmailUnsubscribePost(
 
   if (!safeLimiterAllow(uidLimiter, verified.payload.uid)) {
     return rateLimitExceededResponse(
-      'Rate limit exceeded. Maximum 20 unsubscribe requests per minute per account.',
+      `Rate limit exceeded. Maximum ${EMAIL_UNSUBSCRIBE_UID_LIMIT} unsubscribe requests per minute per account.`,
       EMAIL_UNSUBSCRIBE_NO_STORE_HEADERS,
-      60
+      EMAIL_UNSUBSCRIBE_WINDOW_SECONDS,
+      {
+        limit: EMAIL_UNSUBSCRIBE_UID_LIMIT,
+        windowSeconds: EMAIL_UNSUBSCRIBE_WINDOW_SECONDS,
+      }
     );
   }
 

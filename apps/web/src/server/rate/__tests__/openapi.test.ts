@@ -4633,6 +4633,39 @@ async function main() {
       );
     }
   }
+  {
+    const unsub429 =
+      spec.paths['/api/v1/rate/email/unsubscribe']?.post?.responses['429'];
+    assert.ok(
+      unsub429,
+      'POST /api/v1/rate/email/unsubscribe must define a 429 response'
+    );
+    const unsub429Headers = unsub429.headers ?? {};
+    assert.equal(unsub429Headers['Retry-After']?.schema?.example, 60);
+    assert.equal(unsub429Headers['RateLimit-Limit']?.schema?.example, 20);
+    assert.equal(unsub429Headers['RateLimit-Remaining']?.schema?.example, 0);
+    assert.equal(unsub429Headers['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(
+      unsub429Headers['RateLimit-Policy']?.schema?.example,
+      '20;w=60'
+    );
+    const unsub429Desc = String(unsub429.description ?? '');
+    assert.match(
+      unsub429Desc,
+      /`RateLimit-Policy: 120;w=60`/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must document `RateLimit-Policy: 120;w=60`'
+    );
+    assert.match(
+      unsub429Desc,
+      /`RateLimit-Policy: 20;w=60`/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must document `RateLimit-Policy: 20;w=60`'
+    );
+    assert.doesNotMatch(
+      unsub429Desc,
+      /[\u2013\u2014]/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must use ASCII hyphens only'
+    );
+  }
 
   console.warn(
     `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677)`
