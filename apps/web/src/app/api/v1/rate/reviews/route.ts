@@ -816,7 +816,8 @@ async function handleReviewsGet(request: NextRequest): Promise<NextResponse> {
     if (!parsedQuery) {
       return NextResponse.json(
         buildNullProtoErrorBody(
-          'Provide ?slug=<product-slug> or a valid ?masterProductId=<uuid>, with valid optional ?star=1..5, ?limit=1..200 and ?cursor'
+          'Provide ?slug=<product-slug> or a valid ?masterProductId=<uuid>, with valid optional ?star=1..5, ?limit=1..200 and ?cursor',
+          'INVALID_QUERY'
         ),
         { status: 400, headers: REVIEWS_GET_ERROR_HEADERS }
       );
