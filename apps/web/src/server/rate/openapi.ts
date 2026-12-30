@@ -1942,6 +1942,15 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
               }
             ),
             '500': errorResponse(
@@ -2126,7 +2135,7 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '429': errorResponse(
-              'More than 120 direct Markdown API requests per minute from this client IP (`RateLimit-Policy: 120;w=60`), or 60 requests per minute for `/combo-cart?items=...` (`RateLimit-Policy: 60;w=60`). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex`.',
+              'More than 120 direct Markdown API requests per minute from this client IP (`RateLimit-Policy: 120;w=60`), or 60 requests per minute for `/combo-cart?items=...` (`RateLimit-Policy: 60;w=60`). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`, and `X-Rate-Data-Freshness: unknown` (all exposed in `Access-Control-Expose-Headers`).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2161,6 +2170,21 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Structured RFC RateLimit-Policy header advertising quota and window duration in seconds (`120;w=60` for direct Markdown requests, `60;w=60` for `/combo-cart?items=...`).',
                   schema: { type: 'string', example: '120;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry, rate-limit, and freshness response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
                 },
               }
             ),
@@ -4350,6 +4374,21 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Structured RFC RateLimit-Policy header advertising the shared 30 requests per minute inspect quota (`30;w=60`).',
                   schema: { type: 'string', example: '30;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry, rate-limit, and freshness response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
                 },
               }
             ),
