@@ -4950,8 +4950,86 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6715: POST /api/v1/rate/merchants/{id}/bait-report 429 headers
+  // match the exact runtime response emitted by rateLimitExceededResponse
+  // (plus the global X-Content-Type-Options: nosniff rule in next.config.mjs).
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+    const runtime429 = rateLimitExceededResponse(
+      'Rate limit exceeded (maximum 10 merchant bait reports per 24 hours)',
+      {
+        'Cache-Control': 'private, no-store',
+        Vary: 'Origin',
+      },
+      86_400,
+      {
+        limit: 10,
+        resetSeconds: 86_400,
+        windowSeconds: 86_400,
+      }
+    );
+    const baitReport429 =
+      spec.paths['/api/v1/rate/merchants/{id}/bait-report']?.post?.responses[
+        '429'
+      ];
+    assert.ok(
+      baitReport429,
+      'POST /api/v1/rate/merchants/{id}/bait-report 429 must be documented'
+    );
+    const baitDesc = String(baitReport429.description ?? '');
+    assert.match(
+      baitDesc,
+      /RATE_LIMIT_EXCEEDED/,
+      'bait-report POST 429 description must mention RATE_LIMIT_EXCEEDED'
+    );
+    assert.doesNotMatch(
+      baitDesc,
+      /[\u2013\u2014]/,
+      'bait-report POST 429 description must use ASCII hyphens only'
+    );
+    const baitHeaders = baitReport429.headers;
+    assert.ok(baitHeaders, 'bait-report POST 429 must document headers');
+    assert.equal(
+      baitHeaders['Cache-Control']?.schema?.example,
+      runtime429.headers.get('cache-control')
+    );
+    assert.equal(
+      baitHeaders.Vary?.schema?.example,
+      runtime429.headers.get('vary')
+    );
+    assert.equal(
+      baitHeaders['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(
+      String(baitHeaders['Retry-After']?.schema?.example),
+      runtime429.headers.get('retry-after')
+    );
+    assert.equal(
+      String(baitHeaders['RateLimit-Limit']?.schema?.example),
+      runtime429.headers.get('ratelimit-limit')
+    );
+    assert.equal(
+      String(baitHeaders['RateLimit-Remaining']?.schema?.example),
+      runtime429.headers.get('ratelimit-remaining')
+    );
+    assert.equal(
+      String(baitHeaders['RateLimit-Reset']?.schema?.example),
+      runtime429.headers.get('ratelimit-reset')
+    );
+    assert.equal(
+      baitHeaders['RateLimit-Policy']?.schema?.example,
+      runtime429.headers.get('ratelimit-policy')
+    );
+    assert.equal(
+      baitHeaders['Access-Control-Expose-Headers']?.schema?.example,
+      runtime429.headers.get('access-control-expose-headers')
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6715)`
   );
 }
 
