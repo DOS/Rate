@@ -5482,8 +5482,138 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6726: PATCH and DELETE /api/v1/rate/reviews/{id} 429 must
+  // document both the 15 req/min per-user burst limiter and the defensive
+  // SQLSTATE 54000 database 24h-quota mapping (omitting RateLimit-* headers
+  // and exposing Retry-After only, with Retry-After: 86400). Live route
+  // handler parity with mocked RPC 54000 is tested in
+  // app/api/v1/rate/__tests__/reviews-item-route-wave190.test.ts.
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+    const runtimeDbQuota429 = rateLimitExceededResponse(
+      'Review daily quota exceeded',
+      {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'RateLimit-Policy': '15;w=60',
+        'Access-Control-Expose-Headers':
+          'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+      },
+      86_400,
+      {
+        omitRateLimitHeaders: true,
+        resetSeconds: 86_400,
+      }
+    );
+    assert.equal(runtimeDbQuota429.headers.get('retry-after'), '86400');
+    assert.equal(
+      runtimeDbQuota429.headers.get('access-control-expose-headers'),
+      'Retry-After'
+    );
+    assert.equal(
+      runtimeDbQuota429.headers.get('cache-control'),
+      'private, no-store'
+    );
+    assert.equal(
+      runtimeDbQuota429.headers.get('x-content-type-options'),
+      'nosniff'
+    );
+    for (const rlHeader of [
+      'ratelimit-limit',
+      'ratelimit-remaining',
+      'ratelimit-reset',
+      'ratelimit-policy',
+    ]) {
+      assert.equal(runtimeDbQuota429.headers.get(rlHeader), null);
+    }
+
+    for (const method of ['patch', 'delete'] as const) {
+      const response429 =
+        spec.paths['/api/v1/rate/reviews/{id}']?.[method]?.responses['429'];
+      const label = `${method.toUpperCase()} /api/v1/rate/reviews/{id} 429`;
+      assert.ok(response429, `${label} must be documented`);
+      const desc = String(response429.description ?? '');
+      assert.match(desc, /RATE_LIMIT_EXCEEDED/);
+      assert.match(desc, /15 req\/min/);
+      assert.match(desc, /RateLimit-Policy: 15;w=60/);
+      assert.match(desc, /54000/);
+      assert.match(desc, /defensively/);
+      assert.match(desc, />5 reviews\/24h/);
+      assert.match(
+        desc,
+        /not currently raised by the edit\/delete RPC migrations/
+      );
+      assert.match(desc, /Retry-After: 86400/);
+      assert.match(desc, /Access-Control-Expose-Headers: Retry-After/);
+      assert.match(desc, /Cache-Control: private, no-store/);
+      assert.match(desc, /X-Content-Type-Options: nosniff/);
+      assert.match(desc, /omitting all `RateLimit-\*` headers/);
+      assert.doesNotMatch(
+        desc,
+        /[\u2013\u2014]/,
+        `${label} description must use ASCII hyphens only`
+      );
+
+      const headers429 = response429.headers ?? {};
+      assert.equal(
+        headers429['Cache-Control']?.schema?.example,
+        'private, no-store'
+      );
+      assert.equal(
+        headers429['X-Content-Type-Options']?.schema?.example,
+        'nosniff'
+      );
+      assert.equal(
+        headers429['Access-Control-Expose-Headers']?.schema?.example,
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy'
+      );
+      assert.match(
+        String(headers429['Access-Control-Expose-Headers']?.description ?? ''),
+        /Retry-After.*54000/
+      );
+      assert.equal(headers429['Retry-After']?.schema?.example, 60);
+      assert.match(
+        String(headers429['Retry-After']?.description ?? ''),
+        /86400.*54000/
+      );
+      assert.equal(headers429['RateLimit-Limit']?.schema?.example, 15);
+      assert.equal(headers429['RateLimit-Remaining']?.schema?.example, 0);
+      assert.equal(headers429['RateLimit-Reset']?.schema?.example, 60);
+      assert.equal(headers429['RateLimit-Policy']?.schema?.example, '15;w=60');
+      for (const rlHeader of [
+        'RateLimit-Limit',
+        'RateLimit-Remaining',
+        'RateLimit-Reset',
+        'RateLimit-Policy',
+      ]) {
+        const headerDesc = String(headers429[rlHeader]?.description ?? '');
+        assert.match(
+          headerDesc,
+          /Omitted on SQLSTATE `54000`/,
+          `${label} ${rlHeader} must document SQLSTATE 54000 omission`
+        );
+        assert.doesNotMatch(
+          headerDesc,
+          /[\u2013\u2014]/,
+          `${label} ${rlHeader} description must use ASCII hyphens only`
+        );
+      }
+      assert.doesNotMatch(
+        String(headers429['Retry-After']?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${label} Retry-After description must use ASCII hyphens only`
+      );
+      assert.doesNotMatch(
+        String(headers429['Access-Control-Expose-Headers']?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${label} Access-Control-Expose-Headers description must use ASCII hyphens only`
+      );
+    }
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6728, #6729, #6730)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6726, #6728, #6729, #6730)`
   );
 }
 
