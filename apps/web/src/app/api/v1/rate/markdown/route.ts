@@ -39,6 +39,7 @@ import {
   recordPublicApiCallMetric,
   resolveNewestFreshnessIso,
   safeExtractComboCartFreshness,
+  safeExtractCreatedRecordsFreshness,
   safeExtractRecordsFreshness,
   safeFilterPlausibleCurrentOffers,
   startMonotonicTimer,
@@ -1493,6 +1494,18 @@ async function handleMarkdownGet(request: NextRequest | Request) {
       const orderedCategories = LEADERBOARD_MACRO_GROUP_ORDER.flatMap(
         (groupId) => byGroup.get(groupId) ?? []
       );
+      const categoriesFreshness =
+        stats === null
+          ? DATA_FRESHNESS_UNKNOWN
+          : resolveNewestFreshnessIso([
+              safeExtractRecordsFreshness(stats),
+              safeExtractRecordsFreshness(rawCats, undefined, {
+                chunked: true,
+              }),
+              safeExtractCreatedRecordsFreshness(
+                readOwnProperty(stats, 'recentReviewsSample')
+              ),
+            ]);
       return markdownResponse(
         renderCategoriesDirectoryMarkdown({
           locale,
@@ -1504,6 +1517,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
         {
           isNegotiated,
           isCookieCustomized,
+          dataFreshness: categoriesFreshness,
           ...(stats === null ? { cacheControl: 'no-store' } : {}),
         }
       );
