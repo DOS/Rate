@@ -1,5 +1,9 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import {
+  waitForLeaderboardReady,
+  waitForRouteReady,
+} from './leaderboard-ready';
 
 // Every page puts its content in one <main id="main-content">, opens with a
 // skip link to it, keeps the rest in landmarks and steps its headings down
@@ -64,7 +68,7 @@ for (const viewport of VIEWPORTS) {
       const res = await page.goto(path);
       expect(res?.status()).toBe(status);
       // Scan the hydrated page: effects add DOM after load.
-      await page.waitForLoadState('networkidle');
+      await waitForRouteReady(page, path);
       await expect(page.locator('main')).toHaveCount(1);
       await expect(page.locator('main#main-content')).toHaveCount(1);
 
@@ -88,7 +92,7 @@ for (const path of SKIP_LINK_PAGES) {
     page,
   }) => {
     await page.goto(path);
-    await page.waitForLoadState('networkidle');
+    await waitForRouteReady(page, path);
     const skip = page.locator('a.rate-skip-link');
     await expect(skip).toHaveAttribute('href', '#main-content');
     await expect(skip).toHaveText('Chuyển đến nội dung chính');
@@ -147,7 +151,7 @@ for (const path of SKIP_LINK_PAGES) {
     page,
   }) => {
     await page.goto(path);
-    await page.waitForLoadState('networkidle');
+    await waitForRouteReady(page, path);
     await expect(page.getByRole('banner')).toHaveCount(1);
     await expect(page.locator('header.header')).toHaveCount(1);
   });
@@ -179,7 +183,7 @@ test('the leaderboard has no image-only link that repeats a title link', async (
   page,
 }) => {
   await page.goto('/leaderboard');
-  await page.waitForLoadState('networkidle');
+  await waitForLeaderboardReady(page, '/leaderboard');
   const repeated = await page.evaluate(() => {
     // Rows rendered: Hub thumbnails use [aria-hidden="true"] span wrappers and Detail keeps hidden anchors (containing an <img> or <ImagePlaceholder> <svg>).
     if (
