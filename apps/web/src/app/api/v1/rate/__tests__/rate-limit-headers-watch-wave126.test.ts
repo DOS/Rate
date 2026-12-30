@@ -1238,7 +1238,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         EXPERT_CLAIM_RATE_LIMIT,
         EXPERT_CLAIM_WINDOW_SECONDS,
-        'reviewers claim POST 429'
+        'reviewers claim POST 429',
+        `${EXPERT_CLAIM_RATE_LIMIT};w=${EXPERT_CLAIM_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;

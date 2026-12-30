@@ -749,7 +749,7 @@ describe('Wave 164: /api/v1/rate/reviewers/[slug]/claim hardening (DOS/Rate#5583
           assert.equal(res.headers.get('ratelimit-remaining'), '0');
           assert.equal(res.headers.get('ratelimit-reset'), '45');
           assert.equal(res.headers.get('retry-after'), '86400');
-          assert.equal(res.headers.get('ratelimit-policy'), null);
+          assert.equal(res.headers.get('ratelimit-policy'), '5;w=600');
         }
       );
 
