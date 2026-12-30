@@ -454,11 +454,20 @@ describe('MerchantAvatar LCP/CLS attributes and /merchants/[id] CSS containment 
     const normalizedCss = normalizeCssWhitespace(uncommentedCss);
     const normalizedScreenCss = normalizeCssWhitespace(screenBlocks.join('\n'));
 
-    // Anchor jump targets preserve scroll-margin-top.
+    // Anchor jump targets rely on global html { scroll-padding-top } in
+    // _custom.scss (DOS/Rate#6949) so offsets are never double-counted.
+    const customScss = readFileSync(
+      join(webSrcDir, 'app/style/scss/_custom.scss'),
+      'utf8'
+    );
     assert.match(
+      customScss,
+      /html\s*\{[^}]*scroll-padding-top:\s*calc\(5rem \+ var\(--rate-pdv-jump-clearance,\s*0px\)\)/
+    );
+    assert.doesNotMatch(
       normalizedCss,
-      /\.grid>div>\[id='mer-reviews'\],\.grid>div>\[id='mer-info'\],\.grid>div>\[id='mer-products'\]\{scroll-margin-top:5rem;?\}/,
-      'Jump-nav anchor targets must preserve scroll-margin-top: 5rem'
+      /scroll-margin-top:/,
+      'merchant-profile.module.css must not duplicate scroll-margin-top on top of global scroll-padding-top'
     );
 
     // #mer-info, #mer-products, and merchant-sidebar-similar use layout+style containment

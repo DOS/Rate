@@ -8,6 +8,7 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type SyntheticEvent,
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -56,7 +57,11 @@ import {
   cancelUnreadResponseBody,
   releaseStreamReaderLockBestEffort,
 } from '@/lib/fetch-response';
-import { inertOutside, tabbableIn, wrapFocusTarget } from '@/lib/focus-trap';
+import {
+  isPointerOutsideDialog,
+  safeCloseNativeModalDialog,
+  supportsNativeDialogClosedBy,
+} from '@/components/ui/dialog';
 import {
   canonicalVersusOrder,
   isParseableVersusPair,
@@ -136,6 +141,18 @@ import {
 import styles from './AssistantSidebar.module.css';
 
 export const ASSISTANT_DESKTOP_PUSH_QUERY = `(min-width: ${ASSISTANT_DESKTOP_MIN_WIDTH_PX}px)`;
+
+export type AssistantEscapeAction =
+  'dismiss_intent_preview' | 'dismiss_custom_watch' | 'close_sidebar';
+
+export function resolveAssistantEscapeAction(state: {
+  readonly intentPreviewOpen: boolean;
+  readonly hasCustomWatchDraft: boolean;
+}): AssistantEscapeAction {
+  if (state.intentPreviewOpen) return 'dismiss_intent_preview';
+  if (state.hasCustomWatchDraft) return 'dismiss_custom_watch';
+  return 'close_sidebar';
+}
 
 export function resolveAssistantLayoutMode(
   viewportWidthPx: number | null | undefined
@@ -4505,10 +4522,12 @@ export default function AssistantSidebar({
   const effectiveNowMs = nowMs ?? liveNowMs;
 
   const panelRef = useRef<HTMLElement>(null);
-  const backdropRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef<boolean>(true);
+  const closingRef = useRef<boolean>(false);
+  const pressedOutsideRef = useRef<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
@@ -4688,48 +4707,47 @@ export default function AssistantSidebar({
   }, []);
 
   const handleClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    safeCloseNativeModalDialog(dialogRef.current);
     abortActiveStreamAndInterrupt();
     onClose();
   }, [abortActiveStreamAndInterrupt, onClose]);
 
-  // Overlay drawer (< 1680px) focus trap and background inerting.
-  // Declared before the unmount focus-restoration effect so `restore()` removes
-  // `inert` from the page before focus returns to the trigger.
-  useEffect(() => {
-    const panel = panelRef.current;
-    if (isDesktop || !panel) return;
-    const backdrop = backdropRef.current;
-    const keepLive = backdrop ? [panel, backdrop] : [panel];
-    const restore = inertOutside(keepLive);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Tab' ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey
-      ) {
-        return;
-      }
-      const items = tabbableIn(panel);
-      const active = document.activeElement;
-      const target = wrapFocusTarget(
-        items,
-        active instanceof HTMLElement ? active : null,
-        event.shiftKey
-      );
-      if (!target) return;
-      event.preventDefault();
-      target.focus();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      restore();
-    };
-  }, [isDesktop]);
+  const handleCloseRef = useRef(handleClose);
+  handleCloseRef.current = handleClose;
 
-  // Capture focus origin on mount, move focus into the composer, and restore
-  // focus on unmount (after inertOutside cleanup has run).
+  // Close inline overlays first, then the sidebar, cleanly on Escape or backdrop click.
+  const handleDismissInlineOverlay = useCallback((): boolean => {
+    const action = resolveAssistantEscapeAction({
+      intentPreviewOpen,
+      hasCustomWatchDraft: Boolean(customWatchDraft),
+    });
+    if (action === 'dismiss_intent_preview') {
+      intentParseAbortRef.current?.abort();
+      intentParseAbortRef.current = null;
+      setIntentParsing(false);
+      setIntentPreviewOpen(false);
+      try {
+        intentTriggerBtnRef.current?.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors in headless environments.
+      }
+      return true;
+    }
+    if (action === 'dismiss_custom_watch') {
+      setCustomWatchDraft(null);
+      return true;
+    }
+    return false;
+  }, [customWatchDraft, intentPreviewOpen]);
+
+  const handleDismissInlineOverlayRef = useRef(handleDismissInlineOverlay);
+  handleDismissInlineOverlayRef.current = handleDismissInlineOverlay;
+
+  // Capture focus origin BEFORE showModal() moves focus inside the dialog, and
+  // restore focus on unmount in both modes (covers Ctrl/Cmd+J direct unmount
+  // and mobile menu triggers that hide on activation).
   useEffect(() => {
     try {
       previousFocusRef.current =
@@ -4746,34 +4764,102 @@ export default function AssistantSidebar({
     };
   }, [abortActiveStreamAndInterrupt]);
 
-  // Close inline overlays first, then the sidebar, cleanly on Escape.
+  // Overlay drawer (< 1680px) uses native modal <dialog> (top layer, inert page,
+  // focus containment, ::backdrop, Escape, and focus return). Attach the pointer
+  // light-dismiss fallback only where `closedBy` is unsupported (Safari).
   useEffect(() => {
+    const dialog = dialogRef.current;
+    if (isDesktop || !dialog) return;
+
+    if (
+      dialog.isConnected &&
+      !dialog.open &&
+      typeof dialog.showModal === 'function'
+    ) {
+      try {
+        dialog.showModal();
+      } catch {
+        // Ignore InvalidStateError / restricted WebView showModal() failures.
+      }
+    }
+
+    try {
+      inputRef.current?.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus errors in headless environments.
+    }
+
+    const onNativeClose = () => {
+      if (dialog.open) return;
+      pressedOutsideRef.current = false;
+      try {
+        dialog.returnValue = '';
+      } catch {
+        // Ignore read-only returnValue errors.
+      }
+      handleCloseRef.current();
+    };
+
+    dialog.addEventListener('close', onNativeClose);
+
+    let cleanupFallback: (() => void) | undefined;
+    if (!supportsNativeDialogClosedBy()) {
+      const onPointerDown = (event: PointerEvent) => {
+        pressedOutsideRef.current = isPointerOutsideDialog(event, dialog);
+      };
+      const onPointerUp = (event: PointerEvent) => {
+        const shouldClose =
+          pressedOutsideRef.current && isPointerOutsideDialog(event, dialog);
+        pressedOutsideRef.current = false;
+        if (shouldClose && !handleDismissInlineOverlayRef.current()) {
+          safeCloseNativeModalDialog(dialog);
+        }
+      };
+      const onPointerCancel = () => {
+        pressedOutsideRef.current = false;
+      };
+      dialog.addEventListener('pointerdown', onPointerDown);
+      dialog.addEventListener('pointerup', onPointerUp);
+      dialog.addEventListener('pointercancel', onPointerCancel);
+      cleanupFallback = () => {
+        pressedOutsideRef.current = false;
+        dialog.removeEventListener('pointerdown', onPointerDown);
+        dialog.removeEventListener('pointerup', onPointerUp);
+        dialog.removeEventListener('pointercancel', onPointerCancel);
+      };
+    }
+
+    return () => {
+      pressedOutsideRef.current = false;
+      dialog.removeEventListener('close', onNativeClose);
+      cleanupFallback?.();
+      safeCloseNativeModalDialog(dialog);
+    };
+  }, [isDesktop]);
+
+  const handleDialogCancel = useCallback(
+    (event: SyntheticEvent<HTMLDialogElement>) => {
+      if (handleDismissInlineOverlay()) {
+        event.preventDefault();
+      }
+    },
+    [handleDismissInlineOverlay]
+  );
+
+  useEffect(() => {
+    if (!isDesktop) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
-      if (intentPreviewOpen) {
-        intentParseAbortRef.current?.abort();
-        intentParseAbortRef.current = null;
-        setIntentParsing(false);
-        setIntentPreviewOpen(false);
-        try {
-          intentTriggerBtnRef.current?.focus({ preventScroll: true });
-        } catch {
-          // Ignore focus errors in headless environments.
-        }
-        return;
+      if (!handleDismissInlineOverlay()) {
+        handleClose();
       }
-      if (customWatchDraft) {
-        setCustomWatchDraft(null);
-        return;
-      }
-      handleClose();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [customWatchDraft, handleClose, intentPreviewOpen]);
+  }, [handleClose, handleDismissInlineOverlay, isDesktop]);
 
   // Keep latest streamed reply visible.
   useEffect(() => {
@@ -5586,863 +5672,815 @@ export default function AssistantSidebar({
   const trayCount = context.traySlugs?.length ?? 0;
   const loginHref = `/login?callbackUrl=${encodeURIComponent(context.pathname || '/')}`;
 
-  return (
+  const sidebarContent = (
     <>
-      {!isDesktop ? (
-        <button
-          ref={backdropRef}
-          type="button"
-          tabIndex={-1}
-          className={styles.backdrop}
-          aria-label={t('closeAria')}
-          data-testid="assistant-backdrop"
-          onClick={handleClose}
-        />
-      ) : null}
-
-      <aside
-        ref={panelRef}
-        id={ASSISTANT_SIDEBAR_ID}
-        data-testid="assistant-sidebar"
-        data-layout={isDesktop ? 'push' : 'overlay'}
-        role={isDesktop ? 'complementary' : 'dialog'}
-        aria-modal={isDesktop ? undefined : true}
-        aria-label={t('title')}
-        className={styles.panel}
-      >
-        <div className={styles.header}>
-          <div className={styles.titleGroup}>
-            <span className={styles.titleIcon} aria-hidden="true">
-              <SpriteIcon name="starFill" aria-hidden="true" />
-            </span>
-            <h2 className={styles.title}>{t('title')}</h2>
-          </div>
-          <div className={styles.headerActions}>
-            {messages.length > 0 ? (
-              <button
-                type="button"
-                className={styles.iconBtn}
-                aria-label={t('newChatAria')}
-                onClick={handleNewChat}
-              >
-                {t('newChat')}
-              </button>
-            ) : null}
+      <div className={styles.header}>
+        <div className={styles.titleGroup}>
+          <span className={styles.titleIcon} aria-hidden="true">
+            <SpriteIcon name="starFill" aria-hidden="true" />
+          </span>
+          <h2 className={styles.title}>{t('title')}</h2>
+        </div>
+        <div className={styles.headerActions}>
+          {messages.length > 0 ? (
             <button
               type="button"
               className={styles.iconBtn}
-              aria-label={t('closeAria')}
-              data-testid="assistant-close-btn"
-              onClick={handleClose}
+              aria-label={t('newChatAria')}
+              onClick={handleNewChat}
             >
-              <span aria-hidden="true">✕</span>
+              {t('newChat')}
             </button>
-          </div>
+          ) : null}
+          <button
+            type="button"
+            className={styles.iconBtn}
+            aria-label={t('closeAria')}
+            data-testid="assistant-close-btn"
+            onClick={handleClose}
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
         </div>
+      </div>
 
-        <div className={styles.contextBar} data-testid="assistant-context-bar">
-          <span className={styles.contextPill} title={contextLabel}>
-            <span className={styles.contextPillPrefix}>
-              {t('contextPrefix')}
-            </span>
-            <span className={styles.contextPillText}>{contextLabel}</span>
+      <div className={styles.contextBar} data-testid="assistant-context-bar">
+        <span className={styles.contextPill} title={contextLabel}>
+          <span className={styles.contextPillPrefix}>{t('contextPrefix')}</span>
+          <span className={styles.contextPillText}>{contextLabel}</span>
+        </span>
+        {trayCount > 0 ? (
+          <span className={styles.trayBadge}>
+            {t('trayCount', { count: trayCount })}
           </span>
-          {trayCount > 0 ? (
-            <span className={styles.trayBadge}>
-              {t('trayCount', { count: trayCount })}
-            </span>
-          ) : null}
-        </div>
+        ) : null}
+      </div>
 
-        <div
-          ref={bodyRef}
-          className={styles.body}
-          role="log"
-          aria-live="polite"
-          aria-relevant="additions text"
-          aria-busy={streaming ? 'true' : undefined}
-        >
-          {messages.length === 0 ? (
-            <div className={styles.emptyState}>
-              <p className={styles.emptyHint}>{t('emptyHint')}</p>
+      <div
+        ref={bodyRef}
+        className={styles.body}
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions text"
+        aria-busy={streaming ? 'true' : undefined}
+      >
+        {messages.length === 0 ? (
+          <div className={styles.emptyState}>
+            <p className={styles.emptyHint}>{t('emptyHint')}</p>
+            <div
+              className={styles.quickPrompts}
+              role="group"
+              aria-label={t('emptyHint')}
+              data-testid="assistant-quick-prompts"
+            >
+              {quickPrompts.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className={styles.promptChip}
+                  disabled={streaming}
+                  onClick={() => void sendMessage(prompt)}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          messages.map((msg, msgIndex) => {
+            const isActivelyStreamingReply =
+              msg.role === 'assistant' &&
+              streaming &&
+              msgIndex === messages.length - 1;
+            const citedItems =
+              msg.role === 'assistant' &&
+              msg.content &&
+              !isActivelyStreamingReply
+                ? mergeAssistantCitationFreshness(
+                    extractAssistantCitedCatalogItems(msg.content),
+                    msg.citations
+                  )
+                : [];
+            const versusTarget =
+              citedItems.length >= 2
+                ? resolveAssistantCitedVersusHref(citedItems)
+                : null;
+            const versusLabel = tCompare('quickToggleVersus1v1');
+            const comboCartHref =
+              citedItems.length >= 2
+                ? resolveAssistantCitedComboCartHref(citedItems)
+                : null;
+            const comboCartCount = comboCartHref
+              ? comboCartHref
+                  .slice('/watchlist?items='.length)
+                  .split(',')
+                  .filter(Boolean).length
+              : 0;
+            const comboCartLabel =
+              comboCartCount >= 2
+                ? normalizedLocale === 'en'
+                  ? `Optimize Combo Cart (${comboCartCount})`
+                  : `Tối ưu giỏ combo (${comboCartCount})`
+                : '';
+
+            return (
               <div
-                className={styles.quickPrompts}
-                role="group"
-                aria-label={t('emptyHint')}
-                data-testid="assistant-quick-prompts"
-              >
-                {quickPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className={styles.promptChip}
-                    disabled={streaming}
-                    onClick={() => void sendMessage(prompt)}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            messages.map((msg, msgIndex) => {
-              const isActivelyStreamingReply =
-                msg.role === 'assistant' &&
-                streaming &&
-                msgIndex === messages.length - 1;
-              const citedItems =
-                msg.role === 'assistant' &&
-                msg.content &&
-                !isActivelyStreamingReply
-                  ? mergeAssistantCitationFreshness(
-                      extractAssistantCitedCatalogItems(msg.content),
-                      msg.citations
-                    )
-                  : [];
-              const versusTarget =
-                citedItems.length >= 2
-                  ? resolveAssistantCitedVersusHref(citedItems)
-                  : null;
-              const versusLabel = tCompare('quickToggleVersus1v1');
-              const comboCartHref =
-                citedItems.length >= 2
-                  ? resolveAssistantCitedComboCartHref(citedItems)
-                  : null;
-              const comboCartCount = comboCartHref
-                ? comboCartHref
-                    .slice('/watchlist?items='.length)
-                    .split(',')
-                    .filter(Boolean).length
-                : 0;
-              const comboCartLabel =
-                comboCartCount >= 2
-                  ? normalizedLocale === 'en'
-                    ? `Optimize Combo Cart (${comboCartCount})`
-                    : `Tối ưu giỏ combo (${comboCartCount})`
-                  : '';
-
-              return (
-                <div
-                  key={msg.id}
-                  className={`${styles.messageRow} ${
-                    msg.role === 'user'
-                      ? styles.messageRowUser
-                      : styles.messageRowAssistant
-                  }`}
-                >
-                  {msg.role === 'user' ? (
-                    <div className={styles.bubbleUser}>{msg.content}</div>
-                  ) : (
-                    <div className={styles.bubbleAssistant}>
-                      {msg.content ? (
-                        <>
-                          <AssistantMarkdown
-                            content={msg.content}
-                            className={styles.markdown}
-                            linkClassName={styles.markdownLink}
-                            onNavigate={closeSidebarOnMobileNav}
-                          />
-                          {citedItems.length > 0 ? (
-                            <div
-                              className={styles.citationActions}
-                              data-testid="assistant-citation-actions"
-                            >
-                              {citedItems.map((item) => {
-                                const watchKey =
-                                  getAssistantCitationWatchKey(item);
-                                const compareSlug =
-                                  getAssistantCitationCompareSlug(item) ||
-                                  item.slug;
-                                const isSelected =
-                                  selectedCompareSlugs.has(compareSlug);
-                                const isLimitAlert =
-                                  limitAlertSlug === compareSlug;
-                                const activeWatchedSlug =
-                                  resolveCitationWatchedSlug(
-                                    item,
-                                    watchedSlugs,
-                                    resolvedWatchSlugByKey
-                                  );
-                                const isWatched = activeWatchedSlug !== null;
-                                const canWatchPrice =
-                                  isAssistantWatchPriceEligible(item);
-                                const isWatchPending =
-                                  pendingWatchSlugs.has(watchKey);
-                                const activeCustomDraftKey = customWatchDraft
-                                  ? (customWatchDraft.draft.citationKey ??
-                                    customWatchDraft.draft.slug)
-                                  : null;
-                                const activeCustomDraft =
-                                  !isWatched &&
-                                  activeCustomDraftKey === watchKey
-                                    ? customWatchDraft
-                                    : null;
-                                const targetInputId = `assistant-watch-target-${msgIndex}-${watchKey.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
-                                const compareA11y =
-                                  resolveCompareQuickToggleA11y(tCompare, {
-                                    compact: false,
-                                    selected: isSelected,
-                                    limitAlert: isLimitAlert,
-                                    itemName: item.name,
-                                  });
-                                const compareTitle = isLimitAlert
-                                  ? tCompare('quickToggleLimitTitle')
-                                  : isSelected
-                                    ? tCompare('quickToggleRemoveTitle')
-                                    : tCompare('quickToggleAddTitle');
-                                const watchA11y =
-                                  resolveWatchlistQuickToggleA11y(tWatchlist, {
-                                    compact: false,
-                                    watched: isWatched,
-                                    itemName: item.name,
-                                  });
-                                const watchTitle = isWatched
-                                  ? tWatchlist('quickToggleTitleWatched')
-                                  : tWatchlist('quickToggleTitleUnwatched');
-
-                                const cardData = extractAssistantActionCardData(
-                                  item,
-                                  msg.citations
-                                );
-                                if (!cardData) return null;
-                                const bowRetailSlug =
-                                  extractRateRetailSlugFromCard(cardData);
-                                const bowCacheKey = bowRetailSlug
-                                  ? `${
-                                      cardData.variantKey
-                                        ? `${bowRetailSlug}?v=${cardData.variantKey}`
-                                        : bowRetailSlug
-                                    }:${normalizedLocale}`
-                                  : null;
-                                const bowData = bowCacheKey
-                                  ? (bowByKey.get(bowCacheKey) ?? null)
-                                  : null;
-                                const bowLoading = bowCacheKey
-                                  ? bowLoadingKeys.has(bowCacheKey)
-                                  : false;
-                                const bowError = bowCacheKey
-                                  ? bowErrorKeys.has(bowCacheKey)
-                                  : false;
-                                const bowWatchError = bowCacheKey
-                                  ? bowWatchErrorKeys.has(bowCacheKey)
-                                  : false;
-                                const bowDealHuntHref =
-                                  bowData &&
-                                  !bowData.insufficientData &&
-                                  (bowData.verdict === 'wait_for_drop' ||
-                                    bowData.verdict === 'avoid_inflated')
-                                    ? buildAiDealHuntBridgeHref({
-                                        productName: cardData.name,
-                                        categorySlug: cardData.categorySlug,
-                                        currency: bowData.currency,
-                                        maxPriceVnd:
-                                          bowData.suggestedTargetPriceVnd ??
-                                          undefined,
-                                        lowestVerifiedPrice:
-                                          bowData.lowestInStockPriceVnd ??
-                                          cardData.lowestPriceVnd ??
-                                          undefined,
-                                        locale: normalizedLocale,
-                                      })
-                                    : null;
-                                const compareWithTray =
-                                  buildCompareWithTrayAction({
-                                    cardSlug: compareSlug,
-                                    categorySlug: cardData.categorySlug,
-                                    trayItems: compareTrayItems,
-                                    locale: normalizedLocale,
-                                  });
-
-                                return (
-                                  <AssistantActionCard
-                                    key={watchKey || item.slug}
-                                    data={cardData}
-                                    locale={normalizedLocale}
-                                    nowMs={effectiveNowMs}
-                                    compareSelected={isSelected}
-                                    compareLimitAlert={isLimitAlert}
-                                    compareAriaLabel={compareA11y.ariaLabel}
-                                    compareTitle={compareTitle}
-                                    compareVisibleLabel={
-                                      compareA11y.visibleLabel
-                                    }
-                                    onCompareClick={() =>
-                                      handleCitationCompareClick(item)
-                                    }
-                                    canWatchPrice={canWatchPrice}
-                                    watched={isWatched}
-                                    watchPending={isWatchPending}
-                                    watchExpanded={
-                                      activeCustomDraft ? true : undefined
-                                    }
-                                    watchAriaLabel={watchA11y.ariaLabel}
-                                    watchTitle={watchTitle}
-                                    watchVisibleLabel={watchA11y.visibleLabel}
-                                    onWatchClick={() =>
-                                      handleCitationWatchClick(item)
-                                    }
-                                    onNavigate={closeSidebarOnMobileNav}
-                                    canCheckBuyOrWait={bowRetailSlug !== null}
-                                    buyOrWaitLoading={bowLoading}
-                                    buyOrWaitError={bowError}
-                                    buyOrWaitData={bowData}
-                                    buyOrWaitWatched={isBuyOrWaitTargetWatched(
-                                      bowData,
-                                      watchedTargetsBySlug
-                                    )}
-                                    buyOrWaitWatchError={bowWatchError}
-                                    dealHuntHref={bowDealHuntHref}
-                                    compareWithTrayHref={
-                                      compareWithTray?.href ?? null
-                                    }
-                                    compareWithTrayLabel={
-                                      compareWithTray?.label ?? null
-                                    }
-                                    onCheckBuyOrWait={
-                                      bowRetailSlug && bowCacheKey
-                                        ? () =>
-                                            void handleCheckBuyOrWait(
-                                              bowRetailSlug,
-                                              cardData.categorySlug,
-                                              cardData.variantKey,
-                                              watchKey,
-                                              bowCacheKey
-                                            )
-                                        : undefined
-                                    }
-                                    onDismissBuyOrWait={
-                                      bowCacheKey
-                                        ? () =>
-                                            handleDismissBuyOrWait(bowCacheKey)
-                                        : undefined
-                                    }
-                                    onBuyOrWaitWatch={
-                                      bowCacheKey
-                                        ? (data) =>
-                                            handleBuyOrWaitWatch(
-                                              cardData,
-                                              data,
-                                              bowCacheKey
-                                            )
-                                        : undefined
-                                    }
-                                  >
-                                    {activeCustomDraft ? (
-                                      <form
-                                        className={styles.citationTargetPopover}
-                                        data-testid="assistant-citation-target-popover"
-                                        onSubmit={handleCustomWatchSubmit}
-                                      >
-                                        <label
-                                          htmlFor={targetInputId}
-                                          className={styles.citationTargetLabel}
-                                        >
-                                          {tWatchlist('quickToggleTargetLabel')}
-                                        </label>
-                                        <input
-                                          id={targetInputId}
-                                          type="number"
-                                          inputMode="decimal"
-                                          min={
-                                            activeCustomDraft.draft.currency ===
-                                            'PCT'
-                                              ? MIN_WATCHLIST_TARGET_PRICE_PCT
-                                              : MIN_WATCHLIST_TARGET_PRICE
-                                          }
-                                          max={
-                                            activeCustomDraft.draft.currency ===
-                                            'PCT'
-                                              ? MAX_WATCHLIST_QUERY_TARGET_PCT
-                                              : MAX_VALID_VND_PRICE
-                                          }
-                                          step={
-                                            activeCustomDraft.draft.currency ===
-                                            'PCT'
-                                              ? 0.01
-                                              : 1
-                                          }
-                                          value={activeCustomDraft.inputValue}
-                                          onChange={(e) =>
-                                            setCustomWatchDraft((prev) =>
-                                              prev &&
-                                              (prev.draft.citationKey ??
-                                                prev.draft.slug) === watchKey
-                                                ? {
-                                                    ...prev,
-                                                    inputValue: e.target.value,
-                                                  }
-                                                : prev
-                                            )
-                                          }
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Escape') {
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              setCustomWatchDraft(null);
-                                            }
-                                          }}
-                                          className={styles.citationTargetInput}
-                                        />
-                                        <button
-                                          type="submit"
-                                          disabled={
-                                            !activeCustomDraft.inputValue.trim()
-                                          }
-                                          className={
-                                            styles.citationTargetSaveBtn
-                                          }
-                                        >
-                                          {tWatchlist('quickToggleSaveTarget')}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          aria-label={t('closeAria')}
-                                          className={
-                                            styles.citationTargetCloseBtn
-                                          }
-                                          onClick={() =>
-                                            setCustomWatchDraft(null)
-                                          }
-                                        >
-                                          <span aria-hidden="true">✕</span>
-                                        </button>
-                                      </form>
-                                    ) : null}
-                                  </AssistantActionCard>
-                                );
-                              })}
-                              {versusTarget ? (
-                                <div className={styles.citationVersusRow}>
-                                  <IntentLink
-                                    href={versusTarget.href}
-                                    data-slot="link"
-                                    data-testid="assistant-citation-versus-link"
-                                    className={styles.citationVersusLink}
-                                    aria-label={`${versusLabel}: ${versusTarget.nameA} vs ${versusTarget.nameB}`}
-                                    onClick={(event) => {
-                                      if (
-                                        !isDesktop &&
-                                        event.button === 0 &&
-                                        !event.metaKey &&
-                                        !event.ctrlKey &&
-                                        !event.shiftKey &&
-                                        !event.altKey
-                                      ) {
-                                        handleClose();
-                                      }
-                                    }}
-                                  >
-                                    {versusLabel}
-                                  </IntentLink>
-                                </div>
-                              ) : null}
-                              {comboCartHref ? (
-                                <div className={styles.citationVersusRow}>
-                                  <IntentLink
-                                    href={comboCartHref}
-                                    data-slot="link"
-                                    data-testid="assistant-citation-combo-cart-link"
-                                    className={styles.citationVersusLink}
-                                    aria-label={comboCartLabel}
-                                    onClick={closeSidebarOnMobileNav}
-                                  >
-                                    {comboCartLabel}
-                                  </IntentLink>
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </>
-                      ) : (
-                        <span className={styles.statusRow}>
-                          {t('thinking')}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-
-          {streaming &&
-          messages.length > 0 &&
-          messages[messages.length - 1]?.content ? (
-            <div className={styles.statusRow}>{t('thinking')}</div>
-          ) : null}
-
-          {notice === 'guest_quota' ? (
-            <div
-              className={styles.noticeBanner}
-              role="alert"
-              data-testid="assistant-guest-quota"
-            >
-              <span>{t('guestQuota')}</span>
-              <IntentLink
-                href={loginHref}
-                data-slot="link"
-                className={styles.noticeCta}
-                onClick={closeSidebarOnMobileNav}
-              >
-                {t('signInCta')}
-              </IntentLink>
-            </div>
-          ) : null}
-
-          {notice === 'guest_global_quota' ? (
-            <div
-              className={styles.noticeBanner}
-              role="alert"
-              data-testid="assistant-guest-global-quota"
-            >
-              <span>{t('guestGlobalQuota')}</span>
-              <IntentLink
-                href={loginHref}
-                data-slot="link"
-                className={styles.noticeCta}
-                onClick={closeSidebarOnMobileNav}
-              >
-                {t('signInCta')}
-              </IntentLink>
-            </div>
-          ) : null}
-
-          {notice === 'user_quota' ? (
-            <div
-              className={styles.noticeBanner}
-              role="alert"
-              data-testid="assistant-user-quota"
-            >
-              <span>{t('userQuota')}</span>
-            </div>
-          ) : null}
-
-          {notice === 'global_quota' ? (
-            <div
-              className={styles.noticeBanner}
-              role="alert"
-              data-testid="assistant-global-quota"
-            >
-              <span>{t('globalQuota')}</span>
-            </div>
-          ) : null}
-
-          {notice === 'quota_unavailable' ? (
-            <div
-              className={styles.noticeBanner}
-              role="alert"
-              data-testid="assistant-quota-unavailable"
-            >
-              <span>{t('quotaUnavailable')}</span>
-            </div>
-          ) : null}
-
-          {notice === 'restarting' ? (
-            <div
-              className={styles.noticeBanner}
-              role="status"
-              data-testid="assistant-restarting"
-            >
-              <span>{t('restarting')}</span>
-            </div>
-          ) : null}
-
-          {notice === 'generic' ? (
-            <div
-              className={`${styles.noticeBanner} ${styles.noticeError}`}
-              role="alert"
-              data-testid="assistant-error"
-            >
-              <span>{t('errorGeneric')}</span>
-            </div>
-          ) : null}
-        </div>
-
-        <div className={styles.footer}>
-          {latestShoppingQuery ? (
-            <div
-              className={styles.intentWatchBar}
-              data-testid="assistant-intent-watch-bar"
-            >
-              <button
-                ref={intentTriggerBtnRef}
-                type="button"
-                aria-expanded={intentPreviewOpen}
-                aria-controls="assistant-intent-preview-panel"
-                aria-label={intentCopy.triggerAria}
-                data-testid="assistant-intent-trigger-btn"
-                className={`${styles.intentTriggerBtn} ${
-                  intentPreviewOpen ? styles.intentTriggerBtnActive : ''
+                key={msg.id}
+                className={`${styles.messageRow} ${
+                  msg.role === 'user'
+                    ? styles.messageRowUser
+                    : styles.messageRowAssistant
                 }`}
-                onClick={handleToggleIntentPreview}
               >
-                <SpriteIcon name="bell" aria-hidden="true" />
-                <span>{intentCopy.triggerBtn}</span>
-              </button>
+                {msg.role === 'user' ? (
+                  <div className={styles.bubbleUser}>{msg.content}</div>
+                ) : (
+                  <div className={styles.bubbleAssistant}>
+                    {msg.content ? (
+                      <>
+                        <AssistantMarkdown
+                          content={msg.content}
+                          className={styles.markdown}
+                          linkClassName={styles.markdownLink}
+                          onNavigate={closeSidebarOnMobileNav}
+                        />
+                        {citedItems.length > 0 ? (
+                          <div
+                            className={styles.citationActions}
+                            data-testid="assistant-citation-actions"
+                          >
+                            {citedItems.map((item) => {
+                              const watchKey =
+                                getAssistantCitationWatchKey(item);
+                              const compareSlug =
+                                getAssistantCitationCompareSlug(item) ||
+                                item.slug;
+                              const isSelected =
+                                selectedCompareSlugs.has(compareSlug);
+                              const isLimitAlert =
+                                limitAlertSlug === compareSlug;
+                              const activeWatchedSlug =
+                                resolveCitationWatchedSlug(
+                                  item,
+                                  watchedSlugs,
+                                  resolvedWatchSlugByKey
+                                );
+                              const isWatched = activeWatchedSlug !== null;
+                              const canWatchPrice =
+                                isAssistantWatchPriceEligible(item);
+                              const isWatchPending =
+                                pendingWatchSlugs.has(watchKey);
+                              const activeCustomDraftKey = customWatchDraft
+                                ? (customWatchDraft.draft.citationKey ??
+                                  customWatchDraft.draft.slug)
+                                : null;
+                              const activeCustomDraft =
+                                !isWatched && activeCustomDraftKey === watchKey
+                                  ? customWatchDraft
+                                  : null;
+                              const targetInputId = `assistant-watch-target-${msgIndex}-${watchKey.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+                              const compareA11y = resolveCompareQuickToggleA11y(
+                                tCompare,
+                                {
+                                  compact: false,
+                                  selected: isSelected,
+                                  limitAlert: isLimitAlert,
+                                  itemName: item.name,
+                                }
+                              );
+                              const compareTitle = isLimitAlert
+                                ? tCompare('quickToggleLimitTitle')
+                                : isSelected
+                                  ? tCompare('quickToggleRemoveTitle')
+                                  : tCompare('quickToggleAddTitle');
+                              const watchA11y = resolveWatchlistQuickToggleA11y(
+                                tWatchlist,
+                                {
+                                  compact: false,
+                                  watched: isWatched,
+                                  itemName: item.name,
+                                }
+                              );
+                              const watchTitle = isWatched
+                                ? tWatchlist('quickToggleTitleWatched')
+                                : tWatchlist('quickToggleTitleUnwatched');
 
-              {intentPreviewOpen ? (
-                <section
-                  id="assistant-intent-preview-panel"
-                  aria-label={intentCopy.previewRegionAria}
-                  data-testid="assistant-intent-preview"
-                  className={styles.intentPreview}
-                >
-                  <div className={styles.intentPreviewHeader}>
-                    <span className={styles.intentPreviewTitle}>
-                      {intentCopy.previewTitle}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={t('closeAria')}
-                      data-testid="assistant-intent-close-btn"
-                      className={styles.intentPreviewCloseBtn}
-                      onClick={handleToggleIntentPreview}
-                    >
-                      <span aria-hidden="true">✕</span>
-                    </button>
+                              const cardData = extractAssistantActionCardData(
+                                item,
+                                msg.citations
+                              );
+                              if (!cardData) return null;
+                              const bowRetailSlug =
+                                extractRateRetailSlugFromCard(cardData);
+                              const bowCacheKey = bowRetailSlug
+                                ? `${
+                                    cardData.variantKey
+                                      ? `${bowRetailSlug}?v=${cardData.variantKey}`
+                                      : bowRetailSlug
+                                  }:${normalizedLocale}`
+                                : null;
+                              const bowData = bowCacheKey
+                                ? (bowByKey.get(bowCacheKey) ?? null)
+                                : null;
+                              const bowLoading = bowCacheKey
+                                ? bowLoadingKeys.has(bowCacheKey)
+                                : false;
+                              const bowError = bowCacheKey
+                                ? bowErrorKeys.has(bowCacheKey)
+                                : false;
+                              const bowWatchError = bowCacheKey
+                                ? bowWatchErrorKeys.has(bowCacheKey)
+                                : false;
+                              const bowDealHuntHref =
+                                bowData &&
+                                !bowData.insufficientData &&
+                                (bowData.verdict === 'wait_for_drop' ||
+                                  bowData.verdict === 'avoid_inflated')
+                                  ? buildAiDealHuntBridgeHref({
+                                      productName: cardData.name,
+                                      categorySlug: cardData.categorySlug,
+                                      currency: bowData.currency,
+                                      maxPriceVnd:
+                                        bowData.suggestedTargetPriceVnd ??
+                                        undefined,
+                                      lowestVerifiedPrice:
+                                        bowData.lowestInStockPriceVnd ??
+                                        cardData.lowestPriceVnd ??
+                                        undefined,
+                                      locale: normalizedLocale,
+                                    })
+                                  : null;
+                              const compareWithTray =
+                                buildCompareWithTrayAction({
+                                  cardSlug: compareSlug,
+                                  categorySlug: cardData.categorySlug,
+                                  trayItems: compareTrayItems,
+                                  locale: normalizedLocale,
+                                });
+
+                              return (
+                                <AssistantActionCard
+                                  key={watchKey || item.slug}
+                                  data={cardData}
+                                  locale={normalizedLocale}
+                                  nowMs={effectiveNowMs}
+                                  compareSelected={isSelected}
+                                  compareLimitAlert={isLimitAlert}
+                                  compareAriaLabel={compareA11y.ariaLabel}
+                                  compareTitle={compareTitle}
+                                  compareVisibleLabel={compareA11y.visibleLabel}
+                                  onCompareClick={() =>
+                                    handleCitationCompareClick(item)
+                                  }
+                                  canWatchPrice={canWatchPrice}
+                                  watched={isWatched}
+                                  watchPending={isWatchPending}
+                                  watchExpanded={
+                                    activeCustomDraft ? true : undefined
+                                  }
+                                  watchAriaLabel={watchA11y.ariaLabel}
+                                  watchTitle={watchTitle}
+                                  watchVisibleLabel={watchA11y.visibleLabel}
+                                  onWatchClick={() =>
+                                    handleCitationWatchClick(item)
+                                  }
+                                  onNavigate={closeSidebarOnMobileNav}
+                                  canCheckBuyOrWait={bowRetailSlug !== null}
+                                  buyOrWaitLoading={bowLoading}
+                                  buyOrWaitError={bowError}
+                                  buyOrWaitData={bowData}
+                                  buyOrWaitWatched={isBuyOrWaitTargetWatched(
+                                    bowData,
+                                    watchedTargetsBySlug
+                                  )}
+                                  buyOrWaitWatchError={bowWatchError}
+                                  dealHuntHref={bowDealHuntHref}
+                                  compareWithTrayHref={
+                                    compareWithTray?.href ?? null
+                                  }
+                                  compareWithTrayLabel={
+                                    compareWithTray?.label ?? null
+                                  }
+                                  onCheckBuyOrWait={
+                                    bowRetailSlug && bowCacheKey
+                                      ? () =>
+                                          void handleCheckBuyOrWait(
+                                            bowRetailSlug,
+                                            cardData.categorySlug,
+                                            cardData.variantKey,
+                                            watchKey,
+                                            bowCacheKey
+                                          )
+                                      : undefined
+                                  }
+                                  onDismissBuyOrWait={
+                                    bowCacheKey
+                                      ? () =>
+                                          handleDismissBuyOrWait(bowCacheKey)
+                                      : undefined
+                                  }
+                                  onBuyOrWaitWatch={
+                                    bowCacheKey
+                                      ? (data) =>
+                                          handleBuyOrWaitWatch(
+                                            cardData,
+                                            data,
+                                            bowCacheKey
+                                          )
+                                      : undefined
+                                  }
+                                >
+                                  {activeCustomDraft ? (
+                                    <form
+                                      className={styles.citationTargetPopover}
+                                      data-testid="assistant-citation-target-popover"
+                                      onSubmit={handleCustomWatchSubmit}
+                                    >
+                                      <label
+                                        htmlFor={targetInputId}
+                                        className={styles.citationTargetLabel}
+                                      >
+                                        {tWatchlist('quickToggleTargetLabel')}
+                                      </label>
+                                      <input
+                                        id={targetInputId}
+                                        type="number"
+                                        inputMode="decimal"
+                                        min={
+                                          activeCustomDraft.draft.currency ===
+                                          'PCT'
+                                            ? MIN_WATCHLIST_TARGET_PRICE_PCT
+                                            : MIN_WATCHLIST_TARGET_PRICE
+                                        }
+                                        max={
+                                          activeCustomDraft.draft.currency ===
+                                          'PCT'
+                                            ? MAX_WATCHLIST_QUERY_TARGET_PCT
+                                            : MAX_VALID_VND_PRICE
+                                        }
+                                        step={
+                                          activeCustomDraft.draft.currency ===
+                                          'PCT'
+                                            ? 0.01
+                                            : 1
+                                        }
+                                        value={activeCustomDraft.inputValue}
+                                        onChange={(e) =>
+                                          setCustomWatchDraft((prev) =>
+                                            prev &&
+                                            (prev.draft.citationKey ??
+                                              prev.draft.slug) === watchKey
+                                              ? {
+                                                  ...prev,
+                                                  inputValue: e.target.value,
+                                                }
+                                              : prev
+                                          )
+                                        }
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Escape') {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setCustomWatchDraft(null);
+                                          }
+                                        }}
+                                        className={styles.citationTargetInput}
+                                      />
+                                      <button
+                                        type="submit"
+                                        disabled={
+                                          !activeCustomDraft.inputValue.trim()
+                                        }
+                                        className={styles.citationTargetSaveBtn}
+                                      >
+                                        {tWatchlist('quickToggleSaveTarget')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-label={t('closeAria')}
+                                        className={
+                                          styles.citationTargetCloseBtn
+                                        }
+                                        onClick={() =>
+                                          setCustomWatchDraft(null)
+                                        }
+                                      >
+                                        <span aria-hidden="true">✕</span>
+                                      </button>
+                                    </form>
+                                  ) : null}
+                                </AssistantActionCard>
+                              );
+                            })}
+                            {versusTarget ? (
+                              <div className={styles.citationVersusRow}>
+                                <IntentLink
+                                  href={versusTarget.href}
+                                  data-slot="link"
+                                  data-testid="assistant-citation-versus-link"
+                                  className={styles.citationVersusLink}
+                                  aria-label={`${versusLabel}: ${versusTarget.nameA} vs ${versusTarget.nameB}`}
+                                  onClick={(event) => {
+                                    if (
+                                      !isDesktop &&
+                                      event.button === 0 &&
+                                      !event.metaKey &&
+                                      !event.ctrlKey &&
+                                      !event.shiftKey &&
+                                      !event.altKey
+                                    ) {
+                                      handleClose();
+                                    }
+                                  }}
+                                >
+                                  {versusLabel}
+                                </IntentLink>
+                              </div>
+                            ) : null}
+                            {comboCartHref ? (
+                              <div className={styles.citationVersusRow}>
+                                <IntentLink
+                                  href={comboCartHref}
+                                  data-slot="link"
+                                  data-testid="assistant-citation-combo-cart-link"
+                                  className={styles.citationVersusLink}
+                                  aria-label={comboCartLabel}
+                                  onClick={closeSidebarOnMobileNav}
+                                >
+                                  {comboCartLabel}
+                                </IntentLink>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <span className={styles.statusRow}>{t('thinking')}</span>
+                    )}
                   </div>
+                )}
+              </div>
+            );
+          })
+        )}
 
-                  <form
-                    className={styles.intentPreviewForm}
-                    onSubmit={handleIntentPreviewParseSubmit}
+        {streaming &&
+        messages.length > 0 &&
+        messages[messages.length - 1]?.content ? (
+          <div className={styles.statusRow}>{t('thinking')}</div>
+        ) : null}
+
+        {notice === 'guest_quota' ? (
+          <div
+            className={styles.noticeBanner}
+            role="alert"
+            data-testid="assistant-guest-quota"
+          >
+            <span>{t('guestQuota')}</span>
+            <IntentLink
+              href={loginHref}
+              data-slot="link"
+              className={styles.noticeCta}
+              onClick={closeSidebarOnMobileNav}
+            >
+              {t('signInCta')}
+            </IntentLink>
+          </div>
+        ) : null}
+
+        {notice === 'guest_global_quota' ? (
+          <div
+            className={styles.noticeBanner}
+            role="alert"
+            data-testid="assistant-guest-global-quota"
+          >
+            <span>{t('guestGlobalQuota')}</span>
+            <IntentLink
+              href={loginHref}
+              data-slot="link"
+              className={styles.noticeCta}
+              onClick={closeSidebarOnMobileNav}
+            >
+              {t('signInCta')}
+            </IntentLink>
+          </div>
+        ) : null}
+
+        {notice === 'user_quota' ? (
+          <div
+            className={styles.noticeBanner}
+            role="alert"
+            data-testid="assistant-user-quota"
+          >
+            <span>{t('userQuota')}</span>
+          </div>
+        ) : null}
+
+        {notice === 'global_quota' ? (
+          <div
+            className={styles.noticeBanner}
+            role="alert"
+            data-testid="assistant-global-quota"
+          >
+            <span>{t('globalQuota')}</span>
+          </div>
+        ) : null}
+
+        {notice === 'quota_unavailable' ? (
+          <div
+            className={styles.noticeBanner}
+            role="alert"
+            data-testid="assistant-quota-unavailable"
+          >
+            <span>{t('quotaUnavailable')}</span>
+          </div>
+        ) : null}
+
+        {notice === 'restarting' ? (
+          <div
+            className={styles.noticeBanner}
+            role="status"
+            data-testid="assistant-restarting"
+          >
+            <span>{t('restarting')}</span>
+          </div>
+        ) : null}
+
+        {notice === 'generic' ? (
+          <div
+            className={`${styles.noticeBanner} ${styles.noticeError}`}
+            role="alert"
+            data-testid="assistant-error"
+          >
+            <span>{t('errorGeneric')}</span>
+          </div>
+        ) : null}
+      </div>
+
+      <div className={styles.footer}>
+        {latestShoppingQuery ? (
+          <div
+            className={styles.intentWatchBar}
+            data-testid="assistant-intent-watch-bar"
+          >
+            <button
+              ref={intentTriggerBtnRef}
+              type="button"
+              aria-expanded={intentPreviewOpen}
+              aria-controls="assistant-intent-preview-panel"
+              aria-label={intentCopy.triggerAria}
+              data-testid="assistant-intent-trigger-btn"
+              className={`${styles.intentTriggerBtn} ${
+                intentPreviewOpen ? styles.intentTriggerBtnActive : ''
+              }`}
+              onClick={handleToggleIntentPreview}
+            >
+              <SpriteIcon name="bell" aria-hidden="true" />
+              <span>{intentCopy.triggerBtn}</span>
+            </button>
+
+            {intentPreviewOpen ? (
+              <section
+                id="assistant-intent-preview-panel"
+                aria-label={intentCopy.previewRegionAria}
+                data-testid="assistant-intent-preview"
+                className={styles.intentPreview}
+              >
+                <div className={styles.intentPreviewHeader}>
+                  <span className={styles.intentPreviewTitle}>
+                    {intentCopy.previewTitle}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t('closeAria')}
+                    data-testid="assistant-intent-close-btn"
+                    className={styles.intentPreviewCloseBtn}
+                    onClick={handleToggleIntentPreview}
                   >
-                    <input
-                      type="text"
-                      value={intentQueryDraft}
-                      onChange={(e) => {
-                        setIntentQueryDraft(e.target.value);
-                        setIntentSaved(null);
-                      }}
-                      maxLength={MAX_ASSISTANT_INTENT_QUERY_LEN}
-                      placeholder={intentCopy.queryPlaceholder}
-                      aria-label={intentCopy.queryInputAria}
-                      data-testid="assistant-intent-query-input"
-                      className={styles.intentPreviewInput}
-                    />
-                    <button
-                      type="submit"
-                      disabled={intentParsing || !intentQueryDraft.trim()}
-                      data-testid="assistant-intent-parse-btn"
-                      className={styles.intentPreviewParseBtn}
-                    >
-                      {intentCopy.parseBtn}
-                    </button>
-                  </form>
+                    <span aria-hidden="true">✕</span>
+                  </button>
+                </div>
 
-                  {intentParsing ? (
-                    <div
-                      role="status"
-                      data-testid="assistant-intent-parsing"
-                      className={styles.intentStatusText}
-                    >
-                      {intentCopy.parsingStatus}
-                    </div>
-                  ) : null}
+                <form
+                  className={styles.intentPreviewForm}
+                  onSubmit={handleIntentPreviewParseSubmit}
+                >
+                  <input
+                    type="text"
+                    value={intentQueryDraft}
+                    onChange={(e) => {
+                      setIntentQueryDraft(e.target.value);
+                      setIntentSaved(null);
+                    }}
+                    maxLength={MAX_ASSISTANT_INTENT_QUERY_LEN}
+                    placeholder={intentCopy.queryPlaceholder}
+                    aria-label={intentCopy.queryInputAria}
+                    data-testid="assistant-intent-query-input"
+                    className={styles.intentPreviewInput}
+                  />
+                  <button
+                    type="submit"
+                    disabled={intentParsing || !intentQueryDraft.trim()}
+                    data-testid="assistant-intent-parse-btn"
+                    className={styles.intentPreviewParseBtn}
+                  >
+                    {intentCopy.parseBtn}
+                  </button>
+                </form>
 
-                  {intentChips.length > 0 && intentCriteria ? (
-                    <div
-                      className={styles.intentPreviewChips}
-                      data-testid="assistant-intent-chips"
-                    >
-                      {intentChips.map((chip) => (
-                        <span
-                          key={chip.key}
-                          className={styles.intentPreviewChip}
-                          data-testid={`assistant-intent-chip-${chip.kind}`}
-                        >
-                          <span>{chip.label}</span>
-                          <button
-                            type="button"
-                            aria-label={`${intentCopy.removeChipAriaPrefix} ${chip.label}`}
-                            className={styles.intentPreviewChipRemove}
-                            onClick={() =>
-                              applyInlineIntentCriteriaEdit((prev) =>
-                                removeAssistantIntentChip(prev, chip)
-                              )
-                            }
-                          >
-                            <span aria-hidden="true">✕</span>
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  ) : null}
+                {intentParsing ? (
+                  <div
+                    role="status"
+                    data-testid="assistant-intent-parsing"
+                    className={styles.intentStatusText}
+                  >
+                    {intentCopy.parsingStatus}
+                  </div>
+                ) : null}
 
-                  {intentCriteria ? (
-                    <div
-                      className={styles.intentPreviewControls}
-                      role="group"
-                      aria-label={intentCopy.previewTitle}
-                      data-testid="assistant-intent-controls"
-                    >
-                      {intentCriteria.maxPriceVnd !== null ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={
-                              intentCriteria.maxPriceVnd <=
-                              ASSISTANT_INTENT_MIN_BUDGET_VND
-                            }
-                            data-testid="assistant-intent-budget-down"
-                            className={styles.intentToggleBtn}
-                            onClick={() =>
-                              applyInlineIntentCriteriaEdit((prev) =>
-                                adjustAssistantIntentBudget(
-                                  prev,
-                                  -ASSISTANT_INTENT_BUDGET_STEP_VND
-                                )
-                              )
-                            }
-                          >
-                            {intentCopy.budgetDownBtn}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="assistant-intent-budget-up"
-                            className={styles.intentToggleBtn}
-                            onClick={() =>
-                              applyInlineIntentCriteriaEdit((prev) =>
-                                adjustAssistantIntentBudget(
-                                  prev,
-                                  ASSISTANT_INTENT_BUDGET_STEP_VND
-                                )
-                              )
-                            }
-                          >
-                            {intentCopy.budgetUpBtn}
-                          </button>
-                        </>
-                      ) : (
+                {intentChips.length > 0 && intentCriteria ? (
+                  <div
+                    className={styles.intentPreviewChips}
+                    data-testid="assistant-intent-chips"
+                  >
+                    {intentChips.map((chip) => (
+                      <span
+                        key={chip.key}
+                        className={styles.intentPreviewChip}
+                        data-testid={`assistant-intent-chip-${chip.kind}`}
+                      >
+                        <span>{chip.label}</span>
                         <button
                           type="button"
-                          data-testid="assistant-intent-budget-set"
-                          className={styles.intentToggleBtn}
+                          aria-label={`${intentCopy.removeChipAriaPrefix} ${chip.label}`}
+                          className={styles.intentPreviewChipRemove}
                           onClick={() =>
                             applyInlineIntentCriteriaEdit((prev) =>
-                              adjustAssistantIntentBudget(prev, 0)
+                              removeAssistantIntentChip(prev, chip)
                             )
                           }
                         >
-                          {intentCopy.budgetSet20MBtn}
+                          <span aria-hidden="true">✕</span>
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        aria-pressed={intentCriteria.trustedMerchantsOnly}
-                        data-testid="assistant-intent-trusted-toggle"
-                        className={`${styles.intentToggleBtn} ${
-                          intentCriteria.trustedMerchantsOnly
-                            ? styles.intentToggleBtnActive
-                            : ''
-                        }`}
-                        onClick={() =>
-                          applyInlineIntentCriteriaEdit((prev) => ({
-                            ...prev,
-                            trustedMerchantsOnly: !prev.trustedMerchantsOnly,
-                          }))
-                        }
-                      >
-                        {intentCopy.trustedToggleBtn}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={intentCriteria.genuineDealsOnly}
-                        data-testid="assistant-intent-genuine-toggle"
-                        className={`${styles.intentToggleBtn} ${
-                          intentCriteria.genuineDealsOnly
-                            ? styles.intentToggleBtnActive
-                            : ''
-                        }`}
-                        onClick={() =>
-                          applyInlineIntentCriteriaEdit((prev) => ({
-                            ...prev,
-                            genuineDealsOnly: !prev.genuineDealsOnly,
-                          }))
-                        }
-                      >
-                        {intentCopy.genuineToggleBtn}
-                      </button>
-                    </div>
-                  ) : null}
-
-                  {intentError ? (
-                    <div
-                      role="alert"
-                      data-testid="assistant-intent-error"
-                      className={styles.intentErrorBanner}
-                    >
-                      {intentError === 'rate_limit'
-                        ? intentCopy.errorRateLimit
-                        : intentError === 'invalid'
-                          ? intentCopy.errorInvalid
-                          : intentError === 'storage'
-                            ? intentCopy.storageFallbackError
-                            : intentCopy.errorGeneric}
-                    </div>
-                  ) : null}
-
-                  {intentSaved ? (
-                    <div
-                      role="status"
-                      data-testid="assistant-intent-saved-banner"
-                      className={styles.intentSavedBanner}
-                    >
-                      <span>
-                        {intentSaved.duplicate
-                          ? intentCopy.savedDuplicateBanner
-                          : intentCopy.savedBanner}
                       </span>
-                      <IntentLink
-                        href={intentSaved.handoffHref}
-                        data-slot="link"
-                        data-testid="assistant-intent-saved-link"
-                        className={styles.intentSavedLink}
-                        onClick={closeSidebarOnMobileNav}
-                      >
-                        {intentCopy.savedWatchlistLink}
-                      </IntentLink>
-                    </div>
-                  ) : null}
+                    ))}
+                  </div>
+                ) : null}
 
-                  {isGuestTier ? (
-                    <>
-                      <p
-                        className={styles.intentGuestHint}
-                        data-testid="assistant-intent-guest-hint"
-                      >
-                        {intentCopy.guestHint}
-                      </p>
-                      <div className={styles.intentPreviewActions}>
-                        <IntentLink
-                          href={intentHandoffHref}
-                          data-slot="link"
-                          data-testid="assistant-intent-watchlist-cta"
-                          className={styles.intentPrimaryBtn}
-                          onClick={closeSidebarOnMobileNav}
-                        >
-                          {intentCopy.guestOpenWatchlistBtn}
-                        </IntentLink>
+                {intentCriteria ? (
+                  <div
+                    className={styles.intentPreviewControls}
+                    role="group"
+                    aria-label={intentCopy.previewTitle}
+                    data-testid="assistant-intent-controls"
+                  >
+                    {intentCriteria.maxPriceVnd !== null ? (
+                      <>
                         <button
                           type="button"
                           disabled={
-                            intentSaving ||
-                            intentParsing ||
-                            !activeIntentQuery ||
-                            (intentCriteria !== null && !hasValidIntentCriteria)
+                            intentCriteria.maxPriceVnd <=
+                            ASSISTANT_INTENT_MIN_BUDGET_VND
                           }
-                          aria-busy={intentSaving ? 'true' : undefined}
-                          data-testid="assistant-intent-save-btn"
-                          className={styles.intentSecondaryBtn}
-                          onClick={() => void handleSaveIntentWatch()}
+                          data-testid="assistant-intent-budget-down"
+                          className={styles.intentToggleBtn}
+                          onClick={() =>
+                            applyInlineIntentCriteriaEdit((prev) =>
+                              adjustAssistantIntentBudget(
+                                prev,
+                                -ASSISTANT_INTENT_BUDGET_STEP_VND
+                              )
+                            )
+                          }
                         >
-                          {intentSaving
-                            ? intentCopy.savingBtn
-                            : intentCopy.guestSaveLocalBtn}
+                          {intentCopy.budgetDownBtn}
                         </button>
-                      </div>
-                    </>
-                  ) : (
+                        <button
+                          type="button"
+                          data-testid="assistant-intent-budget-up"
+                          className={styles.intentToggleBtn}
+                          onClick={() =>
+                            applyInlineIntentCriteriaEdit((prev) =>
+                              adjustAssistantIntentBudget(
+                                prev,
+                                ASSISTANT_INTENT_BUDGET_STEP_VND
+                              )
+                            )
+                          }
+                        >
+                          {intentCopy.budgetUpBtn}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="assistant-intent-budget-set"
+                        className={styles.intentToggleBtn}
+                        onClick={() =>
+                          applyInlineIntentCriteriaEdit((prev) =>
+                            adjustAssistantIntentBudget(prev, 0)
+                          )
+                        }
+                      >
+                        {intentCopy.budgetSet20MBtn}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-pressed={intentCriteria.trustedMerchantsOnly}
+                      data-testid="assistant-intent-trusted-toggle"
+                      className={`${styles.intentToggleBtn} ${
+                        intentCriteria.trustedMerchantsOnly
+                          ? styles.intentToggleBtnActive
+                          : ''
+                      }`}
+                      onClick={() =>
+                        applyInlineIntentCriteriaEdit((prev) => ({
+                          ...prev,
+                          trustedMerchantsOnly: !prev.trustedMerchantsOnly,
+                        }))
+                      }
+                    >
+                      {intentCopy.trustedToggleBtn}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={intentCriteria.genuineDealsOnly}
+                      data-testid="assistant-intent-genuine-toggle"
+                      className={`${styles.intentToggleBtn} ${
+                        intentCriteria.genuineDealsOnly
+                          ? styles.intentToggleBtnActive
+                          : ''
+                      }`}
+                      onClick={() =>
+                        applyInlineIntentCriteriaEdit((prev) => ({
+                          ...prev,
+                          genuineDealsOnly: !prev.genuineDealsOnly,
+                        }))
+                      }
+                    >
+                      {intentCopy.genuineToggleBtn}
+                    </button>
+                  </div>
+                ) : null}
+
+                {intentError ? (
+                  <div
+                    role="alert"
+                    data-testid="assistant-intent-error"
+                    className={styles.intentErrorBanner}
+                  >
+                    {intentError === 'rate_limit'
+                      ? intentCopy.errorRateLimit
+                      : intentError === 'invalid'
+                        ? intentCopy.errorInvalid
+                        : intentError === 'storage'
+                          ? intentCopy.storageFallbackError
+                          : intentCopy.errorGeneric}
+                  </div>
+                ) : null}
+
+                {intentSaved ? (
+                  <div
+                    role="status"
+                    data-testid="assistant-intent-saved-banner"
+                    className={styles.intentSavedBanner}
+                  >
+                    <span>
+                      {intentSaved.duplicate
+                        ? intentCopy.savedDuplicateBanner
+                        : intentCopy.savedBanner}
+                    </span>
+                    <IntentLink
+                      href={intentSaved.handoffHref}
+                      data-slot="link"
+                      data-testid="assistant-intent-saved-link"
+                      className={styles.intentSavedLink}
+                      onClick={closeSidebarOnMobileNav}
+                    >
+                      {intentCopy.savedWatchlistLink}
+                    </IntentLink>
+                  </div>
+                ) : null}
+
+                {isGuestTier ? (
+                  <>
+                    <p
+                      className={styles.intentGuestHint}
+                      data-testid="assistant-intent-guest-hint"
+                    >
+                      {intentCopy.guestHint}
+                    </p>
                     <div className={styles.intentPreviewActions}>
+                      <IntentLink
+                        href={intentHandoffHref}
+                        data-slot="link"
+                        data-testid="assistant-intent-watchlist-cta"
+                        className={styles.intentPrimaryBtn}
+                        onClick={closeSidebarOnMobileNav}
+                      >
+                        {intentCopy.guestOpenWatchlistBtn}
+                      </IntentLink>
                       <button
                         type="button"
                         disabled={
@@ -6453,102 +6491,150 @@ export default function AssistantSidebar({
                         }
                         aria-busy={intentSaving ? 'true' : undefined}
                         data-testid="assistant-intent-save-btn"
-                        className={styles.intentPrimaryBtn}
+                        className={styles.intentSecondaryBtn}
                         onClick={() => void handleSaveIntentWatch()}
                       >
                         {intentSaving
                           ? intentCopy.savingBtn
-                          : intentCopy.saveBtn}
+                          : intentCopy.guestSaveLocalBtn}
                       </button>
-                      <IntentLink
-                        href={intentHandoffHref}
-                        data-slot="link"
-                        data-testid="assistant-intent-watchlist-cta"
-                        className={styles.intentSecondaryBtn}
-                        onClick={closeSidebarOnMobileNav}
-                      >
-                        {intentCopy.openWatchlistBtn}
-                      </IntentLink>
                     </div>
-                  )}
-                </section>
-              ) : null}
-            </div>
-          ) : null}
+                  </>
+                ) : (
+                  <div className={styles.intentPreviewActions}>
+                    <button
+                      type="button"
+                      disabled={
+                        intentSaving ||
+                        intentParsing ||
+                        !activeIntentQuery ||
+                        (intentCriteria !== null && !hasValidIntentCriteria)
+                      }
+                      aria-busy={intentSaving ? 'true' : undefined}
+                      data-testid="assistant-intent-save-btn"
+                      className={styles.intentPrimaryBtn}
+                      onClick={() => void handleSaveIntentWatch()}
+                    >
+                      {intentSaving ? intentCopy.savingBtn : intentCopy.saveBtn}
+                    </button>
+                    <IntentLink
+                      href={intentHandoffHref}
+                      data-slot="link"
+                      data-testid="assistant-intent-watchlist-cta"
+                      className={styles.intentSecondaryBtn}
+                      onClick={closeSidebarOnMobileNav}
+                    >
+                      {intentCopy.openWatchlistBtn}
+                    </IntentLink>
+                  </div>
+                )}
+              </section>
+            ) : null}
+          </div>
+        ) : null}
 
-          {activeAuditTarget && dismissedAuditUrl !== activeAuditTarget.url ? (
-            <AssistantUrlAuditPanel
-              detected={activeAuditTarget}
-              locale={normalizedLocale}
-              nowMs={effectiveNowMs}
-              loading={auditLoading}
-              error={auditError}
-              result={auditResult}
-              onRunAudit={() => void handleRunUrlAudit()}
-              onDismiss={handleDismissUrlAudit}
-              onNavigate={closeSidebarOnMobileNav}
-            />
-          ) : null}
+        {activeAuditTarget && dismissedAuditUrl !== activeAuditTarget.url ? (
+          <AssistantUrlAuditPanel
+            detected={activeAuditTarget}
+            locale={normalizedLocale}
+            nowMs={effectiveNowMs}
+            loading={auditLoading}
+            error={auditError}
+            result={auditResult}
+            onRunAudit={() => void handleRunUrlAudit()}
+            onDismiss={handleDismissUrlAudit}
+            onNavigate={closeSidebarOnMobileNav}
+          />
+        ) : null}
 
-          <form className={styles.composer} onSubmit={handleSubmit}>
-            <textarea
-              ref={inputRef}
-              rows={1}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={handleComposerKeyDown}
-              placeholder={t('placeholder')}
-              aria-label={t('placeholder')}
-              maxLength={MAX_USER_MESSAGE_LEN}
-              disabled={streaming}
-              className={styles.textarea}
-            />
-            {streaming ? (
-              <button
-                type="button"
-                onClick={handleStop}
-                data-testid="assistant-stop-btn"
-                className={`${styles.submitBtn} ${styles.stopBtn}`}
-              >
-                {t('stop')}
-              </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!draft.trim()}
-                data-testid="assistant-send-btn"
-                className={styles.submitBtn}
-              >
-                {t('send')}
-              </button>
-            )}
-          </form>
-          <p className={styles.disclaimer}>
-            <span>{t('disclaimer')}</span>{' '}
-            <IntentLink
-              href="/privacy-policy"
-              data-slot="link"
-              data-testid="assistant-privacy-link"
-              className={styles.disclaimerLink}
-              onClick={(event) => {
-                if (
-                  !isDesktop &&
-                  !event.defaultPrevented &&
-                  event.button === 0 &&
-                  !event.metaKey &&
-                  !event.ctrlKey &&
-                  !event.shiftKey &&
-                  !event.altKey
-                ) {
-                  handleClose();
-                }
-              }}
+        <form className={styles.composer} onSubmit={handleSubmit}>
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={handleComposerKeyDown}
+            placeholder={t('placeholder')}
+            aria-label={t('placeholder')}
+            maxLength={MAX_USER_MESSAGE_LEN}
+            disabled={streaming}
+            className={styles.textarea}
+          />
+          {streaming ? (
+            <button
+              type="button"
+              onClick={handleStop}
+              data-testid="assistant-stop-btn"
+              className={`${styles.submitBtn} ${styles.stopBtn}`}
             >
-              {t('privacy')}
-            </IntentLink>
-          </p>
-        </div>
-      </aside>
+              {t('stop')}
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!draft.trim()}
+              data-testid="assistant-send-btn"
+              className={styles.submitBtn}
+            >
+              {t('send')}
+            </button>
+          )}
+        </form>
+        <p className={styles.disclaimer}>
+          <span>{t('disclaimer')}</span>{' '}
+          <IntentLink
+            href="/privacy-policy"
+            data-slot="link"
+            data-testid="assistant-privacy-link"
+            className={styles.disclaimerLink}
+            onClick={(event) => {
+              if (
+                !isDesktop &&
+                !event.defaultPrevented &&
+                event.button === 0 &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.shiftKey &&
+                !event.altKey
+              ) {
+                handleClose();
+              }
+            }}
+          >
+            {t('privacy')}
+          </IntentLink>
+        </p>
+      </div>
     </>
+  );
+
+  if (isDesktop) {
+    return (
+      <aside
+        ref={panelRef}
+        id={ASSISTANT_SIDEBAR_ID}
+        data-testid="assistant-sidebar"
+        data-layout="push"
+        aria-label={t('title')}
+        className={styles.panel}
+      >
+        {sidebarContent}
+      </aside>
+    );
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      id={ASSISTANT_SIDEBAR_ID}
+      data-testid="assistant-sidebar"
+      data-layout="overlay"
+      aria-label={t('title')}
+      className={styles.dialog}
+      {...({ closedby: 'any' } as Record<string, string>)}
+      onCancel={handleDialogCancel}
+    >
+      {sidebarContent}
+    </dialog>
   );
 }

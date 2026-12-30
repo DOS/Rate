@@ -35,6 +35,7 @@ const PAGES: { path: string; status?: number }[] = [
   { path: '/rewards' },
   { path: '/requests' },
   { path: '/developers' },
+  { path: '/mcp' },
   { path: '/methodology' },
   { path: '/about-us' },
   { path: '/contact-us' },
@@ -79,6 +80,19 @@ for (const theme of THEMES) {
         expect(res?.status()).toBe(status);
         // Scan the hydrated page: effects add DOM after load.
         await waitForRouteReady(page, path);
+        const pathname = new URL(path, 'http://localhost').pathname;
+        if (
+          pathname === '/developers' ||
+          pathname === '/mcp' ||
+          pathname === '/deals'
+        ) {
+          await page.evaluate(() => {
+            for (const details of document.querySelectorAll('details')) {
+              details.open = true;
+            }
+          });
+          await expect(page.locator('details:not([open])')).toHaveCount(0);
+        }
         const { violations } = await new AxeBuilder({ page })
           .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
           .analyze();

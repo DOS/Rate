@@ -296,24 +296,12 @@
   }
 }
 
-// The jump row's targets clear the sticky navbar (about 73px) when reached
-// by an anchor (DOS/Rate#1469), and extend clearance when the sticky jump bar
-// is rendered so direct fragment URLs, sidebar links, price-strip audit links,
-// and lazy scrollIntoView() land cleanly below both bars (DOS/Rate#4225).
+// The jump row's targets clear the sticky navbar (about 73px) and optional
+// sticky jump bar via global html { scroll-padding-top } in _custom.scss
+// (DOS/Rate#1469, #4225, #6949). Setting per-target scroll-margin-top here
+// would sum with scroll-padding-top and double the clearance.
 :root:has([data-slot='pdv-jump-shell']) {
   --rate-pdv-jump-clearance: 3.5rem;
-}
-
-#offers-table,
-#pdv-price-history,
-#price-history-section,
-#specs-section,
-#jreviews-section,
-#place-details-section,
-#chain-branches-section,
-#related-portfolio-section {
-  scroll-margin-top: 5rem;
-  scroll-margin-top: calc(5rem + var(--rate-pdv-jump-clearance, 0px));
 }
 
 // Screen only: defer off-screen layout/paint for heavy below-the-fold PDV

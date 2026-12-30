@@ -35,7 +35,7 @@ export default function Error({ error, reset }: Props) {
     <main
       id="main-content"
       tabIndex={-1}
-      className="flex min-h-screen items-center bg-canvas py-[48px]!"
+      className="flex min-h-svh items-center bg-canvas py-[48px]!"
     >
       <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]">
         <div className="mx-auto max-w-[760px]">

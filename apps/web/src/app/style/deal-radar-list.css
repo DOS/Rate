@@ -50,7 +50,9 @@
 }
 
 .rate-radar-list li {
+  container-type: inline-size;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
@@ -183,19 +185,54 @@
   border-radius: 10px;
 }
 
-/* Phones: keep thumbnail and product title on row 1, price and tag wrap cleanly below. */
+/* Default stacked layout inside narrow radar rows; expands side-by-side at >= 24rem. */
+.rate-radar-list .rate-radar-item-main {
+  flex: 1 1 calc(100% - 4rem);
+  min-width: 0;
+}
+
+.rate-radar-list .rate-radar-item-side {
+  flex: 1 1 100%;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  row-gap: 0.25rem;
+}
+
+.rate-radar-list .rate-radar-tag {
+  max-width: 100%;
+  white-space: normal;
+}
+
+@container (min-width: 24rem) {
+  .rate-radar-list .rate-radar-item-main {
+    flex: 1 1 0%;
+  }
+
+  .rate-radar-list .rate-radar-item-side {
+    flex: 0 0 auto;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  .rate-radar-list .rate-radar-tag {
+    white-space: nowrap;
+  }
+}
+
+/* Phones: keep thumbnail and product title on row 1 for spread items. */
 @media (max-width: 575.98px) {
-  .rate-radar-list li,
   .rate-radar-spread-item {
     flex-wrap: wrap;
   }
 
-  .rate-radar-item-main {
+  .rate-radar-spread-item .rate-radar-item-main {
     flex: 1 1 calc(100% - 4rem);
     min-width: 0;
   }
 
-  .rate-radar-item-side {
+  .rate-radar-spread-item .rate-radar-item-side {
     flex: 1 1 100%;
     flex-direction: row;
     flex-wrap: wrap;
@@ -204,7 +241,7 @@
     row-gap: 0.25rem;
   }
 
-  .rate-radar-tag {
+  .rate-radar-spread-item .rate-radar-tag {
     max-width: 100%;
     white-space: normal;
   }

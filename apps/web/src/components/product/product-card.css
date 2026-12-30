@@ -275,3 +275,24 @@
     padding-top: 0.25rem;
   }
 }
+
+/* Below 768px, cards are flex columns (subgrid starts at >= 768px in
+ * tailwind.css), so inline-size containment never disables subgrid rows.
+ */
+@media (max-width: 767.98px) {
+  .rate-product-card {
+    container-type: inline-size;
+  }
+}
+
+@container (max-width: 14rem) {
+  .rate-product-card-body {
+    padding: 0.625rem;
+  }
+
+  .rate-product-card-price {
+    font-size: 0.9375rem;
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+}

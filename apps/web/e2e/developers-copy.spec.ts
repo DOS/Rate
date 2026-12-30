@@ -27,6 +27,12 @@ for (const [locale, copy] of Object.entries(COPY)) {
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
     await expect(page).toHaveTitle(copy.title);
     await expect(page.locator('h1')).toHaveText(copy.h1);
+    await page.evaluate(() => {
+      for (const details of document.querySelectorAll('details')) {
+        details.open = true;
+      }
+    });
+    await expect(page.locator('details:not([open])')).toHaveCount(0);
     const text = (await page.locator('body').innerText()).toLowerCase();
     for (const jargon of [
       'zero-strapi',

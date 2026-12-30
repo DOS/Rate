@@ -57,6 +57,7 @@ import AssistantSidebar, {
   parseAssistantSseChunk,
   reduceAssistantSseEvent,
   resolveAssistantCitedVersusHref,
+  resolveAssistantEscapeAction,
   resolveAssistantLayoutMode,
   saveAssistantCustomWatchlistTarget,
   sendAssistantChatMessage,
@@ -995,7 +996,12 @@ function testSidebarSsrAndStaticGuards(): void {
       string,
       string
     >;
-    assert.match(html, /data-testid="assistant-sidebar"/);
+    assert.match(html, /<dialog\b[^>]*data-testid="assistant-sidebar"/);
+    assert.match(html, /data-layout="overlay"/);
+    assert.match(html, /closedby="any"/);
+    assert.doesNotMatch(html, /role="dialog"/);
+    assert.doesNotMatch(html, /aria-modal=/);
+    assert.doesNotMatch(html, /data-testid="assistant-backdrop"/);
     assert.match(html, /data-testid="assistant-context-bar"/);
     assert.ok(
       html.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
@@ -1077,22 +1083,36 @@ function testSidebarSsrAndStaticGuards(): void {
     'AssistantSidebar.module.css must use --rate-* tokens, not hardcoded hex colors'
   );
   assert.match(cssSrc, /var\(--rate-assistant-width/);
-  // Overlay drawer (< 1680px) must keep fixed panel width and high z-index; push layout starts at 1680px (DOS/Rate#6925).
+  // Overlay drawer (< 1680px) uses native modal <dialog> in Top Layer; push layout starts at 1680px (DOS/Rate#6925, DOS/Rate#6950).
   assert.match(
     cssSrc,
     /@media \(min-width: 1680px\)\s*\{\s*\.panel\s*\{[^}]*z-index:\s*1040;[^}]*width:\s*var\(--rate-assistant-width,\s*380px\);/
   );
   assert.match(
     cssSrc,
-    /@media \(min-width: 1024px\)\s*\{\s*\.backdrop\s*\{[^}]*background-color:\s*rgba\(0,\s*0,\s*0,\s*0\.22\);/
+    /dialog\.dialog\[open\]\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column;/
+  );
+  assert.match(
+    cssSrc,
+    /dialog\.dialog:modal\s*\{[^}]*overscroll-behavior:\s*contain;/
+  );
+  assert.match(
+    cssSrc,
+    /dialog\.dialog::backdrop\s*\{[^}]*overflow:\s*hidden;[^}]*overscroll-behavior:\s*contain;/
+  );
+  assert.match(
+    cssSrc,
+    /@media \(min-width: 1024px\)\s*\{\s*dialog\.dialog::backdrop\s*\{[^}]*background-color:\s*rgba\(0,\s*0,\s*0,\s*0\.22\);/
   );
   assert.doesNotMatch(
     cssSrc,
     /@media \(min-width: 1024px\)\s*\{\s*\.panel\s*\{/
   );
-  // Mobile overlay z-index sits above .ft-top (999999) and .rate-skip-link (1000000).
-  assert.match(cssSrc, /z-index:\s*1000001/);
-  assert.match(cssSrc, /z-index:\s*1000002/);
+  assert.doesNotMatch(
+    cssSrc,
+    /(?:^|[\s,{])(?:html|body)\s*\{[^}]*(?:overflow:\s*hidden|position:\s*fixed)/m
+  );
+  assert.doesNotMatch(cssSrc, /\.backdrop\s*\{/);
   // WCAG AA light/dark contrast tokens on muted footer copy and accent links.
   assert.match(cssSrc, /\.disclaimer\s*\{[^}]*var\(--rate-fg-secondary\)/);
   assert.match(cssSrc, /\.disclaimerLink\s*\{[^}]*var\(--rate-ink-primary\)/);
@@ -1154,9 +1174,22 @@ function testSidebarSsrAndStaticGuards(): void {
     'utf8'
   );
   assert.match(markdownSrc, /<IntentLink[\s\S]*?onClick=\{onNavigate\}/);
-  // Mobile backdrop stays live inside inertOutside so tapping outside closes the drawer.
-  assert.match(sidebarSrc, /inertOutside\(keepLive\)/);
-  assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);
+  // Overlay drawer (< 1680px) uses native modal <dialog> with showModal(), closedby="any",
+  // Safari pointer fallback, and onCancel Escape-first dismissal (no manual focus trap or inertOutside; DOS/Rate#6950).
+  assert.doesNotMatch(sidebarSrc, /\binertOutside\b/);
+  assert.doesNotMatch(sidebarSrc, /\btabbableIn\b/);
+  assert.doesNotMatch(sidebarSrc, /\bwrapFocusTarget\b/);
+  assert.doesNotMatch(sidebarSrc, /role=(?:\{|")dialog/);
+  assert.doesNotMatch(sidebarSrc, /aria-modal/);
+  assert.doesNotMatch(sidebarSrc, /data-testid="assistant-backdrop"/);
+  assert.match(sidebarSrc, /dialog\.showModal\(\)/);
+  assert.match(sidebarSrc, /closedby:\s*'any'/);
+  assert.match(sidebarSrc, /!supportsNativeDialogClosedBy\(\)/);
+  assert.match(sidebarSrc, /isPointerOutsideDialog\(event,\s*dialog\)/);
+  assert.match(sidebarSrc, /dialog\.returnValue = ''/);
+  assert.match(sidebarSrc, /onCancel=\{handleDialogCancel\}/);
+  assert.match(sidebarSrc, /data-layout="push"/);
+  assert.doesNotMatch(sidebarSrc, /role="complementary"/);
   // IME composition guard on Enter.
   assert.match(sidebarSrc, /event\.nativeEvent\.isComposing/);
   // Hydrate callerTierRef from GET /sessions and forward it on non-JSON 429 fallback (DOS/Rate#4113).
@@ -1187,11 +1220,29 @@ function testSidebarSsrAndStaticGuards(): void {
   );
   assert.match(
     sidebarSrc,
-    /const handleClose = useCallback\(\(\) => \{\s*abortActiveStreamAndInterrupt\(\);\s*onClose\(\);\s*\}/
+    /const handleClose = useCallback\(\(\) => \{\s*if \(closingRef\.current\) return;\s*closingRef\.current = true;\s*safeCloseNativeModalDialog\(dialogRef\.current\);\s*abortActiveStreamAndInterrupt\(\);\s*onClose\(\);\s*\}/
   );
   assert.match(
     sidebarSrc,
     /return \(\) => \{\s*abortActiveStreamAndInterrupt\(\);\s*restoreTriggerFocus\(previousFocusRef\.current\);\s*\};/
+  );
+  // Capture previousFocusRef before showModal() runs, guard Strict Mode stale close events,
+  // and keep Safari backdrop light-dismiss aligned with inline overlay dismissal order.
+  const focusOriginIdx = sidebarSrc.indexOf('previousFocusRef.current =');
+  const showModalIdx = sidebarSrc.indexOf('dialog.showModal()');
+  assert.ok(
+    focusOriginIdx !== -1 &&
+      showModalIdx !== -1 &&
+      focusOriginIdx < showModalIdx,
+    'previousFocusRef must be captured in an effect declared before dialog.showModal()'
+  );
+  assert.match(
+    sidebarSrc,
+    /const onNativeClose = \(\) => \{\s*if \(dialog\.open\) return;/
+  );
+  assert.match(
+    sidebarSrc,
+    /if \(shouldClose && !handleDismissInlineOverlayRef\.current\(\)\) \{\s*safeCloseNativeModalDialog\(dialog\);\s*\}/
   );
   assert.match(
     sidebarSrc,
@@ -1805,6 +1856,7 @@ async function main(): Promise<void> {
   testFeatureFlagAndLazyBoundary();
   testKeyboardShortcutAndViewportOffset();
   testOverlayVsPushBreakpoint6925();
+  testOverlayNativeDialog6950();
   testPageContextExtractionAndQuickPrompts();
   testSafeMarkdownAndLinkSanitizer();
   testSseParserAndErrorClassifier();
@@ -2891,6 +2943,54 @@ function testOverlayVsPushBreakpoint6925(): void {
   applyAssistantViewportOffset(mode1440 === 'push', fakeRoot);
   assert.equal(props.get(ASSISTANT_WIDTH_CSS_VAR), '0px');
   assert.equal(attrs.has(ASSISTANT_OPEN_DATA_ATTR), false);
+}
+
+function testOverlayNativeDialog6950(): void {
+  // Escape-first dismissal order inside onCancel / push Escape handler:
+  // inline intent preview -> custom watch draft -> close sidebar.
+  assert.equal(
+    resolveAssistantEscapeAction({
+      intentPreviewOpen: true,
+      hasCustomWatchDraft: true,
+    }),
+    'dismiss_intent_preview'
+  );
+  assert.equal(
+    resolveAssistantEscapeAction({
+      intentPreviewOpen: true,
+      hasCustomWatchDraft: false,
+    }),
+    'dismiss_intent_preview'
+  );
+  assert.equal(
+    resolveAssistantEscapeAction({
+      intentPreviewOpen: false,
+      hasCustomWatchDraft: true,
+    }),
+    'dismiss_custom_watch'
+  );
+  assert.equal(
+    resolveAssistantEscapeAction({
+      intentPreviewOpen: false,
+      hasCustomWatchDraft: false,
+    }),
+    'close_sidebar'
+  );
+
+  // Verify onCancel prevents default when dismissing inline overlays and leaves
+  // sidebar closing to native <dialog> cancel->close when neither is open.
+  const sidebarSrc = readFileSync(
+    join(assistantDir, 'AssistantSidebar.tsx'),
+    'utf8'
+  );
+  assert.match(
+    sidebarSrc,
+    /const handleDialogCancel = useCallback\(\s*\(event: SyntheticEvent<HTMLDialogElement>\) => \{\s*if \(handleDismissInlineOverlay\(\)\) \{\s*event\.preventDefault\(\);\s*\}\s*\}/
+  );
+  assert.match(
+    sidebarSrc,
+    /if \(!isDesktop\) return;\s*const onKeyDown = \(event: KeyboardEvent\) => \{\s*if \(event\.key !== 'Escape'\) return;/
+  );
 }
 
 void main().catch((err) => {

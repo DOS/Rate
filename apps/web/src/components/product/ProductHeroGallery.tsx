@@ -197,7 +197,7 @@ export default function ProductHeroGallery({
           ref={dialogRef}
           onClose={() => setOpen(false)}
           aria-label={alt}
-          className="m-auto max-h-[90vh] max-w-[92vw] rounded-[12px] border border-border-subtle bg-surface p-[16px] text-fg-primary backdrop:bg-[#000000]/75"
+          className="m-auto max-h-[90dvh] max-w-[92vw] rounded-[12px] border border-border-subtle bg-surface p-[16px] text-fg-primary backdrop:bg-[#000000]/75"
         >
           {open && (
             <div className="relative flex flex-col items-center gap-[12px]">
@@ -223,7 +223,7 @@ export default function ProductHeroGallery({
                 <ProductImage
                   src={activeSrc}
                   alt={alt}
-                  className="max-h-[72vh] max-w-[76vw] rounded-[8px] object-contain"
+                  className="max-h-[72dvh] max-w-[76vw] rounded-[8px] object-contain"
                   fallback={fallback}
                 />
                 {multi && (

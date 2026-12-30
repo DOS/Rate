@@ -1,7 +1,7 @@
 /* Scoped styles for ReviewReportDialog (extracted from _product.scss in DOS/Rate#4046). */
 .dialog {
   max-width: 460px;
-  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
   box-shadow: 0 20px 50px
     color-mix(in srgb, var(--rate-fg-primary) 24%, transparent);
 }

@@ -36,6 +36,7 @@ const BACK_TO_TOP_SELECTOR = '.ft-top';
 const BACK_TO_TOP_MIN_VISIBLE_PX = 20;
 const BACK_TO_TOP_HORIZONTAL_MARGIN_PX = 8;
 const BACK_TO_TOP_VERTICAL_GAP_PX = 12;
+export const COMPARE_TRAY_OFFSET_CSS_VAR = '--rate-compare-tray-offset';
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -107,29 +108,31 @@ export default function CompareTrayBarContent({
   }
   const hasItems = safeItems.length > 0;
 
-  // The fixed tray covers the foot of the page; keep focused controls clear
-  // of it by padding the scroll area by its height (DOS/Rate#2303).
+  // The fixed tray covers the foot of the page; expose its clearance via a
+  // root CSS variable so global scroll-padding-bottom combines it cleanly with
+  // --rate-mobile-dock-offset without clobbering it (DOS/Rate#2303, #6949).
   useEffect(() => {
     const root = document.documentElement;
     const node = trayRef.current;
-    const clearPad = () => {
+    const clearOffset = () => {
       try {
-        root.style.removeProperty('scroll-padding-bottom');
+        root.style.removeProperty(COMPARE_TRAY_OFFSET_CSS_VAR);
       } catch {
         // Ignore style errors in restricted DOM environments.
       }
     };
     if (!hasItems || !node) {
-      clearPad();
+      clearOffset();
       return;
     }
     const apply = () => {
       try {
         const { height } = node.getBoundingClientRect();
         if (Number.isFinite(height) && height >= 0) {
+          const trayClearancePx = Math.ceil(height) + backToTopOffsetPx + 24;
           root.style.setProperty(
-            'scroll-padding-bottom',
-            `${Math.ceil(height) + backToTopOffsetPx + 24}px`
+            COMPARE_TRAY_OFFSET_CSS_VAR,
+            `calc(var(--rate-mobile-dock-offset, 0px) + ${trayClearancePx}px)`
           );
         }
       } catch {
@@ -138,7 +141,7 @@ export default function CompareTrayBarContent({
     };
     apply();
     if (typeof ResizeObserver === 'undefined') {
-      return clearPad;
+      return clearOffset;
     }
     try {
       const observer = new ResizeObserver(apply);
@@ -149,10 +152,10 @@ export default function CompareTrayBarContent({
         } catch {
           // Ignore disconnect errors.
         }
-        clearPad();
+        clearOffset();
       };
     } catch {
-      return clearPad;
+      return clearOffset;
     }
   }, [hasItems, collapsed, backToTopOffsetPx]);
 

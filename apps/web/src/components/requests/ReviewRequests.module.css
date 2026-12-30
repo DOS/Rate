@@ -2,7 +2,7 @@
    All styles live in this CSS Module; style.scss is never touched. */
 
 .pageWrap {
-  min-height: 100vh;
+  min-height: 100svh;
   background: var(--rate-bg-canvas);
   color: var(--rate-fg-primary);
   padding: 20px 0 56px;
