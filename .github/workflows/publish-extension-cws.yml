@@ -1,0 +1,100 @@
+name: Publish Chrome Extension (Chrome Web Store API v2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Validate ZIP and configuration only (no OAuth or CWS API calls)'
+        type: boolean
+        required: true
+        default: true
+      mode:
+        description: 'draft uploads without submitting; publish uploads and submits for review'
+        type: choice
+        required: true
+        default: draft
+        options:
+          - draft
+          - publish
+
+concurrency:
+  group: publish-extension-cws
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-cws:
+    name: Build, Package & Publish to Chrome Web Store (v2)
+    # Restrict publishing strictly to reviewed commits on main so unreviewed
+    # branches or PR refs can never access CWS credentials or upload builds.
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify zip binary is available
+        run: |
+          if ! command -v zip >/dev/null 2>&1; then
+            echo "::error::zip command is required to package the extension artifact."
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @repo/shared-data
+        run: pnpm --filter @repo/shared-data build
+
+      - name: Package deterministic Chrome Web Store ZIP
+        run: pnpm --filter @repo/extension package:zip
+
+      - name: Compute SHA-256 checksum
+        run: |
+          set -euo pipefail
+          cd apps/extension/release
+          shopt -s nullglob
+          zips=(rate-extension-v*.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 rate-extension-v*.zip artifact, found ${#zips[@]}"
+            exit 1
+          fi
+          sha256sum "${zips[0]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload extension ZIP and checksum artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rate-extension-cws-release
+          path: |
+            apps/extension/release/rate-extension-v*.zip
+            apps/extension/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish via Chrome Web Store API v2
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISH_MODE: ${{ inputs.mode }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: node apps/extension/scripts/publish-cws.mjs
