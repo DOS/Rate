@@ -829,12 +829,10 @@ async function main() {
         'py-[16px]! text-fg-primary md:py-[20px]!',
         'class="rate-catalog-section"',
         'data-slot="card"',
-        'data-slot="input"',
         'data-slot="button"',
         'data-slot="badge"',
         'data-slot="link"',
-        'id="catalog-search-q"',
-        'id="catalog-search-brands"',
+        'data-testid="filter-drawer-trigger"',
         'data-testid="catalog-results-status"',
         'role="status"',
         'aria-live="polite"',
@@ -855,12 +853,25 @@ async function main() {
         );
       }
 
+      // Redundant top horizontal search/brand bar is removed; sidebar + mobile drawer own filters (#6920).
+      for (const removed of [
+        'id="catalog-search-q"',
+        'id="catalog-search-brands"',
+        'Apple, Samsung, Xiaomi',
+      ]) {
+        assert.equal(
+          richHtml.includes(removed),
+          false,
+          `${locale}: catalog SSR HTML must not render removed duplicate top search bar token ${removed}`
+        );
+      }
+
       // Compact catalog hero omits verbose subtitle paragraph and eyebrow while keeping subtitle in JSON-LD (#3792).
       const heroStart = richHtml.indexOf('data-testid="catalog-hero"');
-      const heroEnd = richHtml.indexOf('id="catalog-search-q"');
+      const heroEnd = richHtml.indexOf('class="rate-catalog-section"');
       assert.ok(
         heroStart > -1 && heroEnd > heroStart,
-        `${locale}: compact hero must render before the search bar`
+        `${locale}: compact hero must render before the catalog section`
       );
       const heroMarkup = richHtml.slice(heroStart, heroEnd);
       assert.equal(
@@ -1094,10 +1105,12 @@ async function main() {
       const emptyHeroStart = emptySyncHtml.indexOf(
         'data-testid="catalog-hero"'
       );
-      const emptyHeroEnd = emptySyncHtml.indexOf('id="catalog-search-q"');
+      const emptyHeroEnd = emptySyncHtml.indexOf(
+        'class="rate-catalog-section"'
+      );
       assert.ok(
         emptyHeroStart > -1 && emptyHeroEnd > emptyHeroStart,
-        `${locale}: empty syncing hero must render before the search bar`
+        `${locale}: empty syncing hero must render before the catalog section`
       );
       const emptyHeroMarkup = emptySyncHtml.slice(emptyHeroStart, emptyHeroEnd);
       assert.ok(
@@ -1149,10 +1162,10 @@ async function main() {
       ];
       const chainsHtml = await renderCatalog(locale, {}, 'chains', '/chains');
       const chainsHeroStart = chainsHtml.indexOf('data-testid="catalog-hero"');
-      const chainsHeroEnd = chainsHtml.indexOf('id="catalog-search-q"');
+      const chainsHeroEnd = chainsHtml.indexOf('class="rate-catalog-section"');
       assert.ok(
         chainsHeroStart > -1 && chainsHeroEnd > chainsHeroStart,
-        `${locale}: chains hero must render before the search bar`
+        `${locale}: chains hero must render before the catalog section`
       );
       const chainsHeroMarkup = chainsHtml.slice(chainsHeroStart, chainsHeroEnd);
       assert.equal(
@@ -1212,6 +1225,45 @@ async function main() {
       for (const cls of extractHtmlClasses(cafesHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} cafes class`);
       }
+
+      // Hotels (places directory) never renders smartphone placeholder, duplicate top search bar,
+      // or generic "Độc lập vs Độc lập" / "Independent vs Independent" 1v1 badges (#6920).
+      activeProducts = makeSampleProducts().map((p, idx) => ({
+        ...p,
+        id: `hotel-${idx + 1}`,
+        slug: `boutique-hotel-${idx + 1}`,
+        item_slug: `boutique-hotel-${idx + 1}`,
+        name: `Boutique Hotel ${idx + 1}`,
+        brand: 'Independent',
+      }));
+      activeTotalUnfiltered = 3;
+      activeBrands = [{ name: 'Independent', count: 3 }];
+      const hotelsHtml = await renderCatalog(locale, {}, 'hotels', '/hotels');
+      for (const forbidden of [
+        'Apple, Samsung, Xiaomi',
+        'id="catalog-search-q"',
+        'id="catalog-search-brands"',
+        'Độc lập vs Độc lập',
+        'Independent vs Independent',
+        'max-w-[190px]',
+      ]) {
+        assert.equal(
+          hotelsHtml.includes(forbidden),
+          false,
+          `${locale}: /hotels SSR HTML must not contain "${forbidden}"`
+        );
+      }
+      assert.ok(
+        hotelsHtml.includes('data-testid="filter-drawer-trigger"'),
+        `${locale}: /hotels keeps mobile filter drawer trigger accessible`
+      );
+      activeProducts = makeSampleProducts();
+      activeTotalUnfiltered = 3;
+      activeBrands = [
+        { name: 'Apple', count: 1 },
+        { name: 'Samsung', count: 1 },
+        { name: 'Xiaomi', count: 1 },
+      ];
 
       // E. Compact SSR HTML gzip budget check on default vi /smartphones load.
       if (locale === 'vi') {

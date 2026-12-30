@@ -14,6 +14,7 @@
   .select {
     align-items: center;
     cursor: pointer;
+    gap: 0.5rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -25,6 +26,8 @@
   }
 
   .select selectedcontent {
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

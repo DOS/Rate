@@ -53,10 +53,10 @@
   }
 }
 
-// The template's 80px section padding left a tall gap under the search bar;
-// start the results closer to it.
+// Start the catalog results directly below the compact hero header without
+// the template's 80px section padding.
 .rate-catalog-section {
-  padding: 2rem 0 4rem;
+  padding: 1.5rem 0 4rem;
 }
 
 .rate-catalog-layout {

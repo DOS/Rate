@@ -45,9 +45,12 @@ for (const path of PAGES) {
 test('catalog search fields are named by their visible captions', async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/smartphones');
+  await expect(page.getByRole('textbox', { name: /^Từ khóa/ })).toBeVisible();
+  await expect(page.locator('#catalog-search-q')).toHaveCount(0);
+  await expect(page.locator('#catalog-search-brands')).toHaveCount(0);
   await expect(
-    page.getByRole('textbox', { name: 'Từ khóa', exact: true })
+    page.locator('#filterSliderForm input[type="checkbox"]').first()
   ).toBeVisible();
-  await expect(page.getByRole('textbox', { name: 'Hãng' })).toBeVisible();
 });

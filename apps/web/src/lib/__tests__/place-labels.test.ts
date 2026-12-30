@@ -8,6 +8,7 @@ import {
   formatPlaceLocationDisplay,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
+  isGenericPlaceBrandPlaceholder,
   sanitizePlaceAdminCode,
 } from '../place-details';
 
@@ -59,6 +60,39 @@ assert.equal(formatPlaceBrandLabel('Independent', 'en'), 'Independent');
 assert.equal(formatPlaceBrandLabel('Starbucks', 'vi'), 'Starbucks');
 assert.equal(formatPlaceBrandLabel(null, 'vi'), '');
 assert.equal(formatPlaceBrandLabel(undefined), '');
+
+// DOS/Rate#6920: generic standalone-place brand placeholders are recognized
+// across locales and diacritic-stripped variants.
+for (const generic of [
+  'Independent',
+  '  independent  ',
+  'Độc lập',
+  'doc lap',
+  'Nezávislé',
+  'nezavisle',
+  '',
+  '   ',
+  null,
+  undefined,
+]) {
+  assert.equal(
+    isGenericPlaceBrandPlaceholder(generic),
+    true,
+    `Expected ${String(generic)} to be recognized as generic placeholder`
+  );
+}
+for (const realBrand of [
+  'InterContinental',
+  'Muong Thanh',
+  'Apple',
+  'Starbucks',
+]) {
+  assert.equal(
+    isGenericPlaceBrandPlaceholder(realBrand),
+    false,
+    `Expected ${realBrand} to be recognized as a real brand`
+  );
+}
 
 // DOS/Rate#3748 (related to #3636): numbered Vietnam districts are strictly
 // 1..12 (TP.HCM). Street-number parsing artifacts like `q43` from "43 Quan Su"
