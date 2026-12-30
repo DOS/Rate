@@ -4276,14 +4276,61 @@ async function main() {
     '/api/v1/rate/products/{slug}',
     '/api/v1/rate/item-size/{slug}',
   ] as const) {
+    const headers200 =
+      spec.paths[apiPath]?.get?.responses['200']?.headers ?? {};
     assert.match(
-      String(
-        spec.paths[apiPath]?.get?.responses['200']?.headers?.[
-          'RateLimit-Remaining'
-        ]?.description ?? ''
-      ),
+      String(headers200['RateLimit-Remaining']?.description ?? ''),
       /no per-caller counter is decremented/i,
       `${apiPath} 200 RateLimit-Remaining must note static CORS headers without a route limiter`
+    );
+    // DOS/Rate#6676: static policy descriptions from STATIC_PUBLIC_200_RUNTIME_HEADERS.
+    assert.match(
+      String(headers200['RateLimit-Limit']?.description ?? ''),
+      /static policy limit \(120\)/i,
+      `${apiPath} 200 RateLimit-Limit must describe static policy limit (120)`
+    );
+    assert.match(
+      String(headers200['RateLimit-Reset']?.description ?? ''),
+      /static policy window duration in seconds \(60\)/i,
+      `${apiPath} 200 RateLimit-Reset must describe static policy window duration (60s)`
+    );
+    assert.match(
+      String(headers200['RateLimit-Policy']?.description ?? ''),
+      /static 120 req\/min policy/i,
+      `${apiPath} 200 RateLimit-Policy must describe static 120 req/min policy`
+    );
+  }
+  {
+    // DOS/Rate#6676: GET /products 200 documents optional Server-Timing for variant-list responses only.
+    const serverTimingHeader =
+      spec.paths['/api/v1/rate/products']?.get?.responses['200']?.headers?.[
+        'Server-Timing'
+      ];
+    assert.ok(
+      serverTimingHeader,
+      '/api/v1/rate/products 200 must document Server-Timing'
+    );
+    assert.equal(serverTimingHeader.schema?.type, 'string');
+    assert.match(
+      String(serverTimingHeader.schema?.example ?? ''),
+      /;dur=\d/,
+      '/api/v1/rate/products 200 Server-Timing example must use dur= format'
+    );
+    const serverTimingDesc = String(serverTimingHeader.description ?? '');
+    assert.match(
+      serverTimingDesc,
+      /variant-list/i,
+      '/api/v1/rate/products 200 Server-Timing description must specify variant-list responses'
+    );
+    assert.match(
+      serverTimingDesc,
+      /omitted on `group=item`/i,
+      '/api/v1/rate/products 200 Server-Timing description must note omission on group=item'
+    );
+    assert.doesNotMatch(
+      serverTimingDesc,
+      /[\u2013\u2014]/,
+      '/api/v1/rate/products 200 Server-Timing description must use ASCII hyphens only'
     );
   }
 
@@ -4539,7 +4586,7 @@ async function main() {
   }
 
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676)`
   );
 }
 
