@@ -475,16 +475,23 @@ export async function executeAdviseBuyOrWait(
       buildBuyOrWaitReadersOverride(readers)
     );
   } catch (err) {
-    const message =
-      isRateDataUnavailableError(err) || isBuyOrWaitTransientOutageError(err)
-        ? 'Buy-or-wait advisor is temporarily unavailable. Please retry shortly.'
-        : err instanceof PublicApiError
-          ? sanitizeOutputText(err.message, 280)
-          : 'Temporary service error while computing buy-or-wait advice.';
+    const isUnavailable =
+      isRateDataUnavailableError(err) || isBuyOrWaitTransientOutageError(err);
+    const code = isUnavailable
+      ? 'INTERNAL_ERROR'
+      : err instanceof PublicApiError
+        ? 'INVALID_ARGUMENT'
+        : 'INTERNAL_ERROR';
+    const message = isUnavailable
+      ? 'Buy-or-wait advisor is temporarily unavailable. Please retry shortly.'
+      : err instanceof PublicApiError
+        ? sanitizeOutputText(err.message, 280)
+        : 'Temporary service error while computing buy-or-wait advice.';
     return buildToolResult(
       {
         ok: false,
         tool: 'advise_buy_or_wait',
+        code,
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,

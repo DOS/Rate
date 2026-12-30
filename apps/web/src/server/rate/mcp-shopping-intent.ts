@@ -703,6 +703,7 @@ export async function executeMatchShoppingIntent(
       {
         ok: false,
         tool: 'match_shopping_intent',
+        code: 'INVALID_ARGUMENT',
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
@@ -723,7 +724,13 @@ export async function executeMatchShoppingIntent(
       buildMatchDepsFromReaders(readers)
     );
   } catch (err) {
-    const message = isRateDataUnavailableError(err)
+    const isUnavailable = isRateDataUnavailableError(err);
+    const code = isUnavailable
+      ? 'INTERNAL_ERROR'
+      : err instanceof PublicApiError
+        ? 'INVALID_ARGUMENT'
+        : 'INTERNAL_ERROR';
+    const message = isUnavailable
       ? 'Live offer verification is temporarily unavailable. Please retry shortly.'
       : err instanceof PublicApiError
         ? sanitizeOutputText(err.message, 280)
@@ -732,6 +739,7 @@ export async function executeMatchShoppingIntent(
       {
         ok: false,
         tool: 'match_shopping_intent',
+        code,
         error: message,
         canonical_citation_url: MCP_CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,

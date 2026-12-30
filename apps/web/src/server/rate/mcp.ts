@@ -2336,6 +2336,11 @@ function buildMcpOutputSchema(
         type: 'string',
         description: 'Canonical MCP tool name that produced this response.',
       },
+      code: {
+        type: 'string',
+        description:
+          'Machine-readable error code returned only when ok is false.',
+      },
       error: {
         type: 'string',
         description:
@@ -8326,10 +8331,12 @@ async function executeSearchVerifiedCatalog(
       {
         ok: false,
         tool: 'search_verified_catalog',
+        code: 'INVALID_ARGUMENT',
         error: locationCheck.error,
         category_filter: rawArgs.category,
         canonical_citation_url: categoryUrl,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -9019,10 +9026,12 @@ async function executeGetStoreOffersAndPriceTruth(
     return buildToolCallResult(
       {
         ok: false,
+        code: 'NOT_FOUND',
         error: 'Product not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -9049,10 +9058,12 @@ async function executeGetStoreOffersAndPriceTruth(
       return buildToolCallResult(
         {
           ok: false,
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -9068,10 +9079,12 @@ async function executeGetStoreOffersAndPriceTruth(
       return buildToolCallResult(
         {
           ok: false,
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -9826,6 +9839,7 @@ async function executeCompareDevicesByUseCase(
     return buildToolCallResult(
       {
         ok: false,
+        code: 'INVALID_ARGUMENT',
         error:
           'At least 2 distinct published products in the same category are required for side-by-side comparison.',
         requested_slugs: rawArgs.slugs,
@@ -9834,6 +9848,7 @@ async function executeCompareDevicesByUseCase(
         not_found_slugs: notFoundSlugs,
         canonical_citation_url: buildCanonicalRateUrl('/compare'),
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -11006,10 +11021,12 @@ async function executeOptimizeComboCart(
       {
         ok: false,
         tool: 'optimize_combo_cart',
+        code: 'INVALID_ARGUMENT',
         error: result.error,
         requested_items: dedupedInputItems,
         canonical_citation_url: fallbackCitationUrl,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -11312,12 +11329,14 @@ async function executeCalculateEffectivePrice(
       {
         ok: false,
         tool: 'calculate_effective_price',
+        code: 'NOT_FOUND',
         error: 'Product not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         is_reference_estimate: true,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
         price_observed_at: null,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -11342,12 +11361,14 @@ async function executeCalculateEffectivePrice(
         {
           ok: false,
           tool: 'calculate_effective_price',
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           is_reference_estimate: true,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
           price_observed_at: null,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -11364,12 +11385,14 @@ async function executeCalculateEffectivePrice(
         {
           ok: false,
           tool: 'calculate_effective_price',
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           is_reference_estimate: true,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
           price_observed_at: null,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -11408,6 +11431,7 @@ async function executeCalculateEffectivePrice(
       {
         ok: false,
         tool: 'calculate_effective_price',
+        code: 'NOT_FOUND',
         error:
           'No verified in-stock offers or valid catalog base price available for this product.',
         requested_slug: rawArgs.slug,
@@ -11416,6 +11440,9 @@ async function executeCalculateEffectivePrice(
         observed_at: productObservedAt,
         price_observed_at:
           freshnessSource === 'product_updated_at' ? productObservedAt : null,
+        ...(freshnessSource === 'product_updated_at'
+          ? {}
+          : { freshness_source: 'cache_snapshot' }),
       },
       true
     );
@@ -16936,10 +16963,12 @@ export async function handleMcpHttpPost(
             {
               ok: false,
               tool: sanitizeMcpPublicText(toolName, 80),
+              code: 'INTERNAL_ERROR',
               error:
                 'Temporary service error while reading verified catalog data. Please retry shortly.',
               canonical_citation_url: CANONICAL_RATE_ORIGIN,
               observed_at: snapshotAt,
+              freshness_source: 'cache_snapshot',
             },
             true
           );

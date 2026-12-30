@@ -2984,10 +2984,12 @@ export async function executeGetPriceHistorySummary(
       {
         ok: false,
         tool: 'get_price_history_summary',
+        code: 'NOT_FOUND',
         error: 'Product not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -3015,10 +3017,12 @@ export async function executeGetPriceHistorySummary(
         {
           ok: false,
           tool: 'get_price_history_summary',
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -3044,10 +3048,12 @@ export async function executeGetPriceHistorySummary(
         {
           ok: false,
           tool: 'get_price_history_summary',
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -4745,10 +4751,12 @@ export async function executeGetItemReviewHighlights(
       {
         ok: false,
         tool: 'get_item_review_highlights',
+        code: 'NOT_FOUND',
         error: 'Item not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -4787,10 +4795,12 @@ export async function executeGetItemReviewHighlights(
         {
           ok: false,
           tool: 'get_item_review_highlights',
+          code: 'NOT_FOUND',
           error: 'Item not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
