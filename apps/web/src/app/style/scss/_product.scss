@@ -647,8 +647,14 @@
   top: var(--rate-pdv-jump-top, 74px);
 }
 
-.rt-jnav::-webkit-scrollbar {
-  display: none;
+.rt-jnav {
+  scrollbar-width: none;
+}
+
+@supports not (scrollbar-width: none) {
+  .rt-jnav::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @supports (container-type: scroll-state) {
