@@ -2137,6 +2137,8 @@
     "verifiedSafeSignalTrust": "Store authority / trust:",
     "verifiedSafeSignalFakeZero": "0 active fake-discount alerts detected",
     "verifiedSafeMorePagesHint": "None of the first {shown} loaded stores qualify under this filter yet. Load more from {total} matching stores below.",
+    "lookupFiltersToggle": "Filters",
+    "cardRiskDetailsToggle": "Risk & verification details",
     "breadcrumbAriaLabel": "Breadcrumb",
     "verifiedBusinessBadge": "Verified business",
     "unclaimedBusinessBadge": "Unclaimed profile",

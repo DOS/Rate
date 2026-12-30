@@ -55,6 +55,11 @@ test('criteria with no scored product get no tab or persona', async ({
 test('the compare category switcher exposes its state', async ({ page }) => {
   expect((await page.goto('/compare'))?.status()).toBe(200);
   await expect(page.getByRole('tab')).toHaveCount(0);
+  const pickerBtn = page.getByTestId('compare-category-picker-btn');
+  await expect(pickerBtn).toBeVisible();
+  if ((await pickerBtn.getAttribute('aria-expanded')) !== 'true') {
+    await pickerBtn.click();
+  }
   const group = page.getByRole('group', { name: 'Chọn danh mục đối chiếu' });
   await expect(group.getByRole('button', { pressed: true })).toHaveCount(1);
 });
@@ -70,6 +75,13 @@ for (const [path, name] of [
   }) => {
     await page.emulateMedia({ forcedColors: 'active' });
     expect((await page.goto(path))?.status()).toBe(200);
+    if (path === '/compare') {
+      const pickerBtn = page.getByTestId('compare-category-picker-btn');
+      await expect(pickerBtn).toBeVisible();
+      if ((await pickerBtn.getAttribute('aria-expanded')) !== 'true') {
+        await pickerBtn.click();
+      }
+    }
     const group = page.getByRole('group', { name });
     const look = (pressed: boolean) =>
       group

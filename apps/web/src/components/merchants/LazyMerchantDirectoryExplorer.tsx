@@ -332,6 +332,7 @@ export interface PendingMerchantDirectoryInteraction {
   seedingIndex: number | null;
   toggleRiskWatchlist: boolean;
   browseAll: boolean;
+  secondaryFiltersOpen: boolean;
   focusControl: MerchantDirectoryControlDescriptor | null;
 }
 
@@ -348,6 +349,7 @@ export function createEmptyPendingMerchantDirectoryInteraction(): PendingMerchan
     seedingIndex: null,
     toggleRiskWatchlist: false,
     browseAll: false,
+    secondaryFiltersOpen: false,
     focusControl: null,
   };
 }
@@ -703,9 +705,31 @@ export function observeMerchantDirectoryFacadeInteraction(
     onPreload();
   };
 
+  const captureSecondaryFiltersOpen = () => {
+    if (typeof container.querySelector !== 'function') return;
+    const details = container.querySelector<HTMLDetailsElement>(
+      '[data-testid="merchant-secondary-filters"]'
+    );
+    if (details) {
+      pending.secondaryFiltersOpen = details.open === true;
+    }
+  };
+
+  const handleToggle = (event: Event) => {
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      readAttr(target, 'data-testid') === 'merchant-secondary-filters'
+    ) {
+      pending.secondaryFiltersOpen =
+        (target as HTMLDetailsElement).open === true;
+    }
+  };
+
   const handleFocusIn = (event: Event) => {
     const control = detectMerchantDirectoryControl(event.target, container);
     if (!control) return;
+    captureSecondaryFiltersOpen();
     pending.focusControl = control;
     if (pointerDownActive) {
       onPreload();
@@ -808,6 +832,7 @@ export function observeMerchantDirectoryFacadeInteraction(
   const handleKeyDown = (event: Event) => {
     const control = detectMerchantDirectoryControl(event.target, container);
     if (!control) return;
+    captureSecondaryFiltersOpen();
     pending.focusControl = control;
     if (control.kind === 'risk-select' || control.kind === 'sort-select') {
       // Avoid swapping the DOM while a native <select> popup is open;
@@ -825,6 +850,7 @@ export function observeMerchantDirectoryFacadeInteraction(
       setPointerDown(false);
       return;
     }
+    captureSecondaryFiltersOpen();
     if (control.kind === 'risk-select' || control.kind === 'sort-select') {
       // Keep the native <select> dropdown open while the visitor chooses an
       // option; handleInputOrChange captures the new value and mounts.
@@ -873,6 +899,14 @@ export function observeMerchantDirectoryFacadeInteraction(
     }
   }
 
+  let toggleAttached = false;
+  try {
+    container.addEventListener('toggle', handleToggle, true);
+    toggleAttached = true;
+  } catch {
+    // Ignore attachment errors in non-standard environments.
+  }
+
   let controlsPointerEnterAttached = false;
   if (controlsEl && typeof controlsEl.addEventListener === 'function') {
     try {
@@ -912,6 +946,13 @@ export function observeMerchantDirectoryFacadeInteraction(
       for (const [type, handler] of attachedContainer) {
         try {
           container.removeEventListener(type, handler);
+        } catch {
+          // Ignore cleanup errors in non-standard environments.
+        }
+      }
+      if (toggleAttached) {
+        try {
+          container.removeEventListener('toggle', handleToggle, true);
         } catch {
           // Ignore cleanup errors in non-standard environments.
         }
@@ -1108,10 +1149,23 @@ export function replayPendingMerchantDirectoryInteraction(
   pending.seedingIndex = null;
   pending.toggleRiskWatchlist = false;
   pending.browseAll = false;
+  pending.secondaryFiltersOpen = false;
   pending.focusControl = null;
 
   if (!container || container.isConnected === false) {
     return () => {};
+  }
+
+  if (
+    snapshot.secondaryFiltersOpen &&
+    typeof container.querySelector === 'function'
+  ) {
+    const details = container.querySelector<HTMLDetailsElement>(
+      '[data-testid="merchant-secondary-filters"]'
+    );
+    if (details) {
+      details.open = true;
+    }
   }
 
   const timers: ReturnType<typeof setTimeout>[] = [];
