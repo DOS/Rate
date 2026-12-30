@@ -6344,7 +6344,25 @@ function buildBaseRateOpenApiSpec(
               'Account ineligible (< 7 days or unverified), report dismissed, or disallowed Origin.'
             ),
             '404': errorResponse('Merchant or product not found.'),
-            '429': errorResponse('Rate limit exceeded (10 reports / 24h).'),
+            '429': rateLimitedResponse(
+              'Rate limit exceeded (maximum 10 merchant bait reports per 24 hours). Returns `Cache-Control: private, no-store`, `Vary: Origin`, `X-Content-Type-Options: nosniff` (global Next.js header), `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 10;w=86400`, and `Access-Control-Expose-Headers`.',
+              86400,
+              10,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. The shared `rateLimitExceededResponse` helper also appends `X-Rate-Data-Freshness`, though this route does not emit that header.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              }
+            ),
           },
         },
       },
