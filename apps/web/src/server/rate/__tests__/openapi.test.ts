@@ -5309,8 +5309,181 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6730: extension observation and submitter 429 headers match runtime
+  // output for both per-IP sliding-window and DB SQLSTATE 54000 paths.
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+    const { observationHeaders } =
+      await import('@/server/rate/extension-observations');
+    const sampleRequest = new Request(
+      'https://rate.vn/api/v1/rate/extension/observation',
+      {
+        headers: { origin: 'chrome-extension://abcdefghijklmnop' },
+      }
+    );
+    const db429Hourly = rateLimitExceededResponse(
+      'Too many requests; try again later.',
+      observationHeaders(sampleRequest),
+      3600,
+      { omitRateLimitHeaders: true }
+    );
+    const db429Brake = rateLimitExceededResponse(
+      'Too many requests; try again later.',
+      observationHeaders(sampleRequest),
+      60,
+      { omitRateLimitHeaders: true }
+    );
+    assert.equal(db429Hourly.headers.get('cache-control'), 'no-store');
+    assert.equal(db429Hourly.headers.get('vary'), 'Origin');
+    assert.equal(db429Hourly.headers.get('retry-after'), '3600');
+    assert.equal(db429Brake.headers.get('retry-after'), '60');
+    assert.equal(
+      db429Hourly.headers.get('access-control-expose-headers'),
+      'Retry-After'
+    );
+    assert.equal(
+      db429Brake.headers.get('access-control-expose-headers'),
+      'Retry-After'
+    );
+    for (const rlHeader of [
+      'ratelimit-limit',
+      'ratelimit-remaining',
+      'ratelimit-reset',
+      'ratelimit-policy',
+    ]) {
+      assert.equal(db429Hourly.headers.get(rlHeader), null);
+      assert.equal(db429Brake.headers.get(rlHeader), null);
+    }
+
+    const extension429Cases = [
+      {
+        apiPath: '/api/v1/rate/extension/observation',
+        method: 'post',
+        limit: 60,
+      },
+      {
+        apiPath: '/api/v1/rate/extension/submitter',
+        method: 'post',
+        limit: 10,
+      },
+      {
+        apiPath: '/api/v1/rate/extension/submitter',
+        method: 'delete',
+        limit: 10,
+      },
+    ] as const;
+
+    for (const { apiPath, method, limit } of extension429Cases) {
+      const label = `${method.toUpperCase()} ${apiPath} 429`;
+      const resp429 = spec.paths[apiPath]?.[method]?.responses['429'];
+      assert.ok(resp429, `${label} must be documented`);
+      const desc = String(resp429.description ?? '');
+      assert.match(desc, /RATE_LIMIT_EXCEEDED/, `${label} mentions code`);
+      assert.match(desc, /54000/, `${label} mentions SQLSTATE 54000`);
+      assert.match(
+        desc,
+        /Cache-Control: no-store/,
+        `${label} mentions no-store`
+      );
+      assert.match(desc, /Vary: Origin/, `${label} mentions Vary: Origin`);
+      assert.match(
+        desc,
+        /X-Content-Type-Options: nosniff/,
+        `${label} mentions nosniff`
+      );
+      assert.match(
+        desc,
+        /Access-Control-Expose-Headers: Retry-After\b/,
+        `${label} mentions DB Retry-After expose header`
+      );
+      assert.doesNotMatch(
+        desc,
+        /[\u2013\u2014]/,
+        `${label} description must use ASCII hyphens only`
+      );
+      if (apiPath === '/api/v1/rate/extension/submitter' && method === 'post') {
+        assert.match(
+          desc,
+          /DETAIL "submitter"/,
+          `${label} mentions global register brake DETAIL "submitter"`
+        );
+      }
+
+      const runtimeIp429 = rateLimitExceededResponse(
+        'Too many requests; try again in a minute.',
+        observationHeaders(sampleRequest),
+        60,
+        { limit, resetSeconds: 60, windowSeconds: 60 }
+      );
+      const headers429 = resp429.headers ?? {};
+      assert.equal(
+        headers429['Cache-Control']?.schema?.example,
+        runtimeIp429.headers.get('cache-control'),
+        `${label} Cache-Control mismatch`
+      );
+      assert.equal(
+        headers429.Vary?.schema?.example,
+        runtimeIp429.headers.get('vary'),
+        `${label} Vary mismatch`
+      );
+      assert.equal(
+        headers429['X-Content-Type-Options']?.schema?.example,
+        'nosniff',
+        `${label} X-Content-Type-Options mismatch`
+      );
+      assert.equal(
+        String(headers429['Retry-After']?.schema?.example),
+        runtimeIp429.headers.get('retry-after'),
+        `${label} Retry-After mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Limit']?.schema?.example),
+        runtimeIp429.headers.get('ratelimit-limit'),
+        `${label} RateLimit-Limit mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Remaining']?.schema?.example),
+        runtimeIp429.headers.get('ratelimit-remaining'),
+        `${label} RateLimit-Remaining mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Reset']?.schema?.example),
+        runtimeIp429.headers.get('ratelimit-reset'),
+        `${label} RateLimit-Reset mismatch`
+      );
+      assert.equal(
+        headers429['RateLimit-Policy']?.schema?.example,
+        runtimeIp429.headers.get('ratelimit-policy'),
+        `${label} RateLimit-Policy mismatch`
+      );
+      assert.equal(
+        headers429['Access-Control-Expose-Headers']?.schema?.example,
+        runtimeIp429.headers.get('access-control-expose-headers'),
+        `${label} Access-Control-Expose-Headers mismatch`
+      );
+      assert.match(
+        headers429['Access-Control-Expose-Headers']?.description ?? '',
+        /DB SQLSTATE `54000` 429s omit `RateLimit-\*` and emit `Retry-After` only/,
+        `${label} Access-Control-Expose-Headers must document DB 54000 omission`
+      );
+      for (const rlHeader of [
+        'RateLimit-Limit',
+        'RateLimit-Remaining',
+        'RateLimit-Reset',
+        'RateLimit-Policy',
+      ] as const) {
+        assert.match(
+          headers429[rlHeader]?.description ?? '',
+          /Omitted on DB SQLSTATE `54000` 429s/,
+          `${label} ${rlHeader} must document DB 54000 omission`
+        );
+      }
+    }
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6728, #6729)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6728, #6729, #6730)`
   );
 }
 

@@ -5775,11 +5775,50 @@ function buildBaseRateOpenApiSpec(
             '415': errorResponse(
               'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
-            '429': publicRateLimitedResponse(
-              'Per-IP (60/min, `RateLimit-Policy: 60;w=60`) or DB per-submitter/per-network hourly observation limit exceeded (hourly DB-limit 429s return `Retry-After: 3600` with `Cache-Control: no-store`, omit `RateLimit-*` headers, and expose `Retry-After` in `Access-Control-Expose-Headers`).',
-              60,
-              60
-            ),
+            '429': {
+              ...errorResponse(
+                'Per-IP (60/min, `RateLimit-Policy: 60;w=60`) or DB per-submitter/per-network hourly observation limit exceeded (DB SQLSTATE `54000`). Both paths return `Cache-Control: no-store`, `Vary: Origin`, and `X-Content-Type-Options: nosniff` (global Next.js header). Per-IP sliding-window 429s return `Retry-After`, `RateLimit-*`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s return `Retry-After: 3600` (hourly limits; `60` if `DETAIL "submitter"`), omit `RateLimit-*` headers, and emit `Access-Control-Expose-Headers: Retry-After`. The body has `code: "RATE_LIMIT_EXCEEDED"`.'
+              ),
+              headers: {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying (per-IP sliding-window reset seconds up to `60`, `3600` for DB SQLSTATE `54000` hourly limits, or `60` if `DETAIL "submitter"`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-IP window (`60`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active 60-second per-IP window (`0` on per-IP 429s). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second per-IP window resets. Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 requests per minute per-IP quota (`60;w=60`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Per-IP sliding-window 429s emit `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s omit `RateLimit-*` and emit `Retry-After` only.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              },
+            },
             '502': errorResponse(
               'Database RPC could not store the observation (`code: "PERSIST_FAILED"`).'
             ),
@@ -5816,11 +5855,50 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse(
               'Extension observations are not enabled (`code: "NOT_ENABLED"`).'
             ),
-            '429': publicRateLimitedResponse(
-              'Too many submitter registrations (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB limit exceeded; DB-limit 429s return `Retry-After: 3600` for hourly limits or `60` for the per-minute global register brake with `Cache-Control: no-store`, omit `RateLimit-*` headers, and expose `Retry-After` in `Access-Control-Expose-Headers`).',
-              60,
-              10
-            ),
+            '429': {
+              ...errorResponse(
+                'Too many submitter registrations (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB SQLSTATE `54000` limit exceeded). Both paths return `Cache-Control: no-store`, `Vary: Origin`, and `X-Content-Type-Options: nosniff` (global Next.js header). Per-IP sliding-window 429s return `Retry-After`, `RateLimit-*`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s return `Retry-After: 3600` for hourly limits or `60` for the per-minute global register brake (`DETAIL "submitter"`), omit `RateLimit-*` headers, and emit `Access-Control-Expose-Headers: Retry-After`. The body has `code: "RATE_LIMIT_EXCEEDED"`.'
+              ),
+              headers: {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying (per-IP sliding-window reset seconds up to `60`, `3600` for DB SQLSTATE `54000` hourly limits, or `60` for the per-minute global register brake with `DETAIL "submitter"`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-IP window (`10`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 10 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active 60-second per-IP window (`0` on per-IP 429s). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second per-IP window resets. Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 10 requests per minute per-IP quota (`10;w=60`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'string', example: '10;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Per-IP sliding-window 429s emit `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s omit `RateLimit-*` and emit `Retry-After` only.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              },
+            },
             '502': errorResponse(
               'Could not create or persist a submitter id (`code: "PERSIST_FAILED"`).'
             ),
@@ -5882,11 +5960,50 @@ function buildBaseRateOpenApiSpec(
             '415': errorResponse(
               'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
-            '429': publicRateLimitedResponse(
-              'Too many submitter delete requests (max 10/min per IP).',
-              60,
-              10
-            ),
+            '429': {
+              ...errorResponse(
+                'Too many submitter delete requests (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB SQLSTATE `54000` limit exceeded). Both paths return `Cache-Control: no-store`, `Vary: Origin`, and `X-Content-Type-Options: nosniff` (global Next.js header). Per-IP sliding-window 429s return `Retry-After`, `RateLimit-*`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s return `Retry-After: 3600` (hourly limits; `60` if `DETAIL "submitter"`), omit `RateLimit-*` headers, and emit `Access-Control-Expose-Headers: Retry-After`. The body has `code: "RATE_LIMIT_EXCEEDED"`.'
+              ),
+              headers: {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying (per-IP sliding-window reset seconds up to `60`, `3600` for DB SQLSTATE `54000` hourly limits, or `60` if `DETAIL "submitter"`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-IP window (`10`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 10 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active 60-second per-IP window (`0` on per-IP 429s). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second per-IP window resets. Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 10 requests per minute per-IP quota (`10;w=60`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'string', example: '10;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Per-IP sliding-window 429s emit `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s omit `RateLimit-*` and emit `Retry-After` only.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              },
+            },
             '502': errorResponse(
               'Database RPC failed (`code: "PERSIST_FAILED"`).'
             ),
