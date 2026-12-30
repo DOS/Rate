@@ -203,7 +203,7 @@ export function AssistantTrigger({
           'inline-flex min-h-[36px] min-w-[36px] cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[0px] text-crimson transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
         }
       >
-        <SpriteIcon name="star" aria-hidden="true" />
+        <SpriteIcon name="starFill" aria-hidden="true" />
       </button>
     );
   }
@@ -222,7 +222,7 @@ export function AssistantTrigger({
       }
     >
       <SpriteIcon
-        name="star"
+        name="starFill"
         aria-hidden="true"
         className="shrink-0 text-crimson"
       />
