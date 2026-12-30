@@ -4413,7 +4413,8 @@ function buildBaseRateOpenApiSpec(
             '429': publicRateLimitedResponse(
               'More than 60 combo-cart requests per minute from this client IP.',
               60,
-              60
+              60,
+              { includePublicErrorHeaders: true }
             ),
             '500': publicNoStoreErrorResponse('Failed to optimize combo cart.'),
             '503': publicNoStoreErrorResponse(
