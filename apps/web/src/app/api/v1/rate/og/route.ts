@@ -859,7 +859,7 @@ function pickDefaultItemVariant(
 }
 
 /** Each size's product and offers from the 180 s caches the Item page shares. */
-const readItemSize = async (variant: RateItemVariant) => {
+const readItemSizeFromCache = async (variant: RateItemVariant) => {
   const product = await getCachedMasterProductBySlug(variant.slug);
   if (!product) return null;
   return { product, offers: await getCachedMasterProductOffers(product.id) };
@@ -890,6 +890,29 @@ async function defaultResolveProductTruthCardWithStatus(
   } | null = null;
   let product = null;
   let resolvedViaItemModel = false;
+  const variantFreshnessCandidates: string[] = [];
+  const readItemSize = async (variant: RateItemVariant) => {
+    const size = await readItemSizeFromCache(variant);
+    if (!size) return null;
+    const newestVariantFreshness = resolveNewestFreshnessIso([
+      safeExtractRecordsFreshness(size.product),
+      safeExtractRecordsFreshness(size.offers, undefined, { chunked: true }),
+    ]);
+    if (newestVariantFreshness !== DATA_FRESHNESS_UNKNOWN) {
+      if (variantFreshnessCandidates.length === 0) {
+        appendItem(variantFreshnessCandidates, newestVariantFreshness);
+      } else {
+        const merged = resolveNewestFreshnessIso([
+          variantFreshnessCandidates[0],
+          newestVariantFreshness,
+        ]);
+        if (merged !== DATA_FRESHNESS_UNKNOWN) {
+          variantFreshnessCandidates[0] = merged;
+        }
+      }
+    }
+    return size;
+  };
 
   try {
     const exactRes = await getCachedCatalogSlugResolution(cleanSlug);
@@ -1086,6 +1109,7 @@ async function defaultResolveProductTruthCardWithStatus(
   const dataFreshness = resolveNewestFreshnessIso([
     safeExtractRecordsFreshness(product),
     safeExtractRecordsFreshness(offers, undefined, { chunked: true }),
+    ...variantFreshnessCandidates,
   ]);
 
   return {
