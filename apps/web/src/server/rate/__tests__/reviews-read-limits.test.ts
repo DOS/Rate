@@ -68,31 +68,34 @@ async function main() {
   }
   const cursorBlocked = checkReviewsReadLimit('ip-cursor', true);
   assert.equal(cursorBlocked.allowed, false);
-  assert.match(
-    (cursorBlocked as { message: string }).message,
-    /paginated review reads/
-  );
+  assert.equal(cursorBlocked.limit, REVIEWS_CURSOR_LIMIT_PER_MINUTE);
+  assert.match(cursorBlocked.message, /paginated review reads/);
   // The same client still gets cached first pages up to the general limit.
   const usedByGeneral = REVIEWS_CURSOR_LIMIT_PER_MINUTE + 1; // the blocked call counted too
   for (let i = usedByGeneral; i < REVIEWS_GET_LIMIT_PER_MINUTE; i += 1) {
     assert.equal(checkReviewsReadLimit('ip-cursor', false).allowed, true);
   }
-  assert.equal(checkReviewsReadLimit('ip-cursor', false).allowed, false);
+  const generalBlocked = checkReviewsReadLimit('ip-cursor', false);
+  assert.equal(generalBlocked.allowed, false);
+  assert.equal(generalBlocked.limit, REVIEWS_GET_LIMIT_PER_MINUTE);
 
   // Rotating client keys cannot get past the instance-wide cursor ceiling.
   const startUsed = REVIEWS_CURSOR_LIMIT_PER_MINUTE;
   let allowedGlobal = startUsed;
   let blockedBy: string | null = null;
+  let blockedLimit: number | null = null;
   for (let i = 0; i < REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE * 2; i += 1) {
     const verdict = checkReviewsReadLimit(`rotating-${i}`, true);
     if (verdict.allowed) {
       allowedGlobal += 1;
     } else {
       blockedBy = verdict.message;
+      blockedLimit = verdict.limit;
       break;
     }
   }
   assert.equal(allowedGlobal, REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE);
+  assert.equal(blockedLimit, REVIEWS_CURSOR_GLOBAL_LIMIT_PER_MINUTE);
   assert.match(blockedBy ?? '', /busy/);
   assert.equal(reviewsCursorGlobalRateLimiter.size, 1);
   // First pages are not affected by the cursor ceiling.

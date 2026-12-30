@@ -795,7 +795,7 @@ async function handleReviewsGet(request: NextRequest): Promise<NextResponse> {
         verdict.message,
         REVIEWS_GET_ERROR_HEADERS,
         60,
-        { windowSeconds: 60 }
+        { limit: verdict.limit, windowSeconds: 60 }
       );
     }
 

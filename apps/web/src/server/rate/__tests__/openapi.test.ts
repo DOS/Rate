@@ -4460,13 +4460,32 @@ async function main() {
     );
     assert.match(
       String(reviews200Headers['RateLimit-Limit']?.description ?? ''),
-      /429 responses emit `RateLimit-Limit: 60` and `RateLimit-Policy: 60;w=60`/,
-      '/api/v1/rate/reviews GET 200 RateLimit-Limit must match 429 RateLimit-Policy'
+      /429 responses emit the tripped quota \(`RateLimit-Limit: 60`.*`20`.*`300`/,
+      '/api/v1/rate/reviews GET 200 RateLimit-Limit must document tripped 60/20/300 quotas on 429'
     );
     assert.match(
       String(reviews200Headers['RateLimit-Policy']?.description ?? ''),
-      /429 responses emit `RateLimit-Policy: 60;w=60`/i,
-      '/api/v1/rate/reviews GET 200 RateLimit-Policy must match 429 emission'
+      /429 responses emit `RateLimit-Policy: 60;w=60`.*`20;w=60`.*`300;w=60`/i,
+      '/api/v1/rate/reviews GET 200 RateLimit-Policy must document 60/20/300 policies on 429'
+    );
+    const reviews429Desc = String(
+      spec.paths['/api/v1/rate/reviews']?.get?.responses['429']?.description ??
+        ''
+    );
+    assert.match(
+      reviews429Desc,
+      /60;w=60/,
+      '/api/v1/rate/reviews GET 429 description must document 60;w=60'
+    );
+    assert.match(
+      reviews429Desc,
+      /20;w=60/,
+      '/api/v1/rate/reviews GET 429 description must document 20;w=60'
+    );
+    assert.match(
+      reviews429Desc,
+      /300;w=60/,
+      '/api/v1/rate/reviews GET 429 description must document 300;w=60'
     );
   }
   {
