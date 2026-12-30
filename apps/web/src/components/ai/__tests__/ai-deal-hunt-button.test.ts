@@ -32,6 +32,15 @@ describe('AiDealHuntButton', () => {
       viHtml,
       /aria-label="Nhờ AI săn deal tương tự: iPhone 16 Pro Max 256GB"/
     );
+    assert.ok(
+      viHtml.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      'AiDealHuntButton (vi) must use unboxed starFill sprite symbol'
+    );
+    assert.equal(
+      viHtml.includes('#rate-icon-star"'),
+      false,
+      'AiDealHuntButton (vi) must not use boxed rate-icon-star tile'
+    );
     assert.doesNotMatch(viHtml, /[\u2013\u2014]/);
     assert.doesNotMatch(viHtml, /\/\s?10(?![\d])/);
 
@@ -64,6 +73,15 @@ describe('AiDealHuntButton', () => {
     assert.match(
       enHtml,
       /aria-label="AI Hunt Similar Deals: MacBook Air M4, ThinkPad X1 Carbon"/
+    );
+    assert.ok(
+      enHtml.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      'AiDealHuntButton (en) must use unboxed starFill sprite symbol'
+    );
+    assert.equal(
+      enHtml.includes('#rate-icon-star"'),
+      false,
+      'AiDealHuntButton (en) must not use boxed rate-icon-star tile'
     );
     assert.doesNotMatch(enHtml, /[\u2013\u2014]/);
     assert.doesNotMatch(enHtml, /\/\s?10(?![\d])/);

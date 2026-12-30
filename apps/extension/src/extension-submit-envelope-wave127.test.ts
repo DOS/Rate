@@ -590,7 +590,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         data: null,
       });
       await triggerSocialSubmit(sampleUrl);
-      assert.equal(socialFeedbackEl.style.color, '#f87171');
+      assert.equal(socialFeedbackEl.style.color, 'var(--danger-text)');
       assert.equal(socialFeedbackEl.textContent, t('socialLinkInvalidUrl'));
       assert.equal(socialInput.value, sampleUrl);
       assert.equal(socialSubmitBtn.disabled, false);
@@ -611,7 +611,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         await triggerSocialSubmit(sampleUrl);
         assert.equal(
           socialFeedbackEl.style.color,
-          '#f87171',
+          'var(--danger-text)',
           `social-link 403 ${eligibilityCode}: must use error color`
         );
         assert.equal(
@@ -636,7 +636,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
       await triggerSocialSubmit(sampleUrl);
       assert.equal(
         socialFeedbackEl.style.color,
-        '#fcd34d',
+        'var(--amber-text)',
         'social-link 403 CROSS_SITE: must use amber fallback color'
       );
       assert.equal(
@@ -690,7 +690,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         await triggerSocialSubmit(sampleUrl);
         assert.equal(
           socialFeedbackEl.style.color,
-          '#f87171',
+          'var(--danger-text)',
           `social-link ${desc}: must use error color`
         );
         assert.equal(
@@ -755,7 +755,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         await triggerSocialSubmit(sampleUrl);
         assert.equal(
           socialFeedbackEl.style.color,
-          '#f87171',
+          'var(--danger-text)',
           `${desc}: must use error color`
         );
         assert.equal(
@@ -780,7 +780,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         data: null,
       });
       await triggerSocialSubmit(sampleUrl);
-      assert.equal(socialFeedbackEl.style.color, '#fcd34d');
+      assert.equal(socialFeedbackEl.style.color, 'var(--amber-text)');
       assert.equal(
         socialFeedbackEl.textContent,
         `${t('socialLinkAuthRequired')} `
@@ -800,7 +800,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         data: null,
       });
       await triggerSocialSubmit(sampleUrl);
-      assert.equal(socialFeedbackEl.style.color, '#f87171');
+      assert.equal(socialFeedbackEl.style.color, 'var(--danger-text)');
       assert.equal(socialFeedbackEl.textContent, t('socialLinkDuplicate'));
 
       // 2g. Preserved 429 -> socialLinkRateLimited
@@ -811,7 +811,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         data: null,
       });
       await triggerSocialSubmit(sampleUrl);
-      assert.equal(socialFeedbackEl.style.color, '#f87171');
+      assert.equal(socialFeedbackEl.style.color, 'var(--danger-text)');
       assert.equal(socialFeedbackEl.textContent, t('socialLinkRateLimited'));
 
       // 2h. sendMessage rejection -> socialLinkNetworkError
@@ -819,7 +819,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         throw new Error('Extension context invalidated');
       };
       await triggerSocialSubmit(sampleUrl);
-      assert.equal(socialFeedbackEl.style.color, '#f87171');
+      assert.equal(socialFeedbackEl.style.color, 'var(--danger-text)');
       assert.equal(socialFeedbackEl.textContent, t('socialLinkNetworkError'));
 
       // 2i. Valid 201 ok: true -> clears input and shows green socialLinkSuccess
@@ -830,7 +830,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         data: { submission: { id: 'sub-1' } },
       });
       await triggerSocialSubmit(sampleUrl);
-      assert.equal(socialFeedbackEl.style.color, '#34d399');
+      assert.equal(socialFeedbackEl.style.color, 'var(--green-text)');
       assert.equal(socialFeedbackEl.textContent, t('socialLinkSuccess'));
       assert.equal(socialInput.value, '');
 
@@ -857,7 +857,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         data: null,
       });
       await triggerBaitSubmit();
-      assert.equal(baitFeedbackEl.style.color, '#f87171');
+      assert.equal(baitFeedbackEl.style.color, 'var(--danger-text)');
       assert.equal(baitFeedbackEl.textContent, t('baitReportGenericErr'));
       assert.notEqual(baitFeedbackEl.textContent, t('baitReportSuccess'));
       assert.equal(baitSubmitBtn.disabled, false);
@@ -870,7 +870,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         data: null,
       });
       await triggerBaitSubmit();
-      assert.equal(baitFeedbackEl.style.color, '#f87171');
+      assert.equal(baitFeedbackEl.style.color, 'var(--danger-text)');
       assert.equal(baitFeedbackEl.textContent, t('baitReportDismissedErr'));
 
       for (const eligibilityCode of [
@@ -889,7 +889,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         await triggerBaitSubmit();
         assert.equal(
           baitFeedbackEl.style.color,
-          '#f87171',
+          'var(--danger-text)',
           `bait-report 403 ${eligibilityCode}: must use error color`
         );
         assert.equal(
@@ -908,7 +908,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
       await triggerBaitSubmit();
       assert.equal(
         baitFeedbackEl.style.color,
-        '#fcd34d',
+        'var(--amber-text)',
         'bait-report 403 CROSS_SITE: must use amber fallback color'
       );
       assert.equal(
@@ -955,7 +955,7 @@ export async function runExtensionSubmitEnvelopeWave127Tests(): Promise<void> {
         await triggerBaitSubmit();
         assert.equal(
           baitFeedbackEl.style.color,
-          '#f87171',
+          'var(--danger-text)',
           `bait-report ${desc}: must use error color`
         );
         assert.equal(

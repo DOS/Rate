@@ -290,7 +290,10 @@ async function handleBuyOrWaitGet(
         'Cache-Control': result.degraded
           ? 'no-store'
           : 'public, s-maxage=120, stale-while-revalidate=300',
-        [DATA_FRESHNESS_HEADER]: safeResolveBuyOrWaitFreshness(result.data),
+        [DATA_FRESHNESS_HEADER]:
+          result.freshnessSource === 'cache_snapshot'
+            ? DATA_FRESHNESS_UNKNOWN
+            : safeResolveBuyOrWaitFreshness(result.data),
       },
     });
   } catch (error) {
@@ -313,7 +316,8 @@ async function handleBuyOrWaitGet(
       500,
       'Failed to compute buy-or-wait advice',
       safeIsError(error) ? error : undefined,
-      errorHeaders
+      errorHeaders,
+      'INTERNAL_ERROR'
     );
   }
 }
@@ -354,7 +358,8 @@ export async function GET(request: NextRequest | Request) {
             RATE_LIMIT_MAX_REQUESTS,
             RATE_LIMIT_WINDOW_SECONDS
           ),
-        }
+        },
+        'INTERNAL_ERROR'
       );
     }
   }

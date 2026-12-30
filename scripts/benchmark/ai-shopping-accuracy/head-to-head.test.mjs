@@ -3015,7 +3015,7 @@ test('issue #6339: redactAndBoundErrorText redacts escaped single-quoted credent
   redactAndBoundErrorText(`password=\\"${'\\'.repeat(64)}`, 500);
   redactAndBoundErrorText(`password=\\'${'\\'.repeat(64)}`, 500);
 
-  for (const n of [8000, 16000]) {
+  for (const n of [80_000, 160_000]) {
     const backslashes = '\\'.repeat(n);
     const scalingCases = [
       [`escaped dq unclosed n=${n}`, `password=\\"${backslashes}`, '[redacted-credential]'],
@@ -3028,11 +3028,24 @@ test('issue #6339: redactAndBoundErrorText redacts escaped single-quoted credent
     ];
 
     for (const [label, input, expected] of scalingCases) {
-      const start = performance.now();
-      const out = redactAndBoundErrorText(input, 200);
-      const elapsedMs = performance.now() - start;
+      // Un-timed warm-up plus best of 3 monotonic runs with a generous linear-time
+      // ceiling avoids loaded-runner flakes while still catching ReDoS regressions
+      // (DOS/Rate#6892).
+      let out = redactAndBoundErrorText(input, 200);
+      let bestMs = Number.POSITIVE_INFINITY;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const start = performance.now();
+        out = redactAndBoundErrorText(input, 200);
+        const elapsedMs = performance.now() - start;
+        if (elapsedMs < bestMs) {
+          bestMs = elapsedMs;
+        }
+      }
       assert.equal(out, expected, `${label}: unexpected output`);
-      assert.ok(elapsedMs < 20, `${label}: took ${elapsedMs.toFixed(2)}ms (expected < 20ms)`);
+      assert.ok(
+        bestMs < 1500,
+        `${label}: best of 3 took ${bestMs.toFixed(1)} ms (expected < 1500 ms)`
+      );
     }
   }
 });

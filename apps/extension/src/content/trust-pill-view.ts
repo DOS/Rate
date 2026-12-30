@@ -45,12 +45,9 @@ function buildFiveStarRowSvgHtml(tileFill: string, starFill: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 16" width="68" height="12" aria-hidden="true" focusable="false" style="display:block;flex-shrink:0;">${tiles}</svg>`;
 }
 
-const BUYER_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#374151', '#9ca3af');
-const BUYER_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#fbbf24', '#09090b');
-const BUYER_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#374151', '#6b7280');
-
-const EXPERT_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#334155', '#94a3b8');
-const EXPERT_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#6366f1', '#ffffff');
+const BUYER_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#e2e8f0', '#64748b');
+const BUYER_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#f59e0b', '#09090b');
+const BUYER_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#e2e8f0', '#64748b');
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -444,14 +441,9 @@ export function buildTrustPillViewModel(
     buyerStars5 !== null
       ? formatSafeNumber(buyerStars5, { min: 0, max: 5, decimals: 1 }, uiLocale)
       : '';
-  const authenticSuffix =
-    authenticRatio == null
-      ? ''
-      : ` ${t('pillAuthentic', [formatSafeNumber(authenticRatio, { min: 0, max: 100 }, uiLocale)])}`;
+  // Keep the floating pill compact: omit authenticity suffix here (shown in Side Panel).
   const buyerRatingText =
-    buyerStars5 !== null
-      ? `${buyerFormattedStars}${authenticSuffix}`
-      : `${t('pillBuyerUnrated')}${authenticSuffix}`;
+    buyerStars5 !== null ? buyerFormattedStars : t('pillBuyerUnrated');
 
   const expertFillPercent =
     expertStars5 !== null
@@ -481,19 +473,11 @@ export function buildTrustPillViewModel(
   const dismissTooltip = t('pillDismissTooltip');
   const ariaScaleNotes = [
     buyerStars5 !== null ? t('reviewBuyerAria', [buyerFormattedStars]) : null,
-    expertStars5 !== null
-      ? t(
-          isAutomatedBenchmark
-            ? 'reviewAutomatedBenchmarkAria'
-            : 'reviewExpertAria',
-          [expertFormattedStars]
-        )
-      : null,
   ];
   const ariaLabel = buildPillAriaLabel(
     verdict.label,
     cheaperSummary,
-    [radarBadge?.text, buyerRatingText, expertChipText || null],
+    [radarBadge?.text, buyerRatingText],
     ariaScaleNotes
   );
 
@@ -541,63 +525,70 @@ export function renderTrustPillShadowHtml(
       ? `<span class="rating-tag" data-pill-buyer-rating="true" data-pill-buyer-state="rated" data-pill-buyer-stars="${view.buyerStars5.toFixed(1)}"><span class="stars-bar" aria-hidden="true">${BUYER_STARS_TRACK_SVG}<span class="stars-fill" data-pill-buyer-stars-fill="true" style="width:${view.buyerFillPercent}%;">${BUYER_STARS_FILL_SVG}</span></span><span class="rating-value">${escapeHtml(view.buyerRatingText)}</span></span>`
       : `<span class="rating-tag rating-tag-empty" data-pill-buyer-rating="true" data-pill-buyer-state="empty"><span class="stars-bar" data-pill-buyer-stars-empty="true" aria-hidden="true">${BUYER_STARS_EMPTY_SVG}</span><span class="rating-unrated">${escapeHtml(view.buyerRatingText)}</span></span>`;
 
-  const expertChipHtml =
-    view.expertStars5 !== null
-      ? `<span class="expert-chip" data-pill-expert-rating="true" data-pill-expert-stars="${view.expertStars5.toFixed(1)}"${view.isAutomatedBenchmark ? ' data-score-origin="automated_benchmark"' : ''}><span class="expert-label">${escapeHtml(view.expertLabel)}</span> <span class="stars-bar" aria-hidden="true">${EXPERT_STARS_TRACK_SVG}<span class="stars-fill" data-pill-expert-stars-fill="true" style="width:${view.expertFillPercent}%;">${EXPERT_STARS_FILL_SVG}</span></span> <span class="expert-value">${escapeHtml(view.expertFormattedStars)}</span></span>`
-      : '';
+  const verdictTone =
+    view.theme.border === '#d83030'
+      ? { bg: '#fef2f2', fg: '#b91c1c', border: '#fecaca' }
+      : view.theme.border === '#2dba69'
+        ? { bg: '#ecfdf5', fg: '#047857', border: '#a7f3d0' }
+        : view.theme.border === '#f59e0b'
+          ? { bg: '#fffbeb', fg: '#b45309', border: '#fde68a' }
+          : { bg: '#eff6ff', fg: '#1d4ed8', border: '#bfdbfe' };
 
   return `
       <style>
         :host {
           all: initial;
           position: fixed;
-          right: 20px;
-          bottom: 24px;
+          right: 16px;
+          bottom: 20px;
           z-index: 2147483646;
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         }
         .pill-card {
           display: flex;
           align-items: center;
-          gap: 6px;
+          gap: 8px;
           box-sizing: border-box;
-          background: #12151a;
-          color: #f3f4f6;
-          border: 1.5px solid ${view.theme.border};
-          border-radius: 999px;
-          padding: 6px 10px 6px 14px;
-          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-          transition: transform 0.16s ease, box-shadow 0.16s ease;
-          max-width: min(540px, calc(100vw - 40px));
+          background: rgba(255, 255, 255, 0.97);
+          backdrop-filter: blur(10px);
+          -webkit-backdrop-filter: blur(10px);
+          color: #0f172a;
+          border: 1px solid #e2e8f0;
+          border-radius: 14px;
+          padding: 8px 10px 8px 12px;
+          box-shadow: 0 8px 26px rgba(15, 23, 42, 0.14);
+          transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+          max-width: min(390px, calc(100vw - 32px));
         }
         .pill-card:hover {
           transform: translateY(-2px);
-          box-shadow: 0 16px 38px rgba(0, 0, 0, 0.7);
+          box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
+          border-color: #cbd5e1;
         }
         .pill-trigger {
           all: unset;
           display: flex;
           align-items: center;
-          gap: 10px;
+          gap: 9px;
           min-width: 0;
           flex: 1;
           cursor: pointer;
           color: inherit;
           font: inherit;
           text-align: left;
-          padding: 4px 2px;
-          border-radius: 999px;
+          padding: 2px;
+          border-radius: 10px;
         }
         .pill-trigger:focus-visible {
-          outline: 2px solid #f3f4f6;
+          outline: 2px solid #2563eb;
           outline-offset: 2px;
         }
         .brand-dot {
-          width: 10px;
-          height: 10px;
+          width: 9px;
+          height: 9px;
           border-radius: 50%;
           background: ${view.theme.dot};
-          box-shadow: 0 0 10px ${view.theme.dot};
+          box-shadow: 0 0 0 3px ${verdictTone.bg};
           flex-shrink: 0;
         }
         .content {
@@ -605,51 +596,64 @@ export function renderTrustPillShadowHtml(
           flex-direction: column;
           gap: 3px;
           min-width: 0;
+          flex: 1;
         }
         .top-row {
           display: flex;
           flex-wrap: wrap;
           align-items: center;
-          gap: 4px 8px;
-          font-size: 13px;
+          gap: 4px 6px;
+          font-size: 12.5px;
           font-weight: 700;
+          color: #0f172a;
+        }
+        .brand-name {
+          font-weight: 800;
+          color: #0f172a;
         }
         .verdict-badge {
-          background: ${view.theme.bg};
-          color: #ffffff;
-          padding: 2px 8px;
+          background: ${verdictTone.bg};
+          color: ${verdictTone.fg};
+          border: 1px solid ${verdictTone.border};
+          padding: 1px 7px;
           border-radius: 999px;
-          font-size: 13px;
+          font-size: 11.5px;
+          font-weight: 700;
+          line-height: 1.4;
         }
         .radar-chip {
-          padding: 2px 7px;
+          padding: 1px 6px;
           border-radius: 999px;
-          font-size: 13px;
+          font-size: 11.5px;
           font-weight: 700;
+          line-height: 1.4;
         }
         .radar-deal {
-          background: rgba(45, 186, 105, 0.2);
-          color: #34d399;
+          background: #ecfdf5;
+          color: #047857;
+          border: 1px solid #a7f3d0;
         }
         .radar-trap {
-          background: rgba(216, 48, 48, 0.2);
-          color: #fca5a5;
+          background: #fef2f2;
+          color: #b91c1c;
+          border: 1px solid #fecaca;
         }
         .radar-spread {
-          background: rgba(56, 189, 248, 0.18);
-          color: #38bdf8;
+          background: #eff6ff;
+          color: #1d4ed8;
+          border: 1px solid #bfdbfe;
         }
         .rating-tag {
           display: inline-flex;
           align-items: center;
-          gap: 5px;
-          color: #fbbf24;
-          font-size: 12.5px;
+          gap: 4px;
+          color: #b45309;
+          font-size: 12px;
           font-weight: 700;
           font-variant-numeric: tabular-nums;
         }
         .rating-tag-empty {
-          color: #9ca3af;
+          color: #475569;
           font-weight: 500;
         }
         .stars-bar {
@@ -667,49 +671,37 @@ export function renderTrustPillShadowHtml(
           bottom: 0;
           overflow: hidden;
         }
-        .expert-chip {
-          display: inline-flex;
-          align-items: center;
-          gap: 5px;
-          padding: 2px 7px;
-          border-radius: 999px;
-          background: rgba(99, 102, 241, 0.18);
-          border: 1px solid rgba(129, 140, 248, 0.35);
-          color: #c7d2fe;
-          font-size: 12px;
-          font-weight: 700;
-          font-variant-numeric: tabular-nums;
-        }
         .sub-row {
-          font-size: 13px;
-          color: #9ca3af;
+          font-size: 12px;
+          color: #475569;
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
         }
         .cta-btn {
-          background: #d83030;
+          background: #e02420;
           color: #ffffff;
           border: none;
           border-radius: 999px;
-          padding: 6px 11px;
-          font-size: 13px;
+          padding: 5px 10px;
+          font-size: 12px;
           font-weight: 700;
           flex-shrink: 0;
+          white-space: nowrap;
         }
         .pill-dismiss-btn {
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          width: 26px;
-          height: 26px;
+          width: 24px;
+          height: 24px;
           padding: 0;
           margin: 0;
-          border: 1px solid #2a2f3a;
+          border: 1px solid #e2e8f0;
           border-radius: 999px;
-          background: #1c2027;
-          color: #d1d5db;
-          font-size: 16px;
+          background: #f1f5f9;
+          color: #475569;
+          font-size: 15px;
           line-height: 1;
           font-weight: 600;
           cursor: pointer;
@@ -717,12 +709,12 @@ export function renderTrustPillShadowHtml(
           transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
         }
         .pill-dismiss-btn:hover {
-          background: #272d38;
-          color: #ffffff;
-          border-color: #4b5563;
+          background: #e2e8f0;
+          color: #0f172a;
+          border-color: #cbd5e1;
         }
         .pill-dismiss-btn:focus-visible {
-          outline: 2px solid #f3f4f6;
+          outline: 2px solid #2563eb;
           outline-offset: 2px;
         }
       </style>
@@ -731,7 +723,7 @@ export function renderTrustPillShadowHtml(
           <span class="brand-dot" aria-hidden="true"></span>
           <span class="content">
             <span class="top-row">
-              <span>Rate</span>
+              <span class="brand-name">Rate</span>
               ${
                 view.verdictLabel
                   ? `<span class="verdict-badge">${escapeHtml(view.verdictLabel)}</span>`
@@ -739,7 +731,6 @@ export function renderTrustPillShadowHtml(
               }
               ${radarChipHtml}
               ${buyerRatingHtml}
-              ${expertChipHtml}
             </span>
             <span class="sub-row">${escapeHtml(view.cheaperSummary)}</span>
           </span>

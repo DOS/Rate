@@ -180,6 +180,15 @@ function testFeatureFlagAndLazyBoundary(): void {
     );
     assert.match(triggerHtml, /aria-expanded="false"/);
     assert.match(triggerHtml, /aria-hidden="true"/);
+    assert.ok(
+      triggerHtml.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      'AssistantTrigger must use unboxed starFill sprite symbol'
+    );
+    assert.equal(
+      triggerHtml.includes('#rate-icon-star"'),
+      false,
+      'AssistantTrigger must not use boxed rate-icon-star tile'
+    );
 
     const compactHtml = renderWithIntl(
       'en',
@@ -187,6 +196,15 @@ function testFeatureFlagAndLazyBoundary(): void {
     );
     assert.match(compactHtml, /data-testid="assistant-trigger-btn"/);
     assert.doesNotMatch(compactHtml, /Ask Rate AI/);
+    assert.ok(
+      compactHtml.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      'compact AssistantTrigger must use unboxed starFill sprite symbol'
+    );
+    assert.equal(
+      compactHtml.includes('#rate-icon-star"'),
+      false,
+      'compact AssistantTrigger must not use boxed rate-icon-star tile'
+    );
 
     // Store subscribe/open/toggle/close lifecycle.
     let calls = 0;
@@ -976,6 +994,15 @@ function testSidebarSsrAndStaticGuards(): void {
     >;
     assert.match(html, /data-testid="assistant-sidebar"/);
     assert.match(html, /data-testid="assistant-context-bar"/);
+    assert.ok(
+      html.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      `AssistantSidebar (${locale}) header must use unboxed starFill sprite symbol`
+    );
+    assert.equal(
+      html.includes('#rate-icon-star"'),
+      false,
+      `AssistantSidebar (${locale}) must not use boxed rate-icon-star tile`
+    );
     assert.match(html, /data-testid="assistant-quick-prompts"/);
     assert.match(html, /data-testid="assistant-close-btn"/);
     assert.match(html, /data-testid="assistant-send-btn"/);

@@ -184,7 +184,7 @@ describe('Wave 173 OpenAPI deals 400 and 503 response parity (DOS/Rate#5704)', (
     };
     assert.equal(malformedBody.ok, false);
     assert.equal(malformedBody.error, 'Invalid request URL');
-    assert.equal(malformedBody.code, undefined);
+    assert.equal(malformedBody.code, 'INVALID_QUERY');
   });
 
   it('keeps /api/v1/rate/openapi and /api/v1/rate/openapi.json deep-equal with deals 400/503 and zero em-dashes or /10 copy', async () => {

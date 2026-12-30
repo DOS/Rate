@@ -3,48 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark light" />
+    <meta name="color-scheme" content="light" />
     <!-- 4-step feature onboarding & install consent screen (DOS/Rate#1603, #5184).
        Text comes from _locales through data-i18n* at load; defaults to Vietnamese. -->
     <title>Rate</title>
     <style>
       :root {
-        --bg: #0f1113;
-        --bg-glow: rgba(255, 46, 41, 0.14);
-        --card: #16191e;
-        --card-soft: #1d222a;
-        --border: #2a2f3a;
-        --text: #f3f4f6;
-        --muted: #a6b0bf;
-        --accent: #ff2e29;
+        --bg: #f8fafc;
+        --bg-glow: rgba(224, 36, 32, 0.08);
+        --card: #ffffff;
+        --card-soft: #f1f5f9;
+        --border: #e2e8f0;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #e02420;
         --accent-bg: #d91f1b;
         --accent-bg-hover: #b91c1c;
-        --accent-text: #ff7a75;
-        --accent-hover: #e52520;
-        --accent-soft: rgba(255, 46, 41, 0.14);
-        --green: #34d399;
-        --green-soft: rgba(52, 211, 153, 0.14);
-        --focus: #60a5fa;
-      }
-      @media (prefers-color-scheme: light) {
-        :root {
-          --bg: #f4f6f9;
-          --bg-glow: rgba(255, 46, 41, 0.08);
-          --card: #ffffff;
-          --card-soft: #f8fafc;
-          --border: #dbe1ea;
-          --text: #111827;
-          --muted: #4b5563;
-          --accent: #e02420;
-          --accent-bg: #d91f1b;
-          --accent-bg-hover: #b91c1c;
-          --accent-text: #b91c1c;
-          --accent-hover: #c81e1a;
-          --accent-soft: rgba(224, 36, 32, 0.1);
-          --green: #059669;
-          --green-soft: rgba(5, 150, 105, 0.1);
-          --focus: #2563eb;
-        }
+        --accent-text: #b91c1c;
+        --accent-hover: #c81e1a;
+        --accent-soft: rgba(224, 36, 32, 0.1);
+        --green: #065f46;
+        --green-soft: rgba(5, 150, 105, 0.1);
+        --focus: #2563eb;
       }
       * {
         box-sizing: border-box;
@@ -78,7 +58,7 @@
         border: 1px solid var(--border);
         border-radius: 20px;
         padding: 28px;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+        box-shadow: 0 18px 48px rgba(15, 23, 42, 0.08);
       }
       .topbar {
         display: flex;
@@ -100,7 +80,7 @@
         height: 12px;
         border-radius: 50%;
         background: var(--accent);
-        box-shadow: 0 0 12px var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-soft);
       }
       .version-pill {
         font-size: 11px;

@@ -599,7 +599,8 @@ export function jsonApiError(
   status: number,
   fallbackMessage: string,
   err?: unknown,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  code?: string
 ) {
   const safeStatus =
     typeof status === 'number' &&
@@ -619,18 +620,20 @@ export function jsonApiError(
     err && safeStatus < 500
       ? sanitizePublicApiError(err, safeFallback)
       : safeFallback;
-  return NextResponse.json(
-    {
-      ok: false,
-      error: safeError,
-    },
-    {
-      status: safeStatus,
-      headers: toSafeHeaderTuples(
-        withDefaultNoStoreHeader(extraHeaders, PUBLIC_API_CORS_HEADERS)
-      ),
-    }
-  );
+  const cleanedCode =
+    typeof code === 'string' ? stripLoneSurrogates(code).trim() : '';
+  const body = Object.create(null) as Record<string, unknown>;
+  setOwnProperty(body, 'ok', false);
+  setOwnProperty(body, 'error', safeError);
+  if (cleanedCode !== '') {
+    setOwnProperty(body, 'code', cleanedCode);
+  }
+  return NextResponse.json(body, {
+    status: safeStatus,
+    headers: toSafeHeaderTuples(
+      withDefaultNoStoreHeader(extraHeaders, PUBLIC_API_CORS_HEADERS)
+    ),
+  });
 }
 
 /**

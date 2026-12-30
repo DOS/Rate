@@ -592,6 +592,16 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           );
           assert.equal(res.status, 500);
           assert.equal(res.headers.get('cache-control'), 'no-store');
+          const body = (await res.json()) as {
+            ok: boolean;
+            error: string;
+            code?: string;
+          };
+          assert.deepEqual(body, {
+            ok: false,
+            error: 'Failed to load AI deal digest',
+            code: 'INTERNAL_ERROR',
+          });
         }
       );
     }
@@ -632,6 +642,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         assert.deepEqual(body, {
           ok: false,
           error: 'Failed to load AI deal digest',
+          code: 'INTERNAL_ERROR',
         });
       },
       {

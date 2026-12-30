@@ -534,10 +534,16 @@ async function handleAiDigestGet(
     });
 
     if (!isPlainRecord(radarResult) || !isPlainRecord(radarResult.radar)) {
-      return jsonApiError(500, 'Failed to load AI deal digest', undefined, {
-        ...NO_STORE_CORS_HEADERS,
-        ...withActiveRateLimitHeaders(rateLimitCheck),
-      });
+      return jsonApiError(
+        500,
+        'Failed to load AI deal digest',
+        undefined,
+        {
+          ...NO_STORE_CORS_HEADERS,
+          ...withActiveRateLimitHeaders(rateLimitCheck),
+        },
+        'INTERNAL_ERROR'
+      );
     }
 
     const radarDegraded =
@@ -609,7 +615,8 @@ async function handleAiDigestGet(
       500,
       'Failed to load AI deal digest',
       safeIsError(error) ? error : undefined,
-      errorHeaders
+      errorHeaders,
+      'INTERNAL_ERROR'
     );
   }
 }
@@ -647,7 +654,8 @@ export async function GET(request: NextRequest | Request) {
             RATE_LIMIT_MAX_REQUESTS,
             RATE_LIMIT_WINDOW_SECONDS
           ),
-        }
+        },
+        'INTERNAL_ERROR'
       );
     }
   }

@@ -522,7 +522,7 @@ export async function runExtensionCrossSiteFallbackWave129Tests(): Promise<void>
       data: null,
     });
     await triggerSocial();
-    assert.equal(socialFeedbackEl.style.color, '#fcd34d');
+    assert.equal(socialFeedbackEl.style.color, 'var(--amber-text)');
     assert.equal(
       socialFeedbackEl.textContent,
       `${t('socialLinkCrossSiteFallback')} `
@@ -555,7 +555,7 @@ export async function runExtensionCrossSiteFallbackWave129Tests(): Promise<void>
     ]) {
       nextSocialSubmitResponse = async () => resp;
       await triggerSocial();
-      assert.equal(socialFeedbackEl.style.color, '#f87171');
+      assert.equal(socialFeedbackEl.style.color, 'var(--danger-text)');
       assert.equal(socialFeedbackEl.textContent, t('socialLinkNetworkError'));
       assert.equal(socialFeedbackEl.children.length, 0);
     }
@@ -570,7 +570,7 @@ export async function runExtensionCrossSiteFallbackWave129Tests(): Promise<void>
       data: null,
     });
     await triggerBait();
-    assert.equal(baitFeedbackEl.style.color, '#fcd34d');
+    assert.equal(baitFeedbackEl.style.color, 'var(--amber-text)');
     assert.equal(baitFeedbackEl.innerHTML, '');
     assert.equal(baitFeedbackEl.children.length, 1);
     assert.equal(baitFeedbackEl.children[0]?.href, expectedMerchantUrl);
@@ -588,7 +588,7 @@ export async function runExtensionCrossSiteFallbackWave129Tests(): Promise<void>
       data: null,
     });
     await triggerBait();
-    assert.equal(baitFeedbackEl.style.color, '#fcd34d');
+    assert.equal(baitFeedbackEl.style.color, 'var(--amber-text)');
     assert.equal(baitFeedbackEl.innerHTML, '');
     assert.equal(baitFeedbackEl.children.length, 1);
     assert.equal(baitFeedbackEl.children[0]?.href, expectedMerchantUrl);
@@ -610,7 +610,7 @@ export async function runExtensionCrossSiteFallbackWave129Tests(): Promise<void>
     ]) {
       nextBaitSubmitResponse = async () => resp;
       await triggerBait();
-      assert.equal(baitFeedbackEl.style.color, '#f87171');
+      assert.equal(baitFeedbackEl.style.color, 'var(--danger-text)');
       assert.equal(baitFeedbackEl.textContent, t('baitReportGenericErr'));
       assert.equal(baitFeedbackEl.children.length, 0);
     }
@@ -631,7 +631,7 @@ export async function runExtensionCrossSiteFallbackWave129Tests(): Promise<void>
       data: null,
     });
     await triggerSocial();
-    assert.equal(socialFeedbackEl.style.color, '#fcd34d');
+    assert.equal(socialFeedbackEl.style.color, 'var(--amber-text)');
     assert.equal(socialFeedbackEl.children.length, 1);
     assert.equal(
       socialFeedbackEl.children[0]?.href,

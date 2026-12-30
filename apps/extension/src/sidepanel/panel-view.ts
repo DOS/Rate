@@ -283,7 +283,7 @@ export function buildSvgSparkline(
     safePoints.push(entry as unknown as ExtensionPriceHistoryPoint);
   });
   if (safePoints.length < 2) {
-    return `<div style="font-size: 13px; color: #9ca3af; padding: 8px 0;">${escapeHtml(t('historyAccumulating'))}</div>`;
+    return `<div style="font-size: 13px; color: var(--text-muted); padding: 8px 0;">${escapeHtml(t('historyAccumulating'))}</div>`;
   }
   const prices = filterValidSparklinePrices(safePoints);
   if (prices.length < 2) return '';
@@ -306,10 +306,10 @@ export function buildSvgSparkline(
   });
 
   return `
-    <svg aria-hidden="true" focusable="false" viewBox="0 0 ${width} ${height}" width="100%" height="${height}" style="background: #101318; border-radius: 8px; border: 1px solid #2a2f3a; margin-top: 8px;">
+    <svg aria-hidden="true" focusable="false" viewBox="0 0 ${width} ${height}" width="100%" height="${height}" style="background: var(--bg-card-alt); border-radius: 8px; border: 1px solid var(--border); margin-top: 8px;">
       <polyline
         fill="none"
-        stroke="#d83030"
+        stroke="var(--accent)"
         stroke-width="2.2"
         points="${coords.join(' ')}"
       />
@@ -1246,7 +1246,7 @@ export function renderMerchantAvatarHtml(
   }
 
   const safeAlt = safeString(merchantName || brand.label, 120).trim();
-  return `<span data-merchant-avatar="logo" data-store-brand="${escapeHtml(brand.key)}" style="position:relative;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;overflow:hidden;flex-shrink:0;border:1px solid #2a2f3a;background:#ffffff;"><span aria-hidden="true" data-merchant-avatar-fallback="true" style="display:none;align-items:center;justify-content:center;width:100%;height:100%;border-radius:5px;font-size:10px;font-weight:700;line-height:1;letter-spacing:-0.02em;user-select:none;border:1px solid ${brand.border};background:${brand.bg};color:${brand.fg};">${escapeHtml(brand.monogram)}</span><img src="${escapeHtml(safeLogoUrl)}" alt="${escapeHtml(safeAlt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-merchant-logo-img="true" style="display:block;width:100%;height:100%;object-fit:contain;padding:2px;" /></span>`;
+  return `<span data-merchant-avatar="logo" data-store-brand="${escapeHtml(brand.key)}" style="position:relative;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;overflow:hidden;flex-shrink:0;border:1px solid var(--border);background:#ffffff;"><span aria-hidden="true" data-merchant-avatar-fallback="true" style="display:none;align-items:center;justify-content:center;width:100%;height:100%;border-radius:5px;font-size:10px;font-weight:700;line-height:1;letter-spacing:-0.02em;user-select:none;border:1px solid ${brand.border};background:${brand.bg};color:${brand.fg};">${escapeHtml(brand.monogram)}</span><img src="${escapeHtml(safeLogoUrl)}" alt="${escapeHtml(safeAlt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-merchant-logo-img="true" style="display:block;width:100%;height:100%;object-fit:contain;padding:2px;" /></span>`;
 }
 
 /**
@@ -1311,7 +1311,7 @@ export function buildMerchantAvatarElement(
     wrapper.style.borderRadius = '6px';
     wrapper.style.overflow = 'hidden';
     wrapper.style.flexShrink = '0';
-    wrapper.style.border = '1px solid #2a2f3a';
+    wrapper.style.border = '1px solid var(--border)';
     wrapper.style.background = '#ffffff';
 
     const fallback = targetDoc.createElement('span');
@@ -1513,7 +1513,7 @@ function resolveOfferViewModel(
     'name',
     safeString(safeGetOwn(merchantObj, 'name'), MAX_PANEL_SHORT_TEXT_LENGTH)
   );
-  const isHighTrust = merchantTrustColor(cleanMerchant) === '#34d399';
+  const isHighTrust = merchantTrustColor(cleanMerchant) === 'var(--green-text)';
   const platformRaw = safeGetOwn(rawOff, 'platform');
   const platformText = safeString(platformRaw, 64).toUpperCase();
   const off = Object.create(null) as { merchant: typeof cleanMerchant };
@@ -1894,22 +1894,22 @@ function buildFiveStarRowSvgElement(
   return svg;
 }
 
-const EXPERT_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#334155', '#94a3b8');
-const EXPERT_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#6366f1', '#ffffff');
-const EXPERT_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#334155', '#64748b');
+const EXPERT_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#e2e8f0', '#64748b');
+const EXPERT_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#4f46e5', '#ffffff');
+const EXPERT_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#e2e8f0', '#64748b');
 
-const BUYER_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#374151', '#9ca3af');
-const BUYER_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#fbbf24', '#09090b');
-const BUYER_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#374151', '#6b7280');
+const BUYER_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#e2e8f0', '#64748b');
+const BUYER_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#f59e0b', '#09090b');
+const BUYER_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#e2e8f0', '#64748b');
 
 const OFFER_STARS_TRACK_SVG = buildFiveStarRowSvgHtml(
-  '#374151',
-  '#9ca3af',
+  '#e2e8f0',
+  '#64748b',
   OFFER_STAR_SVG_WIDTH,
   OFFER_STAR_SVG_HEIGHT
 );
 const OFFER_STARS_FILL_SVG = buildFiveStarRowSvgHtml(
-  '#fbbf24',
+  '#f59e0b',
   '#09090b',
   OFFER_STAR_SVG_WIDTH,
   OFFER_STAR_SVG_HEIGHT
@@ -1930,7 +1930,7 @@ function renderOfferRatingChipHtml(stars5: number, locale: string): string {
     Math.min(100, Math.round((stars5 / 5) * 100))
   );
   const ariaLabel = formatOfferRatingAriaLabel(formattedStars);
-  return `<span class="offer-rating-chip" data-offer-rating="true" data-offer-stars="${stars5.toFixed(1)}" role="img" aria-label="${escapeHtml(ariaLabel)}" style="display:inline-flex;align-items:center;gap:4px;vertical-align:middle;color:#fbbf24;"><span aria-hidden="true" style="position:relative;display:inline-block;width:${OFFER_STAR_SVG_WIDTH}px;height:${OFFER_STAR_SVG_HEIGHT}px;flex-shrink:0;line-height:0;">${OFFER_STARS_TRACK_SVG}<span data-offer-stars-fill="true" style="position:absolute;top:0;left:0;bottom:0;width:${fillPercent}%;overflow:hidden;">${OFFER_STARS_FILL_SVG}</span></span><span aria-hidden="true" data-offer-stars-value="true" style="font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1;">${escapeHtml(formattedStars)}</span></span>`;
+  return `<span class="offer-rating-chip" data-offer-rating="true" data-offer-stars="${stars5.toFixed(1)}" role="img" aria-label="${escapeHtml(ariaLabel)}" style="display:inline-flex;align-items:center;gap:4px;vertical-align:middle;color:var(--amber-text);"><span aria-hidden="true" style="position:relative;display:inline-block;width:${OFFER_STAR_SVG_WIDTH}px;height:${OFFER_STAR_SVG_HEIGHT}px;flex-shrink:0;line-height:0;">${OFFER_STARS_TRACK_SVG}<span data-offer-stars-fill="true" style="position:absolute;top:0;left:0;bottom:0;width:${fillPercent}%;overflow:hidden;">${OFFER_STARS_FILL_SVG}</span></span><span aria-hidden="true" data-offer-stars-value="true" style="font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1;">${escapeHtml(formattedStars)}</span></span>`;
 }
 
 function buildOfferRatingChipElement(
@@ -1959,7 +1959,7 @@ function buildOfferRatingChipElement(
   chip.style.alignItems = 'center';
   chip.style.gap = '4px';
   chip.style.verticalAlign = 'middle';
-  chip.style.color = '#fbbf24';
+  chip.style.color = 'var(--amber-text)';
 
   const trackWrap = targetDoc.createElement('span');
   trackWrap.setAttribute('aria-hidden', 'true');
@@ -1972,8 +1972,8 @@ function buildOfferRatingChipElement(
   trackWrap.appendChild(
     buildFiveStarRowSvgElement(
       targetDoc,
-      '#374151',
-      '#9ca3af',
+      '#e2e8f0',
+      '#64748b',
       OFFER_STAR_SVG_WIDTH,
       OFFER_STAR_SVG_HEIGHT
     )
@@ -1990,7 +1990,7 @@ function buildOfferRatingChipElement(
   fillWrap.appendChild(
     buildFiveStarRowSvgElement(
       targetDoc,
-      '#fbbf24',
+      '#f59e0b',
       '#09090b',
       OFFER_STAR_SVG_WIDTH,
       OFFER_STAR_SVG_HEIGHT
@@ -2134,7 +2134,7 @@ export function renderReviewCardHtml(
     buyerBoxHtml = `
           <div class="stat-box" data-buyer-rating="true" data-buyer-rating-state="rated" data-buyer-stars="${buyerStars5.toFixed(1)}">
             <div class="stat-label" aria-hidden="true">${escapeHtml(t('reviewUserScore'))}</div>
-            <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewBuyerAria', [formattedBuyerStars]))}" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#fbbf24;">
+            <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewBuyerAria', [formattedBuyerStars]))}" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--amber-text);">
               <span aria-hidden="true" style="position:relative;display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">
                 ${BUYER_STARS_TRACK_SVG}
                 <span data-buyer-stars-fill="true" style="position:absolute;top:0;left:0;bottom:0;width:${buyerFillPercent}%;overflow:hidden;">${BUYER_STARS_FILL_SVG}</span>
@@ -2148,7 +2148,7 @@ export function renderReviewCardHtml(
             <div class="stat-label" aria-hidden="true">${escapeHtml(t('reviewUserScore'))}</div>
             <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewBuyerUnratedAria'))}" style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
               <span aria-hidden="true" data-buyer-stars-empty="true" style="display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">${BUYER_STARS_EMPTY_SVG}</span>
-              <span aria-hidden="true" style="font-size:11px;font-weight:500;color:#9ca3af;line-height:1.25;">${escapeHtml(t('reviewBuyerUnrated'))}</span>
+              <span aria-hidden="true" style="font-size:11px;font-weight:500;color:var(--text-muted);line-height:1.25;">${escapeHtml(t('reviewBuyerUnrated'))}</span>
             </div>
           </div>`;
   }
@@ -2172,7 +2172,7 @@ export function renderReviewCardHtml(
     expertBoxHtml = `
           <div class="stat-box" data-expert-rating="true" data-expert-rating-state="rated" data-expert-stars="${expertStars5.toFixed(1)}"${isAutomatedBenchmark ? ' data-score-origin="automated_benchmark"' : ''}>
             <div class="stat-label" aria-hidden="true">${escapeHtml(t(ratedLabelKey))}</div>
-            <div class="stat-val" role="img" aria-label="${escapeHtml(t(ratedAriaKey, [formattedExpertStars]))}" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#a5b4fc;">
+            <div class="stat-val" role="img" aria-label="${escapeHtml(t(ratedAriaKey, [formattedExpertStars]))}" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--indigo-text);">
               <span aria-hidden="true" style="position:relative;display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">
                 ${EXPERT_STARS_TRACK_SVG}
                 <span data-expert-stars-fill="true" style="position:absolute;top:0;left:0;bottom:0;width:${fillPercent}%;overflow:hidden;">${EXPERT_STARS_FILL_SVG}</span>
@@ -2186,7 +2186,7 @@ export function renderReviewCardHtml(
             <div class="stat-label" aria-hidden="true">${escapeHtml(t('reviewExpertLabel'))}</div>
             <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewExpertUnratedAria'))}" style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
               <span aria-hidden="true" data-expert-stars-empty="true" style="display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">${EXPERT_STARS_EMPTY_SVG}</span>
-              <span aria-hidden="true" style="font-size:11px;font-weight:500;color:#9ca3af;line-height:1.25;">${escapeHtml(t('reviewExpertUnrated'))}</span>
+              <span aria-hidden="true" style="font-size:11px;font-weight:500;color:var(--text-muted);line-height:1.25;">${escapeHtml(t('reviewExpertUnrated'))}</span>
             </div>
           </div>`;
   }
@@ -2200,14 +2200,14 @@ export function renderReviewCardHtml(
             <div class="stat-label">${escapeHtml(t('reviewAuthenticShare'))}</div>
             ${
               hasReviews
-                ? `<div class="stat-val" style="color: #34d399;">${escapeHtml(t('reviewAuthenticValue', [formatSafeNumber(authenticPct, { min: 0, max: 100 }, locale), formatSafeNumber(analysed, { min: 0 }, locale)]))}</div>`
+                ? `<div class="stat-val" style="color: var(--green-text);">${escapeHtml(t('reviewAuthenticValue', [formatSafeNumber(authenticPct, { min: 0, max: 100 }, locale), formatSafeNumber(analysed, { min: 0 }, locale)]))}</div>`
                 : `<div class="stat-val">${escapeHtml(t('reviewNone'))}</div>`
             }
           </div>
         </div>
         ${
           summary
-            ? `<p style="margin-top: 8px; color: #d1d5db; font-size: 13px;">${escapeHtml(summary)}</p>`
+            ? `<p style="margin-top: 8px; color: var(--text-subtle); font-size: 13px;">${escapeHtml(summary)}</p>`
             : ''
         }
       </div>
@@ -2300,11 +2300,11 @@ export function renderNotFoundHtml(
     const rawStockState = safeGetOwn(signal, 'stockState');
     const stockBadge =
       rawStockState === 'in_stock'
-        ? { label: t('notFoundStockInStock'), color: '#34d399' }
+        ? { label: t('notFoundStockInStock'), color: 'var(--green-text)' }
         : rawStockState === 'low_stock'
-          ? { label: t('notFoundStockLowStock'), color: '#fbbf24' }
+          ? { label: t('notFoundStockLowStock'), color: 'var(--amber-text)' }
           : rawStockState === 'out_of_stock'
-            ? { label: t('notFoundStockOutOfStock'), color: '#f87171' }
+            ? { label: t('notFoundStockOutOfStock'), color: 'var(--danger-text)' }
             : null;
 
     if (price !== null || starText !== null) {
@@ -2329,24 +2329,24 @@ export function renderNotFoundHtml(
             discountPct > 0
               ? ` <span class="offer-mark offer-mark-warn">-${escapeHtml(formatSafeNumber(discountPct, { min: 1, max: 99 }, safeLocale))}%</span>`
               : '';
-          originalPart = `<div style="margin-top: 2px; font-size: 12px; color: #9ca3af;"><span style="text-decoration: line-through;">${escapeHtml(formattedOriginal)}</span>${discountBadge}</div>`;
+          originalPart = `<div style="margin-top: 2px; font-size: 12px; color: var(--text-muted);"><span style="text-decoration: line-through;">${escapeHtml(formattedOriginal)}</span>${discountBadge}</div>`;
         }
         boxes.push(`
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('notFoundSnapshotPrice'))}</div>
-            <div class="stat-val" style="color: #34d399;">${escapeHtml(formattedPrice)}</div>
+            <div class="stat-val" style="color: var(--green-text);">${escapeHtml(formattedPrice)}</div>
             ${originalPart}
           </div>`);
       }
       if (starText !== null) {
         const countPart =
           ratingCount !== null
-            ? ` <span style="font-size: 12px; font-weight: 500; color: #9ca3af;">(${escapeHtml(t('notFoundSnapshotReviews', [formatSafeNumber(ratingCount, { min: 1 }, safeLocale)]))})</span>`
+            ? ` <span style="font-size: 12px; font-weight: 500; color: var(--text-muted);">(${escapeHtml(t('notFoundSnapshotReviews', [formatSafeNumber(ratingCount, { min: 1 }, safeLocale)]))})</span>`
             : '';
         boxes.push(`
           <div class="stat-box">
             <div class="stat-label">${escapeHtml(t('notFoundSnapshotRating'))}</div>
-            <div class="stat-val" style="color: #fbbf24;">${escapeHtml(starText)}${countPart}</div>
+            <div class="stat-val" style="color: var(--amber-text);">${escapeHtml(starText)}${countPart}</div>
           </div>`);
       }
       if (selectedVariant) {
@@ -2364,7 +2364,7 @@ export function renderNotFoundHtml(
           </div>`);
       }
       snapshotHtml = `
-        <div data-on-page-snapshot="true" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #2a2f3a;">
+        <div data-on-page-snapshot="true" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border);">
           <div class="card-title" style="margin-bottom: 6px;">${escapeHtml(t('notFoundSnapshotTitle'))}</div>
           <div class="stats-grid" style="margin-top: 0;">
             ${boxes.join('')}
@@ -2377,7 +2377,7 @@ export function renderNotFoundHtml(
       <div class="card">
         <div class="card-title">${escapeHtml(t('notFoundTitle'))}</div>
         ${query ? `<div class="product-name">${contentTextHtml(query)}</div>` : ''}
-        <p style="color: #9ca3af;">
+        <p style="color: var(--text-muted);">
           ${escapeHtml(t(accessory ? 'notFoundAccessory' : 'notFoundNoData'))}
         </p>
         ${snapshotHtml}
@@ -2444,7 +2444,7 @@ export function renderLookupErrorHtml(
       <div class="card" role="alert">
         <div class="card-title">${escapeHtml(t('lookupErrorTitle'))}</div>
         ${title ? `<div class="product-name">${contentTextHtml(title)}</div>` : ''}
-        <p style="color: #9ca3af;">${escapeHtml(message)}</p>
+        <p style="color: var(--text-muted);">${escapeHtml(message)}</p>
         <div class="btn-row">
           <button type="button" class="btn-secondary" data-action="retry">${escapeHtml(t('retry'))}</button>
         </div>
@@ -2508,14 +2508,18 @@ export function renderActionRowsHtml(links: PanelActionLink[]): string {
   return rows.join('\n      ');
 }
 
-type MerchantTrustColor = '#34d399' | '#fbbf24' | '#f87171' | '#9ca3af';
+type MerchantTrustColor =
+  | 'var(--green-text)'
+  | 'var(--amber-text)'
+  | 'var(--danger-text)'
+  | 'var(--text-muted)';
 
 /**
- * Resolves the side panel trust score colour from canonical rate.vn merchant
- * risk cutoffs (`risk < 20` / `trust > 80` `#34d399`, `20 <= risk < 50` /
- * `trust > 50` `#fbbf24`, `risk >= 50` / `trust <= 50` `#f87171`, unknown
- * `#9ca3af`), preferring finite `risk_score` over `100 - trust_score`
- * (DOS/Rate#1720).
+ * Resolves the side panel trust score colour using theme-aware CSS variables
+ * meeting WCAG AA contrast in both Light and Dark themes from canonical rate.vn
+ * merchant risk cutoffs (`risk < 20` / `trust > 80` green, `20 <= risk < 50` /
+ * `trust > 50` amber, `risk >= 50` / `trust <= 50` danger, unknown muted),
+ * preferring finite `risk_score` over `100 - trust_score` (DOS/Rate#1720).
  */
 export function merchantTrustColor(
   merchant:
@@ -2526,7 +2530,7 @@ export function merchantTrustColor(
     | null
     | undefined
 ): MerchantTrustColor {
-  if (!isPlainRecord(merchant)) return '#9ca3af';
+  if (!isPlainRecord(merchant)) return 'var(--text-muted)';
   const riskScore = safeFiniteNumber(safeGetOwn(merchant, 'risk_score'));
   const trustScore = safeFiniteNumber(safeGetOwn(merchant, 'trust_score'));
   const risk =
@@ -2535,10 +2539,10 @@ export function merchantTrustColor(
       : trustScore !== null
         ? 100 - trustScore
         : null;
-  if (risk === null) return '#9ca3af';
-  if (risk < 20) return '#34d399';
-  if (risk < 50) return '#fbbf24';
-  return '#f87171';
+  if (risk === null) return 'var(--text-muted)';
+  if (risk < 20) return 'var(--green-text)';
+  if (risk < 50) return 'var(--amber-text)';
+  return 'var(--danger-text)';
 }
 
 // A risk score that is not known reads as no data, never as 0, the lowest risk: a store
@@ -3257,7 +3261,7 @@ export function renderMerchantTrustDirectoryCardHtml(
               safeBoundedMerchantScore(safeGetOwn(rawM, 'review_risk_score'))
             );
             const trustColor =
-              m.trust_score === null ? '#9ca3af' : merchantTrustColor(m);
+              m.trust_score === null ? 'var(--text-muted)' : merchantTrustColor(m);
             const merchantName = safeString(
               safeGetOwn(rawM, 'name'),
               MAX_PANEL_SHORT_TEXT_LENGTH
@@ -3281,18 +3285,46 @@ export function renderMerchantTrustDirectoryCardHtml(
             const productCount = safeMerchantProductCount(
               safeGetOwn(rawM, 'product_count')
             );
+            const metaParts: string[] = [];
+            if (platformText) metaParts.push(platformText);
+            metaParts.push(
+              t('merchantProductCount', [
+                formatSafeNumber(productCount, { min: 0 }, uiLocale),
+              ])
+            );
+            if (m.dosafe_risk_score !== null) {
+              metaParts.push(
+                t('merchantScamRisk', [
+                  riskScoreText(m.dosafe_risk_score, uiLocale),
+                ])
+              );
+            }
+            if (m.pricing_risk_score !== null) {
+              metaParts.push(
+                t('merchantPricingRisk', [
+                  riskScoreText(m.pricing_risk_score, uiLocale),
+                ])
+              );
+            }
+            if (m.review_risk_score !== null) {
+              metaParts.push(
+                t('merchantReviewRisk', [
+                  riskScoreText(m.review_risk_score, uiLocale),
+                ])
+              );
+            }
             return `
               <div class="offer-item" data-merchant-directory-item="true">
                 ${avatarHtml}
                 <div class="offer-main">
-                  <div class="offer-shop">
-                    <a href="${detailHref}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
+                  <div class="offer-shop" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                    <a href="${detailHref}" target="_blank" rel="noopener noreferrer" style="color:var(--text-main);text-decoration:none;">
                       ${contentTextHtml(merchantName)}
                     </a>
                     ${badgeHtml}
                   </div>
                   <div class="offer-meta">
-                    ${escapeHtml(platformText)} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(productCount, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score, uiLocale)]))}${m.pricing_risk_score !== null ? ` | ${escapeHtml(t('merchantPricingRisk', [riskScoreText(m.pricing_risk_score, uiLocale)]))}` : ''} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score, uiLocale)]))}
+                    ${escapeHtml(metaParts.join(' · '))}
                   </div>
                 </div>
                 <a href="${detailHref}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:${trustColor};">
@@ -3653,11 +3685,11 @@ export function renderPinnedAlertsCardHtml(
         <div class="pinned-alert-row">
           <div style="min-width:0;flex:1;">
             <div class="offer-shop">
-              <a href="${productHref}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
+              <a href="${productHref}" target="_blank" rel="noopener noreferrer" style="color:var(--text-main);text-decoration:none;">
                 ${contentTextHtml(alert.productName)}
               </a>
             </div>
-            <div class="offer-meta" style="color:${hitTarget ? '#34d399' : '#9ca3af'};">
+            <div class="offer-meta" style="color:${hitTarget ? 'var(--green-text)' : 'var(--text-muted)'};">
               ${escapeHtml(targetVsLive)}
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">

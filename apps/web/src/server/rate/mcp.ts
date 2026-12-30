@@ -2336,6 +2336,11 @@ function buildMcpOutputSchema(
         type: 'string',
         description: 'Canonical MCP tool name that produced this response.',
       },
+      code: {
+        type: 'string',
+        description:
+          'Machine-readable error code returned only when ok is false.',
+      },
       error: {
         type: 'string',
         description:
@@ -8326,10 +8331,12 @@ async function executeSearchVerifiedCatalog(
       {
         ok: false,
         tool: 'search_verified_catalog',
+        code: 'INVALID_ARGUMENT',
         error: locationCheck.error,
         category_filter: rawArgs.category,
         canonical_citation_url: categoryUrl,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -9019,10 +9026,12 @@ async function executeGetStoreOffersAndPriceTruth(
     return buildToolCallResult(
       {
         ok: false,
+        code: 'NOT_FOUND',
         error: 'Product not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -9049,10 +9058,12 @@ async function executeGetStoreOffersAndPriceTruth(
       return buildToolCallResult(
         {
           ok: false,
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -9068,10 +9079,12 @@ async function executeGetStoreOffersAndPriceTruth(
       return buildToolCallResult(
         {
           ok: false,
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -9826,6 +9839,7 @@ async function executeCompareDevicesByUseCase(
     return buildToolCallResult(
       {
         ok: false,
+        code: 'INVALID_ARGUMENT',
         error:
           'At least 2 distinct published products in the same category are required for side-by-side comparison.',
         requested_slugs: rawArgs.slugs,
@@ -9834,6 +9848,7 @@ async function executeCompareDevicesByUseCase(
         not_found_slugs: notFoundSlugs,
         canonical_citation_url: buildCanonicalRateUrl('/compare'),
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -10554,7 +10569,15 @@ async function executeGetGenuineDeals(
       const jreviewsScore10 = toSafeFiniteNumberOrNull(
         safeGetOwn(deal, 'jreviewsScore10')
       );
-      const rating5 = expertScore10ToStars5(jreviewsScore10);
+      const rawRating5 = toSafeFiniteNumberOrNull(
+        safeGetOwn(deal, 'rawRating5')
+      );
+      const rating5 =
+        rawRating5 !== null
+          ? rawRating5 > 0
+            ? displayedScore5(Math.min(5, rawRating5)) || null
+            : null
+          : expertScore10ToStars5(jreviewsScore10);
       const rawRatingSource = safeGetOwn(deal, 'ratingSource');
       const ratingSource =
         rawRatingSource === 'expert' ||
@@ -10998,10 +11021,12 @@ async function executeOptimizeComboCart(
       {
         ok: false,
         tool: 'optimize_combo_cart',
+        code: 'INVALID_ARGUMENT',
         error: result.error,
         requested_items: dedupedInputItems,
         canonical_citation_url: fallbackCitationUrl,
         observed_at: snapshotAt,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -11304,12 +11329,14 @@ async function executeCalculateEffectivePrice(
       {
         ok: false,
         tool: 'calculate_effective_price',
+        code: 'NOT_FOUND',
         error: 'Product not found in Rate verified catalog',
         requested_slug: rawArgs.slug,
         is_reference_estimate: true,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
         price_observed_at: null,
+        freshness_source: 'cache_snapshot',
       },
       true
     );
@@ -11334,12 +11361,14 @@ async function executeCalculateEffectivePrice(
         {
           ok: false,
           tool: 'calculate_effective_price',
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           is_reference_estimate: true,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
           price_observed_at: null,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -11356,12 +11385,14 @@ async function executeCalculateEffectivePrice(
         {
           ok: false,
           tool: 'calculate_effective_price',
+          code: 'NOT_FOUND',
           error: 'Product not found in Rate verified catalog',
           requested_slug: rawArgs.slug,
           is_reference_estimate: true,
           canonical_citation_url: CANONICAL_RATE_ORIGIN,
           observed_at: snapshotAt,
           price_observed_at: null,
+          freshness_source: 'cache_snapshot',
         },
         true
       );
@@ -11400,6 +11431,7 @@ async function executeCalculateEffectivePrice(
       {
         ok: false,
         tool: 'calculate_effective_price',
+        code: 'NOT_FOUND',
         error:
           'No verified in-stock offers or valid catalog base price available for this product.',
         requested_slug: rawArgs.slug,
@@ -11408,6 +11440,9 @@ async function executeCalculateEffectivePrice(
         observed_at: productObservedAt,
         price_observed_at:
           freshnessSource === 'product_updated_at' ? productObservedAt : null,
+        ...(freshnessSource === 'product_updated_at'
+          ? {}
+          : { freshness_source: 'cache_snapshot' }),
       },
       true
     );
@@ -16928,10 +16963,12 @@ export async function handleMcpHttpPost(
             {
               ok: false,
               tool: sanitizeMcpPublicText(toolName, 80),
+              code: 'INTERNAL_ERROR',
               error:
                 'Temporary service error while reading verified catalog data. Please retry shortly.',
               canonical_citation_url: CANONICAL_RATE_ORIGIN,
               observed_at: snapshotAt,
+              freshness_source: 'cache_snapshot',
             },
             true
           );
@@ -17408,13 +17445,16 @@ export function buildRateLlmsFullTxt(): string {
       '  - `/api/v1/rate/stats`',
       '  - `/api/v1/rate/ai-digest` (`?format=json|markdown&locale=vi|en&category=<slug>&limit=1..20&officialOnly=true|false&platform=<slug|all>&minTrust=0..100`)',
       '  - `/api/v1/rate/buy-or-wait` (`?slug=<slug>&locale=vi|en`)',
-      '  - `POST /api/v1/rate/watchlist/intent-parse`, `POST /api/v1/rate/watchlist/intent-match`, `POST /api/v1/rate/watchlist/intent-check`',
+      '  - `/api/v1/rate/reviews`, `/api/v1/rate/requests` (`GET`, `POST`)',
+      '  - `/api/v1/rate/watchlist` (`GET`, `POST`), `POST /api/v1/rate/watchlist/intent-parse`, `POST /api/v1/rate/watchlist/intent-match`, `POST /api/v1/rate/watchlist/intent-check`',
+      '  - `/api/v1/rate/extension/lookup`',
+      '  - `/api/v1/rate/openapi`',
       `  - \`${CANONICAL_API_ORIGIN}/v1/og\` (\`type=product|versus|deals|combo|business\`)`,
       '  - `/api/v1/rate/markdown` (`?path=<route>&locale=vi|en`)',
       '',
       '## 7. Markdown Content Negotiation (`Accept: text/markdown`)',
       '',
-      '- Send `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/mcp`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`.',
+      '- Send `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/businesses`, `/businesses/{slug}`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/mcp` (`Accept` header only), `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`.',
       `- Direct: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\` (\`Vary: Accept, Accept-Language\`, \`Content-Signal: ai-train=yes, search=yes, ai-input=yes\`, \`X-Markdown-Tokens\`, \`X-Robots-Tag: noindex\`), or \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/combo-cart\` (\`&locale=vi|en\`).`,
       '',
       `## 8. All ${MCP_SUPPORTED_CATEGORY_COUNT} Canonical Categories`,

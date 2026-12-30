@@ -403,16 +403,23 @@ async function handleInspectGet(
         {
           ...PUBLIC_API_ERROR_HEADERS,
           ...withActiveRateLimitHeaders(rateLimitCheck),
-        }
+        },
+        'INVALID_QUERY'
       );
     }
 
     const inspection = await getCachedInspectProductOrShopUrl(rawQuery);
     if (!isPlainRecord(inspection)) {
-      return jsonApiError(500, 'Failed to inspect URL or query', undefined, {
-        ...PUBLIC_API_ERROR_HEADERS,
-        ...withActiveRateLimitHeaders(rateLimitCheck),
-      });
+      return jsonApiError(
+        500,
+        'Failed to inspect URL or query',
+        undefined,
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...withActiveRateLimitHeaders(rateLimitCheck),
+        },
+        'INTERNAL_ERROR'
+      );
     }
 
     const masterProductProp = safeGetOwn(inspection, 'masterProduct');
@@ -646,7 +653,8 @@ async function handleInspectGet(
         {
           ...PUBLIC_API_ERROR_HEADERS,
           ...rateLimitHeaders,
-        }
+        },
+        'SERVICE_UNAVAILABLE'
       );
     }
     return jsonApiError(
@@ -656,7 +664,8 @@ async function handleInspectGet(
       {
         ...PUBLIC_API_ERROR_HEADERS,
         ...rateLimitHeaders,
-      }
+      },
+      'INTERNAL_ERROR'
     );
   }
 }

@@ -167,6 +167,144 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
     );
   });
 
+  it('emits unknown X-Rate-Data-Freshness when freshnessSource is cache_snapshot and preserves real DB timestamps otherwise (DOS/Rate#6883)', async () => {
+    const requestNowIso = '2026-12-30T12:00:00.000Z';
+    const requestNowMs = Date.parse(requestNowIso);
+    const productUpdatedAtIso = '2026-12-20T08:30:00.000Z';
+    const offerObservedAtIso = '2026-12-25T10:15:00.000Z';
+
+    const emptyHistoryWindow = {
+      points: [],
+      byOffer: {},
+      lowestEverPrice: null,
+      lowestEverDate: null,
+      lowestEverMerchant: null,
+      highestEverPrice: null,
+      currentMinPrice: null,
+      fakeDiscountCount: 0,
+      genuineDealCount: 0,
+      windowTruncated: false,
+    };
+
+    const emptyReviewSummary = {
+      total_analyzed: 0,
+      authentic_pct: 100,
+      suspicious_pct: 0,
+      fake_pct: 0,
+      pros: [],
+      cons: [],
+      ai_summary: null,
+    };
+
+    await withStubbedRoute(
+      (params) =>
+        realBuyOrWaitService.executeBuyOrWaitAdvice(params, {
+          getCachedMasterProductBySlug: async () =>
+            ({
+              id: 'prod-no-ts',
+              slug: 'no-timestamp-phone',
+              name: 'No Timestamp Phone',
+              status: 'published',
+              specifications: { category_slug: 'smartphones' },
+            }) as never,
+          getCachedMasterProductOffers: async () => [],
+          getCachedMasterProductPriceHistoryWindow: async () =>
+            emptyHistoryWindow,
+          getCachedMasterProductReviewSummary: async () => emptyReviewSummary,
+          now: () => requestNowMs,
+        }),
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?slug=no-timestamp-phone&locale=en`, {
+            headers: { 'x-forwarded-for': '203.0.113.20' },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('x-rate-data-freshness'), 'unknown');
+        const body = (await res.json()) as {
+          ok: boolean;
+          data: { observedAt: string };
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.data.observedAt, requestNowIso);
+      }
+    );
+
+    await withStubbedRoute(
+      (params) =>
+        realBuyOrWaitService.executeBuyOrWaitAdvice(params, {
+          getCachedMasterProductBySlug: async () =>
+            ({
+              id: 'prod-updated-at',
+              slug: 'updated-at-phone',
+              name: 'Updated At Phone',
+              status: 'published',
+              updated_at: productUpdatedAtIso,
+              specifications: { category_slug: 'smartphones' },
+            }) as never,
+          getCachedMasterProductOffers: async () => [],
+          getCachedMasterProductPriceHistoryWindow: async () =>
+            emptyHistoryWindow,
+          getCachedMasterProductReviewSummary: async () => emptyReviewSummary,
+          now: () => requestNowMs,
+        }),
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?slug=updated-at-phone&locale=en`, {
+            headers: { 'x-forwarded-for': '203.0.113.21' },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('x-rate-data-freshness'),
+          productUpdatedAtIso
+        );
+      }
+    );
+
+    await withStubbedRoute(
+      (params) =>
+        realBuyOrWaitService.executeBuyOrWaitAdvice(params, {
+          getCachedMasterProductBySlug: async () =>
+            ({
+              id: 'prod-offer-ts',
+              slug: 'offer-ts-phone',
+              name: 'Offer Timestamp Phone',
+              status: 'published',
+              updated_at: productUpdatedAtIso,
+              specifications: { category_slug: 'smartphones' },
+            }) as never,
+          getCachedMasterProductOffers: async () =>
+            [
+              {
+                id: 'offer-1',
+                price_current: 15_000_000,
+                price_original: 16_000_000,
+                availability: 'in_stock',
+                observed_at: offerObservedAtIso,
+                merchant: { is_official: true, risk_score: 10 },
+              },
+            ] as never,
+          getCachedMasterProductPriceHistoryWindow: async () =>
+            emptyHistoryWindow,
+          getCachedMasterProductReviewSummary: async () => emptyReviewSummary,
+          now: () => requestNowMs,
+        }),
+      async (route) => {
+        const res = await route.GET(
+          new NextRequest(`${BASE_URL}?slug=offer-ts-phone&locale=en`, {
+            headers: { 'x-forwarded-for': '203.0.113.22' },
+          })
+        );
+        assert.equal(res.status, 200);
+        assert.equal(
+          res.headers.get('x-rate-data-freshness'),
+          offerObservedAtIso
+        );
+      }
+    );
+  });
+
   it('answers 400 on missing, duplicate, or invalid slug/locale parameters', async () => {
     await withStubbedRoute(
       async () => MOCK_RESULT,
@@ -308,6 +446,7 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
         assert.deepEqual(body, {
           ok: false,
           error: 'Failed to compute buy-or-wait advice',
+          code: 'INTERNAL_ERROR',
         });
       },
       {

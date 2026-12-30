@@ -8520,64 +8520,64 @@ async function runTests() {
 
     assert.equal(
       merchantTrustColor({ risk_score: 0, trust_score: 100 }),
-      '#34d399'
+      'var(--green-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: 19.9, trust_score: 80 }),
-      '#34d399'
+      'var(--green-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: null, trust_score: 81 }),
-      '#34d399'
+      'var(--green-text)'
     );
-    assert.equal(merchantTrustColor({ trust_score: 84 }), '#34d399');
+    assert.equal(merchantTrustColor({ trust_score: 84 }), 'var(--green-text)');
     assert.equal(
       merchantTrustColor({ risk_score: 20, trust_score: 80 }),
-      '#fbbf24'
+      'var(--amber-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: 35, trust_score: 65 }),
-      '#fbbf24'
+      'var(--amber-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: 49.9, trust_score: 50 }),
-      '#fbbf24'
+      'var(--amber-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: null, trust_score: 80 }),
-      '#fbbf24'
+      'var(--amber-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: null, trust_score: 60 }),
-      '#fbbf24'
+      'var(--amber-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: null, trust_score: 51 }),
-      '#fbbf24'
+      'var(--amber-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: 50, trust_score: 50 }),
-      '#f87171'
+      'var(--danger-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: 80, trust_score: 20 }),
-      '#f87171'
+      'var(--danger-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: null, trust_score: 50 }),
-      '#f87171'
+      'var(--danger-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: null, trust_score: 0 }),
-      '#f87171'
+      'var(--danger-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: 55, trust_score: 90 }),
-      '#f87171'
+      'var(--danger-text)'
     );
     assert.equal(
       merchantTrustColor({ risk_score: 12, trust_score: 40 }),
-      '#34d399'
+      'var(--green-text)'
     );
     for (const unknown of [
       null,
@@ -8586,7 +8586,7 @@ async function runTests() {
       { risk_score: null, trust_score: null },
       { risk_score: Number.NaN, trust_score: Number.POSITIVE_INFINITY },
     ]) {
-      assert.equal(merchantTrustColor(unknown), '#9ca3af');
+      assert.equal(merchantTrustColor(unknown), 'var(--text-muted)');
     }
 
     const fallback = {
@@ -8845,26 +8845,26 @@ async function runTests() {
       onReady!();
       await settle();
       assert.ok(
-        root.innerHTML.includes('style="color: #f87171;">20/100</div>')
+        root.innerHTML.includes('style="color: var(--danger-text);">20/100</div>')
       );
       assert.ok(
         trustSlot.innerHTML.includes(
-          'href="https://rate.vn/merchants/c84" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#34d399;"'
+          'href="https://rate.vn/merchants/c84" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:var(--green-text);"'
         )
       );
       assert.ok(
         trustSlot.innerHTML.includes(
-          'href="https://rate.vn/merchants/c60" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#fbbf24;"'
+          'href="https://rate.vn/merchants/c60" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:var(--amber-text);"'
         )
       );
       assert.ok(
         trustSlot.innerHTML.includes(
-          'href="https://rate.vn/merchants/a50" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#f87171;"'
+          'href="https://rate.vn/merchants/a50" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:var(--danger-text);"'
         )
       );
       assert.ok(
         trustSlot.innerHTML.includes(
-          'href="https://rate.vn/merchants/unk" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#9ca3af;"'
+          'href="https://rate.vn/merchants/unk" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:var(--text-muted);"'
         )
       );
 
@@ -8878,7 +8878,7 @@ async function runTests() {
       );
       await settle();
       assert.ok(
-        root.innerHTML.includes('style="color: #fbbf24;">65/100</div>')
+        root.innerHTML.includes('style="color: var(--amber-text);">65/100</div>')
       );
     } finally {
       for (const [key, descriptor] of previousGlobals) {
@@ -11330,7 +11330,7 @@ async function runTests() {
         radarSlot.innerHTML.includes('<span aria-hidden="true">⚠️ </span>')
       );
       assert.equal(
-        radarSlot.innerHTML.indexOf('border-top:1px solid #2a2f3a;') >
+        radarSlot.innerHTML.indexOf('border-top:1px solid var(--border);') >
           radarSlot.innerHTML.indexOf(t('radarSpreadTitle')),
         true,
         'first rendered radar section must not carry a leading separator border'
@@ -15535,7 +15535,7 @@ async function runTests() {
             review_risk_score: 4,
           },
         });
-        assert.equal(merchantTrustColor(cpsOffer.merchant), '#34d399');
+        assert.equal(merchantTrustColor(cpsOffer.merchant), 'var(--green-text)');
         const cpsHtml = renderOffersCardHtml([cpsOffer], loc);
         assert.ok(
           cpsHtml.includes(copy.vat),
@@ -15544,7 +15544,7 @@ async function runTests() {
         assert.ok(cpsHtml.includes(copy.vna), `${loc}: CellphoneS shows VN/A`);
         assert.ok(
           cpsHtml.includes(copy.highTrust),
-          `${loc}: risk_score 4 (#34d399) shows truthful high-trust indicator`
+          `${loc}: risk_score 4 (var(--green-text)) shows truthful high-trust indicator`
         );
         assert.equal(
           cpsHtml.includes(copy.officialGeneric),
@@ -15578,7 +15578,7 @@ async function runTests() {
         assert.ok(mallHtml.includes(copy.vna), `${loc}: Mall shows VN/A`);
         assert.ok(
           mallHtml.includes(copy.highTrust),
-          `${loc}: boundary risk_score 19 (#34d399) shows high-trust`
+          `${loc}: boundary risk_score 19 (var(--green-text)) shows high-trust`
         );
         assert.equal(
           mallHtml.includes(`${copy.officialGeneric} ${copy.mall}`) ||
@@ -15588,7 +15588,7 @@ async function runTests() {
           `${loc}: must never duplicate generic official pill alongside Official Mall`
         );
 
-        // (c) Parallel-import listing with risk_score 20 (#fbbf24) -> Xách tay only, NO high-trust, NO VN/A
+        // (c) Parallel-import listing with risk_score 20 (var(--amber-text)) -> Xách tay only, NO high-trust, NO VN/A
         const importOffer = makeOffer1897('imp', {
           platform: 'shopee',
           title: 'iPhone 16 Pro Max 256GB LL/A Xách tay',
@@ -15601,7 +15601,7 @@ async function runTests() {
             review_risk_score: 20,
           },
         });
-        assert.equal(merchantTrustColor(importOffer.merchant), '#fbbf24');
+        assert.equal(merchantTrustColor(importOffer.merchant), 'var(--amber-text)');
         const impHtml = renderOffersCardHtml([importOffer], loc);
         assert.ok(
           impHtml.includes(copy.imported),
@@ -15613,7 +15613,7 @@ async function runTests() {
         assert.equal(
           impHtml.includes(copy.highTrust),
           false,
-          `${loc}: risk_score 20 (#fbbf24) must NOT show high-trust`
+          `${loc}: risk_score 20 (var(--amber-text)) must NOT show high-trust`
         );
 
         // (d) Imported listing even with is_official: true -> downgraded to Xách tay, NO Official Mall / generic official pill
@@ -17568,7 +17568,7 @@ async function runTests() {
       );
       assert.ok(
         pinnedSlot2174.innerHTML.includes('4,990,000 ₫') &&
-          pinnedSlot2174.innerHTML.includes('color:#34d399;'),
+          pinnedSlot2174.innerHTML.includes('color:var(--green-text);'),
         'watchlist live price drop below target must update pinned alert display and green hit state'
       );
 
@@ -22391,7 +22391,7 @@ async function runTests() {
         assert.equal(pv.classifyLookupFailure(-0), 'network');
         assert.equal(
           pv.merchantTrustColor(makeRevokedProxy3234() as never),
-          '#9ca3af'
+          'var(--text-muted)'
         );
         assert.equal(pv.trustText(Number.NaN).includes('/100'), false);
         assert.equal(
@@ -24071,12 +24071,12 @@ async function runTests() {
           `${loc}: localized buyer role=img and aria-label`
         );
         assert.ok(
-          buyerBoxMarkup.includes('fill="#fbbf24"'),
-          `${loc}: amber #fbbf24 fill tiles rendered`
+          buyerBoxMarkup.includes('fill="#f59e0b"'),
+          `${loc}: amber #f59e0b fill tiles rendered`
         );
         assert.ok(
-          buyerBoxMarkup.includes('fill="#374151"'),
-          `${loc}: #374151 track tiles rendered`
+          buyerBoxMarkup.includes('fill="#e2e8f0"'),
+          `${loc}: #e2e8f0 track tiles rendered`
         );
         assert.ok(
           buyerBoxMarkup.includes('data-buyer-stars-fill="true"'),
@@ -24146,7 +24146,7 @@ async function runTests() {
           `${loc}: 5 muted empty SVG tiles in unrated buyer box`
         );
         assert.equal(
-          emptyBuyerMarkup.includes('fill="#fbbf24"'),
+          emptyBuyerMarkup.includes('fill="#f59e0b"'),
           false,
           `${loc}: unrated buyer box must not render filled amber tiles`
         );
@@ -24332,6 +24332,20 @@ async function runTests() {
       assert.equal(merchantDirHtml.includes('..%2Fevil'), false);
       assert.equal(/\bon[a-z]+\s*=/i.test(merchantDirHtml), false);
 
+      // Null risk sub-metrics must be omitted instead of printing "not enough data" placeholders
+      assert.equal(
+        merchantDirHtml.includes('not enough data'),
+        false,
+        'merchant directory must omit null risk sub-metrics'
+      );
+      assert.ok(
+        merchantDirHtml.includes('LAZADA · Products: 10'),
+        'merchant directory row with all-null risks must show compact platform · count'
+      );
+      assert.ok(
+        merchantDirHtml.includes('SHOPEE · Products: 45 · Scam risk: 12 · Review risk: 15'),
+        'merchant directory row with populated risks must use middle-dot separators'
+      );
       // Limit capping works
       const limitedHtml = renderMerchantTrustDirectoryCardHtml(
         [
@@ -24391,7 +24405,7 @@ async function runTests() {
             sel === '[data-merchant-avatar-fallback="true"]'
               ? fakeFallbackSpan
               : null,
-          style: { borderColor: '#2a2f3a', background: '#ffffff' },
+          style: { borderColor: '#e2e8f0', background: '#ffffff' },
           setAttribute: () => {},
         },
       };
@@ -24519,16 +24533,18 @@ async function runTests() {
             'data-pill-buyer-stars-fill="true" style="width:88%;"'
           )
         );
-        assert.ok(ratedHtml.includes('fill="#fbbf24"'));
-        assert.ok(ratedHtml.includes('data-pill-expert-rating="true"'));
-        assert.ok(ratedHtml.includes('data-pill-expert-stars="4.2"'));
-        assert.ok(
-          ratedHtml.includes(
-            'data-pill-expert-stars-fill="true" style="width:84%;"'
-          )
+        assert.ok(ratedHtml.includes('fill="#f59e0b"'));
+        assert.ok(ratedHtml.includes('background: rgba(255, 255, 255, 0.97)'));
+        // Compact floating pill omits expert chip and review authenticity suffix
+        assert.equal(
+          ratedHtml.includes('data-pill-expert-rating="true"'),
+          false
         );
-        assert.ok(ratedHtml.includes('fill="#6366f1"'));
-        assert.ok(ratedHtml.includes(cat.pillExpertLabel!.message));
+        assert.equal(ratedHtml.includes('class="expert-chip"'), false);
+        assert.equal(
+          ratedHtml.includes(formatCatalogueEntry(cat.pillAuthentic!, ['92'])),
+          false
+        );
         assert.equal(/\/\s*10\b/i.test(ratedHtml), false);
         assert.equal(/thang\s+10/i.test(ratedHtml), false);
 
@@ -24549,40 +24565,7 @@ async function runTests() {
           ratedHtml.includes(`title="${cat.pillDismissTooltip!.message}"`)
         );
 
-        // Verify literal spaces between expert label, SVG stars bar, and 5-star value
-        // so raw DOM textContent preserves spacing for WCAG 2.5.3 parity
-        const expertChipStart = ratedHtml.indexOf('<span class="expert-chip"');
-        const expertValueStart = ratedHtml.indexOf(
-          '<span class="expert-value">',
-          expertChipStart
-        );
-        const expertChipEnd = ratedHtml.indexOf(
-          '</span></span>',
-          expertValueStart
-        );
-        assert.ok(
-          expertChipStart > 0 &&
-            expertValueStart > expertChipStart &&
-            expertChipEnd > expertValueStart
-        );
-        const expertChipSlice = ratedHtml.slice(
-          expertChipStart,
-          expertChipEnd + '</span></span>'.length
-        );
-        assert.ok(
-          expertChipSlice.includes(
-            `<span class="expert-label">${cat.pillExpertLabel!.message}</span> <span class="stars-bar"`
-          ),
-          `expert chip must preserve literal space after label in ${locale}`
-        );
-        assert.ok(
-          expertChipSlice.includes(
-            `</span> <span class="expert-value">${ratedView.expertFormattedStars}</span></span>`
-          ),
-          `expert chip must preserve literal space before value in ${locale}`
-        );
-
-        // Verify 0-5 (4.6 -> 4.6) and 0-100 (85 -> 4.3 half-up) expert_rating scales
+        // Verify 0-5 (4.6 -> 4.6) and 0-100 (85 -> 4.3 half-up) expert_rating scales in view model
         const expert5View = buildTrustPillViewModel(
           {
             ...ratedLookup,
@@ -24600,7 +24583,7 @@ async function runTests() {
         );
         assert.equal(expert100View?.expertStars5, 4.3);
 
-        // WCAG 2.5.3 Label in Name + 5-star scale announcements on #rate-pill-trigger
+        // WCAG 2.5.3 Label in Name + Buyer 5-star scale announcement on #rate-pill-trigger
         const triggerSlice = ratedHtml.slice(triggerStart, triggerEnd);
         const triggerAria =
           triggerSlice.match(/aria-label="([^"]+)"/)?.[1] ?? '';
@@ -24618,20 +24601,12 @@ async function runTests() {
           cat.reviewBuyerAria!,
           [ratedView.buyerFormattedStars]
         );
-        const expectedExpertScaleAria = formatCatalogueEntry(
-          cat.reviewExpertAria!,
-          [ratedView.expertFormattedStars]
-        );
         assert.ok(
           triggerAria.includes(expectedBuyerScaleAria),
           `Trust Pill aria-label must announce Buyer 5-star scale in ${locale}: ${triggerAria}`
         );
-        assert.ok(
-          triggerAria.includes(expectedExpertScaleAria),
-          `Trust Pill aria-label must announce Expert 5-star scale in ${locale}: ${triggerAria}`
-        );
 
-        // Unrated Buyer state renders muted gray 5 empty SVG stars + localized unrated text, omits Expert chip
+        // Unrated Buyer state renders muted light-mode 5 empty SVG stars + localized unrated text, omits Expert chip
         const unratedLookup = {
           matchStatus: 'canonical_model',
           isAccessoryOrPart: false,
@@ -24654,16 +24629,16 @@ async function runTests() {
         const unratedHtml = renderTrustPillShadowHtml(unratedLookup, locale);
         assert.ok(unratedHtml.includes('data-pill-buyer-state="empty"'));
         assert.ok(unratedHtml.includes('data-pill-buyer-stars-empty="true"'));
-        assert.ok(unratedHtml.includes('fill="#374151"'));
-        assert.ok(unratedHtml.includes('fill="#6b7280"'));
+        assert.ok(unratedHtml.includes('fill="#e2e8f0"'));
+        assert.ok(unratedHtml.includes('fill="#64748b"'));
         assert.ok(unratedHtml.includes(cat.pillBuyerUnrated!.message));
         assert.equal(
           unratedHtml.includes('data-pill-expert-rating="true"'),
           false
         );
 
-        // When reviews exist (total_analyzed > 0) without a Buyer score, preserve authentic share
-        // and never claim "No reviews yet"
+        // When reviews exist (total_analyzed > 0) without a Buyer score, authenticRatio stays
+        // populated on the view model while compact pill buyerRatingText omits the suffix
         const reviewsWithoutScoreView = buildTrustPillViewModel(
           {
             ...unratedLookup,
@@ -24673,22 +24648,17 @@ async function runTests() {
         );
         assert.ok(reviewsWithoutScoreView);
         assert.equal(reviewsWithoutScoreView.buyerStars5, null);
-        assert.ok(
-          reviewsWithoutScoreView.buyerRatingText.includes(
-            cat.pillBuyerUnrated!.message
-          )
+        assert.equal(reviewsWithoutScoreView.authenticRatio, 84);
+        assert.equal(
+          reviewsWithoutScoreView.buyerRatingText,
+          cat.pillBuyerUnrated!.message
         );
-        assert.ok(
+        assert.equal(
           reviewsWithoutScoreView.buyerRatingText.includes(
             formatCatalogueEntry(cat.pillAuthentic!, ['84'])
           ),
-          `unrated buyer pill must preserve genuine share when reviews exist in ${locale}`
-        );
-        assert.equal(
-          /no reviews yet|chưa có đánh giá/i.test(
-            reviewsWithoutScoreView.buyerRatingText
-          ),
-          false
+          false,
+          `compact floating pill must omit genuine share suffix in ${locale}`
         );
         const uStart = unratedHtml.indexOf('id="rate-pill-trigger"');
         const uEnd = unratedHtml.indexOf('</button>', uStart);
@@ -24866,7 +24836,10 @@ async function runTests() {
       await flushCs3855();
       assert.equal(csHostMounted3855, true, 'Product A pill must mount');
       assert.ok(csShadowHtml3855.includes('data-pill-buyer-stars="4.6"'));
-      assert.ok(csShadowHtml3855.includes('data-pill-expert-stars="4.3"'));
+      assert.equal(
+        csShadowHtml3855.includes('data-pill-expert-rating="true"'),
+        false
+      );
 
       // Click dismiss button on Product A
       let stopped3855 = false;
@@ -26439,6 +26412,33 @@ async function runTests() {
       onboardingV211Html.includes('--accent-bg:') &&
         onboardingV211Html.includes('--accent-text:'),
       'onboarding.html must define separate WCAG AA accent tokens'
+    );
+    assert.ok(
+      onboardingV211Html.includes('--bg: #f8fafc;') &&
+        onboardingV211Html.includes('--card: #ffffff;') &&
+        !onboardingV211Html.includes('prefers-color-scheme: light'),
+      'onboarding.html must default to the crisp Light Theme'
+    );
+    const sidepanelLightHtml = fs.readFileSync(
+      path.resolve(__dirname, 'sidepanel/sidepanel.html'),
+      'utf8'
+    );
+    assert.equal(
+      sidepanelLightHtml.includes('class="dark"'),
+      false,
+      'sidepanel.html must not hardcode class="dark" on <html>'
+    );
+    assert.ok(
+      sidepanelLightHtml.includes('content="light dark"') &&
+        sidepanelLightHtml.includes('--bg-base: #f8fafc;') &&
+        sidepanelLightHtml.includes('html.dark {') &&
+        sidepanelLightHtml.includes('id="btn-theme-toggle"'),
+      'sidepanel.html must default to light tokens and provide optional dark theme toggle'
+    );
+    assert.match(
+      sidepanelLightHtml,
+      /<details class="card settings-drawer">[\s\S]*?id="chk-crowd-optin"[\s\S]*?id="chk-checkout-guard"[\s\S]*?<details class="settings-advanced">[\s\S]*?id="inp-api-base"[\s\S]*?<\/details>[\s\S]*?<\/details>/,
+      'sidepanel.html must collapse privacy settings and nest API base URL under Advanced'
     );
     const cats5213 = readLocaleCatalogues();
     assert.ok(

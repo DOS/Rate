@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 // Seeded in apps/web/e2e/seed.sql.
 const IPHONE = {
@@ -29,12 +29,29 @@ function trackPageErrors(page: Page) {
   return errors;
 }
 
+/**
+ * Wait deterministically for client hydration and fonts instead of waiting for
+ * network idle, which can stall on background prefetches or third-party hosts
+ * on CI runners.
+ */
+async function waitForHydratedPage(
+  page: Page,
+  landmark: Locator
+): Promise<void> {
+  await expect(landmark).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-nav-progress-ready',
+    '1'
+  );
+  await page.evaluate(() => document.fonts.ready);
+}
+
 test('home page renders seeded products', async ({ page }) => {
   const errors = trackPageErrors(page);
   const res = await page.goto('/');
   expect(res?.status()).toBe(200);
   await expect(visibleText(page, IPHONE.name)).toBeVisible();
-  await page.waitForLoadState('networkidle'); // let late hydration errors surface
+  await waitForHydratedPage(page, page.locator('.hero-header')); // let hydration finish
   expect(errors).toEqual([]);
 });
 
@@ -44,7 +61,8 @@ test('category page lists both smartphones', async ({ page }) => {
   expect(res?.status()).toBe(200);
   await expect(productLink(page, IPHONE.slug)).toBeVisible();
   await expect(productLink(page, GALAXY.slug)).toBeVisible();
-  await page.waitForLoadState('networkidle'); // let late hydration errors surface
+  await waitForHydratedPage(page, page.getByTestId('catalog-hero')); // let hydration finish
+  await expect(page.locator('#filterSliderForm')).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -59,7 +77,7 @@ test('product page shows offers and reviews', async ({ page }) => {
   await expect(
     page.getByText('pin trâu suốt cả ngày', { exact: false }).first()
   ).toBeVisible();
-  await page.waitForLoadState('networkidle'); // let late hydration errors surface
+  await waitForHydratedPage(page, page.getByTestId('pdv-hero-card')); // let hydration finish
   expect(errors).toEqual([]);
 });
 
@@ -201,7 +219,10 @@ test('compare page shows both products', async ({ page }) => {
   expect(res?.status()).toBe(200);
   await expect(visibleText(page, IPHONE.name)).toBeVisible();
   await expect(visibleText(page, GALAXY.name)).toBeVisible();
-  await page.waitForLoadState('networkidle'); // let late hydration errors surface
+  await waitForHydratedPage(page, page.locator('main')); // let hydration finish
+  await expect(
+    page.locator('[data-lazy-section="compare-hub"]')
+  ).toHaveAttribute('data-compare-hub-hydrated', 'true');
   expect(errors).toEqual([]);
 });
 
@@ -218,7 +239,10 @@ test('locale prefix redirects and switches the language', async ({ page }) => {
 // all 1100+ seeded stores, and "Browse all" / "Show more" expands progressively.
 test('merchant directory renders stores progressively', async ({ page }) => {
   await page.goto('/merchants');
-  await page.waitForLoadState('networkidle');
+  await waitForHydratedPage(
+    page,
+    page.getByRole('button', { name: /Xem tất cả|Xem thêm/ })
+  );
   const cardLinks = () =>
     page
       .locator('a[href^="/merchants/"]')
@@ -267,8 +291,9 @@ test('category catalogue pages past 200 models', async ({ page }) => {
   // several seconds when the suite runs in parallel. Click once, after
   // hydration: a click after the first navigation commits would toggle the
   // brand off again (DOS/Rate#779).
-  await page.waitForLoadState('networkidle');
-  await page.locator('label[for^="brand-"]').first().click();
+  const firstBrandLabel = page.locator('label[for^="brand-"]').first();
+  await waitForHydratedPage(page, firstBrandLabel);
+  await firstBrandLabel.click();
   await expect(page).toHaveURL(/[?&]brands=/, { timeout: 20_000 });
   expect(new URL(page.url()).searchParams.has('page')).toBe(false);
 
@@ -303,7 +328,10 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   expect((await page.goto('/smartphones'))?.status()).toBe(200);
-  await page.waitForLoadState('networkidle');
+  await waitForHydratedPage(page, page.getByTestId('catalog-hero'));
+  await expect(page.getByTestId('catalog-1v1-go-btn')).toBeVisible();
+  await expect(page.locator('#shortfilter')).toBeVisible();
+  await expect(page.locator('.rate-product-card').first()).toBeVisible();
 
   const catalogMetrics = await page.evaluate(() => {
     const readBox = (el: Element | null) => {
@@ -381,7 +409,13 @@ test('catalog toolbar, sort, product cards, and home hero search use unified 8px
   // Home HeroSearchInspector: mode switcher and submit buttons use 8px radius,
   // with zero pill (999px / 50px) buttons on Home.
   expect((await page.goto('/'))?.status()).toBe(200);
-  await page.waitForLoadState('networkidle');
+  await waitForHydratedPage(page, page.locator('.hero-header'));
+  await expect(
+    page.locator('.hero-header button[aria-pressed]').first()
+  ).toBeVisible();
+  await expect(
+    page.locator('.hero-header form.search-wrap button[type="submit"]')
+  ).toBeVisible();
   const homeMetrics = await page.evaluate(() => {
     const hero = document.querySelector('.hero-header');
     const modeButtons = Array.from(

@@ -470,7 +470,8 @@ async function handleIntentMatchPost(
             ),
             'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
             [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
-          }
+          },
+          'SERVICE_UNAVAILABLE'
         )
       );
     }
@@ -490,7 +491,8 @@ async function handleIntentMatchPost(
                 clampRetryAfterSeconds(rateLimitCheck.resetSeconds)
               ),
               [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
-            }
+            },
+            'SERVICE_UNAVAILABLE'
           )
         );
       }
@@ -544,7 +546,8 @@ async function handleIntentMatchPost(
           500,
           'Failed to match shopping intent against catalog',
           undefined,
-          errorBaseHeaders
+          errorBaseHeaders,
+          'INTERNAL_ERROR'
         )
       );
     }
@@ -564,7 +567,8 @@ async function handleIntentMatchPost(
           400,
           'Invalid JSON request body',
           undefined,
-          errorBaseHeaders
+          errorBaseHeaders,
+          'INVALID_QUERY'
         )
       );
     }
@@ -577,7 +581,8 @@ async function handleIntentMatchPost(
           500,
           'Failed to match shopping intent against catalog',
           undefined,
-          errorBaseHeaders
+          errorBaseHeaders,
+          'INTERNAL_ERROR'
         )
       );
     }
@@ -621,7 +626,8 @@ async function handleIntentMatchPost(
           400,
           'Invalid shopping intent match request',
           error,
-          errorHeaders
+          errorHeaders,
+          'INVALID_QUERY'
         )
       );
     }
@@ -634,7 +640,8 @@ async function handleIntentMatchPost(
           {
             ...errorHeaders,
             'Retry-After': String(DEFAULT_RETRY_AFTER_SECONDS),
-          }
+          },
+          'SERVICE_UNAVAILABLE'
         )
       );
     }
@@ -643,7 +650,8 @@ async function handleIntentMatchPost(
         500,
         'Failed to match shopping intent against catalog',
         undefined,
-        errorHeaders
+        errorHeaders,
+        'INTERNAL_ERROR'
       )
     );
   }
@@ -683,6 +691,7 @@ export async function POST(request: NextRequest) {
           error: isUnavailable
             ? 'Catalog or live offer data temporarily unavailable'
             : 'Failed to match shopping intent against catalog',
+          code: isUnavailable ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_ERROR',
         },
         {
           status: isUnavailable ? 503 : 500,

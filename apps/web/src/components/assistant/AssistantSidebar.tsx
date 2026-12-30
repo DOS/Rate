@@ -5603,7 +5603,7 @@ export default function AssistantSidebar({
         <div className={styles.header}>
           <div className={styles.titleGroup}>
             <span className={styles.titleIcon} aria-hidden="true">
-              <SpriteIcon name="star" aria-hidden="true" />
+              <SpriteIcon name="starFill" aria-hidden="true" />
             </span>
             <h2 className={styles.title}>{t('title')}</h2>
           </div>
