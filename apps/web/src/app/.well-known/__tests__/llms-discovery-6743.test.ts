@@ -12,6 +12,8 @@ import {
 
 interface LlmsRouteModule {
   GET: () => Promise<Response>;
+  OPTIONS: () => Promise<Response>;
+  dynamic: string;
 }
 
 function withPatchedModules<T>(
@@ -202,6 +204,83 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
             body,
             `${target.label} (blank)`
           );
+        }
+      );
+    });
+
+    it(`${target.label} rejects control chars and lone surrogates on CORS headers while passing clean values`, async () => {
+      const invalidCases: Array<{ key: string; value: string }> = [
+        { key: 'X-Test-Cr', value: 'bad\rvalue' },
+        { key: 'X-Test-Lf', value: 'bad\nvalue' },
+        { key: 'X-Test-Nul', value: 'bad\0value' },
+        { key: 'X-Test-Tab', value: 'bad\tvalue' },
+        { key: 'X-Test-Esc', value: 'bad\x1bvalue' },
+        { key: 'X-Test-Us', value: 'bad\u001fvalue' },
+        { key: 'X-Test-Del', value: 'bad\x7fvalue' },
+        { key: 'X-Test-C1', value: 'bad\u0085value' },
+        { key: 'X-Test-High-Surrogate', value: 'bad\uD800value' },
+        { key: 'X-Test-Low-Surrogate', value: 'bad\uDC00value' },
+      ];
+      const mockedCors: Record<string, string> = {
+        'Access-Control-Allow-Origin': '*',
+        'X-Test-Safe': 'ok-value',
+      };
+      for (const { key, value } of invalidCases) {
+        mockedCors[key] = value;
+      }
+
+      await withPatchedModules<LlmsRouteModule>(
+        target.routeRelPath,
+        {
+          '@/server/rate/mcp': {
+            MCP_DISCOVERY_CORS_HEADERS: mockedCors,
+            [target.builderName]: () => '# Rate discovery\n',
+          },
+        },
+        async (route) => {
+          assert.equal(route.dynamic, 'force-static');
+          assert.deepEqual(Object.keys(route).sort(), [
+            'GET',
+            'OPTIONS',
+            'dynamic',
+          ]);
+
+          for (const method of ['GET', 'OPTIONS'] as const) {
+            const res = await route[method]();
+            assert.equal(res.status, method === 'GET' ? 200 : 204);
+            assert.equal(
+              res.headers.get('access-control-allow-origin'),
+              '*',
+              `${target.label} ${method} must pass through clean Access-Control-Allow-Origin`
+            );
+            assert.equal(
+              res.headers.get('x-test-safe'),
+              'ok-value',
+              `${target.label} ${method} must pass through clean custom CORS header`
+            );
+            assert.equal(
+              res.headers.get('content-signal'),
+              'ai-train=yes, search=yes, ai-input=yes',
+              `${target.label} ${method} must preserve Content-Signal`
+            );
+            assert.equal(
+              res.headers.get('access-control-expose-headers'),
+              'Content-Signal',
+              `${target.label} ${method} must preserve Access-Control-Expose-Headers`
+            );
+            assert.equal(
+              res.headers.get('x-content-type-options'),
+              'nosniff',
+              `${target.label} ${method} must preserve X-Content-Type-Options`
+            );
+            for (const { key } of invalidCases) {
+              assert.equal(
+                res.headers.get(key),
+                null,
+                `${target.label} ${method} must drop ${key}`
+              );
+            }
+          }
         }
       );
     });
