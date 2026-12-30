@@ -178,21 +178,29 @@ let claimVerifyLimiter = createClaimVerifyLimiter();
 
 export function checkPlaceClaimCreateRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & {
+  retryAfterSeconds: number;
+  windowSeconds: number;
+} {
   const result = claimSubmissionLimiter.check(`place-claim-create:${userId}`);
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: PLACE_CLAIM_CREATE_WINDOW_SECONDS,
   };
 }
 
 export function checkPlaceClaimVerifyRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & {
+  retryAfterSeconds: number;
+  windowSeconds: number;
+} {
   const result = claimVerifyLimiter.check(`place-claim-verify:${userId}`);
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: PLACE_CLAIM_VERIFY_WINDOW_SECONDS,
   };
 }
 
