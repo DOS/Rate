@@ -169,6 +169,7 @@ export async function OPTIONS() {
         RATE_LIMIT_MAX_REQUESTS,
         RATE_LIMIT_WINDOW_SECONDS
       ),
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     },
   });
 }

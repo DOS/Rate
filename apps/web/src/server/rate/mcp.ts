@@ -372,6 +372,7 @@ import {
 } from './mcp-completions';
 import {
   INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+  MAX_SHOPPING_INTENT_MATCH_LIMIT,
   checkIntentMatchDeploymentQuota,
   type IntentMatchQuotaCheckResult,
 } from './shopping-intent';
@@ -407,7 +408,7 @@ const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
 export const MAX_MCP_BODY_BYTES = 16_384;
 export const MAX_MCP_RESULT_ITEMS = 10;
 const DEFAULT_MCP_CHAIN_BRANCH_LIMIT = 20;
-const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
+export const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
 const MAX_MCP_CHAIN_BRANCH_OFFSET = 500;
 const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
 const MCP_RATE_LIMIT_MAX_REQUESTS = 60;
@@ -3014,6 +3015,10 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         items: { type: 'object' },
         description:
           'Matched domain-verified public business summaries with zero PII.',
+      },
+      freshness_source: {
+        type: 'string',
+        description: 'Origin of the observed_at timestamp.',
       },
     }),
     annotations: READ_ONLY_ANNOTATIONS('Search Verified Businesses'),
@@ -12174,6 +12179,7 @@ function formatPublicBusinessSummary(
   const updatedAt = resolveValidIsoTimestamp(
     safeGetOwn(rawBusiness, 'updated_at')
   );
+  const dbObservedAt = updatedAt ?? verifiedAt;
   const canonicalUrl = buildCanonicalRateUrl(`/businesses/${rawSlug}`);
 
   const summary: Record<string, unknown> = {
@@ -12201,7 +12207,8 @@ function formatPublicBusinessSummary(
       0
     ),
     canonical_citation_url: canonicalUrl,
-    observed_at: updatedAt ?? verifiedAt ?? snapshotAt,
+    observed_at: dbObservedAt ?? snapshotAt,
+    ...(dbObservedAt === null ? { freshness_source: 'cache_snapshot' } : {}),
   };
 
   if (includeExtendedFields) {
@@ -12321,6 +12328,19 @@ async function executeSearchVerifiedBusinesses(
   }
 
   const bounded = sanitized.slice(0, rawArgs.limit);
+  const newestBusinessObservedAt = resolveNewestFreshnessIso(
+    bounded
+      .filter(
+        (business) =>
+          safeGetOwn(business, 'freshness_source') !== 'cache_snapshot'
+      )
+      .map((business) => safeGetOwn(business, 'observed_at'))
+  );
+  const hasRealBusinessTimestamp =
+    newestBusinessObservedAt !== DATA_FRESHNESS_UNKNOWN;
+  const rootObservedAt = hasRealBusinessTimestamp
+    ? newestBusinessObservedAt
+    : snapshotAt;
   const scanTruncated = hasCountryFilter && !exhausted;
   const total: number | null = exhausted
     ? sanitized.length
@@ -12352,7 +12372,8 @@ async function executeSearchVerifiedBusinesses(
     ...(degraded ? { degraded: true } : {}),
     businesses: bounded,
     canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/businesses`,
-    observed_at: snapshotAt,
+    observed_at: rootObservedAt,
+    ...(hasRealBusinessTimestamp ? {} : { freshness_source: 'cache_snapshot' }),
   });
 }
 
@@ -15658,7 +15679,10 @@ export async function handleMcpHttpPost(
             200,
             requestId,
             -32602,
-            'Invalid params for initialize'
+            'Invalid params for initialize',
+            undefined,
+            undefined,
+            activeProtocolVersion
           );
         }
         const requestedVersion = parsedInit.data.protocolVersion;
@@ -15905,26 +15929,38 @@ export async function handleMcpHttpPost(
       }
 
       if (method === 'completion/complete') {
-        const completionOutcome = await resolveMcpCompletion(rawParams, {
-          getCachedMasterProducts: readers.getCachedMasterProducts,
-          listPublicBusinesses: readers.listPublicBusinesses,
-        });
-        if (completionOutcome.kind === 'invalid_params') {
+        try {
+          const completionOutcome = await resolveMcpCompletion(rawParams, {
+            getCachedMasterProducts: readers.getCachedMasterProducts,
+            listPublicBusinesses: readers.listPublicBusinesses,
+          });
+          if (completionOutcome.kind === 'invalid_params') {
+            return jsonRpcErrorResponse(
+              200,
+              requestId,
+              -32602,
+              completionOutcome.message,
+              undefined,
+              undefined,
+              activeProtocolVersion
+            );
+          }
+          return jsonRpcResultResponse(
+            requestId,
+            completionOutcome.result as unknown as Record<string, unknown>,
+            activeProtocolVersion
+          );
+        } catch {
           return jsonRpcErrorResponse(
             200,
             requestId,
-            -32602,
-            completionOutcome.message,
+            -32603,
+            'Temporary service error while resolving completion suggestions. Please retry shortly.',
             undefined,
             undefined,
             activeProtocolVersion
           );
         }
-        return jsonRpcResultResponse(
-          requestId,
-          completionOutcome.result as unknown as Record<string, unknown>,
-          activeProtocolVersion
-        );
       }
 
       if (method === 'tools/list') {
@@ -16993,7 +17029,7 @@ export function buildRateLlmsTxt(): string {
       '',
       `- Server Version: \`${MCP_SERVER_INFO.version}\` | Canonical Endpoint (\`POST\` JSON-RPC 2.0): ${CANONICAL_MCP_ORIGIN} (alias: ${CANONICAL_RATE_ORIGIN}/api/mcp) | MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
       `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json | Legacy Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
-      '- Protocol Versions: `2025-06-18`, `2025-03-26`, `2024-11-05` | Public read-only, no API key, body `<= 16384` bytes, `limit <= 10`, rate-limited (`429` + `Retry-After`).',
+      `- Protocol Versions: \`2025-06-18\`, \`2025-03-26\`, \`2024-11-05\` | Public read-only, no API key, body \`<= ${MAX_MCP_BODY_BYTES}\` bytes, \`limit <= ${MAX_MCP_RESULT_ITEMS}\` default (\`<= ${MAX_SHOPPING_INTENT_MATCH_LIMIT}\` for \`match_shopping_intent\`, \`<= ${MAX_MCP_CHAIN_BRANCH_LIMIT}\` for \`get_chain_branches\`), rate-limited (\`429\` + \`Retry-After\`).`,
       '',
       '### Read-Only MCP Tools (`POST https://mcp.rate.vn` / `POST /api/mcp`)',
       '',
@@ -17139,7 +17175,7 @@ export function buildRateLlmsFullTxt(): string {
       `- MCP Hub: ${CANONICAL_RATE_ORIGIN}/mcp`,
       `- Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp/server-card.json (legacy descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json)`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
-      `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
+      `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call default (${MAX_SHOPPING_INTENT_MATCH_LIMIT} for \`match_shopping_intent\`, ${MAX_MCP_CHAIN_BRANCH_LIMIT} for \`get_chain_branches\`), ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
       `- Surface Counts: ${MCP_TOOL_DEFINITIONS.length} tools, ${MCP_RESOURCE_DEFINITIONS.length} static resources, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} dynamic templates, ${MCP_PROMPT_DEFINITIONS.length} workflow prompts. Interactive autocomplete is available via \`completion/complete\`.`,
       '- Localization: The 16 localized tools accept optional `locale` (`vi`, `en`; defaults to `vi`); catalog/item tools add localized `display_name` while preserving raw `name`, while `advise_buy_or_wait` localizes `reasons` and `summary_markdown`.',
       '',

@@ -495,6 +495,11 @@ function resolveOptionsHeaders(request: NextRequest): ResolvedOptionsHeaders {
   const preflightHeaders: Record<string, string> = { ...validated.baseHeaders };
   setSafeOwnProperty(preflightHeaders, 'Vary', 'Origin');
   setSafeOwnProperty(preflightHeaders, 'X-Content-Type-Options', 'nosniff');
+  setSafeOwnProperty(
+    preflightHeaders,
+    DATA_FRESHNESS_HEADER,
+    DATA_FRESHNESS_UNKNOWN
+  );
 
   return {
     ok: true,

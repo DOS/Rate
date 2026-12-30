@@ -837,6 +837,82 @@
       grid-column: span 2 / span 2;
     }
   }
+
+  /* Folded from NavigationProgress.module.css and ScrollReadingProgress.module.css
+     (DOS/Rate#6841) to eliminate two uncompressed <1 KB HTTP/2 CSS chunks and keep
+     PDP CSS well below the 36.0 KB production transfer budget. */
+  .rate-nav-progress {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 2000;
+    height: 3px;
+    width: 0;
+    background: var(--rate-brand);
+    box-shadow: 0 0 6px var(--rate-brand);
+    pointer-events: none;
+    animation: rateNavProgressGrow 8s cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rate-nav-progress {
+      animation: none;
+      width: 100%;
+      opacity: 0.6;
+    }
+  }
+
+  .rate-scroll-progress {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: var(--rate-assistant-width, 0px);
+    z-index: 1990;
+    height: 2.5px;
+    background: var(--rate-brand);
+    pointer-events: none;
+    transform-origin: 0 50%;
+    transform: scaleX(0);
+  }
+
+  @supports (animation-timeline: scroll()) {
+    @media screen and (prefers-reduced-motion: no-preference) {
+      .rate-scroll-progress {
+        display: block;
+        will-change: transform;
+        animation-name: scrollReadingGrow;
+        animation-duration: 1ms;
+        animation-timing-function: linear;
+        animation-fill-mode: both;
+        animation-timeline: scroll(root);
+      }
+    }
+  }
+
+  @media print {
+    .rate-scroll-progress {
+      display: none;
+    }
+  }
+}
+
+@keyframes rateNavProgressGrow {
+  from {
+    width: 0;
+  }
+  to {
+    width: 90%;
+  }
+}
+
+@keyframes scrollReadingGrow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
 }
 
 /* 5-tier Trustpilot star scale site-wide (theme-aware via --rate-hist-5..1). */

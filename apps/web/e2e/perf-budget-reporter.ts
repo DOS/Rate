@@ -19,6 +19,32 @@ const KINDS = ['html', 'js', 'css', 'prefetch'];
 
 type Row = { page: string; kind: string; total: number; budget: number };
 
+export function escapeWorkflowCommandData(value: string): string {
+  return value
+    .replace(/%/g, '%25')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A');
+}
+
+function escapeMarkdownTableCell(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|');
+}
+
+function isValidRow(value: unknown): value is Row {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.page === 'string' &&
+    typeof candidate.kind === 'string' &&
+    typeof candidate.total === 'number' &&
+    typeof candidate.budget === 'number' &&
+    Number.isFinite(candidate.total) &&
+    Number.isFinite(candidate.budget)
+  );
+}
+
 class PerfBudgetReporter implements Reporter {
   // The last attempt of each test wins, so a retry does not list a page twice.
   private readonly rows = new Map<string, Row[]>();
@@ -26,9 +52,23 @@ class PerfBudgetReporter implements Reporter {
   onTestEnd(test: TestCase, result: TestResult) {
     const rows: Row[] = [];
     for (const a of result.annotations) {
-      if (a.type !== PERF_BUDGET_ANNOTATION || !a.description) continue;
+      if (
+        a.type !== PERF_BUDGET_ANNOTATION ||
+        typeof a.description !== 'string' ||
+        !a.description
+      ) {
+        continue;
+      }
       try {
-        rows.push(JSON.parse(a.description) as Row);
+        const parsed: unknown = JSON.parse(a.description);
+        if (isValidRow(parsed)) {
+          rows.push({
+            page: parsed.page,
+            kind: parsed.kind,
+            total: parsed.total,
+            budget: parsed.budget,
+          });
+        }
       } catch {
         // A malformed annotation is not worth failing a run over.
       }
@@ -56,7 +96,7 @@ class PerfBudgetReporter implements Reporter {
       const pct = budget > 0 ? (room / budget) * 100 : 100;
       const low = budget > 0 && room / budget < HEADROOM_WARN;
       lines.push(
-        `| ${page} | ${kind} | ${(total / KB).toFixed(1)} KB | ${(budget / KB).toFixed(1)} KB | ${(room / KB).toFixed(1)} KB | ${pct.toFixed(1)}%${low ? ' ⚠️' : ''} |`
+        `| ${escapeMarkdownTableCell(page)} | ${escapeMarkdownTableCell(kind)} | ${(total / KB).toFixed(1)} KB | ${(budget / KB).toFixed(1)} KB | ${(room / KB).toFixed(1)} KB | ${pct.toFixed(1)}%${low ? ' ⚠️' : ''} |`
       );
       if (low) {
         warnings.push(
@@ -71,7 +111,7 @@ class PerfBudgetReporter implements Reporter {
     if (process.env.GITHUB_ACTIONS) {
       for (const message of warnings) {
         process.stdout.write(
-          `\n::warning title=Perf budget headroom::${message}\n`
+          `\n::warning title=Perf budget headroom::${escapeWorkflowCommandData(message)}\n`
         );
       }
     }

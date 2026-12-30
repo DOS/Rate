@@ -2,7 +2,6 @@
 
 import { usePathname, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import styles from './NavigationProgress.module.css';
 
 // Hide the bar even if a navigation never commits (cancelled, or a link whose
 // own handler prevented it).
@@ -177,6 +176,10 @@ export function NavigationProgress() {
 
   if (!active) return null;
   return (
-    <div className={styles.bar} data-testid="navigation-progress" aria-hidden />
+    <div
+      className="rate-nav-progress"
+      data-testid="navigation-progress"
+      aria-hidden
+    />
   );
 }

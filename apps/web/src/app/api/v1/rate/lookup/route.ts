@@ -720,6 +720,7 @@ export async function OPTIONS() {
         DEFAULT_LOOKUP_RATE_LIMIT,
         DEFAULT_LOOKUP_WINDOW_SECONDS
       ),
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     },
   });
   try {

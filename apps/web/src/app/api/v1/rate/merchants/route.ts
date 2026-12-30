@@ -516,7 +516,10 @@ function safeIsRateDataUnavailableError(error: unknown): boolean {
 export async function OPTIONS() {
   const response = new NextResponse(null, {
     status: 204,
-    headers: PUBLIC_API_CORS_HEADERS,
+    headers: {
+      ...PUBLIC_API_CORS_HEADERS,
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    },
   });
   try {
     response.headers.set('X-Content-Type-Options', 'nosniff');

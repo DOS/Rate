@@ -1286,6 +1286,7 @@ async function main() {
           'Allow: /v1/origin-lookup?',
           'Allow: /v1/origin-evidence/',
           'Allow: /v1/chains/',
+          'Allow: /v1/item-size/',
           'Allow: /v1/combo-cart$',
           'Allow: /v1/combo-cart?',
           'Allow: /v1/og?',
@@ -1371,6 +1372,7 @@ async function main() {
         '/v1/versus?a=iphone&b=samsung',
         '/v1/lookup?url=https://example.com',
         '/v1/inspect?url=https://example.com',
+        '/v1/item-size/iphone-16',
       ]) {
         assert.equal(
           isAllowedByRobots(allowedTarget),

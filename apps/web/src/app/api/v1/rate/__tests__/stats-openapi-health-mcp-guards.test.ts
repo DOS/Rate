@@ -568,7 +568,72 @@ async function testOpenApiRouteGuards() {
 
 async function testHealthRouteGuards() {
   const healthRoute = await import('../../../health/route');
+  const openapiJsonRoute = await import('../openapi.json/route');
   const originalCommit = process.env.VERCEL_GIT_COMMIT_SHA;
+
+  const openapiRes = await openapiJsonRoute.GET(
+    new NextRequest('https://rate.vn/api/v1/rate/openapi.json')
+  );
+  assert.equal(openapiRes.status, 200);
+  type OpenApiHeaderSpec = {
+    description?: string;
+    schema?: { type?: string; example?: string | number };
+  };
+  const openapiSpec = (await openapiRes.json()) as {
+    paths?: Record<
+      string,
+      {
+        get?: {
+          responses?: Record<
+            string,
+            {
+              headers?: Record<string, OpenApiHeaderSpec>;
+            }
+          >;
+        };
+      }
+    >;
+  };
+  const healthResponses = openapiSpec.paths?.['/api/health']?.get?.responses;
+
+  function assertHealthHeaderParity(res: Response, statusCode: '200' | '503') {
+    const documentedHeaders: Record<string, OpenApiHeaderSpec> | undefined =
+      healthResponses?.[statusCode]?.headers;
+    assert.ok(
+      documentedHeaders,
+      `OpenAPI /api/health ${statusCode} must define headers`
+    );
+    for (const [headerName, expectedValue] of [
+      ['Cache-Control', 'no-store, max-age=0'],
+      ['X-Content-Type-Options', 'nosniff'],
+    ] as const) {
+      const runtimeValue = res.headers.get(headerName.toLowerCase());
+      assert.equal(
+        runtimeValue,
+        expectedValue,
+        `/api/health ${statusCode} runtime ${headerName} header mismatch`
+      );
+      const specHeader: OpenApiHeaderSpec | undefined =
+        Object.prototype.hasOwnProperty.call(documentedHeaders, headerName)
+          ? documentedHeaders[headerName]
+          : undefined;
+      assert.equal(
+        specHeader?.schema?.type,
+        'string',
+        `OpenAPI /api/health ${statusCode} ${headerName} schema.type must be string`
+      );
+      assert.equal(
+        specHeader?.schema?.example,
+        runtimeValue,
+        `OpenAPI /api/health ${statusCode} ${headerName} example must match runtime`
+      );
+      assert.ok(
+        typeof specHeader?.description === 'string' &&
+          specHeader.description.length > 0,
+        `OpenAPI /api/health ${statusCode} ${headerName} must include a description`
+      );
+    }
+  }
 
   try {
     // Healthy DB + clean commit SHA
@@ -578,7 +643,7 @@ async function testHealthRouteGuards() {
       '0123456789abcdef0123456789abcdef01234567';
     const okRes = await healthRoute.GET();
     assert.equal(okRes.status, 200);
-    assert.equal(okRes.headers.get('cache-control'), 'no-store, max-age=0');
+    assertHealthHeaderParity(okRes, '200');
     const okBody = (await okRes.json()) as {
       status: string;
       service: string;
@@ -618,10 +683,7 @@ async function testHealthRouteGuards() {
     failDatabaseReads = true;
     const degradedRes = await healthRoute.GET();
     assert.equal(degradedRes.status, 503);
-    assert.equal(
-      degradedRes.headers.get('cache-control'),
-      'no-store, max-age=0'
-    );
+    assertHealthHeaderParity(degradedRes, '503');
     const degradedBody = (await degradedRes.json()) as {
       status: string;
       checks: { database: string };

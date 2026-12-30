@@ -533,6 +533,7 @@ export async function OPTIONS() {
         RATE_LIMIT_WINDOW_SECONDS
       ),
       'X-Content-Type-Options': 'nosniff',
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     },
   });
   try {
