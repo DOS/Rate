@@ -224,26 +224,73 @@ function parseMediaRangeQ(params: string[]): number | null {
   return q;
 }
 
+const MAX_ACCEPT_HEADER_LENGTH = 2048;
+
+function splitUnquotedHeader(
+  input: string,
+  delimiter: string
+): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (ch === '\\') {
+        if (i + 1 >= input.length) return null;
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+
+  if (inQuotes) return null;
+  parts.push(input.slice(start));
+  return parts;
+}
+
 /**
  * RFC 9110 media-type `q` parser returning `true` ONLY when `text/markdown` is
  * explicitly present with `q > 0` and strictly greater than explicit `text/html`
  * quality. Wildcards (`*\/*`, `text\/*`) never match `text/markdown`.
  */
 export function prefersMarkdownAccept(acceptHeader: string | null): boolean {
-  if (typeof acceptHeader !== 'string' || acceptHeader.length === 0) {
+  if (
+    typeof acceptHeader !== 'string' ||
+    acceptHeader.length === 0 ||
+    acceptHeader.length > MAX_ACCEPT_HEADER_LENGTH
+  ) {
     return false;
   }
   if (!acceptHeader.toLowerCase().includes('text/markdown')) {
     return false;
   }
 
+  const ranges = splitUnquotedHeader(acceptHeader, ',');
+  if (ranges === null) {
+    return false;
+  }
+
   let markdownQ = -1;
   let htmlQ: number | null = null;
 
-  for (const rawRange of acceptHeader.slice(0, 2048).split(',')) {
+  for (const rawRange of ranges) {
     const trimmed = rawRange.trim();
     if (!trimmed) continue;
-    const [rawType, ...params] = trimmed.split(';');
+    const segments = splitUnquotedHeader(trimmed, ';');
+    if (segments === null) {
+      return false;
+    }
+    const [rawType, ...params] = segments;
     const mediaType = (rawType ?? '').trim().toLowerCase();
     if (mediaType !== 'text/markdown' && mediaType !== 'text/html') {
       continue;
