@@ -46,11 +46,18 @@ const INVALID_HEADER_CASES: Array<{ key: string; value: string }> = [
   { key: 'X-Test-Lf', value: 'bad\nvalue' },
   { key: 'X-Test-Nul', value: 'bad\0value' },
   { key: 'X-Test-Tab', value: 'bad\tvalue' },
+  { key: 'X-Test-Esc', value: 'bad\x1bvalue' },
   { key: 'X-Test-Us', value: 'bad\u001fvalue' },
   { key: 'X-Test-Del', value: 'bad\u007fvalue' },
   { key: 'X-Test-C1', value: 'bad\u0085value' },
   { key: 'X-Test-High-Surrogate', value: 'bad\uD800value' },
   { key: 'X-Test-Low-Surrogate', value: 'bad\uDC00value' },
+  { key: 'X-Test-Emoji', value: 'bad\u{1F600}value' },
+  { key: 'X-Test-Accented', value: 'caf\u00e9' },
+  { key: 'X-Test-Vietnamese', value: 'vi\u1ec7t' },
+  { key: 'X-Test-Line-Sep', value: 'bad\u2028value' },
+  { key: 'X-Test-Para-Sep', value: 'bad\u2029value' },
+  { key: 'X-Test-Nbsp', value: 'bad\u00a0value' },
 ];
 
 async function withInjectedCorsHeaders<T>(
@@ -137,9 +144,11 @@ describe('Well-known discovery header parity (DOS/Rate#6749)', () => {
     }
   });
 
-  it('rejects \\p{Cc} control characters and lone surrogates while keeping safe CORS headers on all 6 routes', async () => {
+  it('restricts CORS header values to printable ASCII on all 6 routes (DOS/Rate#6776)', async () => {
     const injected: Record<string, string> = {
       'X-Test-Safe': 'ok-value',
+      'X-Test-Ascii-Bounds': 'GET, OPTIONS; q=0.9 ~!@#$%^&*()_+',
+      'X-Test-Empty': '',
     };
     for (const { key, value } of INVALID_HEADER_CASES) {
       injected[key] = value;
@@ -152,7 +161,17 @@ describe('Well-known discovery header parity (DOS/Rate#6749)', () => {
           assert.equal(
             res.headers.get('x-test-safe'),
             'ok-value',
-            `${name} ${method} must copy valid string header values`
+            `${name} ${method} must copy valid printable ASCII header values`
+          );
+          assert.equal(
+            res.headers.get('x-test-ascii-bounds'),
+            'GET, OPTIONS; q=0.9 ~!@#$%^&*()_+',
+            `${name} ${method} must preserve printable ASCII boundary characters (0x20-0x7e)`
+          );
+          assert.equal(
+            res.headers.get('x-test-empty'),
+            '',
+            `${name} ${method} must preserve empty ASCII header values`
           );
           for (const { key } of INVALID_HEADER_CASES) {
             assert.equal(
