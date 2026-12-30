@@ -59,11 +59,12 @@ function buildErrorResponse(): NextResponse {
   return new NextResponse(
     'Service Unavailable: failed to generate llms.txt\n',
     {
-      status: 500,
+      status: 503,
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
+        'X-Robots-Tag': 'noindex',
       },
     }
   );
