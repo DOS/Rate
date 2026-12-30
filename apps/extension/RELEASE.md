@@ -40,6 +40,14 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 
 ### Tiếng Việt
 
+**Có gì mới (bản 2.1.3, 30/12/2026)**
+
+- Đại tu giao diện sang nền sáng (Light Theme) mặc định đồng bộ với rate.vn, kèm nút chuyển đổi Sáng / Tối tùy chọn ngay trên thanh công cụ Side Panel (lưu lại lựa chọn của bạn, không tự đổi tối theo hệ điều hành).
+- Rút gọn thẻ nổi Trust Pill thành 2 dòng kính mờ gọn gàng trên trang sản phẩm; phần phân tích chi tiết vẫn nằm đầy đủ trong Side Panel.
+- Thu gọn mục Quyền riêng tư & Cài đặt thành ngăn mở rộng mặc định đóng (đường dẫn máy chủ nằm trong mục Nâng cao), vẫn giữ đầy đủ thông tin minh bạch về dữ liệu khi bật đóng góp.
+- Làm gọn danh sách uy tín gian hàng: ẩn các chỉ số rủi ro chưa có dữ liệu và gom thông tin phụ trên một dòng dễ đọc hơn, đồng thời chuyển cảnh báo thanh toán (Checkout Guard) và màn hình chào mừng 4 bước sang nền sáng đồng nhất.
+- Không xin thêm bất kỳ quyền trình duyệt nào.
+
 **Có gì mới (bản 2.1.2, 26/12/2026)**
 
 - Giữ nguyên trạng thái đang tải hoặc lỗi tìm kiếm nhanh (kèm nút Thử lại) khi đổi ngôn ngữ VI / EN, đồng thời áp dụng ngôn ngữ đã lưu cho màn hình trống và lỗi ngay khi mở lại Side Panel.
@@ -75,6 +83,14 @@ Release-readiness check of the extension built from `dev` at `fc9b820d` on 2026-
 - Lựa chọn "Đóng góp phát hiện sản phẩm mới" ghi rõ những gì được gửi đi và vẫn tắt mặc định. Lần cài đầu tiên, tiện ích hỏi bạn một lần. Khi bật, tiện ích gửi một quan sát gọn (giá, tồn kho, SKU) thay cho số sao và lượt đánh giá; tắt là xóa mọi thứ đã gửi. TikTok chỉ còn chạy trên trang sản phẩm.
 
 ### English
+
+**What's new (version 2.1.3, 2026-12-30)**
+
+- Overhauled the extension UI to a crisp Light Theme by default matching rate.vn, with an optional persisted Light / Dark toggle in the Side Panel top bar (never auto-darkens from OS preference).
+- Streamlined the floating Trust Pill into a compact 2-row frosted badge on product pages; the full breakdown stays inside the Side Panel.
+- Collapsed the Privacy & Settings drawer by default (with the server endpoint nested under Advanced settings) while preserving full Chrome Web Store opt-in field disclosures.
+- Decluttered Merchant Trust Directory rows by omitting null risk sub-metrics and using compact middle-dot metadata lines, and updated Checkout Guard and the 4-step install onboarding to the matching Light Theme.
+- Zero new browser permissions requested.
 
 **What's new (version 2.1.2, 2026-12-26)**
 

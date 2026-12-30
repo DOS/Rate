@@ -1,0 +1,81 @@
+name: Package Chrome Extension ZIP
+
+on:
+  workflow_dispatch: {}
+  pull_request:
+    branches:
+      - dev
+    paths:
+      - apps/extension/manifest.json
+      - apps/extension/package.json
+      - apps/extension/scripts/build.mjs
+      - apps/extension/scripts/pack.mjs
+      - .github/workflows/package-extension.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  package-extension:
+    name: Package Extension ZIP (Chrome Web Store)
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify zip binary is available
+        run: |
+          if ! command -v zip >/dev/null 2>&1; then
+            echo "::error::zip command is required to package the extension artifact."
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @repo/shared-data
+        run: pnpm --filter @repo/shared-data build
+
+      - name: Package deterministic Chrome Web Store ZIP
+        run: pnpm --filter @repo/extension package:zip
+
+      - name: Compute SHA-256 checksum
+        run: |
+          set -euo pipefail
+          cd apps/extension/release
+          shopt -s nullglob
+          zips=(rate-extension-v*.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 rate-extension-v*.zip artifact, found ${#zips[@]}"
+            exit 1
+          fi
+          sha256sum "${zips[0]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload extension ZIP and checksum artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rate-extension-zip
+          path: |
+            apps/extension/release/rate-extension-v*.zip
+            apps/extension/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30

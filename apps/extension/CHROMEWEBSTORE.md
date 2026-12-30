@@ -1,7 +1,7 @@
 # Chrome Web Store Listing & Compliance - Rate Browser Extension (MV3)
 
-- **Last Updated:** 2026-12-26
-- **Current Version:** 2.1.2
+- **Last Updated:** 2026-12-30
+- **Current Version:** 2.1.3
 - **Category:** Shopping
 
 ---
@@ -70,6 +70,7 @@ This table lists exactly what `manifest.json` requests; `test-extension-pipeline
 
 The release checklist and the store changelog for the next upload, in Vietnamese and English, are in [`RELEASE.md`](./RELEASE.md).
 
+- **2.1.3 (2026-12-30):** Overhauled extension UI to a crisp Light Theme by default with an optional persisted dark-mode toggle in the Side Panel, streamlined the floating Trust Pill to 2 compact frosted rows, collapsed the Privacy & Settings drawer (with server URL tucked inside an advanced disclosure), decluttered Merchant Trust Directory rows into compact 2-line entries omitting null risk sub-metrics, and switched Checkout Guard and 4-step onboarding to the matching Light Theme. Zero new permissions requested.
 - **2.1.2 (2026-12-26):** Preserved quick-query loading/error state and retry callbacks across live `VI / EN` switches, applied hydrated saved locale to empty/error Side Panel views and raced onboarding loads, moved keyboard focus to step headings on transitions, added `aria-live` step announcements, improved dark/light accent color contrast to WCAG AA, scoped content-script overlay locale replays to matching request generations, and clarified offer prioritization copy. Zero new permissions requested.
 - **2.1.1 (2026-12-26):** Redesigned the install onboarding into a friendly 4-step feature walkthrough (price history and 22-store comparison, fake-discount radar and AI review filter, 5-second quick start, and anonymous community contribution with technical details tucked inside a collapsible disclosure). Defaulted UI language to Vietnamese (`vi`) across onboarding, Side Panel, and floating Trust Pill, with a live `VI / EN` switcher persisted in `chrome.storage.local`. Zero new permissions requested.
 - **2.1.0 (2026-12-25):** Added TikTok Shop rehydration JSON and DOM product extractor (title, VND price, original price, shop ID, star rating, review count, stock, SKU, selected variant) and an instant On-Page Quick Snapshot in the Side Panel for products not yet indexed on Rate. Zero new permissions requested.
