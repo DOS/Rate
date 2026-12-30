@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { isLeaderboardPath, waitForLeaderboardReady } from './leaderboard-ready';
 
 // DOS/Rate#2188 (AGENTS.md 0.8): every rating users see is stars on a 5-star
 // scale, never a bare number like "6.2" or "6.2/10". The seed stores expert
@@ -34,6 +35,46 @@ const printsNumber = (text: string, value: string) =>
 const TABLET_A = 'e2e-rated-tablet-a';
 const TABLET_B = 'e2e-rated-tablet-b';
 
+async function waitForPageReady(page: Page, path: string): Promise<void> {
+  if (isLeaderboardPath(path)) {
+    await waitForLeaderboardReady(page, path);
+    if (new URL(path, 'http://localhost').searchParams.has('cat')) {
+      // Wait for the category tab fetch (/api/leaderboard-rows) to settle;
+      // some seeded categories (for example tablets) can have 0 ranked rows
+      // and omit the .rate-scoreboard-dark podium.
+      await expect(
+        page.getByTestId('leaderboard-category-loading')
+      ).toHaveCount(0);
+      await expect(
+        page.getByTestId('leaderboard-category-error')
+      ).toHaveCount(0);
+      await page.evaluate(() => document.fonts.ready);
+    }
+    return;
+  }
+  await expect(page.locator('main')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-nav-progress-ready',
+    '1'
+  );
+  if (path.startsWith('/compare/') && path.includes('-vs-')) {
+    await expect(page.getByTestId('versus-verdict')).toBeVisible();
+  } else if (path.startsWith('/compare?')) {
+    await expect(
+      page.locator('[data-lazy-section="compare-hub"]')
+    ).toHaveAttribute('data-compare-hub-hydrated', 'true');
+  } else if (path === '/tablets' || path === '/smartphones') {
+    await expect(page.getByTestId('catalog-hero')).toBeVisible();
+    await expect(page.locator('#filterSliderForm')).toBeVisible();
+  } else if (path === '/deals') {
+    await expect(page.getByTestId('deals-hero-subtitle')).toBeVisible();
+  } else if (path === '/') {
+    await expect(page.locator('.hero-header')).toBeVisible();
+  }
+  await page.evaluate(() => document.fonts.ready);
+}
+
 const PAGES: ReadonlyArray<{ name: string; path: string }> = [
   { name: 'product', path: `/tablets/${TABLET_A}` },
   { name: 'phone product', path: '/smartphones/iphone-16-pro-max-256gb' },
@@ -55,7 +96,7 @@ for (const { name, path } of PAGES) {
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     expect((await page.goto(path))?.status(), path).toBe(200);
-    await page.waitForLoadState('networkidle');
+    await waitForPageReady(page, path);
 
     const text = await page.locator('body').innerText();
     expect(text).not.toMatch(TEN_POINT_TEXT);
@@ -111,7 +152,7 @@ test('the leaderboard, versus and service pages print the stars, not 8.4 or 8.6'
     '/vps-hosting/e2e-rated-vps',
   ]) {
     expect((await page.goto(path))?.status(), path).toBe(200);
-    await page.waitForLoadState('networkidle');
+    await waitForPageReady(page, path);
     const text = await page.locator('body').innerText();
     for (const value of ['8.4', '8.6']) {
       expect(printsNumber(text, value), `${path}: ${value}`).toBe(false);
@@ -169,7 +210,7 @@ test.describe('vi', () => {
       await page.setViewportSize({ width: 1280, height: 900 });
       expect((await page.goto(path))?.status(), path).toBe(200);
       await expect(page.locator('html')).toHaveAttribute('lang', 'vi');
-      await page.waitForLoadState('networkidle');
+      await waitForPageReady(page, path);
       const text = await page.locator('body').innerText();
       expect(text).not.toMatch(TEN_POINT_TEXT);
       expect(POINT_WORDS.exec(text)?.[0] ?? null).toBeNull();
