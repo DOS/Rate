@@ -964,6 +964,7 @@ function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
       },
       404,
       {
+        'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
         'Cache-Control': 'no-store',
         'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
       }
@@ -1069,6 +1070,7 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
       },
       404,
       {
+        'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
         'Cache-Control': 'no-store',
         'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,
       }
@@ -1120,6 +1122,7 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
         },
         405,
         {
+          'Access-Control-Expose-Headers': API_SUBDOMAIN_CORS_EXPOSE_HEADERS,
           Allow: 'GET, HEAD, OPTIONS',
           'Cache-Control': 'no-store',
           'Content-Signal': PUBLIC_CONTENT_SIGNAL_HEADER,

@@ -519,6 +519,10 @@ async function main() {
       `mcp.rate.vn${blockedPath} must return JSON`
     );
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      res.headers.get('access-control-expose-headers'),
+      'Content-Signal, Link'
+    );
     assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
@@ -995,7 +999,10 @@ async function main() {
     assert.equal(postRes.status, 405);
     assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
     assert.equal(postRes.headers.get('access-control-allow-origin'), '*');
-    assert.equal(postRes.headers.get('access-control-expose-headers'), null);
+    assert.equal(
+      postRes.headers.get('access-control-expose-headers'),
+      expectedApiSubdomainExposeHeaders
+    );
     assert.equal(
       postRes.headers.get('content-signal'),
       expectedApiSubdomainContentSignal
@@ -1299,6 +1306,10 @@ async function main() {
       'application/json; charset=utf-8'
     );
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(
+      res.headers.get('access-control-expose-headers'),
+      expectedApiSubdomainExposeHeaders
+    );
     assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
