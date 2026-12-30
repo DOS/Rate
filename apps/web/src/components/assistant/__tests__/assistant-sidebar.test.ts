@@ -1224,7 +1224,25 @@ function testSidebarSsrAndStaticGuards(): void {
   );
   assert.match(
     sidebarSrc,
-    /return \(\) => \{\s*abortActiveStreamAndInterrupt\(\);\s*if \(isDesktopRef\.current\) \{\s*restoreTriggerFocus\(previousFocusRef\.current\);\s*\}\s*\};/
+    /return \(\) => \{\s*abortActiveStreamAndInterrupt\(\);\s*restoreTriggerFocus\(previousFocusRef\.current\);\s*\};/
+  );
+  // Capture previousFocusRef before showModal() runs, guard Strict Mode stale close events,
+  // and keep Safari backdrop light-dismiss aligned with inline overlay dismissal order.
+  const focusOriginIdx = sidebarSrc.indexOf('previousFocusRef.current =');
+  const showModalIdx = sidebarSrc.indexOf('dialog.showModal()');
+  assert.ok(
+    focusOriginIdx !== -1 &&
+      showModalIdx !== -1 &&
+      focusOriginIdx < showModalIdx,
+    'previousFocusRef must be captured in an effect declared before dialog.showModal()'
+  );
+  assert.match(
+    sidebarSrc,
+    /const onNativeClose = \(\) => \{\s*if \(dialog\.open\) return;/
+  );
+  assert.match(
+    sidebarSrc,
+    /if \(shouldClose && !handleDismissInlineOverlayRef\.current\(\)\) \{\s*safeCloseNativeModalDialog\(dialog\);\s*\}/
   );
   assert.match(
     sidebarSrc,

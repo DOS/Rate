@@ -2982,6 +2982,8 @@ export default function JReviewsSection({
   const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<
     string | null
   >(null);
+  const confirmDeleteReviewIdRef = useRef<string | null>(confirmDeleteReviewId);
+  confirmDeleteReviewIdRef.current = confirmDeleteReviewId;
   const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
   const [editV1Star, setEditV1Star] = useState<number>(5);
   const [editV1Variation, setEditV1Variation] = useState<string>('');
@@ -4589,6 +4591,14 @@ export default function JReviewsSection({
       }, JREVIEWS_FETCH_TIMEOUT_MS);
       return deleteController.signal;
     };
+    const closeDeleteConfirmOnError = () => {
+      if (confirmDeleteReviewIdRef.current === reviewId) {
+        safeCloseNativeModalDialog(deleteDialogRef.current);
+      }
+      setConfirmDeleteReviewId((prev) =>
+        resolveNextReviewDialogIdAfterDelete(prev, reviewId)
+      );
+    };
     try {
       const headers = await jsonWriteHeaders();
       if (!mountedRef.current) return;
@@ -4607,9 +4617,11 @@ export default function JReviewsSection({
         storage: getBrowserLocalStorage(),
         isMounted: () => mountedRef.current,
         onAuth: () => {
+          closeDeleteConfirmOnError();
           setMutationError(t('errLoginRequired'));
         },
         onError: (code) => {
+          closeDeleteConfirmOnError();
           setMutationError(t(submitErrorKey(code, 'errDeleteFailed')));
         },
         onSuccess: () => {
@@ -4646,6 +4658,7 @@ export default function JReviewsSection({
       });
     } catch {
       if (mountedRef.current) {
+        closeDeleteConfirmOnError();
         setMutationError(t('errNetworkFailed'));
       }
     } finally {

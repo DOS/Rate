@@ -4526,8 +4526,6 @@ export default function AssistantSidebar({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef<boolean>(true);
-  const isDesktopRef = useRef<boolean>(isDesktop);
-  isDesktopRef.current = isDesktop;
   const closingRef = useRef<boolean>(false);
   const pressedOutsideRef = useRef<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -4719,6 +4717,53 @@ export default function AssistantSidebar({
   const handleCloseRef = useRef(handleClose);
   handleCloseRef.current = handleClose;
 
+  // Close inline overlays first, then the sidebar, cleanly on Escape or backdrop click.
+  const handleDismissInlineOverlay = useCallback((): boolean => {
+    const action = resolveAssistantEscapeAction({
+      intentPreviewOpen,
+      hasCustomWatchDraft: Boolean(customWatchDraft),
+    });
+    if (action === 'dismiss_intent_preview') {
+      intentParseAbortRef.current?.abort();
+      intentParseAbortRef.current = null;
+      setIntentParsing(false);
+      setIntentPreviewOpen(false);
+      try {
+        intentTriggerBtnRef.current?.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors in headless environments.
+      }
+      return true;
+    }
+    if (action === 'dismiss_custom_watch') {
+      setCustomWatchDraft(null);
+      return true;
+    }
+    return false;
+  }, [customWatchDraft, intentPreviewOpen]);
+
+  const handleDismissInlineOverlayRef = useRef(handleDismissInlineOverlay);
+  handleDismissInlineOverlayRef.current = handleDismissInlineOverlay;
+
+  // Capture focus origin BEFORE showModal() moves focus inside the dialog, and
+  // restore focus on unmount in both modes (covers Ctrl/Cmd+J direct unmount
+  // and mobile menu triggers that hide on activation).
+  useEffect(() => {
+    try {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      inputRef.current?.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus errors in headless environments.
+    }
+    return () => {
+      abortActiveStreamAndInterrupt();
+      restoreTriggerFocus(previousFocusRef.current);
+    };
+  }, [abortActiveStreamAndInterrupt]);
+
   // Overlay drawer (< 1680px) uses native modal <dialog> (top layer, inert page,
   // focus containment, ::backdrop, Escape, and focus return). Attach the pointer
   // light-dismiss fallback only where `closedBy` is unsupported (Safari).
@@ -4745,6 +4790,7 @@ export default function AssistantSidebar({
     }
 
     const onNativeClose = () => {
+      if (dialog.open) return;
       pressedOutsideRef.current = false;
       try {
         dialog.returnValue = '';
@@ -4765,7 +4811,7 @@ export default function AssistantSidebar({
         const shouldClose =
           pressedOutsideRef.current && isPointerOutsideDialog(event, dialog);
         pressedOutsideRef.current = false;
-        if (shouldClose) {
+        if (shouldClose && !handleDismissInlineOverlayRef.current()) {
           safeCloseNativeModalDialog(dialog);
         }
       };
@@ -4790,53 +4836,6 @@ export default function AssistantSidebar({
       safeCloseNativeModalDialog(dialog);
     };
   }, [isDesktop]);
-
-  // Capture focus origin on mount for push mode (>= 1680px). Native modal <dialog>
-  // manages focus entry and return in overlay mode (< 1680px).
-  useEffect(() => {
-    try {
-      previousFocusRef.current =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
-      if (isDesktopRef.current) {
-        inputRef.current?.focus({ preventScroll: true });
-      }
-    } catch {
-      // Ignore focus errors in headless environments.
-    }
-    return () => {
-      abortActiveStreamAndInterrupt();
-      if (isDesktopRef.current) {
-        restoreTriggerFocus(previousFocusRef.current);
-      }
-    };
-  }, [abortActiveStreamAndInterrupt]);
-
-  // Close inline overlays first, then the sidebar, cleanly on Escape.
-  const handleDismissInlineOverlay = useCallback((): boolean => {
-    const action = resolveAssistantEscapeAction({
-      intentPreviewOpen,
-      hasCustomWatchDraft: Boolean(customWatchDraft),
-    });
-    if (action === 'dismiss_intent_preview') {
-      intentParseAbortRef.current?.abort();
-      intentParseAbortRef.current = null;
-      setIntentParsing(false);
-      setIntentPreviewOpen(false);
-      try {
-        intentTriggerBtnRef.current?.focus({ preventScroll: true });
-      } catch {
-        // Ignore focus errors in headless environments.
-      }
-      return true;
-    }
-    if (action === 'dismiss_custom_watch') {
-      setCustomWatchDraft(null);
-      return true;
-    }
-    return false;
-  }, [customWatchDraft, intentPreviewOpen]);
 
   const handleDialogCancel = useCallback(
     (event: SyntheticEvent<HTMLDialogElement>) => {

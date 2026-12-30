@@ -247,4 +247,31 @@ describe('JReviewsSection delete confirmation native <dialog> (DOS/Rate#6950)', 
     assert.equal(safeCloseNativeModalDialog(fake3.dialog), false);
     assert.equal(fake3.getCloseCalls(), 1);
   });
+
+  it('closes the delete confirm dialog on auth, HTTP, and network errors so review-mutation-error stays reachable', () => {
+    const start = jreviewsSrc.indexOf(
+      'async function handleConfirmDelete(reviewId: string)'
+    );
+    assert.notEqual(start, -1);
+    const bodyEnd = jreviewsSrc.indexOf('// The compact summary card', start);
+    assert.notEqual(bodyEnd, -1);
+    const block = jreviewsSrc.slice(start, bodyEnd);
+
+    assert.match(
+      block,
+      /const closeDeleteConfirmOnError = \(\) => \{\s*if \(confirmDeleteReviewIdRef\.current === reviewId\) \{\s*safeCloseNativeModalDialog\(deleteDialogRef\.current\);\s*\}\s*setConfirmDeleteReviewId\(\(prev\) =>\s*resolveNextReviewDialogIdAfterDelete\(prev,\s*reviewId\)\s*\);\s*\};/
+    );
+    assert.match(
+      block,
+      /onAuth:\s*\(\) => \{\s*closeDeleteConfirmOnError\(\);\s*setMutationError\(t\('errLoginRequired'\)\);/
+    );
+    assert.match(
+      block,
+      /onError:\s*\(code\) => \{\s*closeDeleteConfirmOnError\(\);\s*setMutationError\(t\(submitErrorKey\(code,\s*'errDeleteFailed'\)\)\);/
+    );
+    assert.match(
+      block,
+      /catch\s*\{\s*if \(mountedRef\.current\) \{\s*closeDeleteConfirmOnError\(\);\s*setMutationError\(t\('errNetworkFailed'\)\);/
+    );
+  });
 });
