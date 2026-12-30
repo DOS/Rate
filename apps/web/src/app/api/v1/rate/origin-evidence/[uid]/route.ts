@@ -1050,7 +1050,10 @@ function buildNotFoundResponse(rateLimitLimit: number): NextResponse {
 export async function OPTIONS() {
   const response = new NextResponse(
     null,
-    buildNullProtoResponseInit(204, EVIDENCE_NOSNIFF_HEADERS)
+    buildNullProtoResponseInit(204, {
+      ...EVIDENCE_NOSNIFF_HEADERS,
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    })
   );
   try {
     const existing = response.headers.get('X-Content-Type-Options');

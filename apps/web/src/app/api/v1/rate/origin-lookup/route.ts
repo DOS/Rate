@@ -731,6 +731,7 @@ export async function OPTIONS() {
         INSPECT_ORIGIN_LOOKUP_MAX_REQUESTS,
         INSPECT_ORIGIN_LOOKUP_WINDOW_SECONDS
       ),
+      [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     },
   });
   try {
