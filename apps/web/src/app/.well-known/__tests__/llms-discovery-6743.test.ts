@@ -259,7 +259,7 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
       );
     });
 
-    it(`${target.label} rejects control chars and lone surrogates on CORS headers while passing clean values`, async () => {
+    it(`${target.label} restricts CORS header values to printable ASCII while passing clean values (DOS/Rate#6776)`, async () => {
       const invalidCases: Array<{ key: string; value: string }> = [
         { key: 'X-Test-Cr', value: 'bad\rvalue' },
         { key: 'X-Test-Lf', value: 'bad\nvalue' },
@@ -271,10 +271,18 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
         { key: 'X-Test-C1', value: 'bad\u0085value' },
         { key: 'X-Test-High-Surrogate', value: 'bad\uD800value' },
         { key: 'X-Test-Low-Surrogate', value: 'bad\uDC00value' },
+        { key: 'X-Test-Emoji', value: 'bad\u{1F600}value' },
+        { key: 'X-Test-Accented', value: 'caf\u00e9' },
+        { key: 'X-Test-Vietnamese', value: 'vi\u1ec7t' },
+        { key: 'X-Test-Line-Sep', value: 'bad\u2028value' },
+        { key: 'X-Test-Para-Sep', value: 'bad\u2029value' },
+        { key: 'X-Test-Nbsp', value: 'bad\u00a0value' },
       ];
       const mockedCors: Record<string, string> = {
         'Access-Control-Allow-Origin': '*',
         'X-Test-Safe': 'ok-value',
+        'X-Test-Ascii-Bounds': 'GET, OPTIONS; q=0.9 ~!@#$%^&*()_+',
+        'X-Test-Empty': '',
       };
       for (const { key, value } of invalidCases) {
         mockedCors[key] = value;
@@ -308,6 +316,16 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
               res.headers.get('x-test-safe'),
               'ok-value',
               `${target.label} ${method} must pass through clean custom CORS header`
+            );
+            assert.equal(
+              res.headers.get('x-test-ascii-bounds'),
+              'GET, OPTIONS; q=0.9 ~!@#$%^&*()_+',
+              `${target.label} ${method} must preserve printable ASCII boundary characters (0x20-0x7e)`
+            );
+            assert.equal(
+              res.headers.get('x-test-empty'),
+              '',
+              `${target.label} ${method} must preserve empty ASCII header values`
             );
             assert.equal(
               res.headers.get('content-signal'),

@@ -4,9 +4,7 @@ import { MCP_DISCOVERY_CORS_HEADERS } from '@/server/rate/mcp';
 export const dynamic = 'force-static';
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-const CONTROL_CHAR_RE = /\p{Cc}/u;
-const HAS_LONE_SURROGATE_RE =
-  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7e]*$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SECURITY_TXT_EXPIRES_MS = 180 * 86400_000;
 
@@ -32,8 +30,7 @@ function assembleCorsHeaders(): Record<string, string> {
       ];
       if (
         typeof value === 'string' &&
-        !CONTROL_CHAR_RE.test(value) &&
-        !HAS_LONE_SURROGATE_RE.test(value)
+        PRINTABLE_ASCII_HEADER_VALUE_RE.test(value)
       ) {
         headers[key] = value;
       }
