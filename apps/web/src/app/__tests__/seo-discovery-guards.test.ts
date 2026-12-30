@@ -428,7 +428,7 @@ async function main(): Promise<void> {
     }
   }
 
-  // 7. llms.txt/route.ts success headers and defensive 500 fallback
+  // 7. llms.txt/route.ts success headers and defensive 503 fallback
   {
     const okRes = await llmsMod.GET();
     assert.equal(okRes.status, 200);
@@ -444,7 +444,7 @@ async function main(): Promise<void> {
     const okBody = await okRes.text();
     assert.ok(okBody.length > 0 && okBody.includes('/api/mcp'));
 
-    // Trigger an unexpected throw during header assembly to verify 500 fallback
+    // Trigger an unexpected throw during header assembly to verify 503 fallback
     const origObjectKeys = Object.keys;
     let threwOnce = false;
     try {
@@ -457,13 +457,14 @@ async function main(): Promise<void> {
       }) as typeof Object.keys;
       const errRes = await llmsMod.GET();
       assert.equal(threwOnce, true);
-      assert.equal(errRes.status, 500);
+      assert.equal(errRes.status, 503);
       assert.equal(
         errRes.headers.get('content-type'),
         'text/plain; charset=utf-8'
       );
       assert.equal(errRes.headers.get('cache-control'), 'no-store');
       assert.equal(errRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(errRes.headers.get('x-robots-tag'), 'noindex');
       const errBody = await errRes.text();
       assert.equal(
         errBody.includes('simulated header assembly failure'),
