@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { waitForRouteReady } from './leaderboard-ready';
 
 // axe reports text drawn on a CSS gradient as "incomplete", not as a
 // violation, so a11y.spec.ts cannot catch a bad colour inside the dark
@@ -33,7 +34,13 @@ for (const path of PAGES) {
   }) => {
     const res = await page.goto(path);
     expect(res?.status()).toBe(200);
-    await page.waitForLoadState('networkidle');
+    await waitForRouteReady(page, path);
+    if (path === '/leaderboard?cat=smartphones') {
+      // Wait for the Top 3 podium dark surface (.rate-scoreboard-dark) that
+      // renders after /api/leaderboard-rows resolves.
+      await expect(page.locator('.rate-scoreboard-dark').first()).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+    }
     const surfaces = page.locator(DARK_SURFACES);
     expect(
       await surfaces.count(),

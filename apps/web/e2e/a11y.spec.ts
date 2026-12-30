@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
+import { waitForRouteReady } from './leaderboard-ready';
 
 // WCAG 2.2 A/AA checks with axe on every public page (seeded in
 // apps/web/e2e/seed.sql), color-contrast included (DOS/Rate#362), at desktop
@@ -77,7 +78,7 @@ for (const theme of THEMES) {
         const res = await page.goto(path);
         expect(res?.status()).toBe(status);
         // Scan the hydrated page: effects add DOM after load.
-        await page.waitForLoadState('networkidle');
+        await waitForRouteReady(page, path);
         const { violations } = await new AxeBuilder({ page })
           .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
           .analyze();
@@ -133,7 +134,7 @@ for (const lang of ['vi', 'en'] as const) {
         .context()
         .addCookies([{ name: 'NEXT_LOCALE', value: lang, url: baseURL! }]);
       await page.goto(path);
-      await page.waitForLoadState('networkidle');
+      await waitForRouteReady(page, path);
       const found = await page.evaluate((texts) => {
         const bad: string[] = [];
         let count = 0;

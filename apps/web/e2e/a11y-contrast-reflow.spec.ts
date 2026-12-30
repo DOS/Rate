@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { waitForLeaderboardReady } from './leaderboard-ready';
 
 // DOS/Rate#2301: the expert verdict label reads on the light card.
 // DOS/Rate#2305: the rank 3 badge reaches 4.5:1 across its gradient.
@@ -46,7 +47,7 @@ test('the rank 3 badge gradient keeps white text at 4.5:1', async ({
   page,
 }) => {
   await page.goto('/leaderboard');
-  await page.waitForLoadState('networkidle');
+  await waitForLeaderboardReady(page, '/leaderboard');
   const badge = page.locator('[data-slot="badge"]', { hasText: /#3/ }).first();
   test.skip((await badge.count()) === 0, 'seed has fewer than three ranks');
   const image = await badge.evaluate(
