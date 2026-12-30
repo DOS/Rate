@@ -359,6 +359,16 @@ function assertOgOperationContract(
     '60;w=60',
     `${sourceLabel}: /og 429 must document RateLimit-Policy: 60;w=60`
   );
+  assert.equal(
+    resp429.headers?.['Access-Control-Expose-Headers']?.schema?.example,
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+    `${sourceLabel}: /og 429 must document Access-Control-Expose-Headers`
+  );
+  assert.equal(
+    resp429.headers?.['X-Rate-Data-Freshness'],
+    undefined,
+    `${sourceLabel}: /og 429 does not emit X-Rate-Data-Freshness`
+  );
 
   // Strict copy hygiene
   const serialized = JSON.stringify(ogGet);
@@ -489,6 +499,8 @@ function assertMarkdownOperationContract(
   assert.match(resp429?.description ?? '', /code: "RATE_LIMIT_EXCEEDED"/);
   assert.match(resp429?.description ?? '', /120;w=60/);
   assert.match(resp429?.description ?? '', /60;w=60/);
+  assert.match(resp429?.description ?? '', /X-Rate-Data-Freshness:\s*unknown/i);
+  assert.match(resp429?.description ?? '', /Access-Control-Expose-Headers/i);
   assert.equal(resp429?.headers?.['Retry-After']?.schema?.example, 60);
   assert.equal(resp429?.headers?.['RateLimit-Limit']?.schema?.example, 120);
   assert.equal(resp429?.headers?.['RateLimit-Remaining']?.schema?.example, 0);
@@ -500,6 +512,16 @@ function assertMarkdownOperationContract(
   assert.match(
     resp429?.headers?.['RateLimit-Policy']?.description ?? '',
     /60;w=60/
+  );
+  assert.equal(
+    resp429?.headers?.['X-Rate-Data-Freshness']?.schema?.example,
+    'unknown',
+    `${sourceLabel}: /markdown 429 must document X-Rate-Data-Freshness: unknown`
+  );
+  assert.equal(
+    resp429?.headers?.['Access-Control-Expose-Headers']?.schema?.example,
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+    `${sourceLabel}: /markdown 429 must document Access-Control-Expose-Headers`
   );
 
   // 500
@@ -870,6 +892,11 @@ describe('Wave 185 OpenAPI parity for /api/v1/rate/og and /api/v1/rate/markdown 
       assert.equal(direct429.headers.get('ratelimit-policy'), '120;w=60');
       assert.equal(direct429.headers.get('ratelimit-limit'), '120');
       assert.equal(direct429.headers.get('ratelimit-remaining'), '0');
+      assert.equal(direct429.headers.get('x-rate-data-freshness'), 'unknown');
+      assert.equal(
+        direct429.headers.get('access-control-expose-headers'),
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+      );
       assert.ok(direct429.headers.get('retry-after'));
       const direct429Body = (await direct429.json()) as Record<string, unknown>;
       assert.equal(direct429Body.ok, false);
@@ -902,6 +929,11 @@ describe('Wave 185 OpenAPI parity for /api/v1/rate/og and /api/v1/rate/markdown 
       assert.equal(combo429.headers.get('ratelimit-policy'), '60;w=60');
       assert.equal(combo429.headers.get('ratelimit-limit'), '60');
       assert.equal(combo429.headers.get('ratelimit-remaining'), '0');
+      assert.equal(combo429.headers.get('x-rate-data-freshness'), 'unknown');
+      assert.equal(
+        combo429.headers.get('access-control-expose-headers'),
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+      );
       assert.ok(combo429.headers.get('retry-after'));
       const combo429Body = (await combo429.json()) as Record<string, unknown>;
       assert.equal(combo429Body.ok, false);
