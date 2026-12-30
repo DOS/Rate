@@ -1287,6 +1287,9 @@ async function main() {
           'Allow: /v1/origin-evidence/',
           'Allow: /v1/chains/',
           'Allow: /v1/item-size/',
+          'Allow: /v1/reviews?',
+          'Allow: /v1/requests$',
+          'Allow: /v1/requests?',
           'Allow: /v1/combo-cart$',
           'Allow: /v1/combo-cart?',
           'Allow: /v1/og?',
@@ -1373,6 +1376,9 @@ async function main() {
         '/v1/lookup?url=https://example.com',
         '/v1/inspect?url=https://example.com',
         '/v1/item-size/iphone-16',
+        '/v1/reviews?slug=iphone-16',
+        '/v1/requests',
+        '/v1/requests?sort=votes',
       ]) {
         assert.equal(
           isAllowedByRobots(allowedTarget),
@@ -1400,7 +1406,14 @@ async function main() {
         '/v1/extension/lookup',
         '/v1/telemetry/item-view',
         '/v1/watchlist',
+        '/v1/reviews',
+        '/v1/reviews/',
         '/v1/reviews/my-ids',
+        '/v1/reviews/my-values',
+        '/v1/reviews/11111111-2222-3333-4444-555555555555/vote',
+        '/v1/requests/',
+        '/v1/requests/my-watches',
+        '/v1/requests/11111111-2222-3333-4444-555555555555',
       ]) {
         assert.equal(
           isAllowedByRobots(disallowedTarget),
