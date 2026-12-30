@@ -3,7 +3,12 @@ import { expect, test, type Page } from '@playwright/test';
 type GroupCheck =
   | string
   | RegExp
-  | { readonly name: string | RegExp; readonly lazySection: string };
+  | { readonly name: string | RegExp; readonly lazySection: string }
+  | {
+      readonly name: string | RegExp;
+      readonly openTrigger: string;
+      readonly readySelector: string;
+    };
 
 // Single-select pill groups across the site are named groups that expose the
 // pressed choice, not only its colour (DOS/Rate#1069).
@@ -18,7 +23,16 @@ const PAGES: { path: string; groups: GroupCheck[] }[] = [
       { name: 'Chu kỳ sử dụng', lazySection: 'value-calculator' },
     ],
   },
-  { path: '/deals', groups: [/Ngành hàng/] },
+  {
+    path: '/deals',
+    groups: [
+      {
+        name: /Ngành hàng/,
+        openTrigger: '[data-testid="deals-filter-sheet-trigger"]',
+        readySelector: '[data-testid="deals-filter-sheet"]',
+      },
+    ],
+  },
   {
     path: '/merchants',
     groups: ['Lọc theo sàn', 'Lọc theo rủi ro đánh giá'],
@@ -56,7 +70,12 @@ for (const { path, groups } of PAGES) {
           ? check
           : check.name;
       if (typeof check === 'object' && !(check instanceof RegExp)) {
-        await revealLazySectionIfPresent(page, check.lazySection);
+        if ('lazySection' in check) {
+          await revealLazySectionIfPresent(page, check.lazySection);
+        } else if ('openTrigger' in check) {
+          await page.locator(check.openTrigger).click();
+          await expect(page.locator(check.readySelector)).toBeVisible();
+        }
       }
       await expect(await pressedIn(page, name)).toHaveCount(1);
     }

@@ -551,7 +551,6 @@ export default function DealFinderSsrFacade({
               variant="ghost"
               size="sm"
               data-testid="deals-clear-filters-btn"
-              data-facade-empty-reset="true"
               className="min-h-[44px] text-[12px] font-semibold whitespace-nowrap text-ink-danger sm:min-h-8"
             >
               {t('clearFiltersBtn')}
