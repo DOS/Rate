@@ -859,7 +859,7 @@ function pickDefaultItemVariant(
 }
 
 /** Each size's product and offers from the 180 s caches the Item page shares. */
-const readItemSize = async (variant: RateItemVariant) => {
+const readItemSizeFromCache = async (variant: RateItemVariant) => {
   const product = await getCachedMasterProductBySlug(variant.slug);
   if (!product) return null;
   return { product, offers: await getCachedMasterProductOffers(product.id) };
@@ -891,8 +891,8 @@ async function defaultResolveProductTruthCardWithStatus(
   let product = null;
   let resolvedViaItemModel = false;
   const variantFreshnessCandidates: string[] = [];
-  const readItemSizeWithFreshness = async (variant: RateItemVariant) => {
-    const size = await readItemSize(variant);
+  const readItemSize = async (variant: RateItemVariant) => {
+    const size = await readItemSizeFromCache(variant);
     if (!size) return null;
     const newestVariantFreshness = resolveNewestFreshnessIso([
       safeExtractRecordsFreshness(size.product),
@@ -957,7 +957,7 @@ async function defaultResolveProductTruthCardWithStatus(
             if (variants.length > 1) {
               itemGroupStats = await freshItemGroupStats(
                 variants,
-                readItemSizeWithFreshness
+                readItemSize
               );
             }
           }
@@ -988,7 +988,7 @@ async function defaultResolveProductTruthCardWithStatus(
             if (variants.length > 1) {
               itemGroupStats = await freshItemGroupStats(
                 variants,
-                readItemSizeWithFreshness
+                readItemSize
               );
             }
           }
