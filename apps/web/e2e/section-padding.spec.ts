@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test';
 
-// Regression guard for DOS/Rate#3798:
-// Legacy `section { padding: 80px 0 80px; }` must live inside
-// `@layer bootstrap-reboot` so Tailwind padding utilities on <section>
-// elements win cleanly without `!`, while unstyled legacy <section>
-// elements still receive the 80px 0 80px fallback.
+// Regression guard for DOS/Rate#3798, updated by DOS/Rate#6940:
+// Default `section { padding-block: clamp(2rem, 4vw, 3.25rem); }` must live
+// inside `@layer bootstrap-reboot` so Tailwind padding utilities on <section>
+// elements win cleanly without `!`, while unstyled <section> elements still
+// receive the balanced fluid vertical fallback.
 const PRODUCT = '/smartphones/iphone-16-pro-max-256gb';
 
 test('product detail hero section and social signals card compute balanced Tailwind padding on mobile and desktop', async ({
@@ -71,7 +71,8 @@ test('product detail hero section and social signals card compute balanced Tailw
     left: 24,
   });
 
-  // Unstyled legacy <section> still inherits 80px 0 80px from @layer bootstrap-reboot.
+  // Unstyled <section> inherits padding-block: clamp(2rem, 4vw, 3.25rem) from
+  // @layer bootstrap-reboot (4vw at 1280px = 51.2px).
   const legacyPadding = await page.evaluate(() => {
     const el = document.createElement('section');
     document.body.appendChild(el);
@@ -85,12 +86,10 @@ test('product detail hero section and social signals card compute balanced Tailw
     el.remove();
     return result;
   });
-  expect(legacyPadding).toEqual({
-    top: 80,
-    right: 0,
-    bottom: 80,
-    left: 0,
-  });
+  expect(legacyPadding.top).toBeCloseTo(51.2, 1);
+  expect(legacyPadding.bottom).toBeCloseTo(51.2, 1);
+  expect(legacyPadding.right).toBe(0);
+  expect(legacyPadding.left).toBe(0);
 });
 
 test('leaderboard main section preserves horizontal Tailwind padding', async ({
