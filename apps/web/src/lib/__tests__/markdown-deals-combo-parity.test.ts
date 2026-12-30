@@ -114,6 +114,7 @@ function testRenderDealsMarkdownFullParity(): void {
         claimedDiscountPct: 17,
         fakeMarkupPct: 0,
         jreviewsScore10: 9.2,
+        ratingSource: 'expert',
         explanationVi: 'Below market median.',
       },
       {
@@ -144,6 +145,7 @@ function testRenderDealsMarkdownFullParity(): void {
         claimedDiscountPct: 0,
         fakeMarkupPct: 0,
         jreviewsScore10: 8.4,
+        ratingSource: 'expert',
         explanationVi: 'Competitive rate.',
       },
     ],
