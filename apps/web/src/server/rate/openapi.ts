@@ -1942,6 +1942,15 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 renders per minute OG quota (`60;w=60`).',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
               }
             ),
             '500': errorResponse(
@@ -2126,7 +2135,7 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '429': errorResponse(
-              'More than 120 direct Markdown API requests per minute from this client IP (`RateLimit-Policy: 120;w=60`), or 60 requests per minute for `/combo-cart?items=...` (`RateLimit-Policy: 60;w=60`). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `X-Robots-Tag: noindex`.',
+              'More than 120 direct Markdown API requests per minute from this client IP (`RateLimit-Policy: 120;w=60`), or 60 requests per minute for `/combo-cart?items=...` (`RateLimit-Policy: 60;w=60`). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Robots-Tag: noindex`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`, and `X-Rate-Data-Freshness: unknown` (all exposed in `Access-Control-Expose-Headers`).',
               {
                 'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
                 'X-Content-Type-Options': {
@@ -2161,6 +2170,21 @@ function buildBaseRateOpenApiSpec(
                   description:
                     'Structured RFC RateLimit-Policy header advertising quota and window duration in seconds (`120;w=60` for direct Markdown requests, `60;w=60` for `/combo-cart?items=...`).',
                   schema: { type: 'string', example: '120;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry, rate-limit, and freshness response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
                 },
               }
             ),
@@ -2862,7 +2886,21 @@ function buildBaseRateOpenApiSpec(
               'An Item slug with several sizes (`code: "SIZE_REQUIRED"`), an account without a confirmed email (`code: "EMAIL_NOT_VERIFIED"`), or a non-retail place/organization entity (`code: "NON_RETAIL_ENTITY"`).'
             ),
             '429': errorResponse(
-              'More than 100 active alerts (`code: "RATE_LIMITED"`).'
+              'More than 100 active alerts (`code: "RATE_LIMITED"`). Enforced by the `rate.upsert_price_alert` database quota cap (SQLSTATE `54000`), not a sliding-window HTTP rate limiter, so `RateLimit-*` headers (`RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`) are omitted.',
+              {
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying after hitting the 100-active-alert quota.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes `Retry-After` to cross-origin browsers on 429 responses (omitting `RateLimit-*`).',
+                  schema: { type: 'string', example: 'Retry-After' },
+                },
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+              }
             ),
             '502': errorResponse(
               'The alert could not be stored (database error); nothing was saved.'
@@ -4351,6 +4389,21 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the shared 30 requests per minute inspect quota (`30;w=60`).',
                   schema: { type: 'string', example: '30;w=60' },
                 },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry, rate-limit, and freshness response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
               }
             ),
             '500': publicNoStoreErrorResponse(
@@ -4791,10 +4844,54 @@ function buildBaseRateOpenApiSpec(
             '400': publicNoStoreErrorResponse(
               'Missing, over-length (> 64 raw characters), malformed, alphanumeric serial, or invalid-checksum GTIN (`code: "INVALID_GTIN"`), rejected 15/16-digit IMEI/IMEISV or IMEI-prefixed string (`code: "IMEI_NOT_ALLOWED"`), or an invalid, oversized, or malformed request URL (over 8,192 characters, over 64 query parameters, protocol-relative or backslash-prefixed, non-`http:`/`https:` scheme, containing ASCII control characters or raw UTF-16 lone surrogates; fail-fast `code: "INVALID_QUERY"`). Always returned with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.'
             ),
-            '429': publicRateLimitedResponse(
-              'More than 30 requests per minute from this client IP (shared with `/lookup`, `/inspect`, and `/origin-evidence/{uid}`), or more than 10 live origin lookups per minute when `?fresh=1` is set (counted on each server instance).',
-              60,
-              30
+            '429': errorResponse(
+              'More than 30 requests per minute from this client IP (shared with `/lookup`, `/inspect`, and `/origin-evidence/{uid}`, emitting `RateLimit-Policy: 30;w=60`), or more than 10 live origin lookups per minute when `?fresh=1` is set (emitting `RateLimit-Policy: 10;w=60`; counted on each server instance). The body has `code: "RATE_LIMIT_EXCEEDED"`. Always returned with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`, and `X-Rate-Data-Freshness: unknown` (all exposed in `Access-Control-Expose-Headers`).',
+              {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': {
+                  description: 'Prevents MIME sniffing (`nosniff`).',
+                  schema: { type: 'string', example: 'nosniff' },
+                },
+                'Retry-After': {
+                  description: 'Seconds to wait before retrying.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active rate-limit window (`30` for standard lookups emitting `30;w=60`, `10` for `?fresh=1` burst denials emitting `10;w=60`).',
+                  schema: { type: 'integer', example: 30 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active rate-limit window (0 on 429).',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the active quota and window duration in seconds (`30;w=60` for standard lookups, `10;w=60` for `?fresh=1` burst denials).',
+                  schema: { type: 'string', example: '30;w=60' },
+                },
+                [DATA_FRESHNESS_HEADER]: {
+                  ...RATE_DATA_FRESHNESS_HEADER_SPEC,
+                  description:
+                    'Freshness timestamp header; always emitted as `unknown` on 429 responses.',
+                  schema: { type: 'string', example: 'unknown' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry, rate-limit, and freshness response headers to browser clients.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              }
             ),
             '500': publicNoStoreErrorResponse(
               'Origin lookup failed unexpectedly.'
@@ -5678,11 +5775,50 @@ function buildBaseRateOpenApiSpec(
             '415': errorResponse(
               'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
-            '429': publicRateLimitedResponse(
-              'Per-IP (60/min, `RateLimit-Policy: 60;w=60`) or DB per-submitter/per-network hourly observation limit exceeded (hourly DB-limit 429s return `Retry-After: 3600` with `Cache-Control: no-store`, omit `RateLimit-*` headers, and expose `Retry-After` in `Access-Control-Expose-Headers`).',
-              60,
-              60
-            ),
+            '429': {
+              ...errorResponse(
+                'Per-IP (60/min, `RateLimit-Policy: 60;w=60`) or DB per-submitter/per-network hourly observation limit exceeded (DB SQLSTATE `54000`). Both paths return `Cache-Control: no-store`, `Vary: Origin`, and `X-Content-Type-Options: nosniff` (global Next.js header). Per-IP sliding-window 429s return `Retry-After`, `RateLimit-*`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s return `Retry-After: 3600` (hourly limits; `60` if `DETAIL "submitter"`), omit `RateLimit-*` headers, and emit `Access-Control-Expose-Headers: Retry-After`. The body has `code: "RATE_LIMIT_EXCEEDED"`.'
+              ),
+              headers: {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying (per-IP sliding-window reset seconds up to `60`, `3600` for DB SQLSTATE `54000` hourly limits, or `60` if `DETAIL "submitter"`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-IP window (`60`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active 60-second per-IP window (`0` on per-IP 429s). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second per-IP window resets. Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 60 requests per minute per-IP quota (`60;w=60`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'string', example: '60;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Per-IP sliding-window 429s emit `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s omit `RateLimit-*` and emit `Retry-After` only.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              },
+            },
             '502': errorResponse(
               'Database RPC could not store the observation (`code: "PERSIST_FAILED"`).'
             ),
@@ -5719,11 +5855,50 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse(
               'Extension observations are not enabled (`code: "NOT_ENABLED"`).'
             ),
-            '429': publicRateLimitedResponse(
-              'Too many submitter registrations (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB limit exceeded; DB-limit 429s return `Retry-After: 3600` for hourly limits or `60` for the per-minute global register brake with `Cache-Control: no-store`, omit `RateLimit-*` headers, and expose `Retry-After` in `Access-Control-Expose-Headers`).',
-              60,
-              10
-            ),
+            '429': {
+              ...errorResponse(
+                'Too many submitter registrations (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB SQLSTATE `54000` limit exceeded). Both paths return `Cache-Control: no-store`, `Vary: Origin`, and `X-Content-Type-Options: nosniff` (global Next.js header). Per-IP sliding-window 429s return `Retry-After`, `RateLimit-*`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s return `Retry-After: 3600` for hourly limits or `60` for the per-minute global register brake (`DETAIL "submitter"`), omit `RateLimit-*` headers, and emit `Access-Control-Expose-Headers: Retry-After`. The body has `code: "RATE_LIMIT_EXCEEDED"`.'
+              ),
+              headers: {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying (per-IP sliding-window reset seconds up to `60`, `3600` for DB SQLSTATE `54000` hourly limits, or `60` for the per-minute global register brake with `DETAIL "submitter"`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-IP window (`10`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 10 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active 60-second per-IP window (`0` on per-IP 429s). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second per-IP window resets. Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 10 requests per minute per-IP quota (`10;w=60`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'string', example: '10;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Per-IP sliding-window 429s emit `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s omit `RateLimit-*` and emit `Retry-After` only.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              },
+            },
             '502': errorResponse(
               'Could not create or persist a submitter id (`code: "PERSIST_FAILED"`).'
             ),
@@ -5785,11 +5960,50 @@ function buildBaseRateOpenApiSpec(
             '415': errorResponse(
               'Unsupported `Content-Type`; send `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
             ),
-            '429': publicRateLimitedResponse(
-              'Too many submitter delete requests (max 10/min per IP).',
-              60,
-              10
-            ),
+            '429': {
+              ...errorResponse(
+                'Too many submitter delete requests (max 10/min per IP, `RateLimit-Policy: 10;w=60`, or DB SQLSTATE `54000` limit exceeded). Both paths return `Cache-Control: no-store`, `Vary: Origin`, and `X-Content-Type-Options: nosniff` (global Next.js header). Per-IP sliding-window 429s return `Retry-After`, `RateLimit-*`, and `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s return `Retry-After: 3600` (hourly limits; `60` if `DETAIL "submitter"`), omit `RateLimit-*` headers, and emit `Access-Control-Expose-Headers: Retry-After`. The body has `code: "RATE_LIMIT_EXCEEDED"`.'
+              ),
+              headers: {
+                'Cache-Control': NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying (per-IP sliding-window reset seconds up to `60`, `3600` for DB SQLSTATE `54000` hourly limits, or `60` if `DETAIL "submitter"`).',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second per-IP window (`10`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 10 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active 60-second per-IP window (`0` on per-IP 429s). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second per-IP window resets. Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 10 requests per minute per-IP quota (`10;w=60`). Omitted on DB SQLSTATE `54000` 429s.',
+                  schema: { type: 'string', example: '10;w=60' },
+                },
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Per-IP sliding-window 429s emit `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness` (appended by shared `rateLimitExceededResponse`, though this route does not emit `X-Rate-Data-Freshness`). DB SQLSTATE `54000` 429s omit `RateLimit-*` and emit `Retry-After` only.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              },
+            },
             '502': errorResponse(
               'Database RPC failed (`code: "PERSIST_FAILED"`).'
             ),
@@ -6344,7 +6558,25 @@ function buildBaseRateOpenApiSpec(
               'Account ineligible (< 7 days or unverified), report dismissed, or disallowed Origin.'
             ),
             '404': errorResponse('Merchant or product not found.'),
-            '429': errorResponse('Rate limit exceeded (10 reports / 24h).'),
+            '429': rateLimitedResponse(
+              'Rate limit exceeded (maximum 10 merchant bait reports per 24 hours). Returns `Cache-Control: private, no-store`, `Vary: Origin`, `X-Content-Type-Options: nosniff` (global Next.js header), `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 10;w=86400`, and `Access-Control-Expose-Headers`.',
+              86400,
+              10,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. The shared `rateLimitExceededResponse` helper also appends `X-Rate-Data-Freshness`, though this route does not emit that header.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              }
+            ),
           },
         },
       },
@@ -6606,9 +6838,22 @@ function buildBaseRateOpenApiSpec(
             ),
             '409': errorResponse('This user already reviewed the product.'),
             '429': rateLimitedResponse(
-              'More than 5 reviews by this user in 24 hours.',
+              'More than 5 reviews by this user in 24 hours. Enforced by the `rate.submit_community_review` / `rate.submit_community_review_v2` database quota check (SQLSTATE `54000`, mapped via `REVIEW_RPC_REJECTIONS`). Returns `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 5;w=86400`, and `Access-Control-Expose-Headers`.',
               86_400,
-              5
+              5,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. The shared `rateLimitExceededResponse` helper also appends `X-Rate-Data-Freshness`, though this route does not emit that header.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              }
             ),
             '502': errorResponse('The review could not be stored.'),
             '503': errorResponse('Review submission is not deployed here.'),
@@ -6790,9 +7035,23 @@ function buildBaseRateOpenApiSpec(
             ),
             '413': errorResponse('Request payload too large.'),
             '429': rateLimitedResponse(
-              'Daily submission limit reached (10 per 24h).',
+              'Daily submission limit reached (10 per 24h). Enforced by the `rate.social_reviews` database quota check (SQLSTATE `54000`, `program_limit_exceeded`, mapped from PostgREST HTTP 500/400 or omitted non-outage status). Returns `Cache-Control: private, no-store`, `Vary: Origin`, `X-Content-Type-Options: nosniff` (global Next.js header), `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy: 10;w=86400`, and `Access-Control-Expose-Headers`.',
               86_400,
-              10
+              10,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. The shared `rateLimitExceededResponse` helper also appends `X-Rate-Data-Freshness`, though this route does not emit that header.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+                  },
+                },
+              }
             ),
           },
         },
@@ -7079,7 +7338,47 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
             '404': errorResponse('Review not found.'),
-            '429': rateLimitedResponse('Too many review mutations.', 60, 15),
+            '429': errorResponse(
+              'Too many review mutations. The body has `code: "RATE_LIMIT_EXCEEDED"`. Either (1) the per-user burst limiter (15 req/min per server instance, shared across PATCH and DELETE) rejected the request, returning `RateLimit-Policy: 15;w=60`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `Retry-After`, `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`; or (2) if the database RPC returns SQLSTATE `54000` (mapped defensively via the shared `REVIEW_RPC_REJECTIONS` 24h quota entry, >5 reviews/24h across active and deleted submissions; not currently raised by the edit/delete RPC migrations in this repo), the route returns `Retry-After: 86400`, `Access-Control-Expose-Headers: Retry-After`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`, while omitting all `RateLimit-*` headers.',
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy` on 15/min burst-limiter 429 responses, or `Retry-After` only on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying: up to `60` on 15/min burst-limiter 429 responses, or `86400` on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second burst-limiter window (`15`). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active burst-limiter window (`0` on burst-limiter 429 responses). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second burst-limiter window resets. Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 req/min burst quota (`15;w=60`). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+              }
+            ),
           },
         },
         delete: {
@@ -7116,7 +7415,47 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse('Missing or invalid bearer token.'),
             '403': errorResponse('Not the review author or anonymous session.'),
             '404': errorResponse('Review not found.'),
-            '429': rateLimitedResponse('Too many review mutations.', 60, 15),
+            '429': errorResponse(
+              'Too many review mutations. The body has `code: "RATE_LIMIT_EXCEEDED"`. Either (1) the per-user burst limiter (15 req/min per server instance, shared across PATCH and DELETE) rejected the request, returning `RateLimit-Policy: 15;w=60`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `Retry-After`, `Access-Control-Expose-Headers: Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`; or (2) if the database RPC returns SQLSTATE `54000` (mapped defensively via the shared `REVIEW_RPC_REJECTIONS` 24h quota entry, >5 reviews/24h across active and deleted submissions; not currently raised by the edit/delete RPC migrations in this repo), the route returns `Retry-After: 86400`, `Access-Control-Expose-Headers: Retry-After`, `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`, while omitting all `RateLimit-*` headers.',
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes `Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy` on 15/min burst-limiter 429 responses, or `Retry-After` only on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+                  },
+                },
+                'Retry-After': {
+                  description:
+                    'Seconds to wait before retrying: up to `60` on 15/min burst-limiter 429 responses, or `86400` on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted in the active 60-second burst-limiter window (`15`). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 15 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active burst-limiter window (`0` on burst-limiter 429 responses). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 0 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second burst-limiter window resets. Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'integer', example: 60 },
+                },
+                'RateLimit-Policy': {
+                  description:
+                    'Structured RFC RateLimit-Policy header advertising the 15 req/min burst quota (`15;w=60`). Omitted on SQLSTATE `54000` database 24h-quota 429 refusals.',
+                  schema: { type: 'string', example: '15;w=60' },
+                },
+              }
+            ),
           },
         },
       },
@@ -9872,7 +10211,21 @@ function buildBaseRateOpenApiSpec(
             '429': rateLimitedResponse(
               'Listing mutation rate limit exceeded (30 requests per 10 minutes per user across POST and PATCH).',
               600,
-              30
+              30,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. `X-Rate-Data-Freshness` is NOT included.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+                  },
+                },
+              }
             ),
             '503': errorResponse('Business listings schema unavailable.'),
           },
@@ -9940,7 +10293,21 @@ function buildBaseRateOpenApiSpec(
             '429': rateLimitedResponse(
               'Listing mutation rate limit exceeded (30 requests per 10 minutes per user across POST and PATCH).',
               600,
-              30
+              30,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. `X-Rate-Data-Freshness` is NOT included.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+                  },
+                },
+              }
             ),
             '503': errorResponse('Business listings schema unavailable.'),
           },
@@ -10017,7 +10384,21 @@ function buildBaseRateOpenApiSpec(
             '429': rateLimitedResponse(
               'Review reply rate limit exceeded (30 requests per 10 minutes per user).',
               600,
-              30
+              30,
+              {
+                'Cache-Control': PRIVATE_NO_STORE_CACHE_CONTROL_HEADER,
+                Vary: ORIGIN_VARY_HEADER,
+                'X-Content-Type-Options': X_CONTENT_TYPE_OPTIONS_HEADER,
+                'Access-Control-Expose-Headers': {
+                  description:
+                    'Exposes retry and rate-limit response headers to browser clients. `X-Rate-Data-Freshness` is NOT included.',
+                  schema: {
+                    type: 'string',
+                    example:
+                      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+                  },
+                },
+              }
             ),
             '503': errorResponse('Reviews schema unavailable.'),
           },
@@ -11240,7 +11621,7 @@ function buildBaseRateOpenApiSpec(
             code: {
               type: 'string',
               description:
-                'Machine-readable cause when there is one, e.g. `NOT_FOUND` on 404s and `RATE_LIMIT_EXCEEDED` on the `/lookup`, `/inspect`, `/extension/lookup`, `/extension/ingest` and `/watchlist/unsubscribe` 429.',
+                'Machine-readable cause when there is one, e.g. `NOT_FOUND` on 404s and `RATE_LIMIT_EXCEEDED` on rate-limited 429 responses across public read/inspection/evidence/extension routes (such as `/products`, `/lookup`, `/inspect`, `/origin-lookup`, `/origin-evidence/{uid}`, `/og`, `/markdown`, `/combo-cart`, `/buy-or-wait`, `/ai-digest`, `/extension/*`, `/places/{id}/google-photos`), watchlist/email/onboarding/request/telemetry/rewards routes (such as `/watchlist/unsubscribe`, `/watchlist/intent-*`, `/email/*`, `/onboarding/welcome`, `/requests`, `/requests/my-watches`, `/requests/{id}/watch`, `/telemetry/item-view`, `/rewards/summary`), and community/business/place mutation routes (such as `/reviews`, `/reviews/{id}`, `/api/reviews/{id}/vote`, `/products/{slug}/social-link`, `/merchants/{id}/bait-report`, `/reviewers/{slug}/claim`, `/places/{id}/photos`, `/places/{id}/photos/{photoId}/report`, `/places/{id}/claim`, `/business`, `/business/listings`, `/business/reviews/{reviewId}/reply`). (`POST /watchlist` emits `RATE_LIMITED`; `/assistant/*` emits `RATE_LIMITED`, `UPSTREAM_RATE_LIMITED`, or a quota-specific code such as `GUEST_GLOBAL_QUOTA_EXCEEDED` or `GLOBAL_QUOTA_EXCEEDED`.)',
               example: 'NOT_FOUND',
             },
           },

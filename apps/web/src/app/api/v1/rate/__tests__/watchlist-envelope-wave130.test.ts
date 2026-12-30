@@ -899,6 +899,39 @@ describe('Watchlist RPC & category lookup envelope hardening (Wave 130, DOS/Rate
               '60',
               `HTTP ${String(upstreamStatus)} + 54000 must emit Retry-After: 60`
             );
+            assert.equal(
+              res.headers.get('access-control-expose-headers'),
+              'Retry-After',
+              `HTTP ${String(upstreamStatus)} + 54000 must expose Retry-After`
+            );
+            assert.equal(
+              res.headers.get('cache-control'),
+              'private, no-store',
+              `HTTP ${String(upstreamStatus)} + 54000 must emit Cache-Control: private, no-store`
+            );
+            assert.equal(
+              res.headers.get('x-content-type-options'),
+              'nosniff',
+              `HTTP ${String(upstreamStatus)} + 54000 must emit X-Content-Type-Options: nosniff`
+            );
+            for (const rlHeader of [
+              'ratelimit-limit',
+              'ratelimit-remaining',
+              'ratelimit-reset',
+              'ratelimit-policy',
+            ]) {
+              assert.equal(
+                res.headers.get(rlHeader),
+                null,
+                `HTTP ${String(upstreamStatus)} + 54000 must omit ${rlHeader}`
+              );
+            }
+            for (const [headerName] of res.headers.entries()) {
+              assert.ok(
+                !headerName.toLowerCase().startsWith('ratelimit-'),
+                `HTTP ${String(upstreamStatus)} + 54000 must emit zero RateLimit-* headers, found ${headerName}`
+              );
+            }
           }
           const body = (await res.json()) as {
             ok: boolean;

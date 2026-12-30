@@ -1377,6 +1377,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
               ...buildRateLimitHeaders(rateLimitCheck),
               'RateLimit-Policy': '120;w=60',
               'Retry-After': String(Math.max(1, rateLimitCheck.resetSeconds)),
+              [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
               'Access-Control-Expose-Headers':
                 'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
             },
@@ -1404,6 +1405,7 @@ async function handleMarkdownGet(request: NextRequest | Request) {
                 'Retry-After': String(
                   Math.max(1, comboRateLimitCheck.resetSeconds)
                 ),
+                [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
                 'Access-Control-Expose-Headers':
                   'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
               },

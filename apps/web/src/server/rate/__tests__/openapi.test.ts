@@ -4950,8 +4950,853 @@ async function main() {
     }
   }
 
+  // DOS/Rate#6715: POST /api/v1/rate/merchants/{id}/bait-report 429 headers
+  // match the exact runtime response emitted by rateLimitExceededResponse
+  // (plus the global X-Content-Type-Options: nosniff rule in next.config.mjs).
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+    const runtime429 = rateLimitExceededResponse(
+      'Rate limit exceeded (maximum 10 merchant bait reports per 24 hours)',
+      {
+        'Cache-Control': 'private, no-store',
+        Vary: 'Origin',
+      },
+      86_400,
+      {
+        limit: 10,
+        resetSeconds: 86_400,
+        windowSeconds: 86_400,
+      }
+    );
+    const baitReport429 =
+      spec.paths['/api/v1/rate/merchants/{id}/bait-report']?.post?.responses[
+        '429'
+      ];
+    assert.ok(
+      baitReport429,
+      'POST /api/v1/rate/merchants/{id}/bait-report 429 must be documented'
+    );
+    const baitDesc = String(baitReport429.description ?? '');
+    assert.match(
+      baitDesc,
+      /RATE_LIMIT_EXCEEDED/,
+      'bait-report POST 429 description must mention RATE_LIMIT_EXCEEDED'
+    );
+    assert.doesNotMatch(
+      baitDesc,
+      /[\u2013\u2014]/,
+      'bait-report POST 429 description must use ASCII hyphens only'
+    );
+    const baitHeaders = baitReport429.headers;
+    assert.ok(baitHeaders, 'bait-report POST 429 must document headers');
+    assert.equal(
+      baitHeaders['Cache-Control']?.schema?.example,
+      runtime429.headers.get('cache-control')
+    );
+    assert.equal(
+      baitHeaders.Vary?.schema?.example,
+      runtime429.headers.get('vary')
+    );
+    assert.equal(
+      baitHeaders['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(
+      String(baitHeaders['Retry-After']?.schema?.example),
+      runtime429.headers.get('retry-after')
+    );
+    assert.equal(
+      String(baitHeaders['RateLimit-Limit']?.schema?.example),
+      runtime429.headers.get('ratelimit-limit')
+    );
+    assert.equal(
+      String(baitHeaders['RateLimit-Remaining']?.schema?.example),
+      runtime429.headers.get('ratelimit-remaining')
+    );
+    assert.equal(
+      String(baitHeaders['RateLimit-Reset']?.schema?.example),
+      runtime429.headers.get('ratelimit-reset')
+    );
+    assert.equal(
+      baitHeaders['RateLimit-Policy']?.schema?.example,
+      runtime429.headers.get('ratelimit-policy')
+    );
+    assert.equal(
+      baitHeaders['Access-Control-Expose-Headers']?.schema?.example,
+      runtime429.headers.get('access-control-expose-headers')
+    );
+  }
+
+  // DOS/Rate#6714: POST /api/v1/rate/watchlist 429 is a DB active-alert quota cap
+  // and must omit RateLimit-* headers while documenting Retry-After and expose header.
+  {
+    const watchlistPost429 =
+      spec.paths['/api/v1/rate/watchlist']?.post?.responses['429'];
+    assert.ok(
+      watchlistPost429,
+      'POST /api/v1/rate/watchlist 429 must be documented'
+    );
+    const desc = String(watchlistPost429.description ?? '');
+    assert.match(desc, /RATE_LIMITED/);
+    assert.match(desc, /100 active alerts/);
+    assert.match(desc, /54000/);
+    assert.match(desc, /RateLimit-\*/);
+    assert.doesNotMatch(
+      desc,
+      /[\u2013\u2014]/,
+      'POST /api/v1/rate/watchlist 429 description must use ASCII hyphens only'
+    );
+    const headers429 = watchlistPost429.headers ?? {};
+    assert.equal(headers429['Retry-After']?.schema?.example, 60);
+    assert.equal(
+      headers429['Access-Control-Expose-Headers']?.schema?.example,
+      'Retry-After'
+    );
+    assert.equal(
+      headers429['Cache-Control']?.schema?.example,
+      'private, no-store'
+    );
+    assert.equal(
+      headers429['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    for (const rlHeader of [
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+    ]) {
+      assert.equal(
+        headers429[rlHeader],
+        undefined,
+        `POST /api/v1/rate/watchlist 429 must omit ${rlHeader}`
+      );
+    }
+  }
+
+  // DOS/Rate#6729: GET /api/v1/rate/origin-lookup 429 documents exact runtime
+  // headers and both 30;w=60 (standard) and 10;w=60 (?fresh=1 burst) policies.
+  {
+    const originLookup429 =
+      spec.paths['/api/v1/rate/origin-lookup']?.get?.responses['429'];
+    assert.ok(
+      originLookup429,
+      'GET /api/v1/rate/origin-lookup 429 must be documented'
+    );
+    const desc429 = String(originLookup429.description ?? '');
+    assert.match(desc429, /code:\s*"RATE_LIMIT_EXCEEDED"/);
+    assert.match(desc429, /30;w=60/);
+    assert.match(desc429, /10;w=60/);
+    assert.match(desc429, /\?fresh=1/);
+    assert.match(desc429, /X-Rate-Data-Freshness:\s*unknown/);
+    assert.match(desc429, /Cache-Control:\s*no-store/);
+    assert.match(desc429, /X-Content-Type-Options:\s*nosniff/);
+    assert.match(desc429, /Access-Control-Expose-Headers/);
+    assert.doesNotMatch(
+      desc429,
+      /[\u2013\u2014]/,
+      'GET /api/v1/rate/origin-lookup 429 description must use ASCII hyphens only'
+    );
+
+    const headers429 = originLookup429.headers ?? {};
+    assert.equal(headers429['Cache-Control']?.schema?.example, 'no-store');
+    assert.equal(
+      headers429['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(headers429['Retry-After']?.schema?.example, 60);
+    assert.equal(headers429['RateLimit-Limit']?.schema?.example, 30);
+    assert.equal(headers429['RateLimit-Remaining']?.schema?.example, 0);
+    assert.equal(headers429['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(headers429['RateLimit-Policy']?.schema?.example, '30;w=60');
+    assert.equal(
+      headers429['X-Rate-Data-Freshness']?.schema?.example,
+      'unknown'
+    );
+    assert.equal(
+      headers429['Access-Control-Expose-Headers']?.schema?.example,
+      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+    );
+
+    const limitDesc = String(headers429['RateLimit-Limit']?.description ?? '');
+    assert.match(limitDesc, /30;w=60/);
+    assert.match(limitDesc, /10;w=60/);
+    assert.match(limitDesc, /\?fresh=1/);
+
+    const policyDesc = String(
+      headers429['RateLimit-Policy']?.description ?? ''
+    );
+    assert.match(policyDesc, /30;w=60/);
+    assert.match(policyDesc, /10;w=60/);
+    assert.match(policyDesc, /\?fresh=1/);
+
+    for (const hName of [
+      'Cache-Control',
+      'X-Content-Type-Options',
+      'Retry-After',
+      'RateLimit-Limit',
+      'RateLimit-Remaining',
+      'RateLimit-Reset',
+      'RateLimit-Policy',
+      'X-Rate-Data-Freshness',
+      'Access-Control-Expose-Headers',
+    ]) {
+      assert.ok(
+        headers429[hName],
+        `GET /api/v1/rate/origin-lookup 429 must document ${hName}`
+      );
+      assert.doesNotMatch(
+        String(headers429[hName]?.description ?? ''),
+        /[\u2013\u2014]/,
+        `GET /api/v1/rate/origin-lookup 429 header ${hName} description must use ASCII hyphens only`
+      );
+    }
+  }
+
+  // DOS/Rate#6728: POST/PATCH /api/v1/rate/business/listings and
+  // POST /api/v1/rate/business/reviews/{reviewId}/reply 429 headers match
+  // exact runtime headers (EXPOSED_MUTATION_HEADERS excludes X-Rate-Data-Freshness).
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+    const {
+      BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+      BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
+      BUSINESS_REVIEW_REPLY_RATE_LIMIT,
+      BUSINESS_REVIEW_REPLY_WINDOW_SECONDS,
+    } = await import('@/server/rate/businesses');
+    const expectedExpose =
+      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After';
+    const webSrcDir = fileURLToPath(new URL('../../..', import.meta.url));
+    const cases: Array<{
+      label: string;
+      apiPath: string;
+      method: 'post' | 'patch';
+      routeFile: string;
+      limit: number;
+      windowSeconds: number;
+    }> = [
+      {
+        label: 'POST /api/v1/rate/business/listings',
+        apiPath: '/api/v1/rate/business/listings',
+        method: 'post',
+        routeFile: path.join(
+          webSrcDir,
+          'app/api/v1/rate/business/listings/route.ts'
+        ),
+        limit: BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+        windowSeconds: BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
+      },
+      {
+        label: 'PATCH /api/v1/rate/business/listings',
+        apiPath: '/api/v1/rate/business/listings',
+        method: 'patch',
+        routeFile: path.join(
+          webSrcDir,
+          'app/api/v1/rate/business/listings/route.ts'
+        ),
+        limit: BUSINESS_LISTING_MUTATION_RATE_LIMIT,
+        windowSeconds: BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
+      },
+      {
+        label: 'POST /api/v1/rate/business/reviews/{reviewId}/reply',
+        apiPath: '/api/v1/rate/business/reviews/{reviewId}/reply',
+        method: 'post',
+        routeFile: path.join(
+          webSrcDir,
+          'app/api/v1/rate/business/reviews/[reviewId]/reply/route.ts'
+        ),
+        limit: BUSINESS_REVIEW_REPLY_RATE_LIMIT,
+        windowSeconds: BUSINESS_REVIEW_REPLY_WINDOW_SECONDS,
+      },
+    ];
+    for (const c of cases) {
+      const routeSource = fs.readFileSync(c.routeFile, 'utf8');
+      assert.ok(
+        routeSource.includes(
+          `const EXPOSED_MUTATION_HEADERS =\n  '${expectedExpose}';`
+        ),
+        `${c.label} route EXPOSED_MUTATION_HEADERS must match expected list`
+      );
+      const runtime429 = rateLimitExceededResponse(
+        'Too many requests. Please wait before trying again.',
+        {
+          'Cache-Control': 'private, no-store',
+          Vary: 'Origin',
+        },
+        c.windowSeconds,
+        {
+          limit: c.limit,
+          resetSeconds: c.windowSeconds,
+          windowSeconds: c.windowSeconds,
+        }
+      );
+      runtime429.headers.set('X-Content-Type-Options', 'nosniff');
+      runtime429.headers.set('Access-Control-Expose-Headers', expectedExpose);
+
+      const response429 = spec.paths[c.apiPath]?.[c.method]?.responses['429'];
+      assert.ok(response429, `${c.label} 429 must be documented`);
+      const desc = String(response429.description ?? '');
+      assert.match(desc, /RATE_LIMIT_EXCEEDED/);
+      assert.doesNotMatch(
+        desc,
+        /[\u2013\u2014]/,
+        `${c.label} 429 description must use ASCII hyphens only`
+      );
+      const headers429 = response429.headers;
+      assert.ok(headers429, `${c.label} 429 must document headers`);
+      assert.equal(
+        headers429['Cache-Control']?.schema?.example,
+        runtime429.headers.get('cache-control'),
+        `${c.label} Cache-Control mismatch`
+      );
+      assert.equal(
+        headers429.Vary?.schema?.example,
+        runtime429.headers.get('vary'),
+        `${c.label} Vary mismatch`
+      );
+      assert.equal(
+        headers429['X-Content-Type-Options']?.schema?.example,
+        runtime429.headers.get('x-content-type-options'),
+        `${c.label} X-Content-Type-Options mismatch`
+      );
+      assert.equal(
+        String(headers429['Retry-After']?.schema?.example),
+        runtime429.headers.get('retry-after'),
+        `${c.label} Retry-After mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Limit']?.schema?.example),
+        runtime429.headers.get('ratelimit-limit'),
+        `${c.label} RateLimit-Limit mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Remaining']?.schema?.example),
+        runtime429.headers.get('ratelimit-remaining'),
+        `${c.label} RateLimit-Remaining mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Reset']?.schema?.example),
+        runtime429.headers.get('ratelimit-reset'),
+        `${c.label} RateLimit-Reset mismatch`
+      );
+      assert.equal(
+        headers429['RateLimit-Policy']?.schema?.example,
+        runtime429.headers.get('ratelimit-policy'),
+        `${c.label} RateLimit-Policy mismatch`
+      );
+      const exposeHeader = headers429['Access-Control-Expose-Headers'];
+      assert.equal(
+        exposeHeader?.schema?.example,
+        expectedExpose,
+        `${c.label} Access-Control-Expose-Headers mismatch`
+      );
+      assert.ok(
+        !String(exposeHeader?.schema?.example ?? '').includes(
+          'X-Rate-Data-Freshness'
+        ),
+        `${c.label} Access-Control-Expose-Headers must exclude X-Rate-Data-Freshness`
+      );
+      const exposeDesc = String(exposeHeader?.description ?? '');
+      assert.match(exposeDesc, /X-Rate-Data-Freshness/);
+      assert.match(exposeDesc, /NOT included/i);
+      assert.doesNotMatch(
+        exposeDesc,
+        /[\u2013\u2014]/,
+        `${c.label} Access-Control-Expose-Headers description must use ASCII hyphens only`
+      );
+    }
+  }
+
+  // DOS/Rate#6730: extension observation and submitter 429 headers match runtime
+  // output for both per-IP sliding-window and DB SQLSTATE 54000 paths.
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+    const { observationHeaders } =
+      await import('@/server/rate/extension-observations');
+    const sampleRequest = new Request(
+      'https://rate.vn/api/v1/rate/extension/observation',
+      {
+        headers: { origin: 'chrome-extension://abcdefghijklmnop' },
+      }
+    );
+    const db429Hourly = rateLimitExceededResponse(
+      'Too many requests; try again later.',
+      observationHeaders(sampleRequest),
+      3600,
+      { omitRateLimitHeaders: true }
+    );
+    const db429Brake = rateLimitExceededResponse(
+      'Too many requests; try again later.',
+      observationHeaders(sampleRequest),
+      60,
+      { omitRateLimitHeaders: true }
+    );
+    assert.equal(db429Hourly.headers.get('cache-control'), 'no-store');
+    assert.equal(db429Hourly.headers.get('vary'), 'Origin');
+    assert.equal(db429Hourly.headers.get('retry-after'), '3600');
+    assert.equal(db429Brake.headers.get('retry-after'), '60');
+    assert.equal(
+      db429Hourly.headers.get('access-control-expose-headers'),
+      'Retry-After'
+    );
+    assert.equal(
+      db429Brake.headers.get('access-control-expose-headers'),
+      'Retry-After'
+    );
+    for (const rlHeader of [
+      'ratelimit-limit',
+      'ratelimit-remaining',
+      'ratelimit-reset',
+      'ratelimit-policy',
+    ]) {
+      assert.equal(db429Hourly.headers.get(rlHeader), null);
+      assert.equal(db429Brake.headers.get(rlHeader), null);
+    }
+
+    const extension429Cases = [
+      {
+        apiPath: '/api/v1/rate/extension/observation',
+        method: 'post',
+        limit: 60,
+      },
+      {
+        apiPath: '/api/v1/rate/extension/submitter',
+        method: 'post',
+        limit: 10,
+      },
+      {
+        apiPath: '/api/v1/rate/extension/submitter',
+        method: 'delete',
+        limit: 10,
+      },
+    ] as const;
+
+    for (const { apiPath, method, limit } of extension429Cases) {
+      const label = `${method.toUpperCase()} ${apiPath} 429`;
+      const resp429 = spec.paths[apiPath]?.[method]?.responses['429'];
+      assert.ok(resp429, `${label} must be documented`);
+      const desc = String(resp429.description ?? '');
+      assert.match(desc, /RATE_LIMIT_EXCEEDED/, `${label} mentions code`);
+      assert.match(desc, /54000/, `${label} mentions SQLSTATE 54000`);
+      assert.match(
+        desc,
+        /Cache-Control: no-store/,
+        `${label} mentions no-store`
+      );
+      assert.match(desc, /Vary: Origin/, `${label} mentions Vary: Origin`);
+      assert.match(
+        desc,
+        /X-Content-Type-Options: nosniff/,
+        `${label} mentions nosniff`
+      );
+      assert.match(
+        desc,
+        /Access-Control-Expose-Headers: Retry-After\b/,
+        `${label} mentions DB Retry-After expose header`
+      );
+      assert.doesNotMatch(
+        desc,
+        /[\u2013\u2014]/,
+        `${label} description must use ASCII hyphens only`
+      );
+      if (apiPath === '/api/v1/rate/extension/submitter' && method === 'post') {
+        assert.match(
+          desc,
+          /DETAIL "submitter"/,
+          `${label} mentions global register brake DETAIL "submitter"`
+        );
+      }
+
+      const runtimeIp429 = rateLimitExceededResponse(
+        'Too many requests; try again in a minute.',
+        observationHeaders(sampleRequest),
+        60,
+        { limit, resetSeconds: 60, windowSeconds: 60 }
+      );
+      const headers429 = resp429.headers ?? {};
+      assert.equal(
+        headers429['Cache-Control']?.schema?.example,
+        runtimeIp429.headers.get('cache-control'),
+        `${label} Cache-Control mismatch`
+      );
+      assert.equal(
+        headers429.Vary?.schema?.example,
+        runtimeIp429.headers.get('vary'),
+        `${label} Vary mismatch`
+      );
+      assert.equal(
+        headers429['X-Content-Type-Options']?.schema?.example,
+        'nosniff',
+        `${label} X-Content-Type-Options mismatch`
+      );
+      assert.equal(
+        String(headers429['Retry-After']?.schema?.example),
+        runtimeIp429.headers.get('retry-after'),
+        `${label} Retry-After mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Limit']?.schema?.example),
+        runtimeIp429.headers.get('ratelimit-limit'),
+        `${label} RateLimit-Limit mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Remaining']?.schema?.example),
+        runtimeIp429.headers.get('ratelimit-remaining'),
+        `${label} RateLimit-Remaining mismatch`
+      );
+      assert.equal(
+        String(headers429['RateLimit-Reset']?.schema?.example),
+        runtimeIp429.headers.get('ratelimit-reset'),
+        `${label} RateLimit-Reset mismatch`
+      );
+      assert.equal(
+        headers429['RateLimit-Policy']?.schema?.example,
+        runtimeIp429.headers.get('ratelimit-policy'),
+        `${label} RateLimit-Policy mismatch`
+      );
+      assert.equal(
+        headers429['Access-Control-Expose-Headers']?.schema?.example,
+        runtimeIp429.headers.get('access-control-expose-headers'),
+        `${label} Access-Control-Expose-Headers mismatch`
+      );
+      assert.match(
+        headers429['Access-Control-Expose-Headers']?.description ?? '',
+        /DB SQLSTATE `54000` 429s omit `RateLimit-\*` and emit `Retry-After` only/,
+        `${label} Access-Control-Expose-Headers must document DB 54000 omission`
+      );
+      for (const rlHeader of [
+        'RateLimit-Limit',
+        'RateLimit-Remaining',
+        'RateLimit-Reset',
+        'RateLimit-Policy',
+      ] as const) {
+        assert.match(
+          headers429[rlHeader]?.description ?? '',
+          /Omitted on DB SQLSTATE `54000` 429s/,
+          `${label} ${rlHeader} must document DB 54000 omission`
+        );
+      }
+    }
+  }
+
+  // DOS/Rate#6726: PATCH and DELETE /api/v1/rate/reviews/{id} 429 must
+  // document both the 15 req/min per-user burst limiter and the defensive
+  // SQLSTATE 54000 database 24h-quota mapping (omitting RateLimit-* headers
+  // and exposing Retry-After only, with Retry-After: 86400). Live route
+  // handler parity with mocked RPC 54000 is tested in
+  // app/api/v1/rate/__tests__/reviews-item-route-wave190.test.ts.
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+    const runtimeDbQuota429 = rateLimitExceededResponse(
+      'Review daily quota exceeded',
+      {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'RateLimit-Policy': '15;w=60',
+        'Access-Control-Expose-Headers':
+          'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+      },
+      86_400,
+      {
+        omitRateLimitHeaders: true,
+        resetSeconds: 86_400,
+      }
+    );
+    assert.equal(runtimeDbQuota429.headers.get('retry-after'), '86400');
+    assert.equal(
+      runtimeDbQuota429.headers.get('access-control-expose-headers'),
+      'Retry-After'
+    );
+    assert.equal(
+      runtimeDbQuota429.headers.get('cache-control'),
+      'private, no-store'
+    );
+    assert.equal(
+      runtimeDbQuota429.headers.get('x-content-type-options'),
+      'nosniff'
+    );
+    for (const rlHeader of [
+      'ratelimit-limit',
+      'ratelimit-remaining',
+      'ratelimit-reset',
+      'ratelimit-policy',
+    ]) {
+      assert.equal(runtimeDbQuota429.headers.get(rlHeader), null);
+    }
+
+    for (const method of ['patch', 'delete'] as const) {
+      const response429 =
+        spec.paths['/api/v1/rate/reviews/{id}']?.[method]?.responses['429'];
+      const label = `${method.toUpperCase()} /api/v1/rate/reviews/{id} 429`;
+      assert.ok(response429, `${label} must be documented`);
+      const desc = String(response429.description ?? '');
+      assert.match(desc, /RATE_LIMIT_EXCEEDED/);
+      assert.match(desc, /15 req\/min/);
+      assert.match(desc, /RateLimit-Policy: 15;w=60/);
+      assert.match(desc, /54000/);
+      assert.match(desc, /defensively/);
+      assert.match(desc, />5 reviews\/24h/);
+      assert.match(
+        desc,
+        /not currently raised by the edit\/delete RPC migrations/
+      );
+      assert.match(desc, /Retry-After: 86400/);
+      assert.match(desc, /Access-Control-Expose-Headers: Retry-After/);
+      assert.match(desc, /Cache-Control: private, no-store/);
+      assert.match(desc, /X-Content-Type-Options: nosniff/);
+      assert.match(desc, /omitting all `RateLimit-\*` headers/);
+      assert.doesNotMatch(
+        desc,
+        /[\u2013\u2014]/,
+        `${label} description must use ASCII hyphens only`
+      );
+
+      const headers429 = response429.headers ?? {};
+      assert.equal(
+        headers429['Cache-Control']?.schema?.example,
+        'private, no-store'
+      );
+      assert.equal(
+        headers429['X-Content-Type-Options']?.schema?.example,
+        'nosniff'
+      );
+      assert.equal(
+        headers429['Access-Control-Expose-Headers']?.schema?.example,
+        'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy'
+      );
+      assert.match(
+        String(headers429['Access-Control-Expose-Headers']?.description ?? ''),
+        /Retry-After.*54000/
+      );
+      assert.equal(headers429['Retry-After']?.schema?.example, 60);
+      assert.match(
+        String(headers429['Retry-After']?.description ?? ''),
+        /86400.*54000/
+      );
+      assert.equal(headers429['RateLimit-Limit']?.schema?.example, 15);
+      assert.equal(headers429['RateLimit-Remaining']?.schema?.example, 0);
+      assert.equal(headers429['RateLimit-Reset']?.schema?.example, 60);
+      assert.equal(headers429['RateLimit-Policy']?.schema?.example, '15;w=60');
+      for (const rlHeader of [
+        'RateLimit-Limit',
+        'RateLimit-Remaining',
+        'RateLimit-Reset',
+        'RateLimit-Policy',
+      ]) {
+        const headerDesc = String(headers429[rlHeader]?.description ?? '');
+        assert.match(
+          headerDesc,
+          /Omitted on SQLSTATE `54000`/,
+          `${label} ${rlHeader} must document SQLSTATE 54000 omission`
+        );
+        assert.doesNotMatch(
+          headerDesc,
+          /[\u2013\u2014]/,
+          `${label} ${rlHeader} description must use ASCII hyphens only`
+        );
+      }
+      assert.doesNotMatch(
+        String(headers429['Retry-After']?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${label} Retry-After description must use ASCII hyphens only`
+      );
+      assert.doesNotMatch(
+        String(headers429['Access-Control-Expose-Headers']?.description ?? ''),
+        /[\u2013\u2014]/,
+        `${label} Access-Control-Expose-Headers description must use ASCII hyphens only`
+      );
+    }
+  }
+
+  // DOS/Rate#6731: POST /api/v1/rate/reviews and
+  // POST /api/v1/rate/products/{slug}/social-link 429 specs document exact
+  // runtime headers, shared-helper X-Rate-Data-Freshness note, and SQLSTATE
+  // 54000 provenance; ApiError.properties.code.description reflects current
+  // 429 RATE_LIMIT_EXCEEDED routes.
+  {
+    const { rateLimitExceededResponse } =
+      await import('@/server/rate/api-handler');
+
+    const reviewsRuntime429 = rateLimitExceededResponse(
+      'Too many reviews',
+      {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+      86_400,
+      {
+        limit: 5,
+        resetSeconds: 86_400,
+        windowSeconds: 86_400,
+      }
+    );
+    const reviewsPost429 =
+      spec.paths['/api/v1/rate/reviews']?.post?.responses['429'];
+    assert.ok(
+      reviewsPost429,
+      'POST /api/v1/rate/reviews 429 must be documented'
+    );
+    const reviewsPost429Desc = String(reviewsPost429.description ?? '');
+    assert.match(reviewsPost429Desc, /RATE_LIMIT_EXCEEDED/);
+    assert.match(reviewsPost429Desc, /54000/);
+    assert.match(reviewsPost429Desc, /REVIEW_RPC_REJECTIONS/);
+    assert.match(reviewsPost429Desc, /5;w=86400/);
+    assert.doesNotMatch(
+      reviewsPost429Desc,
+      /[\u2013\u2014]/,
+      'POST /api/v1/rate/reviews 429 description must use ASCII hyphens only'
+    );
+    const reviewsPost429Headers = reviewsPost429.headers ?? {};
+    assert.equal(
+      reviewsPost429Headers['Cache-Control']?.schema?.example,
+      reviewsRuntime429.headers.get('cache-control')
+    );
+    assert.equal(
+      reviewsPost429Headers['X-Content-Type-Options']?.schema?.example,
+      reviewsRuntime429.headers.get('x-content-type-options')
+    );
+    assert.equal(
+      reviewsPost429Headers.Vary,
+      undefined,
+      'POST /api/v1/rate/reviews 429 does not emit Vary: Origin'
+    );
+    assert.equal(
+      String(reviewsPost429Headers['Retry-After']?.schema?.example),
+      reviewsRuntime429.headers.get('retry-after')
+    );
+    assert.equal(
+      String(reviewsPost429Headers['RateLimit-Limit']?.schema?.example),
+      reviewsRuntime429.headers.get('ratelimit-limit')
+    );
+    assert.equal(
+      String(reviewsPost429Headers['RateLimit-Remaining']?.schema?.example),
+      reviewsRuntime429.headers.get('ratelimit-remaining')
+    );
+    assert.equal(
+      String(reviewsPost429Headers['RateLimit-Reset']?.schema?.example),
+      reviewsRuntime429.headers.get('ratelimit-reset')
+    );
+    assert.equal(
+      reviewsPost429Headers['RateLimit-Policy']?.schema?.example,
+      reviewsRuntime429.headers.get('ratelimit-policy')
+    );
+    assert.equal(
+      reviewsPost429Headers['Access-Control-Expose-Headers']?.schema?.example,
+      reviewsRuntime429.headers.get('access-control-expose-headers')
+    );
+    assert.match(
+      String(
+        reviewsPost429Headers['Access-Control-Expose-Headers']?.description ??
+          ''
+      ),
+      /X-Rate-Data-Freshness/
+    );
+
+    const socialRuntime429 = rateLimitExceededResponse(
+      'Daily submission limit reached (10 per 24h)',
+      {
+        'Cache-Control': 'private, no-store',
+        Vary: 'Origin',
+      },
+      86_400,
+      {
+        limit: 10,
+        resetSeconds: 86_400,
+        windowSeconds: 86_400,
+      }
+    );
+    const socialPost429 =
+      spec.paths['/api/v1/rate/products/{slug}/social-link']?.post?.responses[
+        '429'
+      ];
+    assert.ok(
+      socialPost429,
+      'POST /api/v1/rate/products/{slug}/social-link 429 must be documented'
+    );
+    const socialPost429Desc = String(socialPost429.description ?? '');
+    assert.match(socialPost429Desc, /RATE_LIMIT_EXCEEDED/);
+    assert.match(socialPost429Desc, /54000/);
+    assert.match(socialPost429Desc, /program_limit_exceeded/);
+    assert.match(socialPost429Desc, /10;w=86400/);
+    assert.doesNotMatch(
+      socialPost429Desc,
+      /[\u2013\u2014]/,
+      'POST /api/v1/rate/products/{slug}/social-link 429 description must use ASCII hyphens only'
+    );
+    const socialPost429Headers = socialPost429.headers ?? {};
+    assert.equal(
+      socialPost429Headers['Cache-Control']?.schema?.example,
+      socialRuntime429.headers.get('cache-control')
+    );
+    assert.equal(
+      socialPost429Headers.Vary?.schema?.example,
+      socialRuntime429.headers.get('vary')
+    );
+    assert.equal(
+      socialPost429Headers['X-Content-Type-Options']?.schema?.example,
+      'nosniff'
+    );
+    assert.equal(
+      String(socialPost429Headers['Retry-After']?.schema?.example),
+      socialRuntime429.headers.get('retry-after')
+    );
+    assert.equal(
+      String(socialPost429Headers['RateLimit-Limit']?.schema?.example),
+      socialRuntime429.headers.get('ratelimit-limit')
+    );
+    assert.equal(
+      String(socialPost429Headers['RateLimit-Remaining']?.schema?.example),
+      socialRuntime429.headers.get('ratelimit-remaining')
+    );
+    assert.equal(
+      String(socialPost429Headers['RateLimit-Reset']?.schema?.example),
+      socialRuntime429.headers.get('ratelimit-reset')
+    );
+    assert.equal(
+      socialPost429Headers['RateLimit-Policy']?.schema?.example,
+      socialRuntime429.headers.get('ratelimit-policy')
+    );
+    assert.equal(
+      socialPost429Headers['Access-Control-Expose-Headers']?.schema?.example,
+      socialRuntime429.headers.get('access-control-expose-headers')
+    );
+    assert.match(
+      String(
+        socialPost429Headers['Access-Control-Expose-Headers']?.description ?? ''
+      ),
+      /X-Rate-Data-Freshness/
+    );
+
+    const apiErrorSchema = spec.components.schemas.ApiError as {
+      properties?: { code?: { description?: unknown } };
+    };
+    const apiErrorCodeDesc = String(
+      apiErrorSchema.properties?.code?.description ?? ''
+    );
+    assert.match(apiErrorCodeDesc, /RATE_LIMIT_EXCEEDED/);
+    assert.match(apiErrorCodeDesc, /\/reviews/);
+    assert.match(apiErrorCodeDesc, /\/api\/reviews\/\{id\}\/vote/);
+    assert.match(apiErrorCodeDesc, /\/products\/\{slug\}\/social-link/);
+    assert.match(apiErrorCodeDesc, /\/merchants\/\{id\}\/bait-report/);
+    assert.match(apiErrorCodeDesc, /\/business/);
+    assert.match(apiErrorCodeDesc, /\/watchlist\/unsubscribe/);
+    assert.match(apiErrorCodeDesc, /RATE_LIMITED/);
+    assert.match(apiErrorCodeDesc, /UPSTREAM_RATE_LIMITED/);
+    assert.match(apiErrorCodeDesc, /GUEST_GLOBAL_QUOTA_EXCEEDED/);
+    assert.match(apiErrorCodeDesc, /GLOBAL_QUOTA_EXCEEDED/);
+    assert.doesNotMatch(
+      apiErrorCodeDesc,
+      /[\u2013\u2014]/,
+      'ApiError.properties.code.description must use ASCII hyphens only'
+    );
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6726, #6728, #6729, #6730, #6731)`
   );
 }
 

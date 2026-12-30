@@ -33,7 +33,12 @@ import {
   pageOpenGraph,
 } from '@/lib/seo';
 import { getCachedRatePlatformStats } from '@/server/rate';
-import { MCP_TOOL_DEFINITIONS } from '@/server/rate/mcp';
+import {
+  MCP_PROMPT_DEFINITIONS,
+  MCP_RESOURCE_DEFINITIONS,
+  MCP_RESOURCE_TEMPLATE_DEFINITIONS,
+  MCP_TOOL_DEFINITIONS,
+} from '@/server/rate/mcp';
 import PageShell from '../components/page-shell';
 
 // Cached static/ISR documentation page (mirrored in src/lib/csp-routes.ts).
@@ -65,6 +70,10 @@ interface McpPageCopy {
   transportValue: string;
   authLabel: string;
   authValue: string;
+  surfaceToolsLabel: string;
+  surfaceResourcesLabel: string;
+  surfaceResourceTemplatesLabel: string;
+  surfacePromptsLabel: string;
   quickstartBadge: string;
   quickstartTitle: string;
   quickstartSubtitle: string;
@@ -125,6 +134,10 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     transportValue: 'Streamable HTTP (JSON-RPC 2.0)',
     authLabel: 'Xác thực',
     authValue: 'Không yêu cầu (Công khai, chỉ đọc)',
+    surfaceToolsLabel: 'Công cụ chỉ đọc',
+    surfaceResourcesLabel: 'Tài nguyên tĩnh',
+    surfaceResourceTemplatesLabel: 'Mẫu tài nguyên',
+    surfacePromptsLabel: 'Prompt mẫu',
     quickstartBadge: 'Cấu hình nhanh',
     quickstartTitle: 'Kết nối trong 30 giây cho mọi trợ lý AI',
     quickstartSubtitle:
@@ -195,6 +208,10 @@ const MCP_PAGE_COPY: Readonly<Record<SupportedRateLocale, McpPageCopy>> = {
     transportValue: 'Streamable HTTP (JSON-RPC 2.0)',
     authLabel: 'Authentication',
     authValue: 'None required (Public, read-only)',
+    surfaceToolsLabel: 'Read-only tools',
+    surfaceResourcesLabel: 'Static resources',
+    surfaceResourceTemplatesLabel: 'Resource templates',
+    surfacePromptsLabel: 'Workflow prompts',
     quickstartBadge: 'Quickstart Setup',
     quickstartTitle: 'Connect any AI client in 30 seconds',
     quickstartSubtitle:
@@ -419,6 +436,29 @@ export default async function McpServerPage({
     (tool) => (tool.name as string) === 'verify_product_origin'
   );
 
+  const surfaceSummaryItems = [
+    {
+      key: 'tools',
+      label: copy.surfaceToolsLabel,
+      count: MCP_TOOL_DEFINITIONS.length,
+    },
+    {
+      key: 'resources',
+      label: copy.surfaceResourcesLabel,
+      count: MCP_RESOURCE_DEFINITIONS.length,
+    },
+    {
+      key: 'resource-templates',
+      label: copy.surfaceResourceTemplatesLabel,
+      count: MCP_RESOURCE_TEMPLATE_DEFINITIONS.length,
+    },
+    {
+      key: 'prompts',
+      label: copy.surfacePromptsLabel,
+      count: MCP_PROMPT_DEFINITIONS.length,
+    },
+  ] as const;
+
   return (
     <PageShell locale={locale} populatedCategorySlugs={populatedCategorySlugs}>
       <ScrollReadingProgress />
@@ -565,6 +605,27 @@ export default async function McpServerPage({
               </Card>
             </div>
           </div>
+
+          <Card className="mt-[24px] border-[1px] border-solid border-border-subtle p-[16px]">
+            <dl
+              data-testid="mcp-surface-summary"
+              className="m-0 grid grid-cols-2 gap-[12px] sm:grid-cols-4 sm:gap-[16px]"
+            >
+              {surfaceSummaryItems.map((item) => (
+                <div
+                  key={item.key}
+                  className="min-w-0 rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px] sm:px-[14px] sm:py-[12px]"
+                >
+                  <dt className="text-[12px] leading-[1.4] font-medium text-fg-secondary sm:text-[13px]">
+                    {item.label}
+                  </dt>
+                  <dd className="rate-tabular m-0 mt-[2px] text-[24px] leading-[1.15] font-bold text-fg-primary">
+                    {item.count}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </Card>
         </div>
       </section>
 

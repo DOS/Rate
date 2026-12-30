@@ -544,6 +544,16 @@ describe('Wave 184 OpenAPI rate/origin-evidence 400, 503, and param bounds parit
       '30;w=60',
       '429 must document RateLimit-Policy: 30;w=60 to match buildNullProtoRateLimitResponse'
     );
+    assert.equal(
+      resp429.headers?.['X-Rate-Data-Freshness']?.schema?.example,
+      'unknown',
+      '429 must document X-Rate-Data-Freshness: unknown to match buildNullProtoRateLimitResponse'
+    );
+    assert.equal(
+      resp429.headers?.['Access-Control-Expose-Headers']?.schema?.example,
+      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
+      '429 must document Access-Control-Expose-Headers to match buildNullProtoRateLimitResponse'
+    );
     assert.match(
       desc429,
       /RateLimit-Policy:\s*30;w=60/,

@@ -626,11 +626,14 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
             assert.equal(direct429.headers.get('ratelimit-limit'), '120');
             assert.equal(direct429.headers.get('ratelimit-remaining'), '0');
             assert.equal(direct429.headers.get('ratelimit-policy'), '120;w=60');
+            assert.equal(
+              direct429.headers.get('x-rate-data-freshness'),
+              'unknown'
+            );
             assert.ok(Number(direct429.headers.get('retry-after')) >= 1);
-            assert.ok(
-              direct429.headers
-                .get('access-control-expose-headers')
-                ?.includes('Retry-After')
+            assert.equal(
+              direct429.headers.get('access-control-expose-headers'),
+              'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
             );
             assert.equal(
               Object.getPrototypeOf(capturedJsonBodies.at(-1)),
@@ -666,6 +669,14 @@ describe('Wave 184: GET /api/v1/rate/markdown 503 outages, URL bounds, nosniff, 
             assert.equal(combo429.headers.get('ratelimit-limit'), '60');
             assert.equal(combo429.headers.get('ratelimit-remaining'), '0');
             assert.equal(combo429.headers.get('ratelimit-policy'), '60;w=60');
+            assert.equal(
+              combo429.headers.get('x-rate-data-freshness'),
+              'unknown'
+            );
+            assert.equal(
+              combo429.headers.get('access-control-expose-headers'),
+              'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+            );
             assert.ok(Number(combo429.headers.get('retry-after')) >= 1);
             assert.equal(
               Object.getPrototypeOf(capturedJsonBodies.at(-1)),
