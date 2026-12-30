@@ -8,6 +8,7 @@ import {
   MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_TOOL_DEFINITIONS,
   buildRateLlmsFullTxt,
+  buildRateLlmsTxt,
 } from '@/server/rate/mcp';
 
 interface LlmsRouteModule {
@@ -137,6 +138,56 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
     );
 
     // Ensure MCP surface counts remain untouched (21 / 4 / 9 / 6)
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
+    assert.equal(MCP_RESOURCE_DEFINITIONS.length, 4);
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 6);
+  });
+
+  it('syncs /mcp Markdown, ?path=/combo-cart, and /merchants/directory into concise llms.txt (DOS/Rate#6761)', () => {
+    const llmsTxt = buildRateLlmsTxt();
+    assert.ok(
+      Buffer.byteLength(llmsTxt, 'utf8') <= 20 * 1024,
+      `llms.txt exceeded 20 KB: ${Buffer.byteLength(llmsTxt, 'utf8')} bytes`
+    );
+    assert.equal(
+      /[\u2013\u2014]/.test(llmsTxt),
+      false,
+      'llms.txt must contain zero em-dashes or en-dashes'
+    );
+
+    const lines = llmsTxt.split('\n');
+    const openApiLine = lines.find((line) =>
+      line.startsWith('- [OpenAPI 3.1.0 Specification]')
+    );
+    assert.ok(openApiLine, 'llms.txt must include OpenAPI 3.1.0 line');
+    assert.ok(
+      openApiLine.includes('`/merchants/directory`'),
+      'llms.txt OpenAPI endpoint summary must include /merchants/directory'
+    );
+
+    const markdownLine = lines.find((line) =>
+      line.startsWith('- Markdown Content Negotiation (')
+    );
+    assert.ok(
+      markdownLine,
+      'llms.txt must include Markdown Content Negotiation line'
+    );
+    assert.ok(
+      markdownLine.includes('`?path=/combo-cart`'),
+      'llms.txt Markdown line must mention direct ?path=/combo-cart'
+    );
+    const supportedIndex = markdownLine.indexOf('Supported on ');
+    assert.ok(
+      supportedIndex >= 0,
+      'llms.txt Markdown line must list Supported on routes'
+    );
+    assert.ok(
+      markdownLine
+        .slice(supportedIndex)
+        .includes('`/mcp` (`Accept` header only)'),
+      'llms.txt Accept: text/markdown route list must include /mcp (Accept header only)'
+    );
     assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
     assert.equal(MCP_RESOURCE_DEFINITIONS.length, 4);
     assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
