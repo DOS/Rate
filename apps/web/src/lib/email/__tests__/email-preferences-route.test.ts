@@ -450,6 +450,16 @@ test('GET and PATCH enforce pre-auth IP rate limit before calling authenticate',
   });
   assert.equal(getRes.status, 429);
   assertPrivateNoStore(getRes, 'GET pre-auth 429');
+  assert.equal(getRes.headers.get('ratelimit-limit'), '120');
+  assert.equal(getRes.headers.get('ratelimit-policy'), '120;w=60');
+  assert.ok(
+    (getRes.headers.get('access-control-expose-headers') ?? '')
+      .toLowerCase()
+      .split(',')
+      .map((h) => h.trim())
+      .includes('ratelimit-policy'),
+    'GET pre-auth 429 must expose RateLimit-Policy'
+  );
   assert.equal(authCalled, false);
 
   const patchRes = await handleEmailPreferencesPatch(makePatchRequest(), {
@@ -463,6 +473,16 @@ test('GET and PATCH enforce pre-auth IP rate limit before calling authenticate',
   });
   assert.equal(patchRes.status, 429);
   assertPrivateNoStore(patchRes, 'PATCH pre-auth 429');
+  assert.equal(patchRes.headers.get('ratelimit-limit'), '120');
+  assert.equal(patchRes.headers.get('ratelimit-policy'), '120;w=60');
+  assert.ok(
+    (patchRes.headers.get('access-control-expose-headers') ?? '')
+      .toLowerCase()
+      .split(',')
+      .map((h) => h.trim())
+      .includes('ratelimit-policy'),
+    'PATCH pre-auth 429 must expose RateLimit-Policy'
+  );
   assert.equal(authCalled, false);
 });
 
@@ -505,6 +525,15 @@ test('GET enforces BoundedSlidingWindowRateLimiter keyed by userId + client IP',
   assertPrivateNoStore(limited, 'GET 429');
   assert.equal(limited.headers.get('ratelimit-limit'), '2');
   assert.equal(limited.headers.get('ratelimit-remaining'), '0');
+  assert.equal(limited.headers.get('ratelimit-policy'), '2;w=60');
+  assert.ok(
+    (limited.headers.get('access-control-expose-headers') ?? '')
+      .toLowerCase()
+      .split(',')
+      .map((h) => h.trim())
+      .includes('ratelimit-policy'),
+    'GET 429 must expose RateLimit-Policy'
+  );
   assert.equal(seenKeys.length, 3);
   for (const key of seenKeys) {
     assert.ok(key.startsWith(`${TEST_USER_ID}:`), `key must include userId`);
@@ -878,6 +907,15 @@ test('PATCH enforces 20 req/min per user + IP rate limiter', async () => {
   assert.equal(second.status, 429);
   assertPrivateNoStore(second, 'PATCH 429');
   assert.equal(second.headers.get('ratelimit-limit'), '1');
+  assert.equal(second.headers.get('ratelimit-policy'), '1;w=60');
+  assert.ok(
+    (second.headers.get('access-control-expose-headers') ?? '')
+      .toLowerCase()
+      .split(',')
+      .map((h) => h.trim())
+      .includes('ratelimit-policy'),
+    'PATCH 429 must expose RateLimit-Policy'
+  );
   assert.equal(seenKeys.length, 2);
   assert.ok(seenKeys[0]!.startsWith(`${TEST_USER_ID}:`));
 });
@@ -1220,6 +1258,16 @@ test('PATCH webhook fallback returns 503 SCHEMA_NOT_READY when secret/URL invali
     assert.equal(dnsLookupCalls, 0);
     assert.equal(fetchCalled, false);
     assertPrivateNoStore(resUidLimited, 'PATCH 429 webhook uid limit');
+    assert.equal(resUidLimited.headers.get('ratelimit-limit'), '20');
+    assert.equal(resUidLimited.headers.get('ratelimit-policy'), '20;w=60');
+    assert.ok(
+      (resUidLimited.headers.get('access-control-expose-headers') ?? '')
+        .toLowerCase()
+        .split(',')
+        .map((h) => h.trim())
+        .includes('ratelimit-policy'),
+      'PATCH webhook uid 429 must expose RateLimit-Policy'
+    );
   }
 
   // Upstream non-2xx -> 502 PERSIST_FAILED
@@ -1304,6 +1352,15 @@ test('PATCH webhook fallback enforces shared UID rate limit BEFORE DNS lookup (0
   assertPrivateNoStore(res, 'PATCH 429 deferred DNS');
   assert.equal(res.headers.get('ratelimit-limit'), '1');
   assert.equal(res.headers.get('ratelimit-remaining'), '0');
+  assert.equal(res.headers.get('ratelimit-policy'), '1;w=60');
+  assert.ok(
+    (res.headers.get('access-control-expose-headers') ?? '')
+      .toLowerCase()
+      .split(',')
+      .map((h) => h.trim())
+      .includes('ratelimit-policy'),
+    'PATCH deferred DNS 429 must expose RateLimit-Policy'
+  );
   assert.equal(
     dnsLookupCalls,
     0,
@@ -1425,6 +1482,27 @@ test('Route OPTIONS, proxy.ts api.rate.vn registration, and OpenAPI spec are ali
     typeof get200Schema?.properties?.activePriceAlerts?.description,
     'string',
     'OpenAPI GET /email/preferences must describe activePriceAlerts null fallback'
+  );
+
+  const get429Headers = (
+    pathItem.get.responses as Record<
+      string,
+      { headers?: Record<string, { schema?: { example?: unknown } }> }
+    >
+  )['429']?.headers;
+  assert.equal(get429Headers?.['RateLimit-Limit']?.schema?.example, 60);
+  assert.equal(get429Headers?.['RateLimit-Policy']?.schema?.example, '60;w=60');
+
+  const patch429Headers = (
+    pathItem.patch.responses as Record<
+      string,
+      { headers?: Record<string, { schema?: { example?: unknown } }> }
+    >
+  )['429']?.headers;
+  assert.equal(patch429Headers?.['RateLimit-Limit']?.schema?.example, 20);
+  assert.equal(
+    patch429Headers?.['RateLimit-Policy']?.schema?.example,
+    '20;w=60'
   );
 
   const declaredSchemes = new Set(
