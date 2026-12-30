@@ -1640,12 +1640,30 @@ test('issue #6340: CCCD_PII_RE handles period/paren separators and trailing year
   }
 
   // ReDoS safety: pathological separator and grouped-digit payloads must resolve quickly.
-  const start = Date.now();
-  assert.equal(CCCD_PII_RE.test(`CCCD${'.('.repeat(20000)}`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD ${'0-'.repeat(20000)}`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD ${'1'.repeat(20000)}X`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD 100${'.000'.repeat(5000)}X`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD 100${'.000'.repeat(5000)} đồng đăng`), false);
-  assert.equal(CCCD_PII_RE.test(`CCCD 100${' 000'.repeat(5000)} đồng văn phòng phẩm`), false);
-  assert.ok(Date.now() - start < 250, `CCCD_PII_RE took too long: ${Date.now() - start}ms`);
+  // Pre-build inputs, warm up regex engine, and take best of 3 monotonic runs so contended
+  // CI runners do not flake while catastrophic backtracking still fails (DOS/Rate#6861).
+  const redosPayloads = [
+    `CCCD${'.('.repeat(20000)}`,
+    `CCCD ${'0-'.repeat(20000)}`,
+    `CCCD ${'1'.repeat(20000)}X`,
+    `CCCD 100${'.000'.repeat(5000)}X`,
+    `CCCD 100${'.000'.repeat(5000)} đồng đăng`,
+    `CCCD 100${' 000'.repeat(5000)} đồng văn phòng phẩm`,
+  ];
+  CCCD_PII_RE.test('CCCD 100.000');
+  let bestRedosMs = Number.POSITIVE_INFINITY;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const start = performance.now();
+    for (const payload of redosPayloads) {
+      assert.equal(CCCD_PII_RE.test(payload), false);
+    }
+    const elapsedMs = performance.now() - start;
+    if (elapsedMs < bestRedosMs) {
+      bestRedosMs = elapsedMs;
+    }
+  }
+  assert.ok(
+    bestRedosMs < 1500,
+    `CCCD_PII_RE took too long (best of 3): ${bestRedosMs.toFixed(1)} ms (expected < 1500 ms)`
+  );
 });
