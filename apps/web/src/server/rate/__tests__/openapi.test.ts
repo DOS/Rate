@@ -4633,6 +4633,39 @@ async function main() {
       );
     }
   }
+  {
+    const unsub429 =
+      spec.paths['/api/v1/rate/email/unsubscribe']?.post?.responses['429'];
+    assert.ok(
+      unsub429,
+      'POST /api/v1/rate/email/unsubscribe must define a 429 response'
+    );
+    const unsub429Headers = unsub429.headers ?? {};
+    assert.equal(unsub429Headers['Retry-After']?.schema?.example, 60);
+    assert.equal(unsub429Headers['RateLimit-Limit']?.schema?.example, 20);
+    assert.equal(unsub429Headers['RateLimit-Remaining']?.schema?.example, 0);
+    assert.equal(unsub429Headers['RateLimit-Reset']?.schema?.example, 60);
+    assert.equal(
+      unsub429Headers['RateLimit-Policy']?.schema?.example,
+      '20;w=60'
+    );
+    const unsub429Desc = String(unsub429.description ?? '');
+    assert.match(
+      unsub429Desc,
+      /`RateLimit-Policy: 120;w=60`/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must document `RateLimit-Policy: 120;w=60`'
+    );
+    assert.match(
+      unsub429Desc,
+      /`RateLimit-Policy: 20;w=60`/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must document `RateLimit-Policy: 20;w=60`'
+    );
+    assert.doesNotMatch(
+      unsub429Desc,
+      /[\u2013\u2014]/,
+      'POST /api/v1/rate/email/unsubscribe 429 description must use ASCII hyphens only'
+    );
+  }
 
   {
     // DOS/Rate#6690: POST /api/v1/rate/onboarding/welcome 429 declares 20/min quota and RateLimit-Policy: 20;w=60.
