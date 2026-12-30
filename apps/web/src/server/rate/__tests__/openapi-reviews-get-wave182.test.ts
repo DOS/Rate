@@ -579,7 +579,7 @@ describe('Wave 182 OpenAPI rate/reviews 400, 503, and param bounds parity (DOS/R
       };
       assert.equal(body.ok, false);
       assert.match(String(body.error ?? ''), /\?star=1\.\.5.*\?limit=1\.\.200/);
-      assert.equal(body.code, undefined);
+      assert.equal(body.code, 'INVALID_QUERY');
     }
 
     // 4. Upstream reviews/catalog outage returns 503 SERVICE_UNAVAILABLE
