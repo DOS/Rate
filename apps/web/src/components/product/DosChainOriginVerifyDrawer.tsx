@@ -1032,7 +1032,7 @@ export default function DosChainOriginVerifyDrawer({
         </div>
       </div>
 
-      <p className="m-[0px]! text-[11px]! leading-[1.45]! text-fg-secondary!">
+      <p className="m-[0px]! text-[13px]! leading-[1.45]! text-fg-secondary!">
         {labels.zeroGasHint}
       </p>
 

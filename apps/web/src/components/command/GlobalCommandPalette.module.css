@@ -172,7 +172,7 @@
 
 .groupHeader {
   padding: 8px 10px 4px;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -313,7 +313,7 @@
   background-color: var(--rate-bg-canvas);
   color: var(--rate-fg-muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.2;
   white-space: nowrap;

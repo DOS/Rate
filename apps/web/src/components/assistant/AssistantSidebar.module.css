@@ -395,7 +395,7 @@
   border: 1px solid var(--rate-border-subtle);
   background-color: var(--rate-bg-elevated);
   color: var(--rate-fg-secondary);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.3;
   white-space: nowrap;
@@ -743,7 +743,7 @@
 
 .disclaimer {
   margin: 0;
-  font-size: 0.72rem;
+  font-size: var(--rate-text-min);
   line-height: 1.35;
   color: var(--rate-fg-secondary);
 }
@@ -965,7 +965,7 @@
   background-color: transparent;
   color: inherit;
   font-family: inherit;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   cursor: pointer;
   transition:
     background-color 150ms ease,
@@ -1174,7 +1174,7 @@
   padding: 0.125rem 0.4375rem;
   border-radius: 999px;
   border: 1px solid var(--rate-border-subtle);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 700;
   line-height: 1.3;
   white-space: nowrap;

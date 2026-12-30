@@ -360,7 +360,7 @@ export function LocaleSwitcher({
           name="chevronDown"
           aria-hidden="true"
           className={cn(
-            'text-[10px] opacity-80 transition-transform duration-150',
+            'text-[12px] opacity-80 transition-transform duration-150',
             isOpen && 'rotate-180'
           )}
         />

@@ -302,7 +302,7 @@ export default async function SocialSignalsCard({
                 <span
                   key={`${w.key}-${index}`}
                   data-testid={`social-warning-${toSafeTestIdPart(w.key)}`}
-                  className="inline-flex items-center gap-[4px] rounded-full border-[1px] border-solid border-status-warn-fg/40 bg-status-warn-bg px-[9px] py-[3px] text-[11px] font-semibold text-status-warn-fg"
+                  className="inline-flex items-center gap-[4px] rounded-full border-[1px] border-solid border-status-warn-fg/40 bg-status-warn-bg px-[9px] py-[3px] text-[12px] font-semibold text-status-warn-fg"
                 >
                   {w.label} ({w.countText})
                 </span>
@@ -338,7 +338,7 @@ export default async function SocialSignalsCard({
                   key={h.itemKey}
                   className="rounded-[8px] border-[1px] border-solid border-border-subtle bg-canvas p-[10px] text-[13px] text-fg-primary"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-[6px] text-[11px] text-fg-muted">
+                  <div className="flex flex-wrap items-center justify-between gap-[6px] text-[12px] text-fg-muted">
                     <span className="inline-flex items-center gap-[6px]">
                       <span>{h.platformLabel}</span>
                       {h.rating !== null && (

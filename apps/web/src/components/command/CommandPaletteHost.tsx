@@ -217,7 +217,7 @@ export function CommandPaletteTrigger({
       <span className="min-[992px]:sr-only min-[1400px]:not-sr-only">
         {t('cmdTriggerBtn')}
       </span>
-      <kbd className="inline-block rounded-[4px] border-[1px] border-solid border-border-strong bg-surface px-[5px] py-[1px] font-mono text-[11px] leading-[1.2] font-semibold text-fg-primary">
+      <kbd className="inline-block rounded-[4px] border-[1px] border-solid border-border-strong bg-surface px-[5px] py-[1px] font-mono text-[12px] leading-[1.2] font-semibold text-fg-primary">
         ⌘K
       </kbd>
     </button>

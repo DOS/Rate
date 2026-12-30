@@ -1265,14 +1265,14 @@ export function VersusAiTimingVerdict({
             {data.insufficientData ? (
               <Badge
                 variant="secondary"
-                className="px-[8px] py-[3px] text-[11px] font-medium"
+                className="px-[8px] py-[3px] text-[12px] font-medium"
               >
                 {copy.insufficientDataBadge}
               </Badge>
             ) : data.signals.isOmnibusCertified ? (
               <Badge
                 variant="outline"
-                className="px-[8px] py-[3px] text-[11px] font-medium"
+                className="px-[8px] py-[3px] text-[12px] font-medium"
               >
                 {copy.omnibusCertifiedBadge}
               </Badge>
@@ -1308,7 +1308,7 @@ export function VersusAiTimingVerdict({
 
         {(data.signals.observedSpanDays > 0 ||
           data.signals.percentile90d !== null) && (
-          <div className="flex flex-wrap items-center gap-[6px] text-[11px] text-fg-secondary">
+          <div className="flex flex-wrap items-center gap-[6px] text-[12px] text-fg-secondary">
             {data.signals.observedSpanDays > 0 && (
               <span className="rate-tabular rounded-[6px] border-[1px] border-solid border-border-subtle bg-elevated px-[7px] py-[3px]">
                 {formatVersusAiTimingTemplate(copy.observedDaysLabel, {
@@ -1331,7 +1331,7 @@ export function VersusAiTimingVerdict({
 
         <div className="mt-auto flex flex-col gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
           <div className="min-w-0">
-            <div className="text-[11px] font-medium text-fg-secondary">
+            <div className="text-[12px] font-medium text-fg-secondary">
               {copy.targetPriceLabel}
             </div>
             {formattedTarget !== null ? (
@@ -1462,7 +1462,7 @@ export function VersusAiTimingVerdict({
                   {copy.winnerHeading}
                 </span>
                 {comparison.winner === 'tie' && (
-                  <Badge variant="secondary" className="text-[11px]">
+                  <Badge variant="secondary" className="text-[12px]">
                     {copy.winnerTieBadge}
                   </Badge>
                 )}

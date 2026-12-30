@@ -837,7 +837,7 @@ export function NavbarDarkDynamic({
                             >
                               {menuData.groups.map((group) => (
                                 <div key={group.id} className="min-w-0">
-                                  <div className="mb-[4px] px-[6px] text-[11px] font-bold tracking-[0.05em] uppercase text-fg-muted">
+                                  <div className="mb-[4px] px-[6px] text-[12px] font-bold tracking-[0.05em] uppercase text-fg-muted">
                                     {tNav(group.navKey)}
                                   </div>
                                   <ul className="m-[0px]! flex list-none flex-col gap-[1px] p-[0px]!">
@@ -927,7 +927,7 @@ export function NavbarDarkDynamic({
                               >
                                 {menuData.groups.map((group) => (
                                   <div key={`mob-grp-${group.id}`}>
-                                    <div className="mb-[4px] text-[11px] font-bold tracking-[0.05em] uppercase text-fg-muted">
+                                    <div className="mb-[4px] text-[12px] font-bold tracking-[0.05em] uppercase text-fg-muted">
                                       {tNav(group.navKey)}
                                     </div>
                                     <ul className="m-[0px]! flex list-none flex-col gap-[2px] p-[0px]!">
