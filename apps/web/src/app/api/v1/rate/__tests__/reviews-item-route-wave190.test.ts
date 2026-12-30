@@ -957,7 +957,7 @@ describe('Wave 190: /api/v1/rate/reviews/[id] rate-limit policy, URL bounds, nos
         );
       });
 
-      // RPC SQLSTATE 54000 -> 429 with 86400 Retry-After and 15;w=86400 policy
+      // RPC SQLSTATE 54000 -> 429 with Retry-After: 86400 and no fabricated RateLimit-* headers
       await withStubbedReviewItemRoute(
         {
           rpcHandler: async () => ({
@@ -971,25 +971,68 @@ describe('Wave 190: /api/v1/rate/reviews/[id] rate-limit policy, URL bounds, nos
             makePatchRequest(makeValidV1Body()),
             routeContext()
           );
-          assertReviewItemSecurityHeaders(patchRes, 429, 'PATCH RPC 54000', {
-            allowLongReset: true,
-            expectedPolicy: '15;w=86400',
-          });
-          assert.equal(patchRes.headers.get('retry-after'), '86400');
-          assert.equal(patchRes.headers.get('ratelimit-reset'), '86400');
-          assert.equal(patchRes.headers.get('ratelimit-remaining'), '0');
-
           const delRes = await route.DELETE(
             makeDeleteRequest(),
             routeContext()
           );
-          assertReviewItemSecurityHeaders(delRes, 429, 'DELETE RPC 54000', {
-            allowLongReset: true,
-            expectedPolicy: '15;w=86400',
-          });
-          assert.equal(delRes.headers.get('retry-after'), '86400');
-          assert.equal(delRes.headers.get('ratelimit-reset'), '86400');
-          assert.equal(delRes.headers.get('ratelimit-remaining'), '0');
+          for (const [label, res] of [
+            ['PATCH RPC 54000', patchRes],
+            ['DELETE RPC 54000', delRes],
+          ] as const) {
+            assert.equal(res.status, 429, `${label}: unexpected status`);
+            assert.equal(
+              res.headers.get('cache-control'),
+              'private, no-store',
+              `${label}: expected Cache-Control: private, no-store`
+            );
+            assert.equal(
+              res.headers.get('x-content-type-options'),
+              'nosniff',
+              `${label}: expected X-Content-Type-Options: nosniff`
+            );
+            assert.equal(
+              res.headers.get('access-control-allow-origin'),
+              '*',
+              `${label}: expected Access-Control-Allow-Origin: *`
+            );
+            assert.equal(
+              res.headers.get('retry-after'),
+              '86400',
+              `${label}: expected Retry-After: 86400`
+            );
+            assert.equal(
+              res.headers.get('access-control-expose-headers'),
+              'Retry-After',
+              `${label}: expected Access-Control-Expose-Headers: Retry-After`
+            );
+            assert.equal(
+              res.headers.get('ratelimit-limit'),
+              null,
+              `${label}: expected RateLimit-Limit to be omitted`
+            );
+            assert.equal(
+              res.headers.get('ratelimit-remaining'),
+              null,
+              `${label}: expected RateLimit-Remaining to be omitted`
+            );
+            assert.equal(
+              res.headers.get('ratelimit-reset'),
+              null,
+              `${label}: expected RateLimit-Reset to be omitted`
+            );
+            assert.equal(
+              res.headers.get('ratelimit-policy'),
+              null,
+              `${label}: expected RateLimit-Policy to be omitted`
+            );
+            const body = (await res.json()) as { ok: boolean; code: string };
+            assert.equal(body.ok, false, `${label}: expected ok: false`);
+            assert.equal(
+              body.code,
+              'RATE_LIMIT_EXCEEDED',
+              `${label}: expected code: RATE_LIMIT_EXCEEDED`
+            );
+          }
         }
       );
     });

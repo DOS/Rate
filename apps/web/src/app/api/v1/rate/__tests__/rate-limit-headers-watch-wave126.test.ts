@@ -612,7 +612,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPost,
         BUSINESS_MUTATION_RATE_LIMIT,
         BUSINESS_MUTATION_WINDOW_SECONDS,
-        'business POST 429'
+        'business POST 429',
+        `${BUSINESS_MUTATION_RATE_LIMIT};w=${BUSINESS_MUTATION_WINDOW_SECONDS}`
       );
 
       const throttledPatch = await businessRoute.PATCH(
@@ -626,7 +627,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPatch,
         BUSINESS_MUTATION_RATE_LIMIT,
         BUSINESS_MUTATION_WINDOW_SECONDS,
-        'business PATCH 429'
+        'business PATCH 429',
+        `${BUSINESS_MUTATION_RATE_LIMIT};w=${BUSINESS_MUTATION_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -698,7 +700,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPost,
         BUSINESS_LISTING_MUTATION_RATE_LIMIT,
         BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
-        'business listings POST 429'
+        'business listings POST 429',
+        `${BUSINESS_LISTING_MUTATION_RATE_LIMIT};w=${BUSINESS_LISTING_MUTATION_WINDOW_SECONDS}`
       );
 
       const throttledPatch = await businessListingsRoute.PATCH(
@@ -712,7 +715,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPatch,
         BUSINESS_LISTING_MUTATION_RATE_LIMIT,
         BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
-        'business listings PATCH 429'
+        'business listings PATCH 429',
+        `${BUSINESS_LISTING_MUTATION_RATE_LIMIT};w=${BUSINESS_LISTING_MUTATION_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -773,7 +777,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         BUSINESS_REVIEW_REPLY_RATE_LIMIT,
         BUSINESS_REVIEW_REPLY_WINDOW_SECONDS,
-        'business review reply POST 429'
+        'business review reply POST 429',
+        `${BUSINESS_REVIEW_REPLY_RATE_LIMIT};w=${BUSINESS_REVIEW_REPLY_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -827,7 +832,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         REVIEW_REQUEST_CREATE_RATE_LIMIT,
         REVIEW_REQUEST_CREATE_WINDOW_SECONDS,
-        'requests POST 429'
+        'requests POST 429',
+        `${REVIEW_REQUEST_CREATE_RATE_LIMIT};w=${REVIEW_REQUEST_CREATE_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -873,7 +879,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         REVIEW_REQUEST_WATCH_RATE_LIMIT,
         REVIEW_REQUEST_WATCH_WINDOW_SECONDS,
-        'requests watch POST 429'
+        'requests watch POST 429',
+        `${REVIEW_REQUEST_WATCH_RATE_LIMIT};w=${REVIEW_REQUEST_WATCH_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -919,7 +926,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         REVIEW_REQUEST_MY_WATCHES_RATE_LIMIT,
         REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS,
-        'requests my-watches POST 429'
+        'requests my-watches POST 429',
+        `${REVIEW_REQUEST_MY_WATCHES_RATE_LIMIT};w=${REVIEW_REQUEST_MY_WATCHES_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -1069,7 +1077,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPost,
         PLACE_CLAIM_CREATE_RATE_LIMIT,
         PLACE_CLAIM_CREATE_WINDOW_SECONDS,
-        'places claim POST 429'
+        'places claim POST 429',
+        `${PLACE_CLAIM_CREATE_RATE_LIMIT};w=${PLACE_CLAIM_CREATE_WINDOW_SECONDS}`
       );
 
       for (let i = 1; i <= PLACE_CLAIM_VERIFY_RATE_LIMIT; i += 1) {
@@ -1101,7 +1110,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttledPatch,
         PLACE_CLAIM_VERIFY_RATE_LIMIT,
         PLACE_CLAIM_VERIFY_WINDOW_SECONDS,
-        'places claim PATCH 429'
+        'places claim PATCH 429',
+        `${PLACE_CLAIM_VERIFY_RATE_LIMIT};w=${PLACE_CLAIM_VERIFY_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;
@@ -1238,7 +1248,8 @@ describe('Wave 126 RateLimit-Limit header parity across all 9 write/claim routes
         throttled,
         EXPERT_CLAIM_RATE_LIMIT,
         EXPERT_CLAIM_WINDOW_SECONDS,
-        'reviewers claim POST 429'
+        'reviewers claim POST 429',
+        `${EXPERT_CLAIM_RATE_LIMIT};w=${EXPERT_CLAIM_WINDOW_SECONDS}`
       );
     } finally {
       Date.now = originalNow;

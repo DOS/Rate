@@ -132,6 +132,7 @@ interface NormalizedRateLimit {
   readonly remaining: number;
   readonly resetSeconds: number;
   readonly retryAfterSeconds: number;
+  readonly windowSeconds: number;
 }
 
 type ValidatedAuthEnvelope =
@@ -675,11 +676,13 @@ function normalizeRateLimitEnvelope(
   const remainingProp = safeOwnProp(rawLimit, 'remaining');
   const resetProp = safeOwnProp(rawLimit, 'resetSeconds');
   const retryAfterProp = safeOwnProp(rawLimit, 'retryAfterSeconds');
+  const windowProp = safeOwnProp(rawLimit, 'windowSeconds');
   if (
     !limitProp.ok ||
     !remainingProp.ok ||
     !resetProp.ok ||
-    !retryAfterProp.ok
+    !retryAfterProp.ok ||
+    !windowProp.ok
   ) {
     return null;
   }
@@ -703,6 +706,12 @@ function normalizeRateLimitEnvelope(
     retryAfterProp.value,
     safeResetSeconds
   );
+  const safeWindowSeconds =
+    typeof windowProp.value === 'number' &&
+    Number.isFinite(windowProp.value) &&
+    windowProp.value >= 1
+      ? Math.min(MAX_RETRY_AFTER_SECONDS, Math.floor(windowProp.value))
+      : BUSINESS_LISTING_MUTATION_WINDOW_SECONDS;
 
   return {
     allowed: allowedProp.value,
@@ -710,6 +719,7 @@ function normalizeRateLimitEnvelope(
     remaining: safeRemaining,
     resetSeconds: safeResetSeconds,
     retryAfterSeconds: safeRetryAfterSeconds,
+    windowSeconds: safeWindowSeconds,
   };
 }
 

@@ -90,6 +90,7 @@ interface NormalizedRateLimit {
   readonly remaining: number;
   readonly resetSeconds: number;
   readonly retryAfterSeconds: number;
+  readonly windowSeconds: number;
 }
 
 interface NormalizedServiceError {
@@ -605,12 +606,14 @@ function normalizeRateLimitEnvelope(
   const resetProp = safeOwnProp(rawLimit, 'resetSeconds');
   const resetAtProp = safeOwnProp(rawLimit, 'resetAt');
   const retryAfterProp = safeOwnProp(rawLimit, 'retryAfterSeconds');
+  const windowProp = safeOwnProp(rawLimit, 'windowSeconds');
   if (
     !limitProp.ok ||
     !remainingProp.ok ||
     !resetProp.ok ||
     !resetAtProp.ok ||
-    !retryAfterProp.ok
+    !retryAfterProp.ok ||
+    !windowProp.ok
   ) {
     return null;
   }
@@ -642,6 +645,12 @@ function normalizeRateLimitEnvelope(
     retryAfterProp.value,
     safeResetSeconds
   );
+  const safeWindowSeconds =
+    typeof windowProp.value === 'number' &&
+    Number.isFinite(windowProp.value) &&
+    windowProp.value >= 1
+      ? Math.min(MAX_RETRY_AFTER_SECONDS, Math.floor(windowProp.value))
+      : BUSINESS_REVIEW_REPLY_WINDOW_SECONDS;
 
   return {
     allowed: allowedProp.value,
@@ -649,6 +658,7 @@ function normalizeRateLimitEnvelope(
     remaining: safeRemaining,
     resetSeconds: safeResetSeconds,
     retryAfterSeconds: safeRetryAfterSeconds,
+    windowSeconds: safeWindowSeconds,
   };
 }
 

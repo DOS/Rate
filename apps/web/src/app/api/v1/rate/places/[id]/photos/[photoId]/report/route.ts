@@ -20,6 +20,7 @@ import {
   PLACE_PHOTO_REPORT_NOTE_MAX,
   PLACE_PHOTO_REPORT_RATE_LIMIT,
   PLACE_PHOTO_REPORT_REASONS,
+  PLACE_PHOTO_REPORT_WINDOW_SECONDS,
   authenticatePlacePhotoUser,
   buildPlacePhotosResponseHeaders,
   checkPlacePhotoReportRateLimit,
@@ -35,7 +36,6 @@ import {
 const log = createLogger('api.places.photos.report');
 const REPORT_METHODS = 'POST, OPTIONS';
 const MAX_REPORT_BODY_BYTES = 8_192;
-const REPORT_WINDOW_SECONDS = 600;
 const MAX_UUID_PARAM_LENGTH = 64;
 const MAX_USER_ID_LENGTH = 128;
 const MAX_REASON_LENGTH = 64;
@@ -438,9 +438,9 @@ function mergeRateLimitHeadersInto(
   if (!Object.hasOwn(merged, 'RateLimit-Policy')) {
     const policyHeaders: unknown = buildPublicPolicyRateLimitHeaders(
       limit.limit,
-      REPORT_WINDOW_SECONDS
+      PLACE_PHOTO_REPORT_WINDOW_SECONDS
     );
-    let policyValue = `${limit.limit};w=${REPORT_WINDOW_SECONDS}`;
+    let policyValue = `${limit.limit};w=${PLACE_PHOTO_REPORT_WINDOW_SECONDS}`;
     if (isStrictPlainRecord(policyHeaders)) {
       const policyProp = safeOwnProp(policyHeaders, 'RateLimit-Policy');
       if (
@@ -788,7 +788,7 @@ function normalizeRateLimitEnvelope(
     clampedReset ??
     derivedFromResetAt ??
     clampedRetryAfter ??
-    REPORT_WINDOW_SECONDS;
+    PLACE_PHOTO_REPORT_WINDOW_SECONDS;
   const safeRetryAfterSeconds = clampedRetryAfter ?? safeResetSeconds;
 
   return {
@@ -976,7 +976,11 @@ export async function POST(
           'Too many photo reports. Please wait before submitting another report.',
           headers,
           limit.retryAfterSeconds,
-          { limit: limit.limit, resetSeconds: limit.resetSeconds }
+          {
+            limit: limit.limit,
+            resetSeconds: limit.resetSeconds,
+            windowSeconds: PLACE_PHOTO_REPORT_WINDOW_SECONDS,
+          }
         ),
         {
           fallbackHeaders: headers,

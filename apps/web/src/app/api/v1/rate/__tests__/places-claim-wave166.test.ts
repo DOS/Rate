@@ -7,6 +7,8 @@ import {
   PLACE_CLAIM_CREATE_WINDOW_SECONDS,
   PLACE_CLAIM_VERIFY_RATE_LIMIT,
   PLACE_CLAIM_VERIFY_WINDOW_SECONDS,
+  checkPlaceClaimCreateRateLimit,
+  checkPlaceClaimVerifyRateLimit,
   resetPlaceClaimsRateLimitersForTests,
   resetPlaceClaimsTestOverrides,
   type PlaceClaimsAdminClient,
@@ -441,7 +443,7 @@ describe('Wave 166: /api/v1/rate/places/[id]/claim hardening (DOS/Rate#5608)', (
             expectExtraExposed: ['X-Correlation-Id'],
           });
           assert.equal(post429.headers.get('retry-after'), '120');
-          assert.equal(post429.headers.get('ratelimit-policy'), null);
+          assert.equal(post429.headers.get('ratelimit-policy'), '10;w=600');
           const postExposeRaw =
             post429.headers.get('access-control-expose-headers') ?? '';
           assert.equal(postExposeRaw.includes('*'), false);
@@ -462,7 +464,73 @@ describe('Wave 166: /api/v1/rate/places/[id]/claim hardening (DOS/Rate#5608)', (
             expectExtraExposed: ['X-Correlation-Id'],
           });
           assert.equal(patch429.headers.get('retry-after'), '90');
-          assert.equal(patch429.headers.get('ratelimit-policy'), null);
+          assert.equal(patch429.headers.get('ratelimit-policy'), '15;w=600');
+        }
+      );
+
+      // Limiter helpers return canonical windowSeconds
+      assert.equal(
+        checkPlaceClaimCreateRateLimit('policy-window-user').windowSeconds,
+        PLACE_CLAIM_CREATE_WINDOW_SECONDS
+      );
+      assert.equal(
+        checkPlaceClaimVerifyRateLimit('policy-window-user').windowSeconds,
+        PLACE_CLAIM_VERIFY_WINDOW_SECONDS
+      );
+
+      // Hostile RateLimit-Policy from rateLimitExceededResponse is overwritten with canonical value on 429
+      await withStubbedRouteDeps(
+        {
+          apiHandler: {
+            rateLimitExceededResponse: () =>
+              NextResponse.json(
+                { ok: false, error: 'Too many', code: 'RATE_LIMIT_EXCEEDED' },
+                {
+                  status: 429,
+                  headers: {
+                    'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
+                    'RateLimit-Policy': '999;w=1',
+                  },
+                }
+              ),
+          },
+          placeClaims: {
+            authenticatePlaceClaimUser: async () => makeAuthOk(),
+            checkPlaceClaimCreateRateLimit: () => ({
+              allowed: false,
+              limit: PLACE_CLAIM_CREATE_RATE_LIMIT,
+              remaining: 0,
+              resetSeconds: 120,
+              retryAfterSeconds: 120,
+              windowSeconds: PLACE_CLAIM_CREATE_WINDOW_SECONDS,
+            }),
+            checkPlaceClaimVerifyRateLimit: () => ({
+              allowed: false,
+              limit: PLACE_CLAIM_VERIFY_RATE_LIMIT,
+              remaining: 0,
+              resetSeconds: 90,
+              retryAfterSeconds: 90,
+              windowSeconds: PLACE_CLAIM_VERIFY_WINDOW_SECONDS,
+            }),
+          },
+        },
+        async (route) => {
+          const postHostile = await route.POST(
+            makePostRequest(),
+            makeContext()
+          );
+          assert.equal(postHostile.status, 429);
+          assert.equal(postHostile.headers.get('ratelimit-policy'), '10;w=600');
+
+          const patchHostile = await route.PATCH(
+            makePatchRequest(),
+            makeContext()
+          );
+          assert.equal(patchHostile.status, 429);
+          assert.equal(
+            patchHostile.headers.get('ratelimit-policy'),
+            '15;w=600'
+          );
         }
       );
 

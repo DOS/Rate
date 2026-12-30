@@ -447,6 +447,18 @@ function withReviewItem429Headers(
   return response;
 }
 
+function withReviewItemUpstream429Headers(
+  response: NextResponse
+): NextResponse {
+  try {
+    response.headers.set('Cache-Control', 'private, no-store');
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+  } catch {
+    // Preserve 429 response if header mutation fails.
+  }
+  return response;
+}
+
 function isMalformedRawUrl(rawUrl: string): boolean {
   if (
     rawUrl.length === 0 ||
@@ -1421,19 +1433,16 @@ export async function PATCH(
             MUTATION_RPC_REJECTIONS
           );
           if (rejection?.status === 429) {
-            return withReviewItem429Headers(
+            return withReviewItemUpstream429Headers(
               rateLimitExceededResponse(
                 rejection.error,
                 REVIEW_ITEM_CORS_HEADERS,
                 86_400,
                 {
-                  limit: rateLimit.limit,
+                  omitRateLimitHeaders: true,
                   resetSeconds: 86_400,
-                  windowSeconds: 86_400,
                 }
-              ),
-              rateLimit.limit,
-              86_400
+              )
             );
           }
           if (rejection) {
@@ -1650,19 +1659,16 @@ export async function DELETE(
             MUTATION_RPC_REJECTIONS
           );
           if (rejection?.status === 429) {
-            return withReviewItem429Headers(
+            return withReviewItemUpstream429Headers(
               rateLimitExceededResponse(
                 rejection.error,
                 REVIEW_ITEM_CORS_HEADERS,
                 86_400,
                 {
-                  limit: rateLimit.limit,
+                  omitRateLimitHeaders: true,
                   resetSeconds: 86_400,
-                  windowSeconds: 86_400,
                 }
-              ),
-              rateLimit.limit,
-              86_400
+              )
             );
           }
           if (rejection) {

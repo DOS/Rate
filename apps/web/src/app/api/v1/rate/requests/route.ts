@@ -1454,7 +1454,7 @@ export async function POST(request: NextRequest) {
           'Too many review requests. Please wait before submitting again.',
           { ...responseHeaders },
           limit.retryAfterSeconds,
-          limit
+          { ...limit, windowSeconds: REVIEW_REQUEST_CREATE_WINDOW_SECONDS }
         ),
         responseHeaders,
         limit.retryAfterSeconds

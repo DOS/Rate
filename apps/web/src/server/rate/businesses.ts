@@ -233,31 +233,43 @@ export function resetBusinessesRateLimitersForTests(): void {
 
 export function checkBusinessMutationRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & {
+  retryAfterSeconds: number;
+  windowSeconds: number;
+} {
   const result = businessMutationLimiter.check(`biz-mutate:${userId}`);
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: BUSINESS_MUTATION_WINDOW_SECONDS,
   };
 }
 
 export function checkBusinessListingMutationRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & {
+  retryAfterSeconds: number;
+  windowSeconds: number;
+} {
   const result = listingMutationLimiter.check(`biz-listing-mutate:${userId}`);
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: BUSINESS_LISTING_MUTATION_WINDOW_SECONDS,
   };
 }
 
 export function checkBusinessReviewReplyRateLimit(
   userId: string
-): RateLimitCheckResult & { retryAfterSeconds: number } {
+): RateLimitCheckResult & {
+  retryAfterSeconds: number;
+  windowSeconds: number;
+} {
   const result = reviewReplyLimiter.check(`biz-review-reply:${userId}`);
   return {
     ...result,
     retryAfterSeconds: result.resetSeconds,
+    windowSeconds: BUSINESS_REVIEW_REPLY_WINDOW_SECONDS,
   };
 }
 

@@ -1434,7 +1434,7 @@ export function buildRateLimitHeaders(result: {
     typeof result.limit === 'number' &&
     Number.isFinite(result.limit) &&
     result.limit >= 1
-      ? Math.min(100_000, Math.floor(result.limit))
+      ? Math.min(1_000_000, Math.floor(result.limit))
       : 60;
   const safeRemaining =
     typeof result.remaining === 'number' && Number.isFinite(result.remaining)
