@@ -1,4 +1,4 @@
-/* Scoped styles for the lazy-loaded DOS Claw push right-sidebar (DOS/Rate#4090). */
+/* Scoped styles for the lazy-loaded DOS Claw right-sidebar (overlay < 1680px, push >= 1680px; DOS/Rate#4090, DOS/Rate#6925). */
 
 .backdrop {
   position: fixed;
@@ -26,7 +26,15 @@
   box-shadow: -8px 0 32px rgba(0, 0, 0, 0.28);
 }
 
+/* Subtle backdrop on desktop overlay viewports (1024px-1679px) so PDP content stays readable. */
 @media (min-width: 1024px) {
+  .backdrop {
+    background-color: rgba(0, 0, 0, 0.22);
+  }
+}
+
+/* Reserve push layout strictly for ultra-wide viewports (>= 1680px) so 1440px PDP and header stay intact. */
+@media (min-width: 1680px) {
   .panel {
     z-index: 1040;
     width: var(--rate-assistant-width, 380px);

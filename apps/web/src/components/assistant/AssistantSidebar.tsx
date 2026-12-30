@@ -135,7 +135,17 @@ import {
 } from './LazyAssistantHost';
 import styles from './AssistantSidebar.module.css';
 
-const DESKTOP_PUSH_QUERY = `(min-width: ${ASSISTANT_DESKTOP_MIN_WIDTH_PX}px)`;
+export const ASSISTANT_DESKTOP_PUSH_QUERY = `(min-width: ${ASSISTANT_DESKTOP_MIN_WIDTH_PX}px)`;
+
+export function resolveAssistantLayoutMode(
+  viewportWidthPx: number | null | undefined
+): 'push' | 'overlay' {
+  return typeof viewportWidthPx === 'number' &&
+    Number.isFinite(viewportWidthPx) &&
+    viewportWidthPx >= ASSISTANT_DESKTOP_MIN_WIDTH_PX
+    ? 'push'
+    : 'overlay';
+}
 const SESSION_STORAGE_KEY = 'rate_assistant_session_v1';
 export const ASSISTANT_OPEN_DATA_ATTR = 'data-rate-assistant-open';
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9._-]{4,256}$/;
@@ -4360,7 +4370,7 @@ export default function AssistantSidebar({
       return false;
     }
     try {
-      return window.matchMedia(DESKTOP_PUSH_QUERY).matches;
+      return window.matchMedia(ASSISTANT_DESKTOP_PUSH_QUERY).matches;
     } catch {
       return false;
     }
@@ -4566,7 +4576,7 @@ export default function AssistantSidebar({
     }
     let query: MediaQueryList;
     try {
-      query = window.matchMedia(DESKTOP_PUSH_QUERY);
+      query = window.matchMedia(ASSISTANT_DESKTOP_PUSH_QUERY);
     } catch {
       return;
     }
@@ -4682,7 +4692,7 @@ export default function AssistantSidebar({
     onClose();
   }, [abortActiveStreamAndInterrupt, onClose]);
 
-  // Mobile (< 1024px) overlay drawer focus trap and background inerting.
+  // Overlay drawer (< 1680px) focus trap and background inerting.
   // Declared before the unmount focus-restoration effect so `restore()` removes
   // `inert` from the page before focus returns to the trigger.
   useEffect(() => {
