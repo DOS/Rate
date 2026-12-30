@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocale } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import ProductCard from '@/components/product/ProductCard';
@@ -11,6 +11,10 @@ import {
 
 export const CATALOG_INITIAL_VISIBLE_COUNT = 20;
 export const CATALOG_LOAD_MORE_STEP = 20;
+export const CATALOG_EXPANDED_STORAGE_PREFIX = 'rate:catalog-expanded:v1:';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface CatalogProductGridProps {
   readonly categoryPath: string;
@@ -20,6 +24,74 @@ export interface CatalogProductGridProps {
   readonly loadMoreStep?: number;
   /** Key representing active filter/sort/page state so expanded count resets cleanly. */
   readonly resetKey?: string;
+}
+
+export function buildCatalogExpandedStorageKey(
+  pathname: string,
+  search: string
+): string {
+  return `${CATALOG_EXPANDED_STORAGE_PREFIX}${pathname}${search}`;
+}
+
+export function getCatalogExpandedStorageKeyFromWindow(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const pathname = window.location?.pathname;
+    const search = window.location?.search ?? '';
+    if (typeof pathname !== 'string' || pathname.length === 0) return null;
+    return buildCatalogExpandedStorageKey(pathname, search);
+  } catch {
+    return null;
+  }
+}
+
+export function readPersistedCatalogExpandedCount(
+  storageKey: string | null,
+  expectedResetKey: string,
+  initialCount: number,
+  maxCount: number
+): number | null {
+  if (
+    typeof window === 'undefined' ||
+    !storageKey ||
+    maxCount <= initialCount
+  ) {
+    return null;
+  }
+  try {
+    const raw = window.sessionStorage?.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const candidate = parsed as { resetKey?: unknown; count?: unknown };
+    if (
+      candidate.resetKey !== expectedResetKey ||
+      typeof candidate.count !== 'number' ||
+      !Number.isFinite(candidate.count)
+    ) {
+      return null;
+    }
+    const clamped = Math.min(maxCount, Math.floor(candidate.count));
+    return clamped > initialCount ? clamped : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePersistedCatalogExpandedCount(
+  storageKey: string | null,
+  resetKey: string,
+  count: number
+): void {
+  if (typeof window === 'undefined' || !storageKey) return;
+  try {
+    window.sessionStorage?.setItem(
+      storageKey,
+      JSON.stringify({ resetKey, count })
+    );
+  } catch {
+    // Ignore storage quota or private-mode security errors.
+  }
 }
 
 function normalizePositiveInt(
@@ -101,6 +173,34 @@ export default function CatalogProductGrid({
       : safeInitialCount;
   const visibleItems = items.slice(0, visibleCount);
   const remainingCount = Math.max(0, items.length - visibleItems.length);
+
+  useIsomorphicLayoutEffect(() => {
+    const persistedCount = readPersistedCatalogExpandedCount(
+      getCatalogExpandedStorageKeyFromWindow(),
+      effectiveResetKey,
+      safeInitialCount,
+      items.length
+    );
+    if (persistedCount === null) return;
+    setExpandedState((prev) => {
+      if (prev.resetKey === effectiveResetKey && prev.count >= persistedCount) {
+        return prev;
+      }
+      return {
+        resetKey: effectiveResetKey,
+        count: persistedCount,
+      };
+    });
+  }, [effectiveResetKey, items.length, safeInitialCount]);
+
+  useEffect(() => {
+    if (!isExpandedForCurrentKey) return;
+    writePersistedCatalogExpandedCount(
+      getCatalogExpandedStorageKeyFromWindow(),
+      effectiveResetKey,
+      visibleItems.length
+    );
+  }, [effectiveResetKey, isExpandedForCurrentKey, visibleItems.length]);
 
   useEffect(() => {
     const targetIdx = focusCardIndexRef.current;
