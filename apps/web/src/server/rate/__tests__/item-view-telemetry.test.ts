@@ -6,11 +6,15 @@ import {
   BoundedItemViewDeduplicator,
   ITEM_VIEW_CALLS_METRIC,
   ITEM_VIEW_DEDUP_WINDOW_MS,
+  ITEM_VIEW_DEGRADED_INSTANCE_LIMIT_PER_MIN,
+  ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN,
   ITEM_VIEW_DURATION_METRIC,
+  ITEM_VIEW_GLOBAL_DAILY_LIMIT,
   ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN,
   ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
   ItemCategoryVerificationCache,
   ItemViewWriteCoalescer,
+  checkItemViewSharedQuotas,
   extractHashedClientRateKey,
   handleItemViewTelemetryOptions,
   handleItemViewTelemetryPost,
@@ -750,7 +754,14 @@ test('per-IP sliding-window burst rate limiter caps floods at 429 with Retry-Aft
   assert.equal(limited.status, 429);
   assert.equal(limited.headers.get('cache-control'), 'no-store');
   assert.ok(limited.headers.get('retry-after'));
+  assert.equal(limited.headers.get('ratelimit-limit'), '3');
   assert.equal(limited.headers.get('ratelimit-remaining'), '0');
+  assert.equal(limited.headers.get('ratelimit-policy'), '3;w=60');
+  assert.ok(
+    limited.headers
+      .get('access-control-expose-headers')
+      ?.includes('RateLimit-Policy')
+  );
   const body = (await limited.json()) as { code: string; ok: boolean };
   assert.equal(body.ok, false);
   assert.equal(body.code, 'RATE_LIMIT_EXCEEDED');
@@ -1124,6 +1135,8 @@ test('enforces atomic cross-instance deduplication, 20/min client quota, and 60/
     for (const r429 of client429Responses) {
       assert.equal(r429.headers.get('cache-control'), 'no-store');
       assert.ok(r429.headers.get('retry-after'));
+      assert.equal(r429.headers.get('ratelimit-limit'), '20');
+      assert.equal(r429.headers.get('ratelimit-policy'), '20;w=60');
     }
 
     // 3. Concurrent cross-instance per-item 60/min burst cap race: 75 simultaneous requests
@@ -1142,11 +1155,15 @@ test('enforces atomic cross-instance deduplication, 20/min client quota, and 60/
     const item202Count = concurrentItemResponses.filter(
       (res) => res.status === 202
     ).length;
-    const item429Count = concurrentItemResponses.filter(
+    const item429Responses = concurrentItemResponses.filter(
       (res) => res.status === 429
-    ).length;
+    );
     assert.equal(item202Count, ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN);
-    assert.equal(item429Count, 15);
+    assert.equal(item429Responses.length, 15);
+    for (const r429 of item429Responses) {
+      assert.equal(r429.headers.get('ratelimit-limit'), '60');
+      assert.equal(r429.headers.get('ratelimit-policy'), '60;w=60');
+    }
     const laptopPersistedViews = db.rpcCalls
       .filter((call) => call.p_item_id === LAPTOP_ITEM_ID)
       .reduce((sum, call) => sum + call.p_delta, 0);
@@ -1351,4 +1368,301 @@ test('releases both local and shared atomic dedup claims when getAdminClient, sc
       process.env.VERCEL = prevVercel;
     }
   }
+});
+
+test('every item-view 429 bucket emits matching RateLimit-Limit and RateLimit-Policy (DOS/Rate#6705)', async () => {
+  const fixedNow = 1_760_000_000_000;
+  const assertRateLimit429Headers = (
+    res: Response,
+    expectedLimit: number,
+    expectedWindowSeconds: number,
+    label: string
+  ) => {
+    assert.equal(res.status, 429, `${label}: status`);
+    assert.equal(
+      res.headers.get('ratelimit-limit'),
+      String(expectedLimit),
+      `${label}: RateLimit-Limit`
+    );
+    assert.equal(
+      res.headers.get('ratelimit-remaining'),
+      '0',
+      `${label}: RateLimit-Remaining`
+    );
+    assert.equal(
+      res.headers.get('ratelimit-policy'),
+      `${expectedLimit};w=${expectedWindowSeconds}`,
+      `${label}: RateLimit-Policy`
+    );
+    assert.ok(
+      res.headers
+        .get('access-control-expose-headers')
+        ?.includes('RateLimit-Policy'),
+      `${label}: Access-Control-Expose-Headers includes RateLimit-Policy`
+    );
+  };
+
+  // 1. Default localClient bucket: 20;w=60
+  resetItemViewTelemetryStateForTests();
+  const dbLocal = createMockAdminDb({ now: () => fixedNow });
+  for (let i = 0; i < ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS; i += 1) {
+    const okRes = await handleItemViewTelemetryPost(
+      buildBeaconRequest({ ip: '198.51.100.10' }),
+      { now: () => fixedNow, getAdminClient: () => dbLocal.adminClient }
+    );
+    assert.equal(okRes.status, 202);
+  }
+  const localClient429 = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '198.51.100.10' }),
+    { now: () => fixedNow, getAdminClient: () => dbLocal.adminClient }
+  );
+  assertRateLimit429Headers(
+    localClient429,
+    ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+    60,
+    'localClient default 20/min'
+  );
+
+  // 2. Default localDeployment bucket (with shared store): 600;w=60
+  resetItemViewTelemetryStateForTests();
+  const dbDeploy = createMockAdminDb({ now: () => fixedNow });
+  const alwaysAllowSharedStore: ItemViewAtomicQuotaStore = {
+    consumeLimit: async (_key, ttlMs) => ({
+      totalHits: 1,
+      timeToExpireSec: Math.ceil(ttlMs / 1_000),
+      isBlocked: false,
+      timeToBlockExpireSec: 0,
+    }),
+    acquireDedup: async (_key, ttlMs) => ({
+      kind: 'acquired',
+      timeToExpireSec: Math.ceil(ttlMs / 1_000),
+    }),
+    releaseDedup: async () => undefined,
+  };
+  for (let i = 0; i < ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN; i += 1) {
+    const ip = `10.${Math.floor(i / 250)}.${i % 250}.1`;
+    const okRes = await handleItemViewTelemetryPost(
+      buildBeaconRequest({ ip }),
+      {
+        now: () => fixedNow,
+        getAdminClient: () => dbDeploy.adminClient,
+        sharedQuotaStore: alwaysAllowSharedStore,
+      }
+    );
+    assert.equal(okRes.status, 202);
+  }
+  const localDeploy429 = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '198.51.100.250' }),
+    {
+      now: () => fixedNow,
+      getAdminClient: () => dbDeploy.adminClient,
+      sharedQuotaStore: alwaysAllowSharedStore,
+    }
+  );
+  assertRateLimit429Headers(
+    localDeploy429,
+    ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN,
+    60,
+    'localDeployment default 600/min'
+  );
+
+  // 3. Degraded localDeployment bucket (sharedQuotaStore: null): 120;w=60
+  resetItemViewTelemetryStateForTests();
+  const dbDegraded = createMockAdminDb({
+    now: () => fixedNow,
+    enableAtomicRateLimits: false,
+  });
+  for (let i = 0; i < ITEM_VIEW_DEGRADED_INSTANCE_LIMIT_PER_MIN; i += 1) {
+    const ip = `192.0.2.${(i % 250) + 1}`;
+    const okRes = await handleItemViewTelemetryPost(
+      buildBeaconRequest({ ip }),
+      {
+        now: () => fixedNow,
+        getAdminClient: () => dbDegraded.adminClient,
+        sharedQuotaStore: null,
+      }
+    );
+    assert.equal(okRes.status, 202);
+  }
+  const degradedDeploy429 = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '198.51.100.251' }),
+    {
+      now: () => fixedNow,
+      getAdminClient: () => dbDegraded.adminClient,
+      sharedQuotaStore: null,
+    }
+  );
+  assertRateLimit429Headers(
+    degradedDeploy429,
+    ITEM_VIEW_DEGRADED_INSTANCE_LIMIT_PER_MIN,
+    60,
+    'localDeployment degraded 120/min'
+  );
+
+  // 4. Shared quota buckets: client 20;w=60, globalMin 600;w=60, globalDay 200000;w=86400
+  const makeBlockedSharedStore = (
+    blockedKey: string,
+    blockExpireSec: number
+  ): ItemViewAtomicQuotaStore => ({
+    consumeLimit: async (key, ttlMs, limit) => {
+      if (key === blockedKey) {
+        return {
+          totalHits: limit + 1,
+          timeToExpireSec: Math.ceil(ttlMs / 1_000),
+          isBlocked: true,
+          timeToBlockExpireSec: blockExpireSec,
+        };
+      }
+      return {
+        totalHits: 1,
+        timeToExpireSec: Math.ceil(ttlMs / 1_000),
+        isBlocked: false,
+        timeToBlockExpireSec: 0,
+      };
+    },
+    acquireDedup: async (_key, ttlMs) => ({
+      kind: 'acquired',
+      timeToExpireSec: Math.ceil(ttlMs / 1_000),
+    }),
+    releaseDedup: async () => undefined,
+  });
+
+  const sharedClientStore = makeBlockedSharedStore('rate:iv:client:abc', 42);
+  const sharedClientResult = await checkItemViewSharedQuotas(
+    'abc',
+    sharedClientStore
+  );
+  assert.deepEqual(sharedClientResult, {
+    allowed: false,
+    limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+    remaining: 0,
+    resetSeconds: 42,
+    windowSeconds: 60,
+  });
+  const sharedClientPrefixStore: ItemViewAtomicQuotaStore = {
+    consumeLimit: async (key, ttlMs, limit) => {
+      if (key.startsWith('rate:iv:client:')) {
+        return {
+          totalHits: limit + 1,
+          timeToExpireSec: Math.ceil(ttlMs / 1_000),
+          isBlocked: true,
+          timeToBlockExpireSec: 42,
+        };
+      }
+      return {
+        totalHits: 1,
+        timeToExpireSec: Math.ceil(ttlMs / 1_000),
+        isBlocked: false,
+        timeToBlockExpireSec: 0,
+      };
+    },
+    acquireDedup: async (_key, ttlMs) => ({
+      kind: 'acquired',
+      timeToExpireSec: Math.ceil(ttlMs / 1_000),
+    }),
+    releaseDedup: async () => undefined,
+  };
+  resetItemViewTelemetryStateForTests();
+  const sharedClient429 = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '198.51.100.76' }),
+    {
+      now: () => fixedNow,
+      getAdminClient: () =>
+        createMockAdminDb({ now: () => fixedNow }).adminClient,
+      sharedQuotaStore: sharedClientPrefixStore,
+    }
+  );
+  assertRateLimit429Headers(
+    sharedClient429,
+    ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+    60,
+    'shared client 20/min'
+  );
+  assert.equal(sharedClient429.headers.get('retry-after'), '42');
+
+  const sharedGlobalMinStore = makeBlockedSharedStore('rate:iv:global:min', 37);
+  const sharedGlobalMinResult = await checkItemViewSharedQuotas(
+    'abc',
+    sharedGlobalMinStore
+  );
+  assert.deepEqual(sharedGlobalMinResult, {
+    allowed: false,
+    limit: ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN,
+    remaining: 0,
+    resetSeconds: 37,
+    windowSeconds: 60,
+  });
+  resetItemViewTelemetryStateForTests();
+  const sharedGlobalMin429 = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '198.51.100.77' }),
+    {
+      now: () => fixedNow,
+      getAdminClient: () =>
+        createMockAdminDb({ now: () => fixedNow }).adminClient,
+      sharedQuotaStore: sharedGlobalMinStore,
+    }
+  );
+  assertRateLimit429Headers(
+    sharedGlobalMin429,
+    ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN,
+    60,
+    'shared globalMin 600/min'
+  );
+  assert.equal(sharedGlobalMin429.headers.get('retry-after'), '37');
+
+  const sharedGlobalDayStore = makeBlockedSharedStore(
+    'rate:iv:global:day',
+    3_600
+  );
+  const sharedGlobalDayResult = await checkItemViewSharedQuotas(
+    'abc',
+    sharedGlobalDayStore
+  );
+  assert.deepEqual(sharedGlobalDayResult, {
+    allowed: false,
+    limit: ITEM_VIEW_GLOBAL_DAILY_LIMIT,
+    remaining: 0,
+    resetSeconds: 3_600,
+    windowSeconds: 86_400,
+  });
+  resetItemViewTelemetryStateForTests();
+  const sharedGlobalDay429 = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '198.51.100.78' }),
+    {
+      now: () => fixedNow,
+      getAdminClient: () =>
+        createMockAdminDb({ now: () => fixedNow }).adminClient,
+      sharedQuotaStore: sharedGlobalDayStore,
+    }
+  );
+  assertRateLimit429Headers(
+    sharedGlobalDay429,
+    ITEM_VIEW_GLOBAL_DAILY_LIMIT,
+    86_400,
+    'shared globalDay 200000/day'
+  );
+  assert.equal(sharedGlobalDay429.headers.get('retry-after'), '3600');
+
+  // 5. Shared per-item bucket: 60;w=60
+  const perItemBlockedStore = makeBlockedSharedStore(
+    `rate:iv:item:${PHONE_ITEM_ID}`,
+    25
+  );
+  resetItemViewTelemetryStateForTests();
+  const perItem429 = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '198.51.100.79' }),
+    {
+      now: () => fixedNow,
+      getAdminClient: () =>
+        createMockAdminDb({ now: () => fixedNow }).adminClient,
+      sharedQuotaStore: perItemBlockedStore,
+    }
+  );
+  assertRateLimit429Headers(
+    perItem429,
+    ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN,
+    60,
+    'shared per-item 60/min'
+  );
+  assert.equal(perItem429.headers.get('retry-after'), '25');
 });

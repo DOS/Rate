@@ -64,6 +64,11 @@ export const ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN = 60;
 export const ITEM_VIEW_GLOBAL_DAILY_LIMIT = 200_000;
 export const ITEM_VIEW_GLOBAL_DAILY_WINDOW_MS = 86_400_000;
 
+const ITEM_VIEW_RATE_LIMIT_WINDOW_SECONDS =
+  ITEM_VIEW_RATE_LIMIT_WINDOW_MS / 1_000;
+const ITEM_VIEW_GLOBAL_DAILY_WINDOW_SECONDS =
+  ITEM_VIEW_GLOBAL_DAILY_WINDOW_MS / 1_000;
+
 const MAX_HEADER_VALUE_LENGTH = 2_048;
 const MAX_URL_LENGTH = 8_192;
 const MAX_PROTO_DEPTH = 16;
@@ -229,6 +234,7 @@ export interface ItemViewAtomicQuotaStore {
 }
 
 export interface ItemViewQuotaCheckResult extends RateLimitCheckResult {
+  readonly windowSeconds?: number;
   readonly quotaStoreUnavailable?: boolean;
 }
 
@@ -1540,24 +1546,27 @@ export async function checkItemViewSharedQuotas(
       limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
       remaining: 0,
       resetSeconds: clientRes.timeToBlockExpireSec,
+      windowSeconds: ITEM_VIEW_RATE_LIMIT_WINDOW_SECONDS,
     };
   }
 
   if (globalMinRes.isBlocked) {
     return {
       allowed: false,
-      limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      limit: ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN,
       remaining: 0,
       resetSeconds: globalMinRes.timeToBlockExpireSec,
+      windowSeconds: ITEM_VIEW_RATE_LIMIT_WINDOW_SECONDS,
     };
   }
 
   if (globalDayRes.isBlocked) {
     return {
       allowed: false,
-      limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      limit: ITEM_VIEW_GLOBAL_DAILY_LIMIT,
       remaining: 0,
       resetSeconds: globalDayRes.timeToBlockExpireSec,
+      windowSeconds: ITEM_VIEW_GLOBAL_DAILY_WINDOW_SECONDS,
     };
   }
 
@@ -2091,14 +2100,21 @@ export async function handleItemViewTelemetryPost(
 
     const localClient = limiter.check(hashedClientKey, nowMs);
     if (!localClient.allowed) {
-      rateLimitCheck = localClient;
+      rateLimitCheck = {
+        ...localClient,
+        windowSeconds: ITEM_VIEW_RATE_LIMIT_WINDOW_SECONDS,
+      };
       return finish(
         'rate_limited',
         rateLimitExceededResponse(
           'Too many item view beacon requests from this network.',
           { ...BASE_NO_STORE_HEADERS },
-          localClient.resetSeconds,
-          localClient
+          rateLimitCheck.resetSeconds,
+          {
+            limit: rateLimitCheck.limit,
+            resetSeconds: rateLimitCheck.resetSeconds,
+            windowSeconds: rateLimitCheck.windowSeconds,
+          }
         )
       );
     }
@@ -2118,10 +2134,8 @@ export async function handleItemViewTelemetryPost(
     );
     if (!localDeployment.allowed) {
       rateLimitCheck = {
-        allowed: false,
-        limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
-        remaining: 0,
-        resetSeconds: localDeployment.resetSeconds,
+        ...localDeployment,
+        windowSeconds: ITEM_VIEW_RATE_LIMIT_WINDOW_SECONDS,
       };
       return finish(
         'rate_limited',
@@ -2129,7 +2143,11 @@ export async function handleItemViewTelemetryPost(
           'Too many item view beacon requests from this network.',
           { ...BASE_NO_STORE_HEADERS },
           rateLimitCheck.resetSeconds,
-          rateLimitCheck
+          {
+            limit: rateLimitCheck.limit,
+            resetSeconds: rateLimitCheck.resetSeconds,
+            windowSeconds: rateLimitCheck.windowSeconds,
+          }
         )
       );
     }
@@ -2306,7 +2324,11 @@ export async function handleItemViewTelemetryPost(
             'Too many item view beacon requests from this network.',
             { ...BASE_NO_STORE_HEADERS },
             sharedCheck.resetSeconds,
-            sharedCheck
+            {
+              limit: sharedCheck.limit,
+              resetSeconds: sharedCheck.resetSeconds,
+              windowSeconds: sharedCheck.windowSeconds,
+            }
           )
         );
       }
@@ -2473,11 +2495,12 @@ export async function handleItemViewTelemetryPost(
       }
       if (itemQuota.isBlocked) {
         await releaseUnpersistedDedupClaim();
-        const perItemCheck: RateLimitCheckResult = {
+        const perItemCheck: ItemViewQuotaCheckResult = {
           allowed: false,
           limit: ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN,
           remaining: 0,
           resetSeconds: itemQuota.timeToBlockExpireSec,
+          windowSeconds: ITEM_VIEW_RATE_LIMIT_WINDOW_SECONDS,
         };
         return finish(
           'rate_limited',
@@ -2485,7 +2508,11 @@ export async function handleItemViewTelemetryPost(
             'Too many item view beacon requests for this item.',
             { ...BASE_NO_STORE_HEADERS },
             itemQuota.timeToBlockExpireSec,
-            perItemCheck
+            {
+              limit: perItemCheck.limit,
+              resetSeconds: perItemCheck.resetSeconds,
+              windowSeconds: perItemCheck.windowSeconds,
+            }
           )
         );
       }
