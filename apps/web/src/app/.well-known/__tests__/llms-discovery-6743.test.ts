@@ -3,6 +3,7 @@ import Module from 'node:module';
 import { describe, it } from 'node:test';
 import { PUBLIC_API_ENDPOINTS } from '@/server/rate/agent-telemetry';
 import {
+  CANONICAL_API_ORIGIN,
   CANONICAL_RATE_ORIGIN,
   MCP_PROMPT_DEFINITIONS,
   MCP_RESOURCE_DEFINITIONS,
@@ -119,10 +120,53 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
       'llms-full.txt must contain zero em-dashes or en-dashes'
     );
 
+    const section6Start = llmsFullTxt.indexOf('## 6.');
+    assert.ok(section6Start >= 0, 'llms-full.txt must contain Section 6');
     const section7Start = llmsFullTxt.indexOf(
       '## 7. Markdown Content Negotiation (`Accept: text/markdown`)'
     );
-    assert.ok(section7Start >= 0, 'llms-full.txt must contain Section 7');
+    assert.ok(
+      section7Start > section6Start,
+      'llms-full.txt must contain Section 7 after Section 6'
+    );
+    const section6 = llmsFullTxt.slice(section6Start, section7Start);
+    const canonicalApiPaths = new Set([
+      '/chains/{slug}/branches',
+      '/combo-cart',
+      '/origin-lookup',
+      '/origin-evidence/{uid}',
+    ]);
+    const missingFullPaths = PUBLIC_API_ENDPOINTS.map((endpoint) =>
+      endpoint.replace(/^\/api\/v1\/rate/, '').replace(/\[([^\]]+)\]/g, '{$1}')
+    ).filter((normalizedPath) => {
+      if (canonicalApiPaths.has(normalizedPath)) {
+        const suffix =
+          normalizedPath === '/origin-evidence/{uid}'
+            ? `${normalizedPath}.json`
+            : normalizedPath;
+        return !section6.includes(`\`${CANONICAL_API_ORIGIN}/v1${suffix}\``);
+      }
+      const route = `/api/v1/rate${normalizedPath}`;
+      return (
+        !section6.includes(`\`${route}\``) &&
+        !section6.includes(`\`POST ${route}\``)
+      );
+    });
+    assert.deepEqual(
+      missingFullPaths,
+      [],
+      `llms-full.txt Section 6 is missing PUBLIC_API_ENDPOINTS routes: ${missingFullPaths.join(', ')}`
+    );
+    for (const extraRoute of [
+      '/api/v1/rate/watchlist',
+      '/api/v1/rate/extension/lookup',
+    ]) {
+      assert.ok(
+        section6.includes(`\`${extraRoute}\``),
+        `llms-full.txt Section 6 must document ${extraRoute}`
+      );
+    }
+
     const section8Start = llmsFullTxt.indexOf('## 8.', section7Start);
     assert.ok(
       section8Start > section7Start,
@@ -138,8 +182,8 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
       'Section 7 must list Accept: text/markdown routes'
     );
     assert.ok(
-      negotiateLine.includes('`/mcp`'),
-      'Section 7 Accept: text/markdown route list must include /mcp'
+      negotiateLine.includes('`/mcp` (`Accept` header only)'),
+      'Section 7 Accept: text/markdown route list must include /mcp (Accept header only)'
     );
 
     const directLine = section7
@@ -182,17 +226,30 @@ describe('DOS/Rate#6743 llms-full.txt Markdown routes and 503 error fallback', (
       'llms.txt OpenAPI endpoint summary must include /merchants/directory'
     );
 
+    const localeNoteIndex = openApiLine.search(/\(`?\?locale=/);
+    assert.ok(
+      localeNoteIndex > 0,
+      'llms.txt OpenAPI summary bullet must contain (?locale= suffix'
+    );
+    const openApiRouteList = openApiLine.slice(0, localeNoteIndex);
+
     const expectedOpenApiPaths = PUBLIC_API_ENDPOINTS.map((endpoint) =>
       endpoint.replace(/^\/api\/v1\/rate/, '').replace(/\[([^\]]+)\]/g, '{$1}')
     );
     const missingPaths = expectedOpenApiPaths.filter(
-      (route) => !openApiLine.includes(`\`${route}\``)
+      (route) => !openApiRouteList.includes(`\`${route}\``)
     );
     assert.deepEqual(
       missingPaths,
       [],
       `llms.txt OpenAPI summary bullet is missing PUBLIC_API_ENDPOINTS routes: ${missingPaths.join(', ')}`
     );
+    for (const extraRoute of ['/watchlist', '/extension/lookup']) {
+      assert.ok(
+        openApiRouteList.includes(`\`${extraRoute}\``),
+        `llms.txt OpenAPI summary bullet must document ${extraRoute}`
+      );
+    }
 
     const markdownLine = lines.find((line) =>
       line.startsWith('- Markdown Content Negotiation (')
