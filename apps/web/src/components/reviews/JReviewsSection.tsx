@@ -5844,7 +5844,7 @@ export default function JReviewsSection({
                       </span>
                       {!effectiveAutomatedBenchmarkOnly &&
                         isCitationAutomated && (
-                          <span className="text-[11px] font-medium text-fg-secondary">
+                          <span className="text-[12px] font-medium text-fg-secondary">
                             ({t('automatedBenchmarkBadge')})
                           </span>
                         )}

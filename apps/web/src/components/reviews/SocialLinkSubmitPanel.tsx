@@ -746,7 +746,7 @@ export default function SocialLinkSubmitPanel({
           {t('cancel')}
         </button>
       </div>
-      <p className="mt-[6px]! mb-0! text-[11px]! text-fg-muted!">
+      <p className="mt-[6px]! mb-0! text-[13px]! text-fg-muted!">
         {t('submitHint')}
       </p>
       {feedback && (

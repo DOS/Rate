@@ -4104,7 +4104,7 @@ export default function DeepInspectWorkspace({
                             </span>
                             <span
                               aria-hidden="true"
-                              className="text-[11px] text-fg-secondary transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none"
+                              className="text-[12px] text-fg-secondary transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none"
                             >
                               ▾
                             </span>

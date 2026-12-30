@@ -54,10 +54,10 @@
     flex-shrink: 0;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 5px;
-    font-size: 10px;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    font-size: 0.75rem;
     line-height: 1;
     font-weight: 700;
     user-select: none;

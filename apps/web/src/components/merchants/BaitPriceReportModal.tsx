@@ -1424,7 +1424,7 @@ function BaitPriceReportDialogCore({
           />
         </div>
 
-        <p className="m-[0px]! text-[11px]! leading-[1.45]! text-fg-muted!">
+        <p className="m-[0px]! text-[13px]! leading-[1.45]! text-fg-muted!">
           {t('baitReportAntiAbuseHint')}
         </p>
 
@@ -1553,7 +1553,7 @@ export function BaitPriceReportModal({
         }
         className={
           triggerVariant === 'compact'
-            ? 'inline-flex cursor-pointer items-center gap-[4px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-transparent px-[8px] py-[4px] text-[11px] font-medium text-fg-secondary transition-colors hover:border-status-warn-fg/50 hover:text-status-warn-fg'
+            ? 'inline-flex cursor-pointer items-center gap-[4px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-transparent px-[8px] py-[4px] text-[12px] font-medium text-fg-secondary transition-colors hover:border-status-warn-fg/50 hover:text-status-warn-fg'
             : 'inline-flex cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-status-warn-fg/40 bg-status-warn-bg px-[10px] py-[6px] text-[12px] font-semibold text-status-warn-fg transition-colors hover:border-status-warn-fg'
         }
       >
