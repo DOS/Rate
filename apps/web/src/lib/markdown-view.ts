@@ -123,6 +123,7 @@ import type {
   CrossPlatformDealRadarItem,
   CrossPlatformDealRadarResponse,
   CrossPlatformPriceSpreadItem,
+  DealRadarRatingSource,
 } from '@/server/rate/deals';
 import type {
   ComboCartApiMerchantBadge,
@@ -1297,6 +1298,19 @@ function formatExpertMarkdownStars(
   return formatMarkdownStars5(stars, locale);
 }
 
+function resolveDealRatingSource(deal: unknown): DealRadarRatingSource {
+  const raw = ownProp(deal, 'ratingSource');
+  if (
+    raw === 'expert' ||
+    raw === 'buyer' ||
+    raw === 'marketplace' ||
+    raw === 'none'
+  ) {
+    return raw;
+  }
+  return 'none';
+}
+
 function formatDealMarkdownStars(
   deal: unknown,
   locale: SupportedRateLocale
@@ -1590,10 +1604,12 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
   if (deals.length === 0) {
     lines.push('No genuine deals matched the current filters.', '');
   } else {
-    const scoredDeals = deals.filter((d) => {
-      const score = finiteNumberOrNull(ownProp(d, 'jreviewsScore10'));
-      return score !== null && score > 0;
-    });
+    const expertStarsByDeal = deals.map((d) =>
+      resolveDealRatingSource(d) === 'expert'
+        ? formatDealMarkdownStars(d, locale)
+        : 'N/A'
+    );
+    const scoredDeals = deals.filter((_, i) => expertStarsByDeal[i] !== 'N/A');
     const hasAutoDeal = scoredDeals.some(
       (d) => ownProp(d, 'expertScoreOrigin') === 'automated_benchmark'
     );
@@ -1612,7 +1628,8 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
       `| Product | Verdict | Platform | Seller | Current Price | Market Median | Savings | User Rating | ${dealScoreHeader} |`,
       '| --- | --- | --- | --- | --- | --- | --- | --- | --- |'
     );
-    for (const deal of deals) {
+    for (let i = 0; i < deals.length; i += 1) {
+      const deal = deals[i]!;
       const rawTitle = localizedDealProductName(deal, locale);
       const title = sanitizeMarkdownCell(
         rawTitle || ownProp(deal, 'productSlug'),
@@ -1661,10 +1678,7 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
         finiteNumberOrNull(rawUserRating),
         locale
       );
-      const expertStars = formatExpertMarkdownStars(
-        ownProp(deal, 'jreviewsScore10'),
-        locale
-      );
+      const expertStars = expertStarsByDeal[i] ?? 'N/A';
       const isDealAuto =
         ownProp(deal, 'expertScoreOrigin') === 'automated_benchmark';
       const dealScoreCell =
