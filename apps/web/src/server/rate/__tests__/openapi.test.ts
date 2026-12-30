@@ -5795,8 +5795,210 @@ async function main() {
     );
   }
 
+  // DOS/Rate#6741: align 200/4xx/5xx headers and INTERNAL_ERROR on shopping-intent endpoints.
+  {
+    const intentCases = [
+      {
+        apiPath: '/api/v1/rate/watchlist/intent-parse',
+        hasFreshness: false,
+        rateLimit: 60,
+        errorRemaining: 59,
+        exposeHeaders:
+          'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After',
+        errorStatuses: ['400', '403', '413', '500'] as const,
+      },
+      {
+        apiPath: '/api/v1/rate/watchlist/intent-match',
+        hasFreshness: true,
+        rateLimit: 20,
+        errorRemaining: 19,
+        exposeHeaders:
+          'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+        errorStatuses: ['400', '403', '413', '500', '503'] as const,
+      },
+      {
+        apiPath: '/api/v1/rate/watchlist/intent-check',
+        hasFreshness: true,
+        rateLimit: 20,
+        errorRemaining: 20,
+        exposeHeaders:
+          'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+        errorStatuses: ['400', '403', '413', '500', '503'] as const,
+      },
+    ] as const;
+
+    for (const intentCase of intentCases) {
+      const responses = spec.paths[intentCase.apiPath]?.post?.responses ?? {};
+      for (const status of intentCase.errorStatuses) {
+        const resp = responses[status];
+        assert.ok(resp, `POST ${intentCase.apiPath} ${status} must exist`);
+        const headers = resp.headers ?? {};
+        assert.equal(
+          headers['Cache-Control']?.schema?.example,
+          'no-store',
+          `POST ${intentCase.apiPath} ${status} must emit Cache-Control: no-store`
+        );
+        assert.equal(
+          headers.Vary?.schema?.example,
+          'Origin',
+          `POST ${intentCase.apiPath} ${status} must emit Vary: Origin`
+        );
+        assert.equal(
+          headers['X-Content-Type-Options']?.schema?.example,
+          'nosniff',
+          `POST ${intentCase.apiPath} ${status} must emit X-Content-Type-Options: nosniff`
+        );
+        assert.equal(
+          headers['Access-Control-Expose-Headers']?.schema?.example,
+          intentCase.exposeHeaders,
+          `POST ${intentCase.apiPath} ${status} must expose exact headers`
+        );
+        if (status === '403') {
+          for (const rlHeader of [
+            'RateLimit-Limit',
+            'RateLimit-Remaining',
+            'RateLimit-Reset',
+            'RateLimit-Policy',
+          ] as const) {
+            assert.equal(
+              Object.prototype.hasOwnProperty.call(headers, rlHeader),
+              false,
+              `POST ${intentCase.apiPath} 403 must omit ${rlHeader}`
+            );
+          }
+        } else {
+          assert.equal(
+            headers['RateLimit-Limit']?.schema?.example,
+            intentCase.rateLimit,
+            `POST ${intentCase.apiPath} ${status} must declare RateLimit-Limit`
+          );
+          assert.equal(
+            headers['RateLimit-Remaining']?.schema?.example,
+            intentCase.errorRemaining,
+            `POST ${intentCase.apiPath} ${status} must declare RateLimit-Remaining`
+          );
+          assert.equal(
+            headers['RateLimit-Reset']?.schema?.example,
+            60,
+            `POST ${intentCase.apiPath} ${status} must declare RateLimit-Reset`
+          );
+          assert.equal(
+            headers['RateLimit-Policy']?.schema?.example,
+            `${intentCase.rateLimit};w=60`,
+            `POST ${intentCase.apiPath} ${status} must declare RateLimit-Policy`
+          );
+          if (status === '500') {
+            assert.match(
+              String(headers['RateLimit-Limit']?.description ?? ''),
+              /Omitted on `OPTIONS` 500/,
+              `POST ${intentCase.apiPath} 500 RateLimit-Limit must note OPTIONS 500 omission`
+            );
+            if (!intentCase.hasFreshness) {
+              assert.match(
+                String(headers['RateLimit-Limit']?.description ?? ''),
+                /outer-catch fallback `POST` 500/,
+                `POST ${intentCase.apiPath} 500 RateLimit-Limit must note outer-catch fallback omission`
+              );
+            } else {
+              assert.doesNotMatch(
+                String(headers['RateLimit-Limit']?.description ?? ''),
+                /outer-catch fallback/i,
+                `POST ${intentCase.apiPath} 500 must not claim outer-catch fallback omits RateLimit-*`
+              );
+            }
+          }
+          if (status === '503') {
+            assert.doesNotMatch(
+              String(headers['RateLimit-Limit']?.description ?? ''),
+              /Omitted on .*fallback/i,
+              `POST ${intentCase.apiPath} 503 must not claim outer-catch fallback omits RateLimit-*`
+            );
+          }
+        }
+        if (intentCase.hasFreshness) {
+          assert.equal(
+            headers['X-Rate-Data-Freshness']?.schema?.example,
+            'unknown',
+            `POST ${intentCase.apiPath} ${status} must emit X-Rate-Data-Freshness: unknown`
+          );
+        } else {
+          assert.equal(
+            Object.prototype.hasOwnProperty.call(
+              headers,
+              'X-Rate-Data-Freshness'
+            ),
+            false,
+            `POST ${intentCase.apiPath} ${status} must omit X-Rate-Data-Freshness`
+          );
+        }
+        if (status === '503') {
+          assert.equal(
+            headers['Retry-After']?.schema?.example,
+            5,
+            `POST ${intentCase.apiPath} 503 must emit Retry-After: 5`
+          );
+        }
+        if (status === '500') {
+          assert.match(
+            resp.description,
+            /code: "INTERNAL_ERROR"/,
+            `POST ${intentCase.apiPath} 500 must document code: "INTERNAL_ERROR"`
+          );
+          assert.match(
+            resp.description,
+            /OPTIONS.*preflight 500/,
+            `POST ${intentCase.apiPath} 500 must clarify INTERNAL_ERROR is on OPTIONS preflight 500`
+          );
+          assert.match(
+            resp.description,
+            /POST.*500 omits `code`/,
+            `POST ${intentCase.apiPath} 500 must clarify POST 500 omits code via jsonApiError`
+          );
+        }
+        assert.doesNotMatch(
+          resp.description,
+          /[\u2013\u2014]/,
+          `POST ${intentCase.apiPath} ${status} description must use ASCII hyphens only`
+        );
+        for (const [hName, hSpec] of Object.entries(headers)) {
+          assert.doesNotMatch(
+            String(hSpec?.description ?? ''),
+            /[\u2013\u2014]/,
+            `POST ${intentCase.apiPath} ${status} header ${hName} description must use ASCII hyphens only`
+          );
+        }
+      }
+
+      const resp429 = responses['429'];
+      assert.ok(resp429, `POST ${intentCase.apiPath} 429 must exist`);
+      const headers429 = resp429.headers ?? {};
+      assert.equal(headers429['Cache-Control']?.schema?.example, 'no-store');
+      assert.equal(headers429.Vary?.schema?.example, 'Origin');
+      assert.equal(
+        headers429['X-Content-Type-Options']?.schema?.example,
+        'nosniff'
+      );
+      if (!intentCase.hasFreshness) {
+        assert.equal(
+          headers429['Access-Control-Expose-Headers']?.schema?.example,
+          intentCase.exposeHeaders,
+          `POST ${intentCase.apiPath} 429 must expose exact headers`
+        );
+        assert.equal(
+          Object.prototype.hasOwnProperty.call(
+            headers429,
+            'X-Rate-Data-Freshness'
+          ),
+          false,
+          `POST ${intentCase.apiPath} 429 must omit X-Rate-Data-Freshness`
+        );
+      }
+      assert.doesNotMatch(resp429.description, /[\u2013\u2014]/);
+    }
+  }
+
   console.warn(
-    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6726, #6728, #6729, #6730, #6731)`
+    `✅ OpenAPI ReviewItem schema, >=95% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx, ${(jsonOpCoverage * 100).toFixed(1)}% JSON ops), zero-untyped-entity guard, public Cache-Control/error parity (27 endpoints) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729, #4281, #4366, #4726, #4812, #4855, #4910, #4924, #6545, #6558, #6560, #6571, #6585, #6596, #6611, #6623, #6648, #6649, #6661, #6662, #6673, #6676, #6677, #6690, #6692, #6706, #6714, #6715, #6726, #6728, #6729, #6730, #6731, #6741)`
   );
 }
 
