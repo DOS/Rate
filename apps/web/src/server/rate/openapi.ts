@@ -6601,7 +6601,8 @@ function buildBaseRateOpenApiSpec(
             '409': errorResponse('This user already reviewed the product.'),
             '429': rateLimitedResponse(
               'More than 5 reviews by this user in 24 hours.',
-              86_400
+              86_400,
+              5
             ),
             '502': errorResponse('The review could not be stored.'),
             '503': errorResponse('Review submission is not deployed here.'),
