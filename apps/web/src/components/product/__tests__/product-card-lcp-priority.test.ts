@@ -766,13 +766,13 @@ async function main() {
     }).css;
     const catalogBytes = Buffer.byteLength(compiledCatalog, 'utf8');
     assert.ok(
-      catalogBytes > 500 && catalogBytes <= 2_600,
-      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,600 B`
+      catalogBytes > 500 && catalogBytes <= 4_000,
+      `compiled catalog.scss (${catalogBytes} B) must stay <= 4,000 B`
     );
     assert.match(
       compiledCatalog,
-      /@media screen\{\.rate-catalog-grid \.rate-product-card\{contain:layout style\}\.rate-catalog-grid>div:nth-child\(n\+7\)\{content-visibility:auto;contain-intrinsic-size:auto 560px\}\}/,
-      'compiled catalog.scss must scope card contain and offscreen nth-child(n+7) content-visibility inside @media screen'
+      /@media screen\{\.rate-catalog-grid \.rate-product-card\{contain:layout style\}\.rate-catalog-grid>div:nth-child\(n\+7\)\{content-visibility:auto;contain-intrinsic-size:auto 560px;contain-intrinsic-block-size:auto 560px\}\}@media screen and \(max-width: 640px\)\{\.rate-catalog-grid>div:nth-child\(n\+5\)\{content-visibility:auto;contain-intrinsic-size:auto 340px;contain-intrinsic-block-size:auto 340px\}\}/,
+      'compiled catalog.scss must scope card contain and offscreen content-visibility with contain-intrinsic-block-size inside @media screen'
     );
     assert.equal(
       compiledGlobal.includes('.rate-catalog-grid'),

@@ -270,6 +270,18 @@ test('category catalogue pages past 200 models', async ({ page }) => {
     );
 
   expect((await page.goto('/earbuds'))?.status()).toBe(200);
+  // Client pagination caps the initial DOM slice at 20 cards (#6937); expand
+  // via the Show more control to verify all 200 models on page 1.
+  expect((await productSlugs()).size).toBe(20);
+  const showMoreBtn = page.getByTestId('catalog-show-more-btn');
+  await expect(showMoreBtn).toBeVisible();
+  await waitForHydratedPage(page, showMoreBtn);
+  for (let i = 0; i < 12 && (await showMoreBtn.isVisible()); i += 1) {
+    const before = (await productSlugs()).size;
+    await showMoreBtn.click();
+    await expect.poll(async () => (await productSlugs()).size).toBeGreaterThan(before);
+  }
+  await expect(showMoreBtn).toHaveCount(0);
   const first = await productSlugs();
   expect(first.size).toBe(200);
   const next = page.locator('nav a[rel="next"]');

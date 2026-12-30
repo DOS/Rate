@@ -732,8 +732,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     }).css;
     const catalogBytes = Buffer.byteLength(catalogCompiled, 'utf8');
     assert.ok(
-      catalogBytes > 500 && catalogBytes <= 2_600,
-      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,600 B`
+      catalogBytes > 500 && catalogBytes <= 4_000,
+      `compiled catalog.scss (${catalogBytes} B) must stay <= 4,000 B (includes #6937 2-col mobile grid + contain-intrinsic-block-size)`
     );
     for (const active of [
       '.rate-results-link',

@@ -1891,6 +1891,33 @@ export async function CategoryCatalogContent({
                 ) : (
                   <CatalogProductGrid
                     categoryPath={basePath}
+                    resetKey={[
+                      categorySlug,
+                      page,
+                      currentSortValue,
+                      q,
+                      activeBrands.join(','),
+                      ramGb.join(','),
+                      storageGb.join(','),
+                      minPrice,
+                      maxPrice,
+                      minRating,
+                      Number(has5g),
+                      Number(highRefresh),
+                      Number(bigBattery),
+                      Number(fastCharge),
+                      Number(hasNfc),
+                      Number(compactScreen),
+                      activeProvince ?? '',
+                      activeDistrict ?? '',
+                      activeSector ?? '',
+                      activeBankType ?? '',
+                      activeHostingProviderType ?? '',
+                      activeTelecomProviderType ?? '',
+                      activeRelationEntries
+                        .map(([k, vals]) => `${k}:${vals.join(',')}`)
+                        .join(';'),
+                    ].join('|')}
                     items={products.map((storedItem, cardIndex) => {
                       // Only the specs the category has (DOS/Rate#1142), then
                       // project to the fields catalog cards render (#3805).
