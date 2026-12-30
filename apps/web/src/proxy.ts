@@ -851,35 +851,37 @@ function buildSubdomainRobotsTxtResponse(
   return response;
 }
 
-function splitUnquoted(input: string, delimiter: ',' | ';'): string[] {
+const ACCEPT_Q_VALUE_RE = /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/;
+
+function splitUnquoted(input: string, delimiter: ',' | ';'): string[] | null {
   const parts: string[] = [];
   let start = 0;
   let inQuotes = false;
-  let escaped = false;
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (inQuotes && ch === '\\') {
-      escaped = true;
+    if (inQuotes) {
+      if (ch === '\\') {
+        if (i + 1 >= input.length) return null;
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
       continue;
     }
     if (ch === '"') {
-      inQuotes = !inQuotes;
-      continue;
-    }
-    if (!inQuotes && ch === delimiter) {
+      inQuotes = true;
+    } else if (ch === delimiter) {
       parts.push(input.slice(start, i));
       start = i + 1;
     }
   }
+  if (inQuotes) return null;
   parts.push(input.slice(start));
   return parts;
 }
 
 function parseAcceptQValue(params: readonly string[]): number | null {
+  let q = 1;
   for (const rawParam of params) {
     const trimmed = rawParam.trim();
     if (!trimmed) continue;
@@ -888,12 +890,12 @@ function parseAcceptQValue(params: readonly string[]): number | null {
     const key = trimmed.slice(0, eqIndex).trim().toLowerCase();
     if (key !== 'q') continue;
     const rawValue = trimmed.slice(eqIndex + 1).trim();
-    if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(rawValue)) {
+    if (!ACCEPT_Q_VALUE_RE.test(rawValue)) {
       return null;
     }
-    return Number(rawValue);
+    q = Number(rawValue);
   }
-  return 1;
+  return q;
 }
 
 /**
@@ -915,13 +917,22 @@ export function prefersMcpSubdomainMarkdown(
     return false;
   }
 
+  const ranges = splitUnquoted(acceptHeader, ',');
+  if (ranges === null) {
+    return false;
+  }
+
   let markdownQ = -1;
   let competingQ: number | null = null;
 
-  for (const rawRange of splitUnquoted(acceptHeader, ',')) {
+  for (const rawRange of ranges) {
     const trimmed = rawRange.trim();
     if (!trimmed) continue;
-    const [rawType, ...params] = splitUnquoted(trimmed, ';');
+    const segments = splitUnquoted(trimmed, ';');
+    if (segments === null) {
+      return false;
+    }
+    const [rawType, ...params] = segments;
     const mediaType = (rawType ?? '').trim().toLowerCase();
     if (
       mediaType !== 'text/markdown' &&
@@ -932,7 +943,7 @@ export function prefersMcpSubdomainMarkdown(
       continue;
     }
     const q = parseAcceptQValue(params);
-    if (q === null) continue;
+    if (q === null) return false;
     if (mediaType === 'text/markdown') {
       markdownQ = Math.max(markdownQ, q);
     } else {
