@@ -5301,6 +5301,116 @@ async function testCatchFallbackSecurityHeaders() {
   });
 }
 
+async function testCitationSlugExtractionGuards() {
+  const config = resolveAssistantConfig(BASE_ENV)!;
+  const anonId = '77777777777777777777777777777777';
+  const cookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(anonId, config.hmacKey)}`;
+  const sessionToken = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${anonId}`,
+    config.hmacKey
+  );
+  const rawObservedAt = '2026-12-30T10:00:00+07:00';
+  const expectedObservedAt = '2026-12-30T03:00:00.000Z';
+
+  const sendJsonCitations = async (
+    citations: Array<Record<string, unknown>>
+  ): Promise<{ ok: boolean; citations?: Array<Record<string, unknown>> }> => {
+    const res = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: cookie,
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken,
+          message: 'Check citation slugs',
+        }),
+      }),
+      makeDeps({
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              text: 'Verified sources attached.',
+              citations,
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          ),
+      })
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()) as {
+      ok: boolean;
+      citations?: Array<Record<string, unknown>>;
+    };
+  };
+
+  // Valid dotted and underscore slugs preserve slug + canonical observed_at
+  // while keeping non-allowlisted upstream fields stripped.
+  const validSlugs = ['nokia-8.1', 'anker.vn', 'foo_bar'];
+  const rejectedSlugs = [
+    '..',
+    '.hidden',
+    'foo..bar',
+    'foo.',
+    '__proto__',
+    'constructor',
+    'prototype',
+    'Constructor',
+  ];
+
+  const validBody = await sendJsonCitations(
+    validSlugs.map((slug) => ({
+      slug,
+      observed_at: rawObservedAt,
+      price: 1000,
+      market_min_price: 900,
+      rating: 5,
+      expert_score_10: 10,
+    }))
+  );
+  assert.equal(validBody.ok, true);
+  assert.deepEqual(validBody.citations, [
+    { slug: 'nokia-8.1', observed_at: expectedObservedAt },
+    { slug: 'anker.vn', observed_at: expectedObservedAt },
+    { slug: 'foo_bar', observed_at: expectedObservedAt },
+  ]);
+
+  // Rejected traversal and unsafe object key slugs are dropped when alone.
+  const rejectedOnlyBody = await sendJsonCitations(
+    rejectedSlugs.map((slug) => ({ slug, price: 1000 }))
+  );
+  assert.equal(rejectedOnlyBody.ok, true);
+  assert.equal(
+    rejectedOnlyBody.citations,
+    undefined,
+    'Rejected slugs without other valid fields must be dropped entirely'
+  );
+
+  // Mixed payload with valid observed_at keeps observed_at but strips rejected slugs.
+  const rejectedWithObservedBody = await sendJsonCitations(
+    rejectedSlugs.map((slug) => ({
+      slug,
+      observed_at: rawObservedAt,
+      price: 1000,
+    }))
+  );
+  assert.equal(rejectedWithObservedBody.ok, true);
+  assert.equal(
+    rejectedWithObservedBody.citations?.length,
+    rejectedSlugs.length
+  );
+  for (const item of rejectedWithObservedBody.citations ?? []) {
+    assert.deepEqual(item, { observed_at: expectedObservedAt });
+  }
+}
+
 async function main() {
   await testRouteExportSurfaces();
   await testConfigAndBaseUrlValidation();
@@ -5321,6 +5431,7 @@ async function main() {
   await testFailClosedProductionAndQuotaStoreErrors();
   await testControlMinuteRateLimitPolicyHeaders();
   await testCatchFallbackSecurityHeaders();
+  await testCitationSlugExtractionGuards();
   console.log('✅ assistant-dosclaw-routes suite passed');
 }
 

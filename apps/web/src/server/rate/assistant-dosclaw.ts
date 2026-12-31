@@ -4808,7 +4808,7 @@ export async function handleAssistantSendMessage(
           candidates.push(readSafeOwnProp(nested, 'citations'));
         }
       }
-      const SAFE_CITATION_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,159}$/i;
+      const SAFE_CITATION_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,159}$/i;
       const SAFE_CITATION_VARIANT_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
       const SAFE_CITATION_URL_RE =
         /^(?:https:\/\/(?:www\.)?rate\.vn\/[^\s"'<>\\]{1,480}|\/(?![/\\])[^\s"'<>\\]{1,480})$/i;
@@ -4839,7 +4839,14 @@ export async function handleAssistantSendMessage(
               setOwnProp(cleanItem, field, verifiedIso);
               continue;
             } else if (field === 'slug') {
-              if (!SAFE_CITATION_SLUG_RE.test(trimmed)) continue;
+              if (
+                !SAFE_CITATION_SLUG_RE.test(trimmed) ||
+                trimmed.includes('..') ||
+                trimmed.endsWith('.') ||
+                UNSAFE_OBJECT_KEYS.has(trimmed.toLowerCase())
+              ) {
+                continue;
+              }
             } else if (field === 'variant_key' || field === 'variantKey') {
               if (!SAFE_CITATION_VARIANT_RE.test(trimmed)) continue;
             } else if (

@@ -20,6 +20,7 @@ import {
   setOwnProperty,
 } from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
+import { prefersMarkdownAccept } from '@/lib/markdown-view';
 import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
@@ -43,6 +44,7 @@ import {
 import { getCrossPlatformDealRadarWithStatus } from '@/server/rate/deals';
 
 const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
+const ACCEPT_Q_VALUE_RE = /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/;
 const PRINTABLE_ASCII_HEADER_VALUE_RE = /^[\x20-\x7E]+$/;
 const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
@@ -132,6 +134,90 @@ function safeRequestHeaders(request: unknown): Headers {
     }
   }
   return new Headers();
+}
+
+function splitUnquotedAccept(
+  input: string,
+  delimiter: string
+): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (ch === '\\') {
+        if (i + 1 >= input.length) return null;
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (inQuotes) return null;
+  parts.push(input.slice(start));
+  return parts;
+}
+
+function parseAcceptMediaQ(params: string[]): number | null {
+  let q = 1;
+  for (const rawParam of params) {
+    const eqIdx = rawParam.indexOf('=');
+    if (eqIdx === -1) continue;
+    if (rawParam.slice(0, eqIdx).trim().toLowerCase() !== 'q') continue;
+    const val = rawParam.slice(eqIdx + 1).trim();
+    if (!ACCEPT_Q_VALUE_RE.test(val)) return null;
+    q = Number(val);
+  }
+  return q;
+}
+
+function shouldNegotiateMarkdown(acceptHeader: string | null): boolean {
+  if (
+    !prefersMarkdownAccept(acceptHeader) ||
+    typeof acceptHeader !== 'string'
+  ) {
+    return false;
+  }
+  if (!acceptHeader.toLowerCase().includes('application/json')) {
+    return true;
+  }
+  const ranges = splitUnquotedAccept(acceptHeader, ',');
+  if (ranges === null) {
+    return false;
+  }
+  let markdownQ = -1;
+  let jsonQ: number | null = null;
+  for (const rawRange of ranges) {
+    const trimmed = rawRange.trim();
+    if (!trimmed) continue;
+    const segments = splitUnquotedAccept(trimmed, ';');
+    if (segments === null) {
+      return false;
+    }
+    const [rawType, ...params] = segments;
+    const mediaType = (rawType ?? '').trim().toLowerCase();
+    if (mediaType !== 'text/markdown' && mediaType !== 'application/json') {
+      continue;
+    }
+    const q = parseAcceptMediaQ(params);
+    if (q === null) continue;
+    if (mediaType === 'text/markdown') {
+      markdownQ = Math.max(markdownQ, q);
+    } else {
+      jsonQ = jsonQ === null ? q : Math.max(jsonQ, q);
+    }
+  }
+  if (markdownQ <= 0) return false;
+  if (jsonQ !== null) return markdownQ > jsonQ;
+  return true;
 }
 
 function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
@@ -401,7 +487,12 @@ async function handleAiDigestGet(
         rateLimitCheck
       );
     }
-    const format = parseAiDigestFormatStrict(formatValues[0]);
+    const format =
+      formatValues.length === 0
+        ? shouldNegotiateMarkdown(safeRequestHeaders(request).get('accept'))
+          ? 'markdown'
+          : 'json'
+        : parseAiDigestFormatStrict(formatValues[0]);
     if (!format) {
       return buildErrorResponse(
         400,
@@ -567,6 +658,7 @@ async function handleAiDigestGet(
       ...PUBLIC_API_NOSNIFF_HEADERS,
       'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
       'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+      Vary: 'Accept',
       ...(radarDegraded
         ? withActiveRateLimitHeaders(rateLimitCheck)
         : buildPublicPolicyRateLimitHeaders(
