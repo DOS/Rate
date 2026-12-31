@@ -151,6 +151,7 @@ import {
   resolveLeaderboardFiltersForCategorySwitch,
   serializeLeaderboardBrandParam,
 } from './leaderboard-url-state';
+import { fetchAllLeaderboardHubPreviews } from './leaderboard-hub-fetch';
 import styles from './LeaderboardExplorer.module.css';
 
 export type { LeaderboardCriterionKey, LeaderboardPriceSegment };
@@ -1997,22 +1998,11 @@ export default function LeaderboardExplorer({
     let cancelled = false;
     setHubLoadError(false);
     setLoadingAllHub(true);
-    fetch(
-      `/api/leaderboard-rows?view=hub&locale=${encodeURIComponent(locale)}`,
-      {
-        signal: controller.signal,
-      }
-    )
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json() as Promise<{
-          previews?: readonly LeaderboardHubCategoryPreview[];
-        }>;
-      })
-      .then((data) => {
+    fetchAllLeaderboardHubPreviews(locale, controller.signal)
+      .then((previews) => {
         if (cancelled) return;
-        if (Array.isArray(data?.previews) && data.previews.length > 0) {
-          setLoadedHubPreviews(data.previews);
+        if (previews) {
+          setLoadedHubPreviews(previews);
           setHubLoadError(false);
         } else {
           setHubLoadError(true);
