@@ -401,4 +401,52 @@ describe('shopping-intent error retry source contracts', () => {
     assert.doesNotMatch(batchSuccessMatch[1]!, /lastFailedRetryPayloadRef/);
     assert.doesNotMatch(source, /[\u2013\u2014]/);
   });
+
+  it('syncs goal input query before re-running parse_and_match on retry without touching other retry branches', () => {
+    const source = readFileSync(panelPath, 'utf8');
+    const retryHandlerMatch = source.match(
+      /const handleRetryFailedAction = \(\) => \{([\s\S]*?)\n {2}\};/
+    );
+    assert.ok(retryHandlerMatch, 'expected handleRetryFailedAction body');
+    const retryBody = retryHandlerMatch[1]!;
+
+    const parseBranchMatch = retryBody.match(
+      /onParseAndMatch: \(\) => \{([\s\S]*?)\n {8}\},/
+    );
+    assert.ok(parseBranchMatch, 'expected onParseAndMatch retry handler');
+    const parseBranch = parseBranchMatch[1]!;
+    const setQueryIdx = parseBranch.indexOf('setQuery(payload.query);');
+    const runParseIdx = parseBranch.indexOf(
+      'void runParseAndMatch(payload.query, payload.handoffOverrides);'
+    );
+    assert.ok(
+      setQueryIdx >= 0,
+      'expected setQuery(payload.query) inside onParseAndMatch retry handler'
+    );
+    assert.ok(
+      runParseIdx > setQueryIdx,
+      'expected setQuery(payload.query) immediately before runParseAndMatch'
+    );
+    assert.match(
+      parseBranch,
+      /setQuery\(payload\.query\);\s+void runParseAndMatch\(payload\.query, payload\.handoffOverrides\);/
+    );
+
+    const matchBranchMatch = retryBody.match(
+      /onMatchCriteria: \(\) => \{([\s\S]*?)\n {8}\},/
+    );
+    assert.ok(matchBranchMatch, 'expected onMatchCriteria retry handler');
+    assert.doesNotMatch(matchBranchMatch[1]!, /setQuery\(/);
+
+    const checkAllBranchMatch = retryBody.match(
+      /onCheckAll: \(\) => \{([\s\S]*?)\n {8}\},/
+    );
+    assert.ok(checkAllBranchMatch, 'expected onCheckAll retry handler');
+    assert.doesNotMatch(checkAllBranchMatch[1]!, /setQuery\(/);
+
+    assert.match(
+      retryBody,
+      /if \(dispatched\) \{\s+goalInputRef\.current\?\.focus\(\{ preventScroll: true \}\);\s+\}/
+    );
+  });
 });
