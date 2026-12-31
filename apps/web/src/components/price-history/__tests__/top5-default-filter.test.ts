@@ -824,7 +824,7 @@ describe('PriceHistorySection Top-5 default & dashed original-line toggle (DOS/R
     });
     assert.deepEqual(
       isolatedBravo.map((p) => p.product_id),
-      ['b-1', 'b-1', 'b-2', 'b-2']
+      ['b-1', 'b-1']
     );
 
     const html = renderToStaticMarkup(
@@ -864,6 +864,236 @@ describe('PriceHistorySection Top-5 default & dashed original-line toggle (DOS/R
       2,
       'Both Store Bravo listings (b-1 and b-2) must draw in series-2'
     );
+
+    // KPI store count matches deduplicated filter chip count (2, not raw 3)
+    assert.ok(html.includes('Aggregated across 2 merchants'));
+    assert.ok(html.includes('All (2)'));
+    assert.equal(html.includes('Aggregated across 3 merchants'), false);
+
+    const viHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        {
+          locale: 'vi',
+          messages: messagesForLocale('vi'),
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(PriceHistorySection, {
+          productName: 'iPhone 16 Pro 256GB',
+          categorySlug: 'smartphones',
+          history,
+        })
+      )
+    );
+    assert.ok(viHtml.includes('Tổng hợp từ 2 gian hàng'));
+    assert.ok(viHtml.includes('Tất cả (2)'));
+    assert.equal(viHtml.includes('Tổng hợp từ 3 gian hàng'), false);
+  });
+
+  it('excludes sold-out and demoted duplicates of Top 5 stores while keeping eligible siblings and Top 5 representatives (#6980)', () => {
+    const repMap = new Map<string, string>([
+      ['alpha-rep', 'alpha-rep'],
+      ['alpha-sib-ok', 'alpha-rep'],
+      ['alpha-sib-oos', 'alpha-rep'],
+      ['alpha-sib-demoted', 'alpha-rep'],
+      [' oos-rep ', ' oos-rep '],
+      ['other-store', 'other-store'],
+    ]);
+    const topIds = new Set<string>(['alpha-rep', ' oos-rep ']);
+    const unavailable = new Set<string>(['alpha-sib-oos', 'oos-rep']);
+    const demoted = new Set<string>(['alpha-sib-demoted']);
+    const points = [
+      makePoint({
+        id: 1,
+        product_id: 'alpha-rep',
+        merchant_name: 'Store Alpha',
+        price: 20_000_000,
+        recorded_at: '2026-11-10T00:00:00Z',
+      }),
+      makePoint({
+        id: 2,
+        product_id: 'alpha-sib-ok',
+        merchant_name: 'Store Alpha',
+        price: 20_500_000,
+        recorded_at: '2026-11-10T00:00:00Z',
+      }),
+      makePoint({
+        id: 3,
+        product_id: 'alpha-sib-oos',
+        merchant_name: 'Store Alpha',
+        price: 55_000_000,
+        recorded_at: '2026-11-10T00:00:00Z',
+      }),
+      makePoint({
+        id: 4,
+        product_id: 'alpha-sib-demoted',
+        merchant_name: 'Store Alpha',
+        price: 12_000_000,
+        recorded_at: '2026-11-10T00:00:00Z',
+      }),
+      makePoint({
+        id: 5,
+        product_id: ' oos-rep ',
+        merchant_name: 'Store OOS Rep',
+        price: 21_000_000,
+        recorded_at: '2026-11-10T00:00:00Z',
+      }),
+      makePoint({
+        id: 6,
+        product_id: 'other-store',
+        merchant_name: 'Other Store',
+        price: 22_000_000,
+        recorded_at: '2026-11-10T00:00:00Z',
+      }),
+    ];
+
+    const top5Points = filterPriceHistoryPoints({
+      points,
+      selectedProductId: PRICE_HISTORY_FILTER_TOP_5,
+      topMerchantIds: topIds,
+      timeRange: 'all',
+      latestTimestampMs: new Date('2026-11-20T00:00:00Z').getTime(),
+      representativeIdByOfferId: repMap,
+      unavailableOfferIds: unavailable,
+      demotedOfferIds: demoted,
+    });
+
+    assert.deepEqual(
+      top5Points.map((p) => p.product_id),
+      ['alpha-rep', 'alpha-sib-ok', ' oos-rep ']
+    );
+
+    // ALL mode still includes all points
+    const allPoints = filterPriceHistoryPoints({
+      points,
+      selectedProductId: PRICE_HISTORY_FILTER_ALL,
+      topMerchantIds: topIds,
+      timeRange: 'all',
+      latestTimestampMs: new Date('2026-11-20T00:00:00Z').getTime(),
+      representativeIdByOfferId: repMap,
+      unavailableOfferIds: unavailable,
+      demotedOfferIds: demoted,
+    });
+    assert.equal(allPoints.length, 6);
+
+    // Single-store selection isolates strictly to representative listing's points
+    const singlePoints = filterPriceHistoryPoints({
+      points,
+      selectedProductId: 'alpha-rep',
+      topMerchantIds: topIds,
+      timeRange: 'all',
+      latestTimestampMs: new Date('2026-11-20T00:00:00Z').getTime(),
+      representativeIdByOfferId: repMap,
+      unavailableOfferIds: unavailable,
+      demotedOfferIds: demoted,
+    });
+    assert.deepEqual(
+      singlePoints.map((p) => p.product_id),
+      ['alpha-rep']
+    );
+  });
+
+  it('SSR excludes sold-out/demoted Top 5 duplicates from Y-axis and counts deduplicated stores in KPI (#6980)', () => {
+    const base = makeEightStoreFixture();
+    const history: MasterProductPriceHistorySummary = {
+      ...base,
+      byOffer: {
+        ...base.byOffer,
+        'store-a-oos-dup': makeOffer({
+          product_id: 'store-a-oos-dup',
+          merchant_name: 'Store Alpha',
+          price_current: 55_000_000,
+          availability: 'out_of_stock',
+          observation_count: 2,
+        }),
+        'store-a-demoted-dup': makeOffer({
+          product_id: 'store-a-demoted-dup',
+          merchant_name: 'Store Alpha',
+          price_current: 12_000_000,
+          availability: 'in_stock',
+          observation_count: 2,
+        }),
+      },
+      points: [
+        ...base.points,
+        makePoint({
+          id: 901,
+          product_id: 'store-a-oos-dup',
+          merchant_name: 'Store Alpha',
+          price: 55_000_000,
+          recorded_at: '2026-11-10T00:00:00Z',
+        }),
+        makePoint({
+          id: 902,
+          product_id: 'store-a-oos-dup',
+          merchant_name: 'Store Alpha',
+          price: 54_000_000,
+          recorded_at: '2026-11-20T00:00:00Z',
+        }),
+        makePoint({
+          id: 903,
+          product_id: 'store-a-demoted-dup',
+          merchant_name: 'Store Alpha',
+          price: 12_000_000,
+          recorded_at: '2026-11-10T00:00:00Z',
+        }),
+        makePoint({
+          id: 904,
+          product_id: 'store-a-demoted-dup',
+          merchant_name: 'Store Alpha',
+          price: 12_100_000,
+          recorded_at: '2026-11-20T00:00:00Z',
+        }),
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        {
+          locale: 'en',
+          messages: messagesForLocale('en'),
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(PriceHistorySection, {
+          productName: 'iPhone 16 Pro 256GB',
+          categorySlug: 'smartphones',
+          history,
+        })
+      )
+    );
+
+    const svgMatch = html.match(/<svg[^>]*role="img"[\s\S]*?<\/svg>/);
+    assert.ok(svgMatch, 'expected chart SVG');
+    const svgHtml = svgMatch[0];
+    const yTickValues = [
+      ...svgHtml.matchAll(
+        /<text[^>]*text-anchor="end"[^>]*>([0-9.]+)tr<\/text>/g
+      ),
+    ].map((m) => Number(m[1]));
+    assert.equal(yTickValues.length, 5, 'expected 5 Y-axis tick labels');
+    assert.ok(
+      Math.max(...yTickValues) <= 22,
+      `sold-out duplicate must not stretch Y-axis upper bound (ticks: ${yTickValues.join(', ')})`
+    );
+    assert.ok(
+      Math.min(...yTickValues) >= 19,
+      `demoted duplicate must not stretch Y-axis lower bound (ticks: ${yTickValues.join(', ')})`
+    );
+    const series1Polylines = [
+      ...svgHtml.matchAll(
+        /<polyline[^>]*stroke="var\(--rate-chart-series-1\)"[^>]*>/g
+      ),
+    ];
+    assert.equal(
+      series1Polylines.length,
+      1,
+      'Store Alpha must only plot its eligible representative polyline in TOP_5 mode'
+    );
+
+    // KPI store count matches deduplicated 8 stores, not raw 10 offer entries
+    assert.ok(html.includes('Aggregated across 8 merchants'));
+    assert.equal(html.includes('Aggregated across 10 merchants'), false);
   });
 
   it('SSR renders a 1-store product with dashed original lines ON by default', () => {
