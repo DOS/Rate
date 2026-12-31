@@ -53,6 +53,7 @@ import AssistantSidebar, {
   getAssistantCitationCompareSlug,
   getAssistantCitationWatchKey,
   isAssistantWatchPriceEligible,
+  isRetryableAssistantNotice,
   parseAssistantHistoryEvents,
   parseAssistantSseChunk,
   reduceAssistantSseEvent,
@@ -1858,6 +1859,7 @@ async function main(): Promise<void> {
   testOverlayVsPushBreakpoint6925();
   testOverlayNativeDialog6950();
   testPushEscapeAndScrollDeps6964();
+  testRetryButtonOnTransientNotices7007();
   testPageContextExtractionAndQuickPrompts();
   testSafeMarkdownAndLinkSanitizer();
   testSseParserAndErrorClassifier();
@@ -3012,6 +3014,129 @@ function testPushEscapeAndScrollDeps6964(): void {
   assert.match(
     sidebarSrc,
     /const el = bodyRef\.current;\s*if \(!el\) return;\s*try \{\s*el\.scrollTop = el\.scrollHeight;\s*\} catch \{[^}]*\}\s*\}, \[messages, streaming, notice, isDesktop\]\);/
+  );
+}
+
+function testRetryButtonOnTransientNotices7007(): void {
+  const retryableNotices: readonly AssistantNoticeKind[] = [
+    'quota_unavailable',
+    'restarting',
+    'generic',
+  ];
+  const hardQuotaNotices: readonly AssistantNoticeKind[] = [
+    'guest_quota',
+    'guest_global_quota',
+    'user_quota',
+    'global_quota',
+  ];
+  const expectedLabels = { vi: 'Thử lại', en: 'Retry' } as const;
+  const expectedNoticeTestIds: Record<AssistantNoticeKind, string> = {
+    guest_quota: 'assistant-guest-quota',
+    guest_global_quota: 'assistant-guest-global-quota',
+    user_quota: 'assistant-user-quota',
+    global_quota: 'assistant-global-quota',
+    quota_unavailable: 'assistant-quota-unavailable',
+    restarting: 'assistant-restarting',
+    generic: 'assistant-error',
+  };
+
+  for (const notice of retryableNotices) {
+    assert.equal(isRetryableAssistantNotice(notice, 'iPhone 16 Pro'), true);
+    assert.equal(isRetryableAssistantNotice(notice, ''), false);
+    assert.equal(isRetryableAssistantNotice(notice, '   \n\t  '), false);
+  }
+  for (const notice of hardQuotaNotices) {
+    assert.equal(isRetryableAssistantNotice(notice, 'iPhone 16 Pro'), false);
+    assert.equal(isRetryableAssistantNotice(notice, ''), false);
+  }
+  assert.equal(isRetryableAssistantNotice(null, 'iPhone 16 Pro'), false);
+
+  for (const locale of LOCALES) {
+    assert.equal(
+      messagesForLocale(locale).rate.assistant.retry,
+      expectedLabels[locale]
+    );
+
+    for (const notice of retryableNotices) {
+      const withDraftHtml = renderWithIntl(
+        locale,
+        React.createElement(AssistantSidebar, {
+          onClose: () => {},
+          initialContext: {
+            pageType: 'home',
+            pathname: '/',
+            locale,
+          },
+          initialNotice: notice,
+          initialDraft: 'So sanh iPhone 16 va S25',
+        })
+      );
+      assert.match(
+        withDraftHtml,
+        new RegExp(`data-testid="${expectedNoticeTestIds[notice]}"`)
+      );
+      assert.match(
+        withDraftHtml,
+        new RegExp(
+          `data-testid="${expectedNoticeTestIds[notice]}"[\\s\\S]*?<button[^>]*type="button"[^>]*data-testid="assistant-retry-btn"[^>]*aria-disabled="false"[^>]*>${expectedLabels[locale]}</button>`
+        )
+      );
+
+      const emptyDraftHtml = renderWithIntl(
+        locale,
+        React.createElement(AssistantSidebar, {
+          onClose: () => {},
+          initialContext: {
+            pageType: 'home',
+            pathname: '/',
+            locale,
+          },
+          initialNotice: notice,
+          initialDraft: '   ',
+        })
+      );
+      assert.match(
+        emptyDraftHtml,
+        new RegExp(`data-testid="${expectedNoticeTestIds[notice]}"`)
+      );
+      assert.doesNotMatch(emptyDraftHtml, /data-testid="assistant-retry-btn"/);
+    }
+
+    for (const notice of hardQuotaNotices) {
+      const hardQuotaHtml = renderWithIntl(
+        locale,
+        React.createElement(AssistantSidebar, {
+          onClose: () => {},
+          initialContext: {
+            pageType: 'home',
+            pathname: '/',
+            locale,
+          },
+          initialNotice: notice,
+          initialDraft: 'So sanh iPhone 16 va S25',
+        })
+      );
+      assert.match(
+        hardQuotaHtml,
+        new RegExp(`data-testid="${expectedNoticeTestIds[notice]}"`)
+      );
+      assert.doesNotMatch(hardQuotaHtml, /data-testid="assistant-retry-btn"/);
+    }
+  }
+
+  // Guard verification: click handler checks streaming, abortRef.current, and non-empty draft,
+  // and calls sendMessage(draft) synchronously without any auto-retry loop.
+  const sidebarSrc = readFileSync(
+    join(assistantDir, 'AssistantSidebar.tsx'),
+    'utf8'
+  );
+  assert.match(
+    sidebarSrc,
+    /const handleRetryNotice = \(\) => \{\s*if \(streaming \|\| abortRef\.current !== null \|\| draft\.trim\(\)\.length === 0\) \{\s*return;\s*\}\s*void sendMessage\(draft\);\s*\};/
+  );
+  assert.match(
+    sidebarSrc,
+    /data-testid="assistant-retry-btn"[\s\S]*?aria-disabled=\{streaming\}[\s\S]*?onClick=\{handleRetryNotice\}/
   );
 }
 

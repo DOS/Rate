@@ -205,6 +205,18 @@ export type AssistantNoticeKind =
   | 'restarting'
   | 'generic';
 
+export function isRetryableAssistantNotice(
+  notice: AssistantNoticeKind | null,
+  draft: string
+): boolean {
+  if (draft.trim().length === 0) return false;
+  return (
+    notice === 'quota_unavailable' ||
+    notice === 'restarting' ||
+    notice === 'generic'
+  );
+}
+
 export interface AssistantSseEvent {
   readonly event: string;
   readonly data: unknown;
@@ -1539,6 +1551,8 @@ export interface AssistantSidebarProps {
   readonly initialBuyOrWaitBySlug?: Readonly<
     Record<string, AssistantBuyOrWaitData>
   >;
+  readonly initialNotice?: AssistantNoticeKind | null;
+  readonly initialDraft?: string;
   readonly nowMs?: number;
 }
 
@@ -4371,6 +4385,8 @@ export default function AssistantSidebar({
   initialIntentPreview = null,
   initialIntentSaved = null,
   initialBuyOrWaitBySlug,
+  initialNotice = null,
+  initialDraft = '',
   nowMs,
 }: AssistantSidebarProps) {
   const t = useTranslations('rate.assistant');
@@ -4403,7 +4419,7 @@ export default function AssistantSidebar({
   const [messages, setMessages] = useState<AssistantChatMessage[]>(() =>
     safeIsArray(initialMessages) ? [...initialMessages] : []
   );
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(initialDraft);
   const [lastSentAuditTarget, setLastSentAuditTarget] =
     useState<DetectedInspectableUrl | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
@@ -4415,7 +4431,9 @@ export default function AssistantSidebar({
     null
   );
   const [streaming, setStreaming] = useState(false);
-  const [notice, setNotice] = useState<AssistantNoticeKind | null>(null);
+  const [notice, setNotice] = useState<AssistantNoticeKind | null>(
+    initialNotice
+  );
   const [compareTrayItems, setCompareTrayItems] = useState<
     readonly CompareTrayItem[]
   >(() => readCompareTrayItems());
@@ -5063,6 +5081,13 @@ export default function AssistantSidebar({
     void sendMessage(draft);
   };
 
+  const handleRetryNotice = () => {
+    if (streaming || abortRef.current !== null || draft.trim().length === 0) {
+      return;
+    }
+    void sendMessage(draft);
+  };
+
   const handleComposerKeyDown = (
     event: ReactKeyboardEvent<HTMLTextAreaElement>
   ) => {
@@ -5677,6 +5702,18 @@ export default function AssistantSidebar({
   const quickPrompts = getAssistantQuickPrompts(context);
   const trayCount = context.traySlugs?.length ?? 0;
   const loginHref = `/login?callbackUrl=${encodeURIComponent(context.pathname || '/')}`;
+  const showRetryButton = isRetryableAssistantNotice(notice, draft);
+  const retryButton = showRetryButton ? (
+    <button
+      type="button"
+      data-testid="assistant-retry-btn"
+      className={`${styles.noticeCta} cursor-pointer border-0 font-[inherit] aria-disabled:cursor-not-allowed aria-disabled:opacity-60`}
+      aria-disabled={streaming}
+      onClick={handleRetryNotice}
+    >
+      {t('retry')}
+    </button>
+  ) : null;
 
   const sidebarContent = (
     <>
@@ -6199,6 +6236,7 @@ export default function AssistantSidebar({
             data-testid="assistant-quota-unavailable"
           >
             <span>{t('quotaUnavailable')}</span>
+            {retryButton}
           </div>
         ) : null}
 
@@ -6209,6 +6247,7 @@ export default function AssistantSidebar({
             data-testid="assistant-restarting"
           >
             <span>{t('restarting')}</span>
+            {retryButton}
           </div>
         ) : null}
 
@@ -6219,6 +6258,7 @@ export default function AssistantSidebar({
             data-testid="assistant-error"
           >
             <span>{t('errorGeneric')}</span>
+            {retryButton}
           </div>
         ) : null}
       </div>

@@ -128,6 +128,7 @@
       "quotaUnavailable": "Quota check is temporarily unavailable. Please retry shortly.",
       "restarting": "Assistant is restarting. Please retry in a few seconds.",
       "errorGeneric": "Unable to reach the assistant right now. Please try again.",
+      "retry": "Retry",
       "disclaimer": "Prices and 5-star ratings are grounded in live Rate data."
     },
     "footer": {
