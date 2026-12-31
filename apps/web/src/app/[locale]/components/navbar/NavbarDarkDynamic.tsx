@@ -623,7 +623,7 @@ export function NavbarDarkDynamic({
             <div
               ref={menuRef}
               id="rate-nav-menu"
-              className={`nav-menus-wrapper ${toggle ? 'nav-menus-wrapper-open' : ''}`}
+              className={`nav-menus-wrapper pb-[24px] min-[992px]:pb-[0px] ${toggle ? 'nav-menus-wrapper-open' : ''}`}
               // Closing slides out, and visibility turns hidden only at the
               // end of the slide (see style.scss).
               style={{
