@@ -348,6 +348,7 @@ function makeCategoryDealRadar() {
         productHref: '/smartphones/samsung-galaxy-s25-ultra-256gb',
         priceCurrent: 33_990_000,
         priceOriginal: 39_990_000,
+        marketMedianPrice: 32_780_000,
         currency: 'VND',
         fakeMarkupPct: 22,
       },
@@ -893,6 +894,13 @@ async function main() {
       assert.ok(
         heroMarkup.includes('<ol class="m-[0px]!'),
         `${locale}: catalog hero breadcrumb list must override style.scss`
+      );
+      // DOS/Rate#6985: fake-markup trap card must display sanitized marketMedianPrice inline.
+      assert.ok(
+        richHtml.includes(
+          locale === 'vi' ? 'Trung vị: 32.780.000 ₫' : 'Median: 32,780,000 ₫'
+        ),
+        `${locale}: catalog trap card must display its market median base inline`
       );
 
       // Landmarks: main, aside, section, nav (pagination), and BreadcrumbList/CollectionPage/ItemList JSON-LD.
