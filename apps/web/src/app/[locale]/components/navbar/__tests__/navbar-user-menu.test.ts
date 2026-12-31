@@ -15,6 +15,13 @@ import viMessages from '../../../../../../locales/vi.json';
 import NavbarUserMenu, {
   NavbarMobileAuth,
   extractNavbarAuthUser,
+  getNavbarAuthUserSnapshot,
+  hasSupabaseAuthCookie,
+  performNavbarSignOut,
+  resetNavbarAuthStoreForTests,
+  setNavbarSupabaseLoaderForTests,
+  subscribeNavbarAuthUser,
+  type NavbarSupabaseAuthClient,
 } from '../NavbarUserMenu';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -59,63 +66,242 @@ function renderWithLocale(locale: 'vi' | 'en', element: React.ReactElement) {
   );
 }
 
-// 1. Renamed priceWatchCta in vi.json and kept EN intact.
-assert.equal(viMessages.rate.nav.priceWatchCta, 'Canh giá');
-assert.equal(enMessages.rate.nav.priceWatchCta, 'Price watch');
-
-// 2. Closed SSR markup emits only the compact trigger (0 dropdown bytes, ARIA intact).
-for (const locale of ['vi', 'en'] as const) {
-  const html = renderWithLocale(locale, React.createElement(NavbarUserMenu));
-  assert.match(html, /data-testid="navbar-user-menu-trigger"/);
-  assert.match(html, /aria-haspopup="menu"/);
-  assert.match(html, /aria-expanded="false"/);
-  assert.doesNotMatch(
-    html,
-    /data-testid="navbar-user-menu"/,
-    `${locale}: closed dropdown must emit zero menu DOM bytes on SSR`
-  );
-  assert.doesNotMatch(html, /[\u2013\u2014]/);
-
-  const mobileAuthHtml = renderWithLocale(
-    locale,
-    React.createElement(NavbarMobileAuth)
-  );
-  assert.match(mobileAuthHtml, /href="\/login"/);
-  assert.match(mobileAuthHtml, /href="\/register"/);
-  assert.match(mobileAuthHtml, /data-testid="mobile-auth-sign-in"/);
-  assert.match(mobileAuthHtml, /data-testid="mobile-auth-register"/);
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
-// 3. Auth user extraction sanitizes control chars / lone surrogates safely.
-assert.equal(extractNavbarAuthUser(null), null);
-assert.equal(extractNavbarAuthUser(undefined), null);
-assert.equal(extractNavbarAuthUser('not-an-object'), null);
-assert.deepEqual(
-  extractNavbarAuthUser({
-    email: 'buyer@rate.vn',
-    user_metadata: { full_name: '  An\u0000 Nguyen\uD800  ' },
-  }),
-  { label: 'An Nguyen', email: 'buyer@rate.vn', initial: 'A' }
-);
-assert.deepEqual(extractNavbarAuthUser({ email: 'minh@example.com' }), {
-  label: 'minh@example.com',
-  email: 'minh@example.com',
-  initial: 'M',
-});
-assert.deepEqual(extractNavbarAuthUser({}), {
-  label: 'User',
-  email: null,
-  initial: 'U',
-});
+async function main() {
+  // 1. Renamed priceWatchCta in vi.json and kept EN intact.
+  assert.equal(viMessages.rate.nav.priceWatchCta, 'Canh giá');
+  assert.equal(enMessages.rate.nav.priceWatchCta, 'Price watch');
 
-// 4. Source hygiene: 0 document listeners while closed, ThemeToggle + LocaleSwitcher reused, zero em/en-dashes.
-const src = readFileSync(join(navbarDir, 'NavbarUserMenu.tsx'), 'utf8');
-assert.match(src, /if \(!open\) return;/);
-assert.match(src, /subscribeThemeChoice/);
-assert.match(src, /sanitizeSwitcherLocale/);
-assert.match(src, /NEXT_LOCALE=/);
-assert.match(src, /getBrowserSupabase/);
-assert.doesNotMatch(src, /[\u2013\u2014]/);
-assert.doesNotMatch(src, /react-icons/);
+  // 2. Closed SSR markup emits only the compact trigger (0 dropdown bytes, ARIA intact).
+  for (const locale of ['vi', 'en'] as const) {
+    const html = renderWithLocale(locale, React.createElement(NavbarUserMenu));
+    assert.match(html, /data-testid="navbar-user-menu-trigger"/);
+    assert.match(html, /aria-haspopup="menu"/);
+    assert.match(html, /aria-expanded="false"/);
+    assert.doesNotMatch(
+      html,
+      /data-testid="navbar-user-menu"/,
+      `${locale}: closed dropdown must emit zero menu DOM bytes on SSR`
+    );
+    assert.doesNotMatch(html, /[\u2013\u2014]/);
 
-console.log('✅ navbar-user-menu passed');
+    const mobileAuthHtml = renderWithLocale(
+      locale,
+      React.createElement(NavbarMobileAuth)
+    );
+    assert.match(mobileAuthHtml, /href="\/login"/);
+    assert.match(mobileAuthHtml, /href="\/register"/);
+    assert.match(mobileAuthHtml, /data-testid="mobile-auth-sign-in"/);
+    assert.match(mobileAuthHtml, /data-testid="mobile-auth-register"/);
+  }
+
+  // 3. Auth cookie detection (standard, chunked, and non-auth cookies).
+  assert.equal(hasSupabaseAuthCookie(''), false);
+  assert.equal(hasSupabaseAuthCookie('NEXT_LOCALE=vi; foo=bar'), false);
+  assert.equal(
+    hasSupabaseAuthCookie('sb-abc123-auth-token=base64-session'),
+    true
+  );
+  assert.equal(
+    hasSupabaseAuthCookie('NEXT_LOCALE=vi; sb-proj-auth-token.0=chunk0'),
+    true
+  );
+
+  // 4. Auth user extraction sanitizes control chars / lone surrogates safely.
+  assert.equal(extractNavbarAuthUser(null), null);
+  assert.equal(extractNavbarAuthUser(undefined), null);
+  assert.equal(extractNavbarAuthUser('not-an-object'), null);
+  assert.deepEqual(
+    extractNavbarAuthUser({
+      email: 'buyer@rate.vn',
+      user_metadata: { full_name: '  An\u0000 Nguyen\uD800  ' },
+    }),
+    { label: 'An Nguyen', email: 'buyer@rate.vn', initial: 'A' }
+  );
+  assert.deepEqual(extractNavbarAuthUser({ email: 'minh@example.com' }), {
+    label: 'minh@example.com',
+    email: 'minh@example.com',
+    initial: 'M',
+  });
+  assert.deepEqual(extractNavbarAuthUser({}), {
+    label: 'User',
+    email: null,
+    initial: 'U',
+  });
+
+  // 5. Behavioral tests for auth store lifecycle, lazy loader, and signOut({ scope: 'local' }).
+  const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const origDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const origUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const origKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  try {
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
+    let mockCookie = '';
+    Object.defineProperty(globalThis, 'window', {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        get cookie() {
+          return mockCookie;
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    let loaderCalls = 0;
+    let unsubscribeCalls = 0;
+    const signOutScopes: Array<string | undefined> = [];
+    let nextSignOutError: unknown = null;
+    let authChangeCb:
+      | ((event: string, session: { readonly user?: unknown } | null) => void)
+      | null = null;
+
+    const mockClient: NavbarSupabaseAuthClient = {
+      auth: {
+        async getSession() {
+          return {
+            data: {
+              session: {
+                user: {
+                  email: 'buyer@rate.vn',
+                  user_metadata: { full_name: 'Buyer One' },
+                },
+              },
+            },
+          };
+        },
+        onAuthStateChange(cb) {
+          authChangeCb = cb;
+          return {
+            data: {
+              subscription: {
+                unsubscribe() {
+                  unsubscribeCalls += 1;
+                },
+              },
+            },
+          };
+        },
+        async signOut(options) {
+          signOutScopes.push(options?.scope);
+          return { error: nextSignOutError };
+        },
+      },
+    };
+
+    // 5a. Anonymous visitor (no auth cookie) does NOT call Supabase loader (#756).
+    resetNavbarAuthStoreForTests();
+    setNavbarSupabaseLoaderForTests(async () => {
+      loaderCalls += 1;
+      return mockClient;
+    });
+    const anonUnsub = subscribeNavbarAuthUser(() => {});
+    await flushMicrotasks();
+    assert.equal(loaderCalls, 0);
+    assert.equal(getNavbarAuthUserSnapshot(), null);
+    anonUnsub();
+
+    // 5b. Signed-in cookie hydrates session once across 2 subscribers, handles
+    // sign-in / sign-out events, and unsubscribes only when the last unmounts.
+    mockCookie = 'sb-demo-auth-token=session-xyz';
+    let notifications = 0;
+    const unsub1 = subscribeNavbarAuthUser(() => {
+      notifications += 1;
+    });
+    const unsub2 = subscribeNavbarAuthUser(() => {
+      notifications += 1;
+    });
+    await flushMicrotasks();
+    assert.equal(loaderCalls, 1);
+    assert.deepEqual(getNavbarAuthUserSnapshot(), {
+      label: 'Buyer One',
+      email: 'buyer@rate.vn',
+      initial: 'B',
+    });
+    assert.ok(notifications >= 2);
+
+    // onAuthStateChange updates user & clears on sign-out.
+    assert.ok(authChangeCb);
+    const emitAuth = authChangeCb as (
+      event: string,
+      session: { readonly user?: unknown } | null
+    ) => void;
+    emitAuth('USER_UPDATED', {
+      user: { email: 'vip@rate.vn', user_metadata: { name: 'VIP Buyer' } },
+    });
+    assert.deepEqual(getNavbarAuthUserSnapshot(), {
+      label: 'VIP Buyer',
+      email: 'vip@rate.vn',
+      initial: 'V',
+    });
+
+    // 5c. signOut resolving with { error } preserves signed-in state & returns ok: false.
+    nextSignOutError = new Error('network down');
+    const failedSignOut = await performNavbarSignOut();
+    assert.deepEqual(failedSignOut, { ok: false });
+    assert.deepEqual(signOutScopes, ['local']);
+    assert.deepEqual(getNavbarAuthUserSnapshot(), {
+      label: 'VIP Buyer',
+      email: 'vip@rate.vn',
+      initial: 'V',
+    });
+
+    // 5d. signOut succeeding clears snapshot & returns ok: true.
+    nextSignOutError = null;
+    const okSignOut = await performNavbarSignOut();
+    assert.deepEqual(okSignOut, { ok: true });
+    assert.deepEqual(signOutScopes, ['local', 'local']);
+    assert.equal(getNavbarAuthUserSnapshot(), null);
+
+    // 5e. Unsubscribing one of two subscribers keeps listener alive; last tears down.
+    unsub1();
+    assert.equal(unsubscribeCalls, 0);
+    unsub2();
+    assert.equal(unsubscribeCalls, 1);
+  } finally {
+    resetNavbarAuthStoreForTests();
+    if (origWindowDesc) {
+      Object.defineProperty(globalThis, 'window', origWindowDesc);
+    } else {
+      delete (globalThis as { window?: unknown }).window;
+    }
+    if (origDocDesc) {
+      Object.defineProperty(globalThis, 'document', origDocDesc);
+    } else {
+      delete (globalThis as { document?: unknown }).document;
+    }
+    if (origUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    else process.env.NEXT_PUBLIC_SUPABASE_URL = origUrl;
+    if (origKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = origKey;
+  }
+
+  // 6. Source hygiene: 0 document listeners while closed, lazy Supabase import, zero em/en-dashes.
+  const src = readFileSync(join(navbarDir, 'NavbarUserMenu.tsx'), 'utf8');
+  assert.match(src, /if \(!open\) return;/);
+  assert.match(src, /subscribeThemeChoice/);
+  assert.match(src, /sanitizeSwitcherLocale/);
+  assert.match(src, /NEXT_LOCALE=/);
+  assert.doesNotMatch(src, /^import[^;]*'@\/lib\/supabase\/browser'/m);
+  assert.match(src, /await import\('@\/lib\/supabase\/browser'\)/);
+  assert.doesNotMatch(src, /[\u2013\u2014]/);
+  assert.doesNotMatch(src, /react-icons/);
+
+  console.log('✅ navbar-user-menu passed');
+}
+
+main().catch((err: unknown) => {
+  console.error(err);
+  process.exit(1);
+});

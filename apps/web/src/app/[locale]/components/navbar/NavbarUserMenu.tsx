@@ -28,7 +28,6 @@ import {
   subscribeThemeChoice,
 } from '@/components/elementary/ThemeToggle';
 import { routing, usePathname, useRouter } from '@/lib/navigation';
-import { getBrowserSupabase } from '@/lib/supabase/browser';
 import { applyThemeChoice, type ThemeChoice } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 
@@ -36,6 +35,25 @@ export interface NavbarAuthUser {
   readonly label: string;
   readonly email: string | null;
   readonly initial: string;
+}
+
+export interface NavbarSupabaseAuthClient {
+  readonly auth: {
+    getSession: () => Promise<{
+      readonly data: { readonly session: { readonly user?: unknown } | null };
+    }>;
+    onAuthStateChange: (
+      callback: (
+        event: string,
+        session: { readonly user?: unknown } | null
+      ) => void
+    ) => {
+      readonly data: { readonly subscription: { unsubscribe: () => void } };
+    };
+    signOut: (options?: {
+      readonly scope?: 'global' | 'local' | 'others';
+    }) => Promise<{ readonly error: unknown }>;
+  };
 }
 
 const THEME_OPTIONS: ReadonlyArray<{
@@ -56,6 +74,7 @@ const LOCALE_LABELS: Readonly<
 };
 
 const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cs}]+/gu;
+const SUPABASE_AUTH_COOKIE_RE = /(?:^|;\s*)sb-[^=;]+-auth-token(?:\.\d+)?=/i;
 
 function cleanText(value: unknown, maxLen: number): string | null {
   if (typeof value !== 'string') return null;
@@ -84,11 +103,43 @@ export function extractNavbarAuthUser(rawUser: unknown): NavbarAuthUser | null {
   return { label, email, initial };
 }
 
+/**
+ * True when a Supabase SSR auth cookie (standard or chunked) is present.
+ * Anonymous visitors skip downloading `@supabase/ssr` on read-only routes (#756).
+ */
+export function hasSupabaseAuthCookie(cookieString?: string): boolean {
+  let raw = cookieString;
+  if (raw === undefined) {
+    if (typeof document === 'undefined' || document === null) return false;
+    try {
+      raw = document.cookie;
+    } catch {
+      return false;
+    }
+  }
+  return typeof raw === 'string' && SUPABASE_AUTH_COOKIE_RE.test(raw);
+}
+
 function hasSupabaseBrowserEnv(): boolean {
   return Boolean(
     process.env.NEXT_PUBLIC_SUPABASE_URL &&
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   );
+}
+
+type SupabaseLoader = () => Promise<NavbarSupabaseAuthClient>;
+
+const defaultSupabaseLoader: SupabaseLoader = async () => {
+  const mod = await import('@/lib/supabase/browser');
+  return mod.getBrowserSupabase() as unknown as NavbarSupabaseAuthClient;
+};
+
+let activeSupabaseLoader: SupabaseLoader = defaultSupabaseLoader;
+
+export function setNavbarSupabaseLoaderForTests(
+  loader: SupabaseLoader | null
+): void {
+  activeSupabaseLoader = loader ?? defaultSupabaseLoader;
 }
 
 // Ref-counted singleton auth session store shared between the desktop User Menu
@@ -121,7 +172,7 @@ function setAuthUserSnapshot(next: NavbarAuthUser | null): void {
   notifyAuthSubscribers();
 }
 
-function getAuthUserSnapshot(): NavbarAuthUser | null {
+export function getNavbarAuthUserSnapshot(): NavbarAuthUser | null {
   return authUserSnapshot;
 }
 
@@ -131,48 +182,67 @@ function getAuthUserServerSnapshot(): NavbarAuthUser | null {
 
 function startAuthListener(): void {
   if (stopAuthSubscription || typeof window === 'undefined') return;
-  if (!hasSupabaseBrowserEnv()) return;
+  if (!hasSupabaseBrowserEnv() || !hasSupabaseAuthCookie()) return;
 
   let cancelled = false;
   let unsubscribeFn: (() => void) | null = null;
-  try {
-    const supabase = getBrowserSupabase();
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (!cancelled) {
-          setAuthUserSnapshot(extractNavbarAuthUser(data.session?.user));
-        }
-      })
-      .catch(() => {
-        // Ignore missing/expired session fetch failures gracefully.
-      });
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!cancelled) {
-        setAuthUserSnapshot(extractNavbarAuthUser(session?.user));
-      }
-    });
-    unsubscribeFn = () => {
-      try {
-        subscription.unsubscribe();
-      } catch {
-        // Ignore cleanup errors.
-      }
-    };
-  } catch {
-    return;
-  }
 
   stopAuthSubscription = () => {
     cancelled = true;
     unsubscribeFn?.();
     unsubscribeFn = null;
   };
+
+  void activeSupabaseLoader()
+    .then((supabase) => {
+      if (cancelled) return;
+      supabase.auth
+        .getSession()
+        .then(({ data }) => {
+          if (!cancelled) {
+            setAuthUserSnapshot(extractNavbarAuthUser(data.session?.user));
+          }
+        })
+        .catch(() => {
+          // Ignore missing/expired session fetch failures gracefully.
+        });
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((_event, session) => {
+        if (!cancelled) {
+          setAuthUserSnapshot(extractNavbarAuthUser(session?.user));
+        }
+      });
+      unsubscribeFn = () => {
+        try {
+          subscription.unsubscribe();
+        } catch {
+          // Ignore cleanup errors.
+        }
+      };
+      if (cancelled) {
+        unsubscribeFn();
+        unsubscribeFn = null;
+      }
+    })
+    .catch(() => {
+      if (!cancelled) {
+        stopAuthSubscription = null;
+      }
+    });
 }
 
-function subscribeAuthUser(callback: () => void): () => void {
+/**
+ * Re-checks auth cookies on client route transitions (e.g. after returning
+ * from /login) so a newly signed-in user hydrates immediately without making
+ * anonymous visitors load Supabase on initial page views (#756).
+ */
+export function refreshNavbarAuthListener(): void {
+  if (authSubscribers.size === 0 || stopAuthSubscription) return;
+  startAuthListener();
+}
+
+export function subscribeNavbarAuthUser(callback: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
   authSubscribers.add(callback);
   startAuthListener();
@@ -189,10 +259,43 @@ function subscribeAuthUser(callback: () => void): () => void {
   };
 }
 
+export function resetNavbarAuthStoreForTests(): void {
+  stopAuthSubscription?.();
+  stopAuthSubscription = null;
+  authSubscribers.clear();
+  authUserSnapshot = null;
+  activeSupabaseLoader = defaultSupabaseLoader;
+}
+
+/**
+ * Signs out this device (`scope: 'local'`) so other devices keep their session
+ * and local cookies are cleared even offline. Checks the returned `{ error }`
+ * (auth-js resolves rather than throws on network/5xx errors) and keeps the
+ * signed-in state when sign-out fails.
+ */
+export async function performNavbarSignOut(): Promise<{
+  readonly ok: boolean;
+}> {
+  if (!hasSupabaseBrowserEnv()) {
+    return { ok: false };
+  }
+  try {
+    const supabase = await activeSupabaseLoader();
+    const result = await supabase.auth.signOut({ scope: 'local' });
+    if (result?.error) {
+      return { ok: false };
+    }
+    setAuthUserSnapshot(null);
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function useNavbarAuthUser() {
   return useSyncExternalStore(
-    subscribeAuthUser,
-    getAuthUserSnapshot,
+    subscribeNavbarAuthUser,
+    getNavbarAuthUserSnapshot,
     getAuthUserServerSnapshot
   );
 }
@@ -229,8 +332,9 @@ export interface NavbarUserMenuProps {
  * Compact desktop User Menu consolidating Auth (Login/Register or User + Sign
  * out), Watchlist (/watchlist), Theme (Light/Dark/System via ThemeToggle's
  * singleton store), and Language (VI/EN via LocaleSwitcher's sanitization and
- * cookie logic). Emits only the closed trigger button in SSR HTML and registers
- * zero document listeners while closed.
+ * cookie logic). Emits only the closed trigger button in SSR HTML, lazily loads
+ * Supabase only when an auth cookie exists (#756), and registers zero document
+ * listeners while closed.
  */
 export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
   const tNav = useTranslations('rate.nav');
@@ -247,6 +351,7 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
   );
   const [open, setOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
   const [openForPathname, setOpenForPathname] = useState(pathname);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -259,7 +364,12 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
   if (openForPathname !== pathname) {
     setOpenForPathname(pathname);
     if (open) setOpen(false);
+    if (signOutError) setSignOutError(false);
   }
+
+  useEffect(() => {
+    refreshNavbarAuthListener();
+  }, [pathname]);
 
   // Zero document listeners while closed.
   useEffect(() => {
@@ -325,16 +435,16 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
   const handleSignOut = async () => {
     if (signingOut) return;
     setSigningOut(true);
+    setSignOutError(false);
     try {
-      if (hasSupabaseBrowserEnv()) {
-        await getBrowserSupabase().auth.signOut();
+      const { ok } = await performNavbarSignOut();
+      if (!ok) {
+        setSignOutError(true);
+        return;
       }
-      setAuthUserSnapshot(null);
       setOpen(false);
       triggerRef.current?.focus();
       router.refresh();
-    } catch {
-      // Leave user able to retry sign out.
     } finally {
       setSigningOut(false);
     }
@@ -466,6 +576,15 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
                 >
                   <span>{tNav('signOut')}</span>
                 </button>
+                {signOutError ? (
+                  <p
+                    role="alert"
+                    data-testid="user-menu-sign-out-error"
+                    className="m-[0px] px-[8px] pt-[2px] text-[12px] text-ink-danger"
+                  >
+                    {tNav('signOutError')}
+                  </p>
+                ) : null}
               </>
             ) : (
               <div className="grid grid-cols-2 gap-[6px]">
@@ -635,18 +754,19 @@ export function NavbarMobileAuth({ onNavigate }: NavbarMobileAuthProps) {
   const router = useRouter();
   const user = useNavbarAuthUser();
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
 
   const handleSignOut = async () => {
     if (signingOut) return;
     setSigningOut(true);
+    setSignOutError(false);
     try {
-      if (hasSupabaseBrowserEnv()) {
-        await getBrowserSupabase().auth.signOut();
+      const { ok } = await performNavbarSignOut();
+      if (!ok) {
+        setSignOutError(true);
+        return;
       }
-      setAuthUserSnapshot(null);
       router.refresh();
-    } catch {
-      // Allow retry.
     } finally {
       setSigningOut(false);
     }
@@ -654,27 +774,38 @@ export function NavbarMobileAuth({ onNavigate }: NavbarMobileAuthProps) {
 
   if (user) {
     return (
-      <div className="flex w-full items-center justify-between gap-[8px] rounded-[8px] bg-[var(--rate-bg-elevated)] px-[10px] py-[8px]">
-        <div className="flex min-w-0 items-center gap-[8px]">
-          <span
-            aria-hidden="true"
-            className="inline-flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-full bg-[var(--rate-brand-bg)] text-[13px] font-bold text-ink-primary"
+      <div className="flex w-full flex-col gap-[4px]">
+        <div className="flex w-full items-center justify-between gap-[8px] rounded-[8px] bg-[var(--rate-bg-elevated)] px-[10px] py-[8px]">
+          <div className="flex min-w-0 items-center gap-[8px]">
+            <span
+              aria-hidden="true"
+              className="inline-flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-full bg-[var(--rate-brand-bg)] text-[13px] font-bold text-ink-primary"
+            >
+              {user.initial}
+            </span>
+            <span className="truncate text-[13px] font-semibold text-fg-primary">
+              {user.label}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="mobile-auth-sign-out"
+            disabled={signingOut}
+            onClick={handleSignOut}
+            className="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[10px] text-[13px] font-semibold text-ink-danger disabled:opacity-60"
           >
-            {user.initial}
-          </span>
-          <span className="truncate text-[13px] font-semibold text-fg-primary">
-            {user.label}
-          </span>
+            {tNav('signOut')}
+          </button>
         </div>
-        <button
-          type="button"
-          data-testid="mobile-auth-sign-out"
-          disabled={signingOut}
-          onClick={handleSignOut}
-          className="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[10px] text-[13px] font-semibold text-ink-danger disabled:opacity-60"
-        >
-          {tNav('signOut')}
-        </button>
+        {signOutError ? (
+          <p
+            role="alert"
+            data-testid="mobile-auth-sign-out-error"
+            className="m-[0px] px-[4px] text-[12px] text-ink-danger"
+          >
+            {tNav('signOutError')}
+          </p>
+        ) : null}
       </div>
     );
   }

@@ -101,6 +101,7 @@
       "signIn": "Đăng nhập",
       "register": "Đăng ký",
       "signOut": "Đăng xuất",
+      "signOutError": "Chưa đăng xuất được. Vui lòng thử lại.",
       "themeLabel": "Giao diện",
       "languageLabel": "Ngôn ngữ"
     },

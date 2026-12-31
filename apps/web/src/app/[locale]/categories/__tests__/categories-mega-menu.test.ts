@@ -442,8 +442,15 @@ async function main() {
         navHtml.includes('role="region"'),
         `${locale}: desktop categories panel must expose role="region" for W3C APG disclosure navigation`
       );
+      const categoriesToggleMatch = navHtml.match(
+        /<button\b[^>]*class="rate-nav-dropdown-toggle"[^>]*>/
+      );
       assert.ok(
-        !navHtml.includes('aria-haspopup='),
+        categoriesToggleMatch,
+        `${locale}: categories disclosure toggle button must render`
+      );
+      assert.ok(
+        !categoriesToggleMatch[0].includes('aria-haspopup='),
         `${locale}: W3C APG disclosure toggle must omit aria-haspopup="true" (which aliases menu)`
       );
       assert.ok(

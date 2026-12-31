@@ -101,6 +101,7 @@
       "signIn": "Sign in",
       "register": "Register",
       "signOut": "Sign out",
+      "signOutError": "Could not sign out. Please try again.",
       "themeLabel": "Theme",
       "languageLabel": "Language"
     },

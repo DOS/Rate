@@ -177,7 +177,9 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
     expect(box!.height).toBe(36);
     expect(box!.radius).toBe('8px');
   }
-  expect(metrics.navControls[2]!.textTransform).toBe('none');
+  for (const box of metrics.navControls) {
+    expect(box!.textTransform).toBe('none');
+  }
   expect(metrics.jumpTab).toEqual({
     height: 36,
     radius: '6px',
