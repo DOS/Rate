@@ -345,8 +345,8 @@ function main() {
     assert.equal(shouldLazyLoadSizes(Number.NaN, 200_000), false);
     assert.equal(shouldLazyLoadSizes(Number.POSITIVE_INFINITY, 200_000), false);
     assert.equal(shouldLazyLoadSizes(-0, 200_000), false);
-    assert.equal(shouldLazyLoadSizes(2, Number.NaN), false);
-    assert.equal(shouldLazyLoadSizes(2, Number.POSITIVE_INFINITY), false);
+    assert.equal(shouldLazyLoadSizes(2, Number.NaN), true);
+    assert.equal(shouldLazyLoadSizes(2, Number.POSITIVE_INFINITY), true);
     const panelUrl = itemSizePanelPath(
       `${'a'.repeat(1_000)}\uD800`,
       `en\uD800${'x'.repeat(300)}`

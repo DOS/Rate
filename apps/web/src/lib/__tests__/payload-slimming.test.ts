@@ -37,7 +37,7 @@ const stars = render(
 assert.ok(!stars.includes('<path'), 'stars must not inline the star path');
 assert.equal((stars.match(/<svg/g) ?? []).length, 2);
 assert.equal((stars.match(/<use /g) ?? []).length, 10);
-assert.ok(stars.includes('href="/img/icons.svg?v=4#rate-icon-star"'));
+assert.ok(stars.includes('href="/img/icons.svg?v=5#rate-icon-star"'));
 assert.ok(stars.includes('aria-label="4,2 trên 5 sao, 19 đánh giá"'));
 assert.ok(stars.includes('data-rating="4.2"'));
 assert.match(stars, /style="width:84%"/, 'fill width is rounded');
@@ -53,7 +53,8 @@ const defined = [...spriteFile.matchAll(/<symbol id="rate-icon-([A-Za-z]+)"/g)]
   .map((m) => m[1])
   .sort();
 assert.deepEqual(defined, [...SPRITE_ICON_NAMES].sort());
-assert.ok(spriteFile.length < 8_000, 'the sprite stays a small file');
+// Includes handThumbsUp/handThumbsDown moved from inline PDV SVGs (DOS/Rate#7074).
+assert.ok(spriteFile.length < 12_000, 'the sprite stays a small file');
 assert.ok(!read('../../app/[locale]/layout.tsx').includes('IconSprite'));
 const usedNames = new Set<string>();
 for (const rel of [

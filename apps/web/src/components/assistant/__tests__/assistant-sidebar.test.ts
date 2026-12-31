@@ -186,7 +186,7 @@ function testFeatureFlagAndLazyBoundary(): void {
     assert.match(triggerHtml, /aria-expanded="false"/);
     assert.match(triggerHtml, /aria-hidden="true"/);
     assert.ok(
-      triggerHtml.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      triggerHtml.includes('href="/img/icons.svg?v=5#rate-icon-starFill"'),
       'AssistantTrigger must use unboxed starFill sprite symbol'
     );
     assert.equal(
@@ -202,7 +202,7 @@ function testFeatureFlagAndLazyBoundary(): void {
     assert.match(compactHtml, /data-testid="assistant-trigger-btn"/);
     assert.doesNotMatch(compactHtml, /Ask Rate AI/);
     assert.ok(
-      compactHtml.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      compactHtml.includes('href="/img/icons.svg?v=5#rate-icon-starFill"'),
       'compact AssistantTrigger must use unboxed starFill sprite symbol'
     );
     assert.equal(
@@ -1005,7 +1005,7 @@ function testSidebarSsrAndStaticGuards(): void {
     assert.doesNotMatch(html, /data-testid="assistant-backdrop"/);
     assert.match(html, /data-testid="assistant-context-bar"/);
     assert.ok(
-      html.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      html.includes('href="/img/icons.svg?v=5#rate-icon-starFill"'),
       `AssistantSidebar (${locale}) header must use unboxed starFill sprite symbol`
     );
     assert.equal(

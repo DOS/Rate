@@ -33,7 +33,7 @@ describe('AiDealHuntButton', () => {
       /aria-label="Nhờ AI săn deal tương tự: iPhone 16 Pro Max 256GB"/
     );
     assert.ok(
-      viHtml.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      viHtml.includes('href="/img/icons.svg?v=5#rate-icon-starFill"'),
       'AiDealHuntButton (vi) must use unboxed starFill sprite symbol'
     );
     assert.equal(
@@ -75,7 +75,7 @@ describe('AiDealHuntButton', () => {
       /aria-label="AI Hunt Similar Deals: MacBook Air M4, ThinkPad X1 Carbon"/
     );
     assert.ok(
-      enHtml.includes('href="/img/icons.svg?v=4#rate-icon-starFill"'),
+      enHtml.includes('href="/img/icons.svg?v=5#rate-icon-starFill"'),
       'AiDealHuntButton (en) must use unboxed starFill sprite symbol'
     );
     assert.equal(
