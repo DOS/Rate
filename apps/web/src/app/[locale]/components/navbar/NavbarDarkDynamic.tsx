@@ -15,12 +15,13 @@ import {
   type LeaderboardMacroGroupId,
 } from '@/lib/leaderboard-hub';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
-import LocaleSwitcher from '@/components/elementary/LocaleSwitcher';
-import ThemeToggle, {
-  ThemeCycleButton,
-} from '@/components/elementary/ThemeToggle';
+import ThemeToggle from '@/components/elementary/ThemeToggle';
 import RateWordmark from '@/components/brand/RateWordmark';
-import { Button } from '@/components/ui/button';
+import {
+  NavbarMobileAuth,
+  NavbarMobileLocale,
+  NavbarUserMenu,
+} from '@/app/[locale]/components/navbar/NavbarUserMenu';
 import {
   inertOutside,
   tabFromSpot,
@@ -555,14 +556,12 @@ export function NavbarDarkDynamic({
                 aria-expanded={toggle}
                 onClick={() => setToggle(!toggle)}
               ></button>
-              {/* Below 576px only the locale switcher and Inspect fit next to the
-              logo; more icons pushed the menu button off the screen. The
-              hidden ones are all in the menu (DOS/Rate#515). */}
+              {/* Below 576px only Inspect sits next to the logo so the header
+              stays tidy and single-row at 320px/375px; Language, Theme, Auth,
+              and Watchlist live cleanly in the menu drawer without duplicates
+              (DOS/Rate#515, #6987). */}
               <div className="mobile_nav">
                 <ul className="flex items-center gap-[8px]">
-                  <li>
-                    <LocaleSwitcher isDarkHeader={false} compact={true} />
-                  </li>
                   <li>
                     <IntentLink
                       href="/inspect"
@@ -624,7 +623,7 @@ export function NavbarDarkDynamic({
             <div
               ref={menuRef}
               id="rate-nav-menu"
-              className={`nav-menus-wrapper ${toggle ? 'nav-menus-wrapper-open' : ''}`}
+              className={`nav-menus-wrapper pb-[24px] min-[992px]:pb-[0px] ${toggle ? 'nav-menus-wrapper-open' : ''}`}
               // Closing slides out, and visibility turns hidden only at the
               // end of the slide (see style.scss).
               style={{
@@ -973,36 +972,25 @@ export function NavbarDarkDynamic({
                 <li className="flex items-center min-[992px]:hidden! min-[1200px]:flex!">
                   <CommandPaletteTrigger onActivated={() => setToggle(false)} />
                 </li>
-                <li className="flex items-center">
-                  {/* One icon on desktop, three named choices in the phone
-                  menu (DOS/Rate#1435). */}
-                  <ThemeCycleButton className="hidden! min-[992px]:inline-flex!" />
-                  <ThemeToggle className="min-[992px]:hidden!" />
-                </li>
-                <li className="flex items-center">
-                  <LocaleSwitcher isDarkHeader={false} />
-                </li>
                 {isRateAssistantEnabled() ? (
                   <li className="flex items-center">
-                    <AssistantTrigger onActivated={() => setToggle(false)} />
+                    <AssistantTrigger
+                      onActivated={() => setToggle(false)}
+                      className="inline-flex h-9 min-h-[36px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-transparent bg-[var(--rate-brand)] px-[8px] py-[4px] text-[13px] font-semibold whitespace-nowrap text-[var(--rate-brand-fg)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring min-[1400px]:px-[10px] [&_svg]:text-current!"
+                    />
                   </li>
                 ) : null}
-                <li className="list-buttons flex items-center">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    asChild
-                    className="px-[10px] min-[1400px]:px-[12px]"
-                  >
-                    <IntentLink href="/watchlist" onClick={handleNavLinkClick}>
-                      <SpriteIcon
-                        name="bellFill"
-                        aria-hidden="true"
-                        className="shrink-0"
-                      />
-                      <span>{tNav('priceWatchCta')}</span>
-                    </IntentLink>
-                  </Button>
+                <li className="hidden! min-[992px]:inline-flex! items-center">
+                  <NavbarUserMenu onNavigate={handleNavLinkClick} />
+                </li>
+                <li className="flex w-full! min-w-0! items-center pt-[8px] min-[992px]:hidden!">
+                  <NavbarMobileAuth onNavigate={handleNavLinkClick} />
+                </li>
+                <li className="flex items-center min-[992px]:hidden!">
+                  <ThemeToggle />
+                </li>
+                <li className="flex w-full! min-w-0! items-center min-[992px]:hidden!">
+                  <NavbarMobileLocale />
                 </li>
               </ul>
             </div>

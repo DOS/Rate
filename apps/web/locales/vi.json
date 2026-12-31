@@ -43,7 +43,7 @@
       "compare": "So sánh",
       "watchlist": "Canh giá",
       "developers": "API",
-      "priceWatchCta": "Canh giá thật",
+      "priceWatchCta": "Canh giá",
       "selectLanguageAria": "Chọn ngôn ngữ",
       "menuToggleAria": "Mở hoặc đóng menu",
       "menuCloseAria": "Đóng menu",
@@ -95,7 +95,15 @@
       "cmdSearchInspectQuery": "Tra cứu sâu \"{query}\" tại trang Kiểm tra link",
       "cmdSearching": "Đang tìm...",
       "cmdEmpty": "Không có kết quả khớp. Thử từ khóa khác hoặc dán link sản phẩm.",
-      "cmdFooterHint": "↑↓ di chuyển · Enter mở · Esc đóng"
+      "cmdFooterHint": "↑↓ di chuyển · Enter mở · Esc đóng",
+      "userMenuAria": "Tài khoản & tùy chọn",
+      "accountLabel": "Tài khoản",
+      "signIn": "Đăng nhập",
+      "register": "Đăng ký",
+      "signOut": "Đăng xuất",
+      "signOutError": "Chưa đăng xuất được. Vui lòng thử lại.",
+      "themeLabel": "Giao diện",
+      "languageLabel": "Ngôn ngữ"
     },
     "assistant": {
       "btn": "Hỏi Rate AI",

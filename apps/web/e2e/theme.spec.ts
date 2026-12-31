@@ -63,12 +63,26 @@ test('the toggle choice is kept and applied before the body on the next page', a
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(PRODUCT);
-  // The desktop navbar has one button that cycles the choice. With none
-  // made it shows system; on a light system the first click picks dark.
-  const cycle = page.getByTestId('theme-cycle');
-  await expect(cycle).toHaveAttribute('data-theme-choice', 'system');
-  await cycle.click();
-  await expect(cycle).toHaveAttribute('data-theme-choice', 'dark');
+  // On desktop, theme selection lives inside the compact User Menu (#6987).
+  const userMenuTrigger = page.getByTestId('navbar-user-menu-trigger');
+  await expect(userMenuTrigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(async () => {
+    if ((await userMenuTrigger.getAttribute('aria-expanded')) !== 'true') {
+      await userMenuTrigger.click();
+    }
+    await expect(userMenuTrigger).toHaveAttribute('aria-expanded', 'true', {
+      timeout: 500,
+    });
+  }).toPass();
+  await expect(page.getByTestId('user-menu-theme-system')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await page.getByTestId('user-menu-theme-dark').click();
+  await expect(page.getByTestId('user-menu-theme-dark')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
   await expect(page.locator('html')).toHaveAttribute('data-bs-theme', 'dark');
   const darkBg = await page.evaluate(
     () => getComputedStyle(document.body).backgroundColor
@@ -83,16 +97,24 @@ test('the toggle choice is kept and applied before the body on the next page', a
     await page.evaluate(() => getComputedStyle(document.body).backgroundColor)
   ).toBe(darkBg);
 
-  // Back to the system (dark -> system): the choice is dropped and light
-  // follows. Wait for hydration first: a click before it is lost.
-  await expect(page.getByTestId('theme-cycle')).toHaveAttribute(
-    'data-theme-choice',
-    'dark'
+  // Back to the system choice: the choice is dropped and light follows.
+  const nextTrigger = page.getByTestId('navbar-user-menu-trigger');
+  await expect(async () => {
+    if ((await nextTrigger.getAttribute('aria-expanded')) !== 'true') {
+      await nextTrigger.click();
+    }
+    await expect(nextTrigger).toHaveAttribute('aria-expanded', 'true', {
+      timeout: 500,
+    });
+  }).toPass();
+  await expect(page.getByTestId('user-menu-theme-dark')).toHaveAttribute(
+    'aria-checked',
+    'true'
   );
-  await page.getByTestId('theme-cycle').click();
-  await expect(page.getByTestId('theme-cycle')).toHaveAttribute(
-    'data-theme-choice',
-    'system'
+  await page.getByTestId('user-menu-theme-system').click();
+  await expect(page.getByTestId('user-menu-theme-system')).toHaveAttribute(
+    'aria-checked',
+    'true'
   );
   await expect(page.locator('html')).toHaveAttribute('data-bs-theme', 'light');
   expect(

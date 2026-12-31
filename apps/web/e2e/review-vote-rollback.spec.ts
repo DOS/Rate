@@ -51,7 +51,12 @@ test('a signed-out vote stays as a browser simulation', async ({ page }) => {
   const count = (s: string) => Number(s.match(/\((\d+)\)/)?.[1] ?? -1);
   const before = count(await vote.innerText());
   await vote.click();
-  await expect(page.getByText(/Đăng nhập/).first()).toBeVisible();
+  await expect(
+    page
+      .locator('main')
+      .getByText(/Đăng nhập/)
+      .first()
+  ).toBeVisible();
   await expect.poll(async () => count(await vote.innerText())).toBe(before + 1);
 });
 
