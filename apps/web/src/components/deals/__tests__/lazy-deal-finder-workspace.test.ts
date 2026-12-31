@@ -555,6 +555,38 @@ describe('DealFinderSsrFacade SSR DOM & geometry parity across vi, en, cs', () =
         true
       );
 
+      // DOS/Rate#6985: SSR facade fake-markup trap cards display sanitized marketMedianPrice inline.
+      const expectedTrapMedian =
+        locale === 'vi' ? 'Trung vị: 12.600.000 ₫' : 'Median: 12,600,000 ₫';
+      assert.equal(
+        facadeHtml.includes(expectedTrapMedian),
+        true,
+        `facade (${locale}) trap card must display inline market median price`
+      );
+      assert.equal(
+        liveHtml.includes(expectedTrapMedian),
+        true,
+        `live (${locale}) trap card must display inline market median price`
+      );
+      const facadeTrapFilterHtml = renderWithIntl(
+        locale,
+        React.createElement(DealFinderSsrFacade, {
+          products,
+          dealRadar,
+          initialUrlState: { saleMode: 'inflated_presale_warnings' },
+        })
+      );
+      const trapCalloutMatch = facadeTrapFilterHtml.match(
+        /data-testid="deals-card-trap-callout"[^>]*>([\s\S]*?)<\/div>/
+      );
+      assert.equal(
+        Boolean(
+          trapCalloutMatch && trapCalloutMatch[1]?.includes(expectedTrapMedian)
+        ),
+        true,
+        `facade (${locale}) ranked trap callout must display inline market median price`
+      );
+
       // Exactly 1 fetchPriority="high" <img> (on the first genuine radar thumbnail)
       const facadeHighPriorityImgs = extractImgTags(facadeHtml).filter((tag) =>
         /fetchpriority="high"/i.test(tag)

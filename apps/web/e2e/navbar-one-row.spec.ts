@@ -145,3 +145,58 @@ test('phone menu lists core catalogues and /categories link', async ({
   expect(localeBox!.x).toBeGreaterThanOrEqual(0);
   expect(localeBox!.x + localeBox!.width).toBeLessThanOrEqual(390);
 });
+
+test('desktop user menu switches locale VI -> EN and persists', async ({
+  page,
+  baseURL,
+}) => {
+  await page
+    .context()
+    .addCookies([{ name: 'NEXT_LOCALE', value: 'vi', url: baseURL ?? '' }]);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/faq');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'vi');
+
+  const trigger = page.getByTestId('navbar-user-menu-trigger');
+  await expect(async () => {
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+      await trigger.click();
+    }
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true', {
+      timeout: 500,
+    });
+  }).toPass();
+
+  await expect(page.getByTestId('user-menu-locale-vi')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await expect(page.getByTestId('user-menu-locale-en')).toHaveAttribute(
+    'aria-checked',
+    'false'
+  );
+
+  await page.getByTestId('user-menu-locale-en').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await expect(page).toHaveURL(/\/faq$/);
+
+  const cookies = await page.context().cookies();
+  expect(cookies.find((c) => c.name === 'NEXT_LOCALE')?.value).toBe('en');
+
+  await expect(async () => {
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+      await trigger.click();
+    }
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true', {
+      timeout: 500,
+    });
+  }).toPass();
+  await expect(page.getByTestId('user-menu-locale-en')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await expect(page.getByTestId('user-menu-locale-vi')).toHaveAttribute(
+    'aria-checked',
+    'false'
+  );
+});

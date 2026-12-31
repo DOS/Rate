@@ -26,9 +26,9 @@ const MAX_ORDERED_IDS_SCAN = 256;
 const MAX_SECTION_STATES_SCAN = 512;
 const MAX_OBSERVER_ENTRIES = 256;
 const DEFAULT_STICKY_THRESHOLD_PX = 140;
-const DEFAULT_JUMP_NAV_HEIGHT_PX = 44;
+const DEFAULT_JUMP_NAV_HEIGHT_PX = 46;
 const DEFAULT_DESKTOP_NAV_CLEARANCE_PX = 74;
-const DEFAULT_MOBILE_NAV_CLEARANCE_PX = 64;
+const DEFAULT_MOBILE_NAV_CLEARANCE_PX = 68;
 const EXTRA_SCROLL_BREATHING_PX = 16;
 const SCROLL_FADE_PX = 24;
 export const JUMP_BAR_CLEARANCE_CSS_VAR = '--rate-pdv-jump-clearance';
@@ -540,6 +540,12 @@ export function setupStickyTopSync(
     : undefined,
   doc: JumpBarDocumentLike | null | undefined = typeof document !== 'undefined'
     ? document
+    : undefined,
+  ResizeObserverCtor:
+    | JumpBarResizeObserverConstructor
+    | null
+    | undefined = typeof ResizeObserver !== 'undefined'
+    ? (ResizeObserver as unknown as JumpBarResizeObserverConstructor)
     : undefined
 ): () => void {
   if (!shell || !win) return () => {};
@@ -563,8 +569,25 @@ export function setupStickyTopSync(
   } catch {
     attached = false;
   }
+  let ro: JumpBarResizeObserverLike | null = null;
+  if (typeof ResizeObserverCtor === 'function' && doc) {
+    try {
+      const header =
+        typeof doc.querySelector === 'function'
+          ? doc.querySelector('.header')
+          : null;
+      if (header) {
+        ro = new ResizeObserverCtor(syncTop);
+        ro.observe(header);
+      }
+    } catch {
+      safeDisconnect(ro);
+      ro = null;
+    }
+  }
   return () => {
     disposed = true;
+    safeDisconnect(ro);
     if (!attached) return;
     try {
       if (typeof win.removeEventListener === 'function') {
