@@ -3743,6 +3743,7 @@ async function main() {
     'RateLimit-Policy',
     'Content-Signal',
     'X-Markdown-Tokens',
+    'X-Robots-Tag',
   ]) {
     assert.doesNotMatch(
       String(aiDigest200Headers[hName]?.description ?? ''),
@@ -3768,11 +3769,38 @@ async function main() {
     assert.equal(exposeHeader.schema?.example, markdownExposeHeaders);
     assert.doesNotMatch(String(exposeHeader.description), /[\u2013\u2014]/);
   }
+  // DOS/Rate#6975: ai-digest 200 OpenAPI headers match live JSON and Markdown runtime headers.
+  assert.match(
+    String(aiDigest200Headers['Content-Signal']?.description ?? ''),
+    /format=json.*format=markdown/i,
+    'ai-digest Content-Signal must document emission on both JSON and Markdown 200 responses'
+  );
+  assert.equal(
+    aiDigest200Headers['X-Robots-Tag']?.schema?.type,
+    'string',
+    'ai-digest 200 must document X-Robots-Tag schema type'
+  );
+  assert.equal(
+    aiDigest200Headers['X-Robots-Tag']?.schema?.example,
+    'noindex',
+    'ai-digest 200 must document X-Robots-Tag: noindex'
+  );
+  assert.match(
+    String(aiDigest200Headers['X-Robots-Tag']?.description ?? ''),
+    /format=json.*format=markdown/i,
+    'ai-digest X-Robots-Tag must document emission on both JSON and Markdown 200 responses'
+  );
+  const aiDigestExposeDesc = String(
+    aiDigest200Headers['Access-Control-Expose-Headers']?.description ?? ''
+  );
   assert.ok(
-    String(
-      aiDigest200Headers['Access-Control-Expose-Headers']?.description
-    ).includes(`base list \`${baseExposeHeaders}\``),
-    'ai-digest must document the base expose list of JSON responses'
+    aiDigestExposeDesc.includes(`\`${markdownExposeHeaders}\``),
+    'ai-digest must document the full markdown expose header list for both JSON and Markdown 200 responses'
+  );
+  assert.match(
+    aiDigestExposeDesc,
+    /format=json.*format=markdown/i,
+    'ai-digest Access-Control-Expose-Headers must document emission on both JSON and Markdown 200 responses'
   );
 
   // DOS/Rate#6596: GET /buy-or-wait 200 documents runtime Access-Control-Expose-Headers parity.
