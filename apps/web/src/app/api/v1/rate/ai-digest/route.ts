@@ -20,6 +20,7 @@ import {
   setOwnProperty,
 } from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
+import { prefersMarkdownAccept } from '@/lib/markdown-view';
 import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
@@ -401,7 +402,12 @@ async function handleAiDigestGet(
         rateLimitCheck
       );
     }
-    const format = parseAiDigestFormatStrict(formatValues[0]);
+    const format =
+      formatValues.length === 0
+        ? prefersMarkdownAccept(safeRequestHeaders(request).get('accept'))
+          ? 'markdown'
+          : 'json'
+        : parseAiDigestFormatStrict(formatValues[0]);
     if (!format) {
       return buildErrorResponse(
         400,
@@ -567,6 +573,7 @@ async function handleAiDigestGet(
       ...PUBLIC_API_NOSNIFF_HEADERS,
       'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
       'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+      Vary: 'Accept',
       ...(radarDegraded
         ? withActiveRateLimitHeaders(rateLimitCheck)
         : buildPublicPolicyRateLimitHeaders(

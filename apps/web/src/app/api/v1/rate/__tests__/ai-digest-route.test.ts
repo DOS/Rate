@@ -232,6 +232,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           res.headers.get('content-signal'),
           'ai-train=yes, search=yes, ai-input=yes'
         );
+        assert.equal(res.headers.get('vary'), 'Accept');
         assert.equal(res.headers.get('x-robots-tag'), null);
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
         assert.equal(
@@ -305,6 +306,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           })
         );
         assert.equal(res2.status, 200);
+        assert.equal(res2.headers.get('vary'), 'Accept');
         assert.equal(res2.headers.get('ratelimit-remaining'), '60');
         assert.equal(res2.headers.get('ratelimit-reset'), '60');
       }
@@ -331,6 +333,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           res.headers.get('content-signal'),
           'ai-train=yes, search=yes, ai-input=yes'
         );
+        assert.equal(res.headers.get('vary'), 'Accept');
         assert.equal(
           res.headers.get('access-control-expose-headers'),
           'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness, Content-Signal, X-Markdown-Tokens'
@@ -352,6 +355,140 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     );
   });
 
+  it('negotiates 200 Markdown via Accept: text/markdown when format query param is omitted (DOS/Rate#7005)', async () => {
+    await withStubbedRoute(
+      async () => HEALTHY_RESULT,
+      async (route) => {
+        for (const acceptHeader of [
+          'text/markdown',
+          'text/markdown;q=0.9, application/json;q=0.5',
+        ]) {
+          const res = await route.GET(
+            new NextRequest(`${BASE_URL}?locale=en`, {
+              headers: {
+                accept: acceptHeader,
+                'x-forwarded-for': '203.0.113.70',
+              },
+            })
+          );
+          assert.equal(res.status, 200, `Expected 200 for ${acceptHeader}`);
+          assert.match(
+            res.headers.get('content-type') ?? '',
+            /^text\/markdown/i
+          );
+          assert.equal(res.headers.get('vary'), 'Accept');
+          assert.equal(
+            res.headers.get('content-signal'),
+            'ai-train=yes, search=yes, ai-input=yes'
+          );
+          assert.equal(
+            res.headers.get('access-control-expose-headers'),
+            PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+          );
+          assert.equal(res.headers.get('x-robots-tag'), 'noindex');
+          const md = await res.text();
+          assert.equal(
+            res.headers.get('x-markdown-tokens'),
+            String(Math.max(1, Math.ceil(md.length / 4)))
+          );
+          assert.match(md, /^# Rate AI Deal Digest/m);
+          assert.equal(EM_EN_DASH_RE.test(md), false);
+        }
+
+        for (const acceptHeader of [
+          'text/markdown;q=0.5, text/html;q=0.9',
+          'text/markdown;q=0',
+          '*/*',
+        ]) {
+          const res = await route.GET(
+            new NextRequest(`${BASE_URL}?locale=en`, {
+              headers: {
+                accept: acceptHeader,
+                'x-forwarded-for': '203.0.113.71',
+              },
+            })
+          );
+          assert.equal(res.status, 200, `Expected 200 for ${acceptHeader}`);
+          assert.match(
+            res.headers.get('content-type') ?? '',
+            /application\/json/i
+          );
+          assert.equal(res.headers.get('vary'), 'Accept');
+          assert.equal(res.headers.get('x-markdown-tokens'), null);
+          const body = (await res.json()) as { ok: boolean };
+          assert.equal(body.ok, true);
+        }
+      }
+    );
+  });
+
+  it('keeps explicit format query parameter authoritative over Accept header and preserves 400 validation (DOS/Rate#7005)', async () => {
+    await withStubbedRoute(
+      async () => HEALTHY_RESULT,
+      async (route) => {
+        const jsonRes = await route.GET(
+          new NextRequest(`${BASE_URL}?format=json&locale=en`, {
+            headers: {
+              accept: 'text/markdown',
+              'x-forwarded-for': '203.0.113.72',
+            },
+          })
+        );
+        assert.equal(jsonRes.status, 200);
+        assert.match(
+          jsonRes.headers.get('content-type') ?? '',
+          /application\/json/i
+        );
+        assert.equal(jsonRes.headers.get('vary'), 'Accept');
+        assert.equal(
+          jsonRes.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
+        );
+        assert.equal(jsonRes.headers.get('x-markdown-tokens'), null);
+        const body = (await jsonRes.json()) as { ok: boolean };
+        assert.equal(body.ok, true);
+
+        const mdRes = await route.GET(
+          new NextRequest(`${BASE_URL}?format=markdown&locale=en`, {
+            headers: {
+              accept: 'application/json',
+              'x-forwarded-for': '203.0.113.73',
+            },
+          })
+        );
+        assert.equal(mdRes.status, 200);
+        assert.match(
+          mdRes.headers.get('content-type') ?? '',
+          /^text\/markdown/i
+        );
+        assert.equal(mdRes.headers.get('vary'), 'Accept');
+        assert.ok(mdRes.headers.get('x-markdown-tokens'));
+
+        for (const badUrl of [
+          `${BASE_URL}?format=`,
+          `${BASE_URL}?format=xml`,
+          `${BASE_URL}?format=json&format=markdown`,
+        ]) {
+          const badRes = await route.GET(
+            new NextRequest(badUrl, {
+              headers: {
+                accept: 'text/markdown',
+                'x-forwarded-for': '203.0.113.74',
+              },
+            })
+          );
+          assert.equal(badRes.status, 400, `Expected 400 for ${badUrl}`);
+          const errBody = (await badRes.json()) as {
+            ok: boolean;
+            code: string;
+          };
+          assert.equal(errBody.ok, false);
+          assert.equal(errBody.code, 'INVALID_FORMAT');
+        }
+      }
+    );
+  });
+
   it('emits Cache-Control: no-store and active per-client rate-limit headers when deal radar is degraded', async () => {
     await withStubbedRoute(
       async () => ({
@@ -367,6 +504,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         );
         assert.equal(res.status, 200);
         assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('vary'), 'Accept');
         assert.equal(res.headers.get('ratelimit-remaining'), '59');
         assert.equal(
           res.headers.get('access-control-expose-headers'),
@@ -704,6 +842,10 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     assert.equal(
       op.responses['200']?.headers?.['Content-Signal']?.schema?.example,
       'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.equal(
+      op.responses['200']?.headers?.['Vary']?.schema?.example,
+      'Accept'
     );
     assert.ok(op.responses['200']?.headers?.['X-Markdown-Tokens']);
     const paramNames = new Set((op.parameters ?? []).map((p) => p.name));

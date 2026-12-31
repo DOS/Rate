@@ -8753,7 +8753,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Compact JSON or Markdown deal digest for RAG pipelines and AI agents',
           description:
-            'Returns a lightweight, cacheable snapshot of verified genuine deals, fake-sale traps, top cross-platform price spreads, and category counts in JSON (`format=json`) or Markdown (`format=markdown`). Deal verdicts compare current market listings (`comparisonScope: "current_market_offers"`), using `lowest_current_price` for the lowest current offer rather than historical all-time lows. Every rating uses a 5-star scale with explicit `ratingSource` provenance (`expertRatingStars5` / `expertRatingStarsText` are populated only when `ratingSource` is `"expert"`), every Rate link uses the canonical `https://rate.vn` origin, and all text uses ASCII hyphens only. Limited to 60 requests per minute per client IP; cacheable healthy responses return static policy rate-limit headers.',
+            'Returns a lightweight, cacheable snapshot of verified genuine deals, fake-sale traps, top cross-platform price spreads, and category counts in JSON (`format=json`) or Markdown (`format=markdown`). When `format` is omitted, requests sending `Accept: text/markdown` (RFC 9110 q > 0 and higher than `text/html`) receive Markdown; explicit `format` always takes precedence, and 200 responses emit `Vary: Accept` for cache safety. Deal verdicts compare current market listings (`comparisonScope: "current_market_offers"`), using `lowest_current_price` for the lowest current offer rather than historical all-time lows. Every rating uses a 5-star scale with explicit `ratingSource` provenance (`expertRatingStars5` / `expertRatingStarsText` are populated only when `ratingSource` is `"expert"`), every Rate link uses the canonical `https://rate.vn` origin, and all text uses ASCII hyphens only. Limited to 60 requests per minute per client IP; cacheable healthy responses return static policy rate-limit headers.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -8761,7 +8761,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Response format (`json` or `markdown`; defaults to `json`).',
+                'Response format (`json` or `markdown`). When omitted, negotiates `markdown` if `Accept: text/markdown` is preferred (RFC 9110 q > 0 and higher than `text/html`); otherwise defaults to `json`. Explicit `format` always overrides `Accept`.',
               schema: {
                 type: 'string',
                 enum: ['json', 'markdown'],
@@ -8881,6 +8881,14 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
                   schema: { type: 'string', example: '60;w=60' },
                 },
+                Vary: {
+                  description:
+                    'Indicates response representation negotiation varies on `Accept` (emitted on both JSON and Markdown 200 responses).',
+                  schema: {
+                    type: 'string',
+                    example: 'Accept',
+                  },
+                },
                 'Content-Signal': {
                   description:
                     'Machine-readable AI content usage signal (emitted on both `format=json` and `format=markdown` 200 responses).',
@@ -8891,7 +8899,7 @@ function buildBaseRateOpenApiSpec(
                 },
                 'X-Markdown-Tokens': {
                   description:
-                    'Approximate LLM token count estimate for the Markdown response body (emitted on `format=markdown` responses).',
+                    'Approximate LLM token count estimate for the Markdown response body (emitted on `format=markdown` and `Accept: text/markdown`-negotiated Markdown 200 responses).',
                   schema: { type: 'integer', example: 420 },
                 },
                 'X-Robots-Tag': {
