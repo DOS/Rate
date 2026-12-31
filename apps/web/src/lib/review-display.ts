@@ -604,12 +604,12 @@ export function resolveReviewWrittenAt(review: {
   readonly created_at?: unknown;
   readonly origin?: unknown;
 }): string | null {
-  const own = (key: 'platform_created_at' | 'created_at' | 'origin') =>
-    Object.hasOwn(review, key) ? review[key] : undefined;
-  const platform = sanitizeReviewTimestamp(own('platform_created_at'));
+  const platform = sanitizeReviewTimestamp(
+    ownProp(review, 'platform_created_at')
+  );
   if (platform) return platform;
-  if (own('origin') === 'crawl') return null;
-  return sanitizeReviewTimestamp(own('created_at'));
+  if (ownProp(review, 'origin') === 'crawl') return null;
+  return sanitizeReviewTimestamp(ownProp(review, 'created_at'));
 }
 
 /** Sanitizes an optional seller reply string (max 5000 chars, preserves newlines). */
