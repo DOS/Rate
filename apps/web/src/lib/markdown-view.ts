@@ -1430,14 +1430,27 @@ export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
       const priceStr = formatListingPrice(deal.priceCurrent, 'VND', locale, {
         categorySlug: deal.categorySlug,
       });
-      const stars = formatDealMarkdownStars(deal, locale);
-      const isAutoDeal =
-        ownProp(deal, 'expertScoreOrigin') === 'automated_benchmark';
-      const scorePrefix = isAutoDeal
-        ? formatAutomatedBenchmarkScoreLabel(locale)
-        : 'Expert';
+      const ratingSource = resolveDealRatingSource(deal);
+      let scoreSegment = '';
+      if (ratingSource !== 'none') {
+        const stars = formatDealMarkdownStars(deal, locale);
+        if (stars !== 'N/A') {
+          const isAutoDeal =
+            ratingSource === 'expert' &&
+            ownProp(deal, 'expertScoreOrigin') === 'automated_benchmark';
+          const scorePrefix =
+            ratingSource === 'expert'
+              ? isAutoDeal
+                ? formatAutomatedBenchmarkScoreLabel(locale)
+                : 'Expert'
+              : ratingSource === 'buyer'
+                ? 'Buyer'
+                : 'Marketplace';
+          scoreSegment = `, ${scorePrefix}: ${stars}`;
+        }
+      }
       lines.push(
-        `- [${title}](${url}) - ${priceStr} (${escapeMarkdownText(deal.merchantName, 80)}, ${escapeMarkdownText(deal.platform, 32)}, ${scorePrefix}: ${stars})`
+        `- [${title}](${url}) - ${priceStr} (${escapeMarkdownText(deal.merchantName, 80)}, ${escapeMarkdownText(deal.platform, 32)}${scoreSegment})`
       );
     }
     lines.push('');
