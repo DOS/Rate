@@ -389,7 +389,11 @@ describe('VersusScoreboardSsrFacade DOM/CLS/5-star/Buyer-before-Expert parity ac
           false
         );
         assert.ok(facadeHtml.includes('data-testid="versus-swap-btn"'));
-        assert.ok(facadeHtml.includes('data-testid="versus-radar-row"'));
+        assert.equal(
+          facadeHtml.includes('data-testid="versus-radar-row"'),
+          false
+        );
+        assert.ok(facadeHtml.includes('mx-auto max-w-[960px]'));
 
         // Strict 5-star invariant: zero /10, zero thang 10.
         assert.equal(
@@ -412,10 +416,20 @@ describe('VersusScoreboardSsrFacade DOM/CLS/5-star/Buyer-before-Expert parity ac
         const productBStart = facadeHtml.indexOf(scoreB.productHref);
         assert.ok(productAStart > 0 && productBStart > productAStart);
         const headerASlice = facadeHtml.slice(productAStart, productBStart);
-        const headerBSlice = facadeHtml.slice(
-          productBStart,
-          facadeHtml.indexOf('data-testid="versus-radar-row"')
-        );
+        const headerBEnd =
+          [
+            facadeHtml.indexOf(
+              'data-testid="versus-overall-source-note"',
+              productBStart
+            ),
+            facadeHtml.indexOf(
+              'class="mt-[8px] text-fg-secondary"',
+              productBStart
+            ),
+          ]
+            .filter((idx) => idx > productBStart)
+            .sort((a, b) => a - b)[0] ?? facadeHtml.length;
+        const headerBSlice = facadeHtml.slice(productBStart, headerBEnd);
         for (const [side, slice] of [
           ['A', headerASlice],
           ['B', headerBSlice],
@@ -516,7 +530,14 @@ describe('VersusScoreboardSsrFacade DOM/CLS/5-star/Buyer-before-Expert parity ac
           false,
           `${locale}: must omit preset bar when pair has no shared criterion scores`
         );
-        assert.ok(facadeHtml.includes('data-testid="versus-criteria-empty"'));
+        assert.equal(
+          facadeHtml.includes('data-testid="versus-criteria-empty"'),
+          false
+        );
+        assert.equal(
+          facadeHtml.includes('data-testid="versus-radar-row"'),
+          false
+        );
         assert.ok(facadeHtml.includes('data-testid="versus-overall-source-a"'));
         assert.ok(
           facadeHtml.includes('data-testid="versus-overall-source-note"')

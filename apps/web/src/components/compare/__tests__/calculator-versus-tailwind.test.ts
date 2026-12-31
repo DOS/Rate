@@ -483,7 +483,7 @@ function main() {
     );
 
     for (const expected of [
-      'rate-scoreboard-dark',
+      'rate-scoreboard-dark mx-auto max-w-[960px]',
       'data-slot="card"',
       'data-slot="badge"',
       'data-slot="button"',
@@ -495,7 +495,6 @@ function main() {
       'data-testid="versus-custom-score-banner"',
       'data-testid="versus-custom-score-stars"',
       'data-testid="versus-overall-source-note"',
-      'data-testid="versus-radar-row"',
     ]) {
       assert.ok(
         versusHtml.includes(expected),
@@ -506,11 +505,12 @@ function main() {
     for (const removed of [
       'data-testid="versus-export-csv-btn"',
       'data-testid="versus-export-json-btn"',
+      'data-testid="versus-radar-row"',
     ]) {
       assert.equal(
         versusHtml.includes(removed),
         false,
-        `${locale}: VersusInteractiveScoreboard must not render ${removed} (DOS/Rate#6029)`
+        `${locale}: VersusInteractiveScoreboard must not render ${removed} (DOS/Rate#6029, #7034)`
       );
     }
 
@@ -568,9 +568,10 @@ function main() {
         )
       )
     );
-    assert.ok(
+    assert.equal(
       versusEmptyCriteriaHtml.includes('data-testid="versus-criteria-empty"'),
-      `${locale}: empty criteria scores must render versus-criteria-empty`
+      false,
+      `${locale}: empty criteria scores must omit versus-criteria-empty (DOS/Rate#7034)`
     );
 
     const visibleVersus = stripTagContent(
