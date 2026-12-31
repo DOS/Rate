@@ -15,11 +15,11 @@ import {
   type LeaderboardMacroGroupId,
 } from '@/lib/leaderboard-hub';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
-import LocaleSwitcher from '@/components/elementary/LocaleSwitcher';
 import ThemeToggle from '@/components/elementary/ThemeToggle';
 import RateWordmark from '@/components/brand/RateWordmark';
 import {
   NavbarMobileAuth,
+  NavbarMobileLocale,
   NavbarUserMenu,
 } from '@/app/[locale]/components/navbar/NavbarUserMenu';
 import {
@@ -989,8 +989,8 @@ export function NavbarDarkDynamic({
                 <li className="flex items-center min-[992px]:hidden!">
                   <ThemeToggle />
                 </li>
-                <li className="flex items-center min-[992px]:hidden!">
-                  <LocaleSwitcher isDarkHeader={false} />
+                <li className="flex w-full! min-w-0! items-center min-[992px]:hidden!">
+                  <NavbarMobileLocale />
                 </li>
               </ul>
             </div>

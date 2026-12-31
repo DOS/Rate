@@ -14,6 +14,7 @@ import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 import NavbarUserMenu, {
   NavbarMobileAuth,
+  NavbarMobileLocale,
   extractNavbarAuthUser,
   getNavbarAuthUserSnapshot,
   hasSupabaseAuthCookie,
@@ -98,6 +99,15 @@ async function main() {
     assert.match(mobileAuthHtml, /href="\/register"/);
     assert.match(mobileAuthHtml, /data-testid="mobile-auth-sign-in"/);
     assert.match(mobileAuthHtml, /data-testid="mobile-auth-register"/);
+
+    const mobileLocaleHtml = renderWithLocale(
+      locale,
+      React.createElement(NavbarMobileLocale)
+    );
+    assert.match(mobileLocaleHtml, /data-testid="mobile-locale-switcher"/);
+    assert.match(mobileLocaleHtml, /data-testid="mobile-locale-vi"/);
+    assert.match(mobileLocaleHtml, /data-testid="mobile-locale-en"/);
+    assert.match(mobileLocaleHtml, /aria-pressed="true"/);
   }
 
   // 3. Auth cookie detection (standard, chunked, and non-auth cookies).
@@ -284,11 +294,26 @@ async function main() {
     assert.deepEqual(signOutScopes, ['local', 'local', 'local']);
     assert.equal(getNavbarAuthUserSnapshot(), null);
 
-    // 5f. Unsubscribing one of two subscribers keeps listener alive; last tears down.
+    // 5f. Unsubscribing one of two subscribers keeps listener alive; last tears down
+    // while keeping cached snapshot to avoid guest-flash on client route remounts.
+    emitAuth('SIGNED_IN', {
+      user: { email: 'persist@rate.vn', user_metadata: { name: 'Persist' } },
+    });
     unsub1();
     assert.equal(unsubscribeCalls, 0);
     unsub2();
     assert.equal(unsubscribeCalls, 1);
+    assert.deepEqual(getNavbarAuthUserSnapshot(), {
+      label: 'Persist',
+      email: 'persist@rate.vn',
+      initial: 'P',
+    });
+
+    // Clearing auth cookie resets stale snapshot when a new subscriber mounts.
+    mockCookie = '';
+    const clearedUnsub = subscribeNavbarAuthUser(() => {});
+    assert.equal(getNavbarAuthUserSnapshot(), null);
+    clearedUnsub();
   } finally {
     resetNavbarAuthStoreForTests();
     if (origWindowDesc) {

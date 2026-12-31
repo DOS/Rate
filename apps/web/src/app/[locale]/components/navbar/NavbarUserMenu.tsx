@@ -182,7 +182,10 @@ function getAuthUserServerSnapshot(): NavbarAuthUser | null {
 
 function startAuthListener(): void {
   if (stopAuthSubscription || typeof window === 'undefined') return;
-  if (!hasSupabaseBrowserEnv() || !hasSupabaseAuthCookie()) return;
+  if (!hasSupabaseBrowserEnv() || !hasSupabaseAuthCookie()) {
+    setAuthUserSnapshot(null);
+    return;
+  }
 
   let cancelled = false;
   let unsubscribeFn: (() => void) | null = null;
@@ -254,7 +257,6 @@ export function subscribeNavbarAuthUser(callback: () => void): () => void {
     if (authSubscribers.size === 0 && stopAuthSubscription) {
       stopAuthSubscription();
       stopAuthSubscription = null;
-      authUserSnapshot = null;
     }
   };
 }
@@ -842,6 +844,91 @@ export function NavbarMobileAuth({ onNavigate }: NavbarMobileAuthProps) {
       >
         {tNav('register')}
       </IntentLink>
+    </div>
+  );
+}
+
+export interface NavbarMobileLocaleProps {
+  readonly className?: string;
+}
+
+/**
+ * Inline 2-button language switcher for the phone off-canvas drawer, reusing
+ * LocaleSwitcher's sanitization and cookie logic. Avoids popup clipping on
+ * 320px/375px left-aligned drawer rows and registers zero document listeners.
+ */
+export function NavbarMobileLocale({ className }: NavbarMobileLocaleProps) {
+  const tNav = useTranslations('rate.nav');
+  const contextLocale = useLocale();
+  const currentLocale = sanitizeSwitcherLocale(contextLocale, 'vi');
+  const pathname = usePathname();
+  const router = useRouter();
+  const [, startTransition] = useTransition();
+
+  const handleSelect = (nextLocale: string) => {
+    const safeNextLocale = sanitizeSwitcherLocale(nextLocale, currentLocale);
+    if (safeNextLocale === currentLocale) return;
+    try {
+      if (typeof document !== 'undefined') {
+        document.cookie = `NEXT_LOCALE=${safeNextLocale}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
+      }
+    } catch {
+      // Ignore blocked cookie writes in restricted contexts.
+    }
+    let rawSearch = '';
+    try {
+      rawSearch = typeof window !== 'undefined' ? window.location.search : '';
+    } catch {
+      rawSearch = '';
+    }
+    const safePath = sanitizeSwitcherPathname(pathname);
+    const queryParams = sanitizeSwitcherQueryString(rawSearch);
+    startTransition(() => {
+      router.replace(
+        queryParams.length > 0 ? `${safePath}?${queryParams}` : safePath,
+        { locale: safeNextLocale }
+      );
+      router.refresh();
+    });
+  };
+
+  return (
+    <div
+      role="group"
+      aria-label={tNav('selectLanguageAria')}
+      data-testid="mobile-locale-switcher"
+      className={cn('grid w-full grid-cols-2 gap-[6px]', className)}
+    >
+      {routing.locales.map((loc) => {
+        const entry = Object.hasOwn(LOCALE_LABELS, loc)
+          ? LOCALE_LABELS[loc]!
+          : { short: loc.toUpperCase(), label: loc.toUpperCase() };
+        const isSelected = loc === currentLocale;
+        return (
+          <button
+            key={loc}
+            type="button"
+            aria-pressed={isSelected}
+            data-testid={`mobile-locale-${loc}`}
+            onClick={() => handleSelect(loc)}
+            className={cn(
+              'inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid px-[10px] py-[6px] text-[13px] transition-colors',
+              isSelected
+                ? 'border-[var(--rate-crimson-text)] bg-[var(--rate-brand-bg)] font-bold text-ink-primary'
+                : 'border-border-strong bg-surface font-medium text-fg-primary hover:bg-[var(--rate-bg-elevated)]'
+            )}
+          >
+            <span>{entry.label}</span>
+            {isSelected ? (
+              <SpriteIcon
+                name="checkLg"
+                aria-hidden="true"
+                className="shrink-0 text-[12px]"
+              />
+            ) : null}
+          </button>
+        );
+      })}
     </div>
   );
 }
