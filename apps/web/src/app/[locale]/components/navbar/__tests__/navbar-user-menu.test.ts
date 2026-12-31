@@ -15,11 +15,13 @@ import viMessages from '../../../../../../locales/vi.json';
 import NavbarUserMenu, {
   NavbarMobileAuth,
   NavbarMobileLocale,
+  applyNavbarLocaleSwitch,
   extractNavbarAuthUser,
   getNavbarAuthUserSnapshot,
   hasSupabaseAuthCookie,
   performNavbarSignOut,
   resetNavbarAuthStoreForTests,
+  runGuardedSignOut,
   setNavbarSupabaseLoaderForTests,
   subscribeNavbarAuthUser,
   type NavbarSupabaseAuthClient,
@@ -314,6 +316,157 @@ async function main() {
     const clearedUnsub = subscribeNavbarAuthUser(() => {});
     assert.equal(getNavbarAuthUserSnapshot(), null);
     clearedUnsub();
+
+    // 5g. runGuardedSignOut suppresses re-entrant clicks while pending,
+    // preserves error state on failure, and resets so retry succeeds (#6997).
+    const cookieWrites: string[] = [];
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        get cookie() {
+          return cookieWrites.at(-1) ?? '';
+        },
+        set cookie(val: string) {
+          cookieWrites.push(val);
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    let resolvePendingSignOut:
+      ((res: { readonly error: unknown }) => void) | null = null;
+    let guardedSignOutCalls = 0;
+    setNavbarSupabaseLoaderForTests(async () => ({
+      auth: {
+        async getSession() {
+          return { data: { session: currentSession } };
+        },
+        onAuthStateChange() {
+          return { data: { subscription: { unsubscribe() {} } } };
+        },
+        signOut() {
+          guardedSignOutCalls += 1;
+          return new Promise((resolve) => {
+            resolvePendingSignOut = resolve;
+          });
+        },
+      },
+    }));
+    const inFlightRef = { current: false };
+    const pendingEvents: boolean[] = [];
+    const errorEvents: boolean[] = [];
+    let successCount = 0;
+    currentSession = { user: { email: 'retry@rate.vn' } };
+
+    const firstAttempt = runGuardedSignOut(inFlightRef, {
+      setSigningOut: (pending) => pendingEvents.push(pending),
+      setSignOutError: (hasError) => errorEvents.push(hasError),
+      onSuccess: () => {
+        successCount += 1;
+      },
+    });
+    // Synchronous re-entrant click while request is in flight must be ignored.
+    const duplicateAttempt = await runGuardedSignOut(inFlightRef, {
+      setSigningOut: (pending) => pendingEvents.push(pending),
+      setSignOutError: (hasError) => errorEvents.push(hasError),
+      onSuccess: () => {
+        successCount += 1;
+      },
+    });
+    assert.equal(duplicateAttempt, false);
+    assert.equal(inFlightRef.current, true);
+    await flushMicrotasks();
+    assert.equal(guardedSignOutCalls, 1);
+    assert.ok(resolvePendingSignOut);
+    (resolvePendingSignOut as (res: { readonly error: unknown }) => void)({
+      error: new Error('temp failure'),
+    });
+    assert.equal(await firstAttempt, false);
+    assert.equal(inFlightRef.current, false);
+    assert.deepEqual(pendingEvents, [true, false]);
+    assert.deepEqual(errorEvents, [false, true]);
+    assert.equal(successCount, 0);
+
+    // Retry after failure clears error and completes cleanly.
+    setNavbarSupabaseLoaderForTests(async () => ({
+      auth: {
+        async getSession() {
+          return { data: { session: null } };
+        },
+        onAuthStateChange() {
+          return { data: { subscription: { unsubscribe() {} } } };
+        },
+        async signOut() {
+          guardedSignOutCalls += 1;
+          currentSession = null;
+          return { error: null };
+        },
+      },
+    }));
+    const retryAttempt = await runGuardedSignOut(inFlightRef, {
+      setSigningOut: (pending) => pendingEvents.push(pending),
+      setSignOutError: (hasError) => errorEvents.push(hasError),
+      onSuccess: () => {
+        successCount += 1;
+      },
+    });
+    assert.equal(retryAttempt, true);
+    assert.equal(guardedSignOutCalls, 2);
+    assert.equal(inFlightRef.current, false);
+    assert.deepEqual(pendingEvents, [true, false, true, false]);
+    assert.deepEqual(errorEvents, [false, true, false]);
+    assert.equal(successCount, 1);
+
+    // 5h. Desktop User Menu locale switch VI -> EN writes NEXT_LOCALE=en,
+    // sanitizes path/query, replaces route with locale='en', and refreshes (#6997).
+    const replaceCalls: Array<{ href: string; locale: string }> = [];
+    let refreshCalls = 0;
+    const mockSwitchRouter = {
+      replace: (href: string, options: { locale: string }) => {
+        replaceCalls.push({ href, locale: options.locale });
+      },
+      refresh: () => {
+        refreshCalls += 1;
+      },
+    };
+    const noopResult = applyNavbarLocaleSwitch({
+      nextLocale: 'vi',
+      currentLocale: 'vi',
+      pathname: '/faq',
+      rawSearch: '',
+      router: mockSwitchRouter,
+    });
+    assert.equal(noopResult, false);
+    assert.equal(cookieWrites.length, 0);
+    assert.equal(replaceCalls.length, 0);
+    assert.equal(refreshCalls, 0);
+
+    const switched = applyNavbarLocaleSwitch({
+      nextLocale: 'en',
+      currentLocale: 'vi',
+      pathname: '/smartphones',
+      rawSearch: '?brand=apple',
+      router: mockSwitchRouter,
+    });
+    assert.equal(switched, true);
+    assert.equal(
+      cookieWrites.at(-1),
+      'NEXT_LOCALE=en; path=/; max-age=31536000; SameSite=Lax'
+    );
+    assert.deepEqual(replaceCalls, [
+      { href: '/smartphones?brand=apple', locale: 'en' },
+    ]);
+    assert.equal(refreshCalls, 1);
+
+    const sanitizedSwitch = applyNavbarLocaleSwitch({
+      nextLocale: 'vi',
+      currentLocale: 'en',
+      pathname: '//evil.example/phish',
+      rawSearch: '',
+      router: mockSwitchRouter,
+    });
+    assert.equal(sanitizedSwitch, true);
+    assert.deepEqual(replaceCalls.at(-1), { href: '/', locale: 'vi' });
+    assert.equal(refreshCalls, 2);
   } finally {
     resetNavbarAuthStoreForTests();
     if (origWindowDesc) {
@@ -332,12 +485,21 @@ async function main() {
     else process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = origKey;
   }
 
-  // 6. Source hygiene: 0 document listeners while closed, lazy Supabase import, zero em/en-dashes.
+  // 6. Source hygiene: 0 document listeners while closed, aria-disabled sign-out (#6997),
+  // lazy Supabase import, zero em/en-dashes.
   const src = readFileSync(join(navbarDir, 'NavbarUserMenu.tsx'), 'utf8');
   assert.match(src, /if \(!open\) return;/);
   assert.match(src, /subscribeThemeChoice/);
   assert.match(src, /sanitizeSwitcherLocale/);
   assert.match(src, /NEXT_LOCALE=/);
+  assert.doesNotMatch(src, /(?<!aria-)\bdisabled=\{signingOut\}/);
+  assert.equal(
+    (src.match(/aria-disabled=\{signingOut\}/g) ?? []).length,
+    2,
+    'both desktop and mobile sign-out buttons must use aria-disabled={signingOut}'
+  );
+  assert.match(src, /aria-disabled:cursor-not-allowed/);
+  assert.match(src, /aria-disabled:opacity-60/);
   assert.doesNotMatch(src, /^import[^;]*'@\/lib\/supabase\/browser'/m);
   assert.match(src, /await import\('@\/lib\/supabase\/browser'\)/);
   assert.doesNotMatch(src, /[\u2013\u2014]/);
