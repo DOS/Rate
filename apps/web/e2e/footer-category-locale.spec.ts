@@ -4,9 +4,9 @@ import { expect, test } from '@playwright/test';
 // active locale (DOS/Rate#646). /deals, /leaderboard and /merchants rendered
 // the footer without a locale, which used to fall back to Vietnamese, and the
 // switcher showed the Vietnamese category names from the database.
-const BADGE = {
-  vi: 'Chấm điểm minh bạch, lọc đánh giá ảo',
-  en: 'Open rating, fake reviews filtered',
+const TITLE = {
+  vi: 'Tra cứu giá thật và đánh giá đã lọc trước khi đặt mua',
+  en: 'Check the real price and filtered reviews before you buy',
 };
 
 // The 404 of a missing versus page is the locale not-found, painted by the
@@ -24,8 +24,8 @@ for (const path of ['/deals', '/leaderboard', '/merchants', NOT_FOUND]) {
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     const footer = page.locator('.rate-footer-cta');
     if (path !== NOT_FOUND) {
-      await expect(footer).toContainText(BADGE.en);
-      await expect(footer).not.toContainText(BADGE.vi);
+      await expect(footer).toContainText(TITLE.en);
+      await expect(footer).not.toContainText(TITLE.vi);
     }
     // The site footer (rendered on every page, the 404 included).
     const body = await page.locator('body').innerText();
