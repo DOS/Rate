@@ -125,9 +125,10 @@
       "signInCta": "Đăng nhập DOS.Me",
       "userQuota": "Đã hết 50 câu/ngày hôm nay. Hãy thử lại ngày mai.",
       "globalQuota": "Rate AI tạm hết hạn mức hôm nay. Hãy thử lại sau.",
-      "quotaUnavailable": "Tạm chưa kiểm tra được hạn mức. Hãy thử lại sau.",
-      "restarting": "Trợ lý đang khởi động lại. Hãy thử lại sau vài giây.",
-      "errorGeneric": "Chưa kết nối được trợ lý. Vui lòng thử lại.",
+      "quotaUnavailable": "Tạm chưa kiểm tra được hạn mức. Thử lại sau.",
+      "restarting": "Trợ lý đang khởi động lại. Thử lại sau vài giây.",
+      "errorGeneric": "Chưa kết nối được trợ lý. Thử lại.",
+      "retry": "Thử lại",
       "disclaimer": "Giá và đánh giá 5 sao lấy trực tiếp từ Rate."
     },
     "footer": {
