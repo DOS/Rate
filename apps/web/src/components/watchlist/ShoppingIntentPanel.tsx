@@ -3534,6 +3534,7 @@ export default function ShoppingIntentPanel({
       handlers: {
         onParseAndMatch: () => {
           if (payload?.kind === 'parse_and_match') {
+            setQuery(payload.query);
             void runParseAndMatch(payload.query, payload.handoffOverrides);
           }
         },
