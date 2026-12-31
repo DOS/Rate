@@ -489,6 +489,10 @@ async function main() {
     'buildCatalogQuickCompareHref must remain wrapped in IntentLink'
   );
   assert.ok(
+    quickCompareContext.includes('rel="nofollow"'),
+    'buildCatalogQuickCompareHref link must emit rel="nofollow" (DOS/Rate#7073)'
+  );
+  assert.ok(
     pageSrc.includes('versusHref(') &&
       pageSrc.includes('href={`/leaderboard?cat=${categorySlug}`}') &&
       pageSrc.includes('rate-results-link'),
@@ -853,6 +857,16 @@ async function main() {
           `${locale}: rendered catalog SSR HTML must include ${hook}`
         );
       }
+      assert.match(
+        richHtml,
+        /<a\b[^>]*href="\/compare\?cat=smartphones&amp;slugs=[^"]*"[^>]*rel="nofollow"|<a\b[^>]*rel="nofollow"[^>]*href="\/compare\?cat=smartphones&amp;slugs=[^"]*"/,
+        `${locale}: quick-compare link must emit rel="nofollow" (DOS/Rate#7073)`
+      );
+      assert.match(
+        richHtml,
+        /<a\b[^>]*data-slot="link"[^>]*rel="nofollow"[^>]*aria-label="|<a\b[^>]*rel="nofollow"[^>]*data-slot="link"[^>]*aria-label="/,
+        `${locale}: active filter chip remove links must emit rel="nofollow" (DOS/Rate#7073)`
+      );
 
       // Redundant top horizontal search/brand bar is removed; sidebar + mobile drawer own filters (#6920).
       for (const removed of [

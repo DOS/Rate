@@ -617,6 +617,11 @@ async function main() {
     assert.match(sortWithItemsHtml, /data-slot="dropdown-menu-content"/);
     assert.match(sortWithItemsHtml, /data-slot="dropdown-menu-link"/);
     assert.match(sortWithItemsHtml, /aria-current="true"/);
+    assert.equal(
+      (sortWithItemsHtml.match(/\brel="nofollow"/g) ?? []).length,
+      2,
+      'CatalogSortDropdown must emit rel="nofollow" on every sort link'
+    );
 
     const sidebarHtml = renderToStaticMarkup(
       React.createElement(

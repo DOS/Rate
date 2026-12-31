@@ -1438,6 +1438,7 @@ export async function CategoryCatalogContent({
                         <span>{chip.label}</span>
                         <IntentLink
                           href={chip.removeHref}
+                          rel="nofollow"
                           data-slot="link"
                           className="absolute top-0 right-0 inline-flex h-full w-7 items-center justify-center rounded-[6px] text-fg-secondary no-underline hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                           aria-label={t('page.removeFilterAria', {
@@ -1491,6 +1492,7 @@ export async function CategoryCatalogContent({
                             categorySlug,
                             products
                           )}
+                          rel="nofollow"
                           className="rate-results-link"
                         >
                           <CatalogUiIcon
@@ -1581,6 +1583,7 @@ export async function CategoryCatalogContent({
                         href={buildFilterHref(basePath, rawSearch, {
                           sector: null,
                         })}
+                        rel="nofollow"
                       >
                         {t('sidebar.allSectors')}
                       </IntentLink>
@@ -1604,6 +1607,7 @@ export async function CategoryCatalogContent({
                             href={buildFilterHref(basePath, rawSearch, {
                               sector: active ? null : sector.sector_slug,
                             })}
+                            rel="nofollow"
                           >
                             {sectorLabel} (
                             {formatNumber(sector.chain_count, locale)})
@@ -1629,6 +1633,7 @@ export async function CategoryCatalogContent({
                         href={buildFilterHref(basePath, rawSearch, {
                           type: null,
                         })}
+                        rel="nofollow"
                       >
                         {t('sidebar.allBankTypes')}
                       </IntentLink>
@@ -1650,6 +1655,7 @@ export async function CategoryCatalogContent({
                             href={buildFilterHref(basePath, rawSearch, {
                               type: active ? null : facet.bank_type,
                             })}
+                            rel="nofollow"
                           >
                             {label} ({formatNumber(facet.bank_count, locale)})
                           </IntentLink>
@@ -1677,6 +1683,7 @@ export async function CategoryCatalogContent({
                           href={buildFilterHref(basePath, rawSearch, {
                             type: null,
                           })}
+                          rel="nofollow"
                         >
                           {t('sidebar.allHostingProviderTypes')}
                         </IntentLink>
@@ -1704,6 +1711,7 @@ export async function CategoryCatalogContent({
                                   ? null
                                   : facet.hosting_provider_type,
                               })}
+                              rel="nofollow"
                             >
                               {label} (
                               {formatNumber(facet.provider_count, locale)})
@@ -1732,6 +1740,7 @@ export async function CategoryCatalogContent({
                           href={buildFilterHref(basePath, rawSearch, {
                             type: null,
                           })}
+                          rel="nofollow"
                         >
                           {t('sidebar.allTelecomProviderTypes')}
                         </IntentLink>
@@ -1759,6 +1768,7 @@ export async function CategoryCatalogContent({
                                   ? null
                                   : facet.telecom_provider_type,
                               })}
+                              rel="nofollow"
                             >
                               {label} (
                               {formatNumber(facet.provider_count, locale)})
