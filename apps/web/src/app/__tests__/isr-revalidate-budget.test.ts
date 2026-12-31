@@ -31,6 +31,7 @@ const PRIMARY_HUB_PAGES = new Set([
 ]);
 
 const CACHED_API_ROUTES = [
+  'api/compare-selection/route.ts',
   'api/deals-rows/route.ts',
   'api/leaderboard-rows/route.ts',
   'api/v1/rate/leaderboard/route.ts',

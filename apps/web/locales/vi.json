@@ -632,7 +632,9 @@
     "versusVerdictAutomatedBenchmarkSource": "Sao của {name} là từ benchmark tự động/tiêu chí, chưa có điểm người mua.",
     "csvRowAutomatedBenchmarkScore": "Điểm benchmark tự động (sao, thang 5)",
     "rowAutomatedBenchmarkRating": "Điểm benchmark tự động",
-    "mdRowAutomatedBenchmarkRating": "Điểm benchmark tự động"
+    "mdRowAutomatedBenchmarkRating": "Điểm benchmark tự động",
+    "urlSelectionLoadError": "Không thể tải danh sách so sánh từ liên kết này. Vui lòng thử lại.",
+    "urlSelectionRetry": "Thử lại"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
