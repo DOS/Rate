@@ -62,15 +62,16 @@ assert.match(
   /table thead \.rate-compare-head-actions\s*\{[^}]*visibility:\s*hidden/
 );
 
-// The desktop table header still carries its own Replace/Remove controls,
-// while the compact Add button lives in the top toolbar (no empty placeholder column).
+// The desktop table header still carries its own Replace/Remove controls and,
+// when fewer than MAX_COMPARE_ITEMS products are selected, renders a compact
+// quick-add slot column alongside the top toolbar Add button (DOS/Rate#7033).
 const thead = workspace.slice(
   workspace.indexOf('<thead className="bg-elevated">'),
   workspace.indexOf('</thead>')
 );
 assert.match(thead, /handleStartReplace\(idx\)/);
 assert.match(thead, /handleRemoveProduct\(p\.slug\)/);
-assert.doesNotMatch(thead, /data-compare-slot-trigger="add"/);
+assert.match(thead, /data-compare-slot-trigger="add"/);
 assert.match(workspace, /data-testid="compare-add-product-btn"/);
 
 // Focus restore picks a visible trigger, not a hidden copy.

@@ -461,14 +461,55 @@ function main() {
         html.includes('data-collapsible-mode="fade"'),
       `${locale}: v5.3 toolbar category picker, localized badge, compact add button, and fade-collapsible matrix must render`
     );
-    // No empty 3rd/4th placeholder column in <thead> when comparing 2 products (only 1 meta th + 2 product th = 3 th)
+    // With 2 products (< MAX_COMPARE_ITEMS), <thead> includes 1 meta th + 2 product th + 1 quick-add slot th = 4 th (DOS/Rate#7033)
     const theadMatch = html.match(/<thead[\s\S]*?<\/thead>/);
     assert.ok(theadMatch, `${locale}: must render <thead>`);
     const thCount = collectTagOpenings(theadMatch[0], 'th').length;
     assert.equal(
       thCount,
-      3,
-      `${locale}: 2-product matrix must have exactly 3 <th> cells (no empty placeholder column)`
+      4,
+      `${locale}: 2-product matrix must have 4 <th> cells (meta + 2 products + quick-add slot)`
+    );
+    assert.ok(
+      theadMatch[0].includes('data-testid="compare-quick-add-col"') &&
+        theadMatch[0].includes('data-compare-slot-trigger="add"'),
+      `${locale}: 2-product matrix must render desktop quick-add slot column`
+    );
+
+    // Duplicate header rows (rating_weighted, expert_rating, min_price) are omitted from <tbody>
+    const tbodyMatch = html.match(/<tbody[\s\S]*?<\/tbody>/);
+    assert.ok(tbodyMatch, `${locale}: must render <tbody>`);
+    const compareMessages = messages.compare as Record<string, string>;
+    for (const dupKey of [
+      'rowRatingWeighted',
+      'rowExpertRating',
+      'rowMinPrice',
+    ] as const) {
+      const label = compareMessages[dupKey];
+      assert.ok(label, `${locale}: missing compare.${dupKey}`);
+      assert.ok(
+        !tbodyMatch[0].includes(label),
+        `${locale}: <tbody> must not duplicate header row ${dupKey} (${label})`
+      );
+    }
+    const priceRangeLabel = compareMessages.rowPriceRange;
+    const merchantCountLabel = compareMessages.rowMerchantCount;
+    const valuePerPointLabel = compareMessages.rowValuePerPoint;
+    assert.ok(
+      priceRangeLabel && merchantCountLabel && valuePerPointLabel,
+      `${locale}: missing extended market_trust labels`
+    );
+    assert.ok(
+      tbodyMatch[0].includes(priceRangeLabel) &&
+        tbodyMatch[0].includes(merchantCountLabel) &&
+        tbodyMatch[0].includes(valuePerPointLabel),
+      `${locale}: <tbody> must keep extended market_trust metrics`
+    );
+    // Group divider colSpan aligns with meta + products + quick-add slot (4 cols)
+    assert.ok(
+      tbodyMatch[0].includes('colSpan="4"') ||
+        tbodyMatch[0].includes('colspan="4"'),
+      `${locale}: group divider colSpan must align with 4 columns`
     );
 
     // 5-star expert ratings, never bare /10 numbers
@@ -492,6 +533,57 @@ function main() {
       visible,
       /(?<![\d.])(?:6[.,]2|8[.,]4)(?![\d%])/,
       `${locale}: must never print raw 10-point values 6.2 or 8.4`
+    );
+
+    // With 4 products (=== MAX_COMPARE_ITEMS), desktop quick-add column is omitted
+    const phoneC = makePhone(
+      'pixel-9-pro',
+      'Pixel 9 Pro',
+      'Google',
+      4.5,
+      8.6,
+      24990000,
+      4700
+    );
+    const phoneD = makePhone(
+      'xiaomi-15-ultra',
+      'Xiaomi 15 Ultra',
+      'Xiaomi',
+      4.4,
+      8.2,
+      27990000,
+      5400
+    );
+    const fullHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          Provider,
+          { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(CompareWorkspace, {
+            initialProducts: [phoneA, phoneB, phoneC, phoneD],
+            catalogCandidates: [phoneA, phoneB, phoneC, phoneD],
+            initialCategory: 'smartphones',
+            hasExplicitSlugs: true,
+            locale,
+          })
+        )
+      )
+    );
+    const fullTheadMatch = fullHtml.match(/<thead[\s\S]*?<\/thead>/);
+    assert.ok(
+      fullTheadMatch,
+      `${locale}: 4-product matrix must render <thead>`
+    );
+    assert.equal(
+      collectTagOpenings(fullTheadMatch[0], 'th').length,
+      5,
+      `${locale}: 4-product matrix must have 5 <th> cells (meta + 4 products, no quick-add slot)`
+    );
+    assert.ok(
+      !fullTheadMatch[0].includes('data-testid="compare-quick-add-col"'),
+      `${locale}: 4-product matrix must omit compare-quick-add-col`
     );
 
     // Empty state check
