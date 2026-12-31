@@ -183,9 +183,6 @@ describe('/deals RSC radar deduplication & hydration (DOS/Rate#7081)', () => {
     const hydrated = hydrateDealsRadarFromProducts(deduped, products);
     assert.deepEqual(hydrated, slimRadar);
 
-    // Idempotent when called twice
-    assert.equal(hydrateDealsRadarFromProducts(hydrated, products), hydrated);
-
     // Full sanitizer and index parity
     assert.deepEqual(
       sanitizeDealRadarPayload(hydrated),
@@ -268,6 +265,14 @@ describe('/deals RSC radar deduplication & hydration (DOS/Rate#7081)', () => {
 
     const hydrated = hydrateDealsRadarFromProducts(deduped, products);
     assert.deepEqual(hydrated, slimRadar);
+
+    // Parity check: SSR facade receives un-deduped `slimRadar` (no hydration),
+    // and workspace receives `deduped` -> `hydrateDealsRadarFromProducts`, so
+    // both sanitize identically even when fields are absent on radar items.
+    assert.deepEqual(
+      sanitizeDealRadarPayload(hydrated),
+      sanitizeDealRadarPayload(slimRadar)
+    );
   });
 
   test('handles null, undefined, and hostile prototype keys safely', () => {
@@ -332,16 +337,18 @@ describe('/deals RSC radar deduplication & hydration (DOS/Rate#7081)', () => {
     assert.doesNotMatch(radarEffectMatch[1]!, /cachedCategoryRows/);
 
     assert.match(workspaceSrc, /hydrateDealsRadarFromProducts\(/);
-    assert.match(facadeSrc, /hydrateDealsRadarFromProducts\(/);
+    assert.doesNotMatch(
+      facadeSrc,
+      /hydrateDealsRadarFromProducts\(/,
+      'DealFinderSsrFacade receives un-deduped slimDealRadar and must not hydrate absent fields from products'
+    );
     assert.match(pageSrc, /dedupeDealsRadarAgainstProducts\(/);
     assert.match(pageSrc, /getCachedLiveCouponsWithStatus\(/);
-    assert.match(
+    assert.match(pageSrc, /lastGoodDealsCoupons/);
+    assert.doesNotMatch(
       pageSrc,
-      /couponResult\.degraded && !isBuildOrUnconfiguredRateEnv\(\)/
-    );
-    assert.match(
-      pageSrc,
-      /throw new RateDataUnavailableError\('deals live coupons'/
+      /throw new RateDataUnavailableError\('deals live coupons'/,
+      'Optional below-the-fold coupons outage must never throw HTTP 500 on /deals'
     );
 
     for (const [label, src] of [

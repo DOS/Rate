@@ -60,6 +60,7 @@ import { dedupeDealsRadarAgainstProducts } from '@/components/deals/deals-radar-
 import {
   getCachedLiveCoupons,
   getCachedLiveCouponsWithStatus,
+  type LiveCouponItem,
 } from '@/server/rate/accesstrade-coupons';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { resolveRadarProductHref } from '@/lib/deal-radar';
@@ -260,10 +261,23 @@ function LiveCouponsSkeleton() {
   );
 }
 
+const LAST_GOOD_COUPONS_TTL_MS = 6 * 60 * 60 * 1_000;
+
+let lastGoodDealsCoupons: {
+  readonly coupons: LiveCouponItem[];
+  readonly savedAtMs: number;
+} | null = null;
+
 /**
  * Below-the-fold Accesstrade live coupons stream (DOS/Rate#4506).
  * Isolated inside a <Suspense> boundary so up to 4,000 ms external API tail
  * latency never blocks /deals TTFB or above-the-fold DealFinderWorkspace LCP.
+ *
+ * Never throws on optional coupon outages (DOS/Rate#7081): `/deals` has no
+ * build-time static snapshot, so throwing inside `<Suspense>` would turn a
+ * cold cache into HTTP 500 and block price/radar ISR revalidation on a warm
+ * cache. On `degraded === true`, keeps serving the bounded last-good coupon
+ * snapshot if fresh, otherwise omits the optional section gracefully.
  */
 async function DealsLiveCouponsSection() {
   const couponResult =
@@ -273,12 +287,18 @@ async function DealsLiveCouponsSection() {
           coupons: await getCachedLiveCoupons({ limit: 18 }).catch(() => []),
           degraded: false,
         };
-  if (couponResult.degraded && !isBuildOrUnconfiguredRateEnv()) {
-    throw new RateDataUnavailableError('deals live coupons', {
-      message: 'live coupons lookup degraded during ISR revalidation',
-    });
+  const now = Date.now();
+  let liveCoupons: LiveCouponItem[];
+  if (couponResult.degraded) {
+    liveCoupons =
+      lastGoodDealsCoupons &&
+      now - lastGoodDealsCoupons.savedAtMs <= LAST_GOOD_COUPONS_TTL_MS
+        ? lastGoodDealsCoupons.coupons
+        : [];
+  } else {
+    lastGoodDealsCoupons = { coupons: couponResult.coupons, savedAtMs: now };
+    liveCoupons = couponResult.coupons;
   }
-  const liveCoupons = couponResult.coupons;
   return (
     <>
       {liveCoupons.length > 0 && (

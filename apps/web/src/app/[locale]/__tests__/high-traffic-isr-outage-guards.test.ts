@@ -1957,7 +1957,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         isRateUnavailable
       );
 
-      // Live coupons degraded -> fails closed during runtime ISR revalidation (DOS/Rate#7081)
+      // Live coupons degraded -> survives without HTTP 500 and keeps last-good snapshot (DOS/Rate#7081)
       resetMockHandlers();
       const findSuspenseChild = (
         node: React.ReactNode
@@ -1982,12 +1982,34 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       assert.ok(couponsEl && typeof couponsEl.type === 'function');
       const runCouponsSection =
         couponsEl.type as () => Promise<React.ReactElement>;
-      // Legitimate empty list succeeds
+      // Healthy non-empty response seeds last-good snapshot
+      const sampleCoupon = {
+        id: 'c-1',
+        storeName: 'Shopee',
+        domain: 'shopee.vn',
+        code: 'TEST50K',
+        description: 'Giam 50K',
+        outboundUrl: 'https://shopee.vn',
+        expiresDateLabel: '31/12/2099',
+      };
+      liveCouponsWithStatusFn = async () => ({
+        coupons: [sampleCoupon],
+        degraded: false,
+      });
+      const healthyCouponsEl = await runCouponsSection();
+      assert.ok(React.isValidElement(healthyCouponsEl));
+      // Transient outage does NOT throw and preserves last-good coupons
+      liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: true });
+      const degradedCouponsEl = await runCouponsSection();
+      assert.ok(React.isValidElement(degradedCouponsEl));
+      const degradedInner = React.Children.toArray(
+        (degradedCouponsEl.props as { children?: React.ReactNode }).children
+      ).find((child) => React.isValidElement(child)) as
+        React.ReactElement<{ coupons?: unknown[] }> | undefined;
+      assert.deepEqual(degradedInner?.props.coupons, [sampleCoupon]);
+      // Legitimate empty list clears last-good snapshot cleanly
       liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: false });
       assert.ok(React.isValidElement(await runCouponsSection()));
-      // Transient outage fails closed
-      liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: true });
-      await assert.rejects(() => runCouponsSection(), isRateUnavailable);
 
       // Missing schema / item model unavailable -> fails open cleanly
       for (const missingErr of [

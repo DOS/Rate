@@ -315,7 +315,12 @@ export function dedupeDealsRadarAgainstProducts(
  * Restores fields omitted by `dedupeDealsRadarAgainstProducts` using the
  * matching `products` row and earlier radar items in canonical order
  * (`genuineDeals` -> `fakeSaleTraps` -> `priceSpreadLeaders`).
- * Safe and idempotent when called on an already-hydrated radar payload.
+ *
+ * Expects the output of `dedupeDealsRadarAgainstProducts` (single pass): do
+ * not pass un-deduped payloads or re-hydrate an already-hydrated result,
+ * because explicit `null` sentinels for originally absent fields are stripped
+ * during hydration and would be indistinguishable from omitted matches on a
+ * second pass.
  */
 export function hydrateDealsRadarFromProducts(
   radar: CrossPlatformDealRadarResponse | null | undefined,
