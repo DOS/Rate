@@ -77,6 +77,7 @@ import {
   sanitizeSellerReply,
   sponsorshipBadgeKey,
   type ReviewBadgeKind,
+  resolveReviewWrittenAt,
 } from '@/lib/review-display';
 import { isReviewFormV2Enabled } from '@/lib/review-form-v2';
 import {
@@ -1825,9 +1826,7 @@ export default function JReviewsSsrFacade({
             const isFlaggedOrExcluded = isFlaggedOrExcludedReview(rev);
             const tier = shownReviewTier(rev);
             const tierKey = reviewTierBadgeKey(tier);
-            const createdAtIso =
-              sanitizeReviewTimestamp(rev.platform_created_at) ??
-              sanitizeReviewTimestamp(rev.created_at);
+            const createdAtIso = resolveReviewWrittenAt(rev);
             const createdAtDate = createdAtIso
               ? formatDate(createdAtIso, locale, {
                   timeZone: 'Asia/Ho_Chi_Minh',

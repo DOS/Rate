@@ -1,4 +1,5 @@
 import { collapseRun } from './locale-format';
+import { resolveReviewWrittenAt } from './review-display';
 import { isAutomatedBenchmarkSource } from './expert-citations';
 import { displayedScore5, expertScore10ToStars5 } from './rating-display';
 import {
@@ -1649,7 +1650,7 @@ export function buildVerifiedReviewJsonLdNodes(
       cleanJsonLdText(ownProp(review, 'comment'), 500);
     if (!reviewBody) return;
     const datePublished = sanitizeIsoDatePublished(
-      ownProp(review, 'created_at')
+      resolveReviewWrittenAt(review)
     );
     const rawPros = ownProp(review, 'writer_pros');
     const rawCons = ownProp(review, 'writer_cons');

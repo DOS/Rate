@@ -595,6 +595,23 @@ export function sanitizeReviewTimestamp(raw: unknown): string | null {
   return Number.isFinite(ms) && ms > 0 ? cleaned : null;
 }
 
+/**
+ * Date a review was written, for display and structured data. A crawled row
+ * without a source date returns null: its `created_at` is only the crawl time.
+ */
+export function resolveReviewWrittenAt(review: {
+  readonly platform_created_at?: unknown;
+  readonly created_at?: unknown;
+  readonly origin?: unknown;
+}): string | null {
+  const own = (key: 'platform_created_at' | 'created_at' | 'origin') =>
+    Object.hasOwn(review, key) ? review[key] : undefined;
+  const platform = sanitizeReviewTimestamp(own('platform_created_at'));
+  if (platform) return platform;
+  if (own('origin') === 'crawl') return null;
+  return sanitizeReviewTimestamp(own('created_at'));
+}
+
 /** Sanitizes an optional seller reply string (max 5000 chars, preserves newlines). */
 export function sanitizeSellerReply(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
