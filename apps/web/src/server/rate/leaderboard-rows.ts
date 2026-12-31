@@ -12,11 +12,7 @@ import {
   isMissingSchemaTableError,
   isRateDataUnavailableError,
 } from '@/lib/isr-guards';
-import {
-  RATE_CACHE_TAGS,
-  categoryCacheTag,
-  withRateDataCache,
-} from '@/server/rate/cache-tags';
+import { RATE_CACHE_TAGS, withRateDataCache } from '@/server/rate/cache-tags';
 import { getItemCatalogPageWithStatus } from '@/server/rate/item-directory';
 import { withLeaderboardRow } from '@/lib/hero-products';
 import { sumCountsByItemRow } from '@/lib/item-directory';
@@ -545,56 +541,66 @@ export interface LeaderboardCategoryProductsResult {
   readonly degraded: boolean;
 }
 
-class LeaderboardCategoryDegradedError extends Error {
-  readonly fallbackRows: MasterProduct[];
-  constructor(fallbackRows: MasterProduct[]) {
-    super('leaderboard category products degraded');
-    this.name = 'LeaderboardCategoryDegradedError';
-    this.fallbackRows = fallbackRows;
-  }
+const leaderboardCategoryInFlight = new Map<
+  string,
+  Promise<LeaderboardCategoryProductsResult>
+>();
+
+async function loadLeaderboardCategoryRowsUncached(
+  safeCategory: CanonicalCategorySlug
+): Promise<LeaderboardCategoryProductsResult> {
+  const readBatch = async (offset: number, limit: number) => {
+    const batch = await getCachedMasterProducts({
+      categorySlug: safeCategory,
+      limit,
+      offset,
+      sort: 'rating_desc',
+    });
+    return sanitizeMasterProductRows(batch, true, true);
+  };
+  const pageResult = await getItemCatalogPageWithStatus(
+    readBatch,
+    0,
+    100,
+    'rating_desc'
+  );
+  const rawItems =
+    pageResult.rows !== null && pageResult.rows !== undefined
+      ? pageResult.rows
+      : await getCachedMasterProducts({
+          categorySlug: safeCategory,
+          limit: 100,
+          sort: 'rating_desc',
+        });
+  return {
+    rows: sanitizeMasterProductRows(rawItems, true, true),
+    degraded: pageResult.degraded,
+  };
 }
 
+/**
+ * Reads grouped top-100 rows for one category without nesting an outer
+ * `unstable_cache` (Next.js disables inner Data Caches when nested, so
+ * `getCachedMasterProducts` and `getCachedItemLinks` stay warm at 3600s).
+ * Coalesces concurrent in-flight requests per category slug; never retains
+ * stale or degraded rows across settled calls (#7082).
+ */
 const _getCachedLeaderboardCategoryRows = cache(
-  (categorySlug: CanonicalCategorySlug) =>
-    withRateDataCache(
-      async (safeCategory: CanonicalCategorySlug): Promise<MasterProduct[]> => {
-        const readBatch = async (offset: number, limit: number) => {
-          const batch = await getCachedMasterProducts({
-            categorySlug: safeCategory,
-            limit,
-            offset,
-            sort: 'rating_desc',
-          });
-          return sanitizeMasterProductRows(batch, true, true);
-        };
-        const pageResult = await getItemCatalogPageWithStatus(
-          readBatch,
-          0,
-          100,
-          'rating_desc'
-        );
-        const rawItems =
-          pageResult.rows !== null && pageResult.rows !== undefined
-            ? pageResult.rows
-            : await getCachedMasterProducts({
-                categorySlug: safeCategory,
-                limit: 100,
-                sort: 'rating_desc',
-              });
-        const safeRows = sanitizeMasterProductRows(rawItems, true, true);
-        if (pageResult.degraded) {
-          throw new LeaderboardCategoryDegradedError(safeRows);
-        }
-        return safeRows;
-      },
-      ['rate-leaderboard-category-rows', categorySlug],
-      {
-        // Match the inner getCachedMasterProducts / item-links TTL (3600s) so
-        // nested unstable_cache never forces 6x more DB refreshes (#7082).
-        revalidate: 3600,
-        tags: [RATE_CACHE_TAGS.PRODUCTS, categoryCacheTag(categorySlug)],
+  async (
+    categorySlug: CanonicalCategorySlug
+  ): Promise<LeaderboardCategoryProductsResult> => {
+    const existing = leaderboardCategoryInFlight.get(categorySlug);
+    if (existing) {
+      return existing;
+    }
+    const promise = loadLeaderboardCategoryRowsUncached(categorySlug).finally(
+      () => {
+        leaderboardCategoryInFlight.delete(categorySlug);
       }
-    )(categorySlug)
+    );
+    leaderboardCategoryInFlight.set(categorySlug, promise);
+    return promise;
+  }
 );
 
 /**
@@ -620,15 +626,7 @@ export async function getLeaderboardCategoryProductsWithStatus(
     readCachedMasterProducts !== getCachedMasterProducts;
 
   if (!hasCustomDeps) {
-    try {
-      const rows = await _getCachedLeaderboardCategoryRows(normalizedCategory);
-      return { rows, degraded: false };
-    } catch (err) {
-      if (err instanceof LeaderboardCategoryDegradedError) {
-        return { rows: err.fallbackRows, degraded: true };
-      }
-      throw err;
-    }
+    return _getCachedLeaderboardCategoryRows(normalizedCategory);
   }
 
   const readBatch = async (offset: number, limit: number) => {

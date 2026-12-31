@@ -669,7 +669,7 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
     }
   });
 
-  it('caches default leaderboard category reads at revalidate = 3600, strips unused fields, and does not cache degraded results (DOS/Rate#7082)', async () => {
+  it('memoizes default leaderboard category reads without nested unstable_cache, strips unused fields, and never caches degraded results (DOS/Rate#7082)', async () => {
     const mod = Module as unknown as {
       _load: (req: string, parent: unknown, isMain: boolean) => unknown;
     };
@@ -678,11 +678,7 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
     const realRate = await import('@/server/rate');
     const realItemDir = await import('@/server/rate/item-directory');
 
-    const cacheStore = new Map<string, unknown>();
-    const capturedOptions: Array<{
-      revalidate: number;
-      tags: readonly string[];
-    }> = [];
+    let nestedDataCacheCalls = 0;
     let isDegraded = true;
     let fetchCalls = 0;
 
@@ -694,30 +690,22 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
       if (req === 'react') {
         return {
           ...React,
-          // Disable React.cache memoization inside this unit test so both
-          // sequential calls exercise the withRateDataCache path directly.
           cache: <T extends (...args: never[]) => unknown>(fn: T) => fn,
         };
       }
       if (req === '@/server/rate/cache-tags') {
         return {
           ...realCacheTags,
-          withRateDataCache:
-            <TArgs extends unknown[], TResult>(
-              fn: (...args: TArgs) => Promise<TResult>,
-              keyParts: readonly string[],
-              options: { revalidate: number; tags: readonly string[] }
-            ) =>
-            async (...args: TArgs): Promise<TResult> => {
-              capturedOptions.push(options);
-              const key = `${keyParts.join('|')}:${JSON.stringify(args)}`;
-              if (cacheStore.has(key)) {
-                return cacheStore.get(key) as TResult;
-              }
-              const value = await fn(...args);
-              cacheStore.set(key, value);
-              return value;
-            },
+          withRateDataCache: <TArgs extends unknown[], TResult>(
+            fn: (...args: TArgs) => Promise<TResult>,
+            keyParts: readonly string[],
+            options: { revalidate: number; tags: readonly string[] }
+          ) => {
+            if (keyParts[0] === 'rate-leaderboard-category-rows') {
+              nestedDataCacheCalls += 1;
+            }
+            return realCacheTags.withRateDataCache(fn, keyParts, options);
+          },
         };
       }
       if (req === '@/server/rate') {
@@ -757,30 +745,31 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
 
     try {
       const freshRowsMod = await import(
-        '@/server/rate/leaderboard-rows?test7082cache=1' as '@/server/rate/leaderboard-rows'
+        '@/server/rate/leaderboard-rows?test7082cache=2' as '@/server/rate/leaderboard-rows'
       );
 
-      // 1. Degraded call returns degraded: true and MUST NOT poison cache.
+      // 1. Must NOT wrap getCachedMasterProducts/getCachedItemLinks in a nested unstable_cache.
+      assert.equal(nestedDataCacheCalls, 0);
+
+      // 2. Degraded call returns degraded: true and MUST NOT be memoized.
       const degradedRes =
         await freshRowsMod.getLeaderboardCategoryProductsWithStatus(
           'smartphones'
         );
       assert.equal(degradedRes.degraded, true);
       assert.equal(degradedRes.rows.length, 1);
-      assert.equal(cacheStore.size, 0);
       assert.equal(fetchCalls, 1);
 
-      // 2. Subsequent healthy call re-fetches, caches slimmed rows at 3600s.
+      // 3. Subsequent concurrent healthy calls coalesce into ONE fetch and memoize slimmed rows.
       isDegraded = false;
-      const healthyRes =
-        await freshRowsMod.getLeaderboardCategoryProductsWithStatus(
-          'smartphones'
-        );
-      assert.equal(healthyRes.degraded, false);
+      const [healthyResA, healthyResB] = await Promise.all([
+        freshRowsMod.getLeaderboardCategoryProductsWithStatus('smartphones'),
+        freshRowsMod.getLeaderboardCategoryProductsWithStatus('smartphones'),
+      ]);
+      assert.equal(healthyResA.degraded, false);
+      assert.equal(healthyResB.degraded, false);
       assert.equal(fetchCalls, 2);
-      assert.equal(cacheStore.size, 1);
-      assert.equal(capturedOptions[0]?.revalidate, 3600);
-      const row = healthyRes.rows[0] as unknown as Record<string, unknown>;
+      const row = healthyResA.rows[0] as unknown as Record<string, unknown>;
       assert.equal(Object.hasOwn(row, 'description'), false);
       assert.equal(Object.hasOwn(row, 'expert_review_summary'), false);
       assert.equal(Object.hasOwn(row, 'spec_provenance'), false);
@@ -794,13 +783,15 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
       assert.equal((row.key_specs as Record<string, unknown>).ram, '12GB');
       assert.equal(row.updated_at, '2026-12-20T00:00:00.000Z');
 
-      // 3. Third call hits cache (zero additional catalog fetches).
-      const cachedRes =
+      // 4. Next settled call runs fresh (no stale module-level cache hiding outages or invalidations).
+      isDegraded = true;
+      const degradedAgain =
         await freshRowsMod.getLeaderboardCategoryProductsWithStatus(
           'smartphones'
         );
-      assert.equal(cachedRes.degraded, false);
-      assert.equal(fetchCalls, 2);
+      assert.equal(degradedAgain.degraded, true);
+      assert.equal(fetchCalls, 3);
+      assert.equal(nestedDataCacheCalls, 0);
     } finally {
       mod._load = origLoad;
     }

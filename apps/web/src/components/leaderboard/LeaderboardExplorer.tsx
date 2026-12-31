@@ -3279,8 +3279,9 @@ export default function LeaderboardExplorer({
       );
   const canToggleHubAll =
     !isHubFiltering && knownHubTotal > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT;
+  const isHubExpanded = showAllHub && !needsMoreHubPreviews;
   const visibleHubPreviews =
-    canToggleHubAll && !showAllHub
+    canToggleHubAll && !isHubExpanded
       ? filteredHubPreviews.slice(0, LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT)
       : filteredHubPreviews;
 
@@ -3781,7 +3782,7 @@ export default function LeaderboardExplorer({
                     variant="outline"
                     size="sm"
                     className="min-h-[44px] min-w-[220px] px-[20px] text-[14px] font-semibold"
-                    aria-expanded={showAllHub}
+                    aria-expanded={isHubExpanded}
                     aria-busy={loadingAllHub || undefined}
                     onClick={() => {
                       if (hubLoadError) {
@@ -3794,11 +3795,13 @@ export default function LeaderboardExplorer({
                     }}
                     data-testid="leaderboard-hub-show-all-btn"
                   >
-                    {formatLeaderboardHubExpandLabel(
-                      knownHubTotal,
-                      showAllHub,
-                      locale
-                    )}
+                    {loadingAllHub
+                      ? t('categoryLoading')
+                      : formatLeaderboardHubExpandLabel(
+                          knownHubTotal,
+                          isHubExpanded,
+                          locale
+                        )}
                   </Button>
                   {hubLoadError && (
                     <p
