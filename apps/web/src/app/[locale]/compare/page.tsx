@@ -5,16 +5,28 @@ import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   getComparePageSelection,
-  getRequestedComparison,
-  parseCompareSlugs,
+  getComparePageSelectionStrict,
 } from '@/server/rate/compare-selection';
 import {
   getCachedMasterProducts,
   getCachedPopulatedCategorySlugs,
+  getCachedPopulatedCategorySlugsStrict,
   getMasterProductCategorySlug,
 } from '@/server/rate';
-import { getItemSlugsFor } from '@/server/rate/item-directory';
-import { compareCategoryParam } from '@/lib/compare-params';
+import {
+  getItemSlugsFor,
+  getItemSlugsForResult,
+} from '@/server/rate/item-directory';
+import {
+  ItemModelUnavailableError,
+  RateDataUnavailableError,
+} from '@/lib/rate-api';
+import {
+  isBuildOrUnconfiguredRateEnv,
+  isMissingSchemaTableError,
+  shouldRethrowRuntimeRateDataError,
+  toRuntimeRateDataUnavailableError,
+} from '@/lib/isr-guards';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
 import { isCanonicalCategorySlug } from '@/lib/rate-domain-shell';
@@ -30,10 +42,7 @@ import {
   buildSpeakableSpecification,
   buildSummaryItemListNode,
   cleanJsonLdText,
-  defaultOpenGraph,
   defaultTwitterCard,
-  fitTitle,
-  fitDescription,
   isValidOgSlug,
   pageOpenGraph,
   resolveJsonLdDateModified,
@@ -46,82 +55,25 @@ import {
   withCompareCandidateDto,
   withCompareWorkspaceProductDto,
 } from '@/lib/compare-candidate-dto';
-import { catalogRobotsMetadata } from '@/lib/catalog-listing';
-import {
-  formatProductDisplayTitle,
-  withFormattedDisplayName,
-} from '@/lib/product-display-title';
+import { withFormattedDisplayName } from '@/lib/product-display-title';
 
-// Reads searchParams, so it renders per request. The [locale] layout's
-// generateStaticParams would otherwise make it static, and the searchParams
-// read would then fail with DYNAMIC_SERVER_USAGE (DOS/Rate#491).
-export const dynamic = 'force-dynamic';
+// Cached: the page renders the canonical /compare hub, and CompareWorkspace
+// applies ?slugs= / ?cat= / ?category= / ?empty= / ?preset= / ?weights= in the
+// browser via useSearchParams() inside <Suspense>, so no request data is read
+// here (DOS/Rate#7080).
+export const revalidate = 600;
 
 type PageProps = {
   params: Promise<{ locale: string }>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 
 export async function generateMetadata({
   params,
-  searchParams,
 }: PageProps): Promise<Metadata> {
   const { locale } = await params;
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'compare' });
-  const query = await searchParams;
-  const robots = catalogRobotsMetadata(query, []);
-  const requestedSlugs = parseCompareSlugs(query.slugs);
-
   const canonicalUrl = 'https://rate.vn/compare';
-
-  if (requestedSlugs.length >= 2) {
-    const { products: compared } = await getRequestedComparison(
-      requestedSlugs,
-      query
-    );
-    if (compared.length >= 2) {
-      const names = compared
-        .map((p) =>
-          formatProductDisplayTitle(p, lang, {
-            categorySlug: getMasterProductCategorySlug(p),
-          })
-        )
-        .join(' vs ');
-      const fullTitle = t('compareMetaTitleWithNames', { names });
-      const description = fitDescription(
-        t('compareMetaDescWithNames', { names }),
-        lang
-      );
-      const openGraph = {
-        ...defaultOpenGraph(lang),
-        title: fullTitle,
-        description,
-        url: canonicalUrl,
-      };
-      return {
-        // The names come first; the fixed text, then the site name, give way
-        // to fit a search result (DOS/Rate#777). The share card keeps the
-        // full title, as on the versus page.
-        title: fitTitle(
-          [fullTitle, t('compareMetaTitleWithNamesShort', { names }), names],
-          undefined,
-          lang
-        ),
-        description,
-        alternates: {
-          canonical: canonicalUrl,
-        },
-        openGraph,
-        twitter: {
-          ...defaultTwitterCard(openGraph.images[0]),
-          title: fullTitle,
-          description,
-        },
-        ...(robots ? { robots } : {}),
-      };
-    }
-  }
 
   const defaultTitle = t('compareMetaDefaultTitle');
   const defaultDescription = t('compareMetaDefaultDesc');
@@ -143,8 +95,48 @@ export async function generateMetadata({
       title: defaultTitle,
       description: defaultDescription,
     },
-    ...(robots ? { robots } : {}),
   };
+}
+
+function isItemModelUnavailableError(error: unknown): boolean {
+  try {
+    if (error instanceof ItemModelUnavailableError) return true;
+  } catch {
+    return false;
+  }
+  if (!error || typeof error !== 'object') return false;
+  try {
+    return (
+      Object.prototype.hasOwnProperty.call(error, 'name') &&
+      (error as { name?: unknown }).name === 'ItemModelUnavailableError'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function handleCompareIsrError(label: string, error: unknown): void {
+  if (
+    !isItemModelUnavailableError(error) &&
+    !isMissingSchemaTableError(error) &&
+    shouldRethrowRuntimeRateDataError(error)
+  ) {
+    throw toRuntimeRateDataUnavailableError(label, error);
+  }
+}
+
+async function readCompareItemSlugsStrict(
+  label: string,
+  slugs: readonly string[],
+  resolvedSelection?: readonly string[] | null
+): Promise<Record<string, string> | null> {
+  const result = await getItemSlugsForResult(slugs, resolvedSelection);
+  if (result.degraded && !isBuildOrUnconfiguredRateEnv()) {
+    throw new RateDataUnavailableError(label, {
+      message: 'item slug lookup degraded during ISR revalidation',
+    });
+  }
+  return result.slugs;
 }
 
 function isSafeCompareHubSideSlug(slug: string): boolean {
@@ -357,15 +349,23 @@ async function resolveCompareHubPopularPairs(options: {
       let mergedSlugMap = itemSlugBySlug;
       if (hasItemSlugLookup) {
         try {
-          const extraSlugs = await getItemSlugsFor(
-            fetched.map((p) => p.slug),
-            resolvedSelection
-          );
+          const extraSlugs =
+            typeof getItemSlugsForResult === 'function'
+              ? await readCompareItemSlugsStrict(
+                  'compare hub popular pair item slugs',
+                  fetched.map((p) => p.slug),
+                  resolvedSelection
+                )
+              : await getItemSlugsFor(
+                  fetched.map((p) => p.slug),
+                  resolvedSelection
+                );
           if (extraSlugs) {
             mergedSlugMap = { ...itemSlugBySlug, ...extraSlugs };
           }
-        } catch {
-          // Keep existing item slug map when fallback slug lookup fails.
+        } catch (err) {
+          handleCompareIsrError('compare hub popular pair item slugs', err);
+          // Keep existing item slug map when fallback slug lookup fails open.
         }
       }
       const fallbackItems = buildCompareHubPopularPairItems(
@@ -376,7 +376,8 @@ async function resolveCompareHubPopularPairs(options: {
       if (fallbackItems.length > 0) {
         return { items: fallbackItems, extraProducts: fetched };
       }
-    } catch {
+    } catch (err) {
+      handleCompareIsrError('compare hub popular pairs', err);
       continue;
     }
   }
@@ -384,15 +385,19 @@ async function resolveCompareHubPopularPairs(options: {
   return { items: [], extraProducts: [] };
 }
 
-export default async function ComparePhonesPage({
-  params,
-  searchParams,
-}: PageProps) {
+export default async function ComparePhonesPage({ params }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'compare' });
-  const resolvedSearchParams = await searchParams;
+  const loadSelection =
+    typeof getComparePageSelectionStrict === 'function'
+      ? () => getComparePageSelectionStrict({})
+      : () => getComparePageSelection({});
+  const loadPopulatedCategories =
+    typeof getCachedPopulatedCategorySlugsStrict === 'function'
+      ? () => getCachedPopulatedCategorySlugsStrict()
+      : () => getCachedPopulatedCategorySlugs();
   const [
     {
       catalogCandidates,
@@ -406,19 +411,61 @@ export default async function ComparePhonesPage({
     },
     populatedCategorySlugs,
   ] = await Promise.all([
-    getComparePageSelection(resolvedSearchParams),
-    getCachedPopulatedCategorySlugs(),
+    loadSelection().catch((err) => {
+      handleCompareIsrError('compare hub selection', err);
+      return {
+        catalogCandidates: [],
+        rawCandidateSlugs: [],
+        activeCategory: 'smartphones' as CanonicalCategorySlug,
+        initialProducts: [],
+        hasExplicitCategory: false,
+        hasExplicitSlugs: false,
+        hasExplicitEmpty: false,
+        resolvedSelection: undefined,
+      };
+    }),
+    loadPopulatedCategories(),
   ]);
   // RATE_ITEM_MODEL on: versus links name Items (DOS/Rate#1290, DOS/Rate#1768); off: null.
-  const baseItemSlugBySlug = await getItemSlugsFor(
-    [
-      ...initialProducts.map((p) => p.slug),
-      ...catalogCandidates.map((p) => p.slug),
-    ],
-    resolvedSelection
-  );
+  const baseItemSlugBySlug =
+    typeof getItemSlugsForResult === 'function'
+      ? await readCompareItemSlugsStrict(
+          'compare hub item slugs',
+          [
+            ...initialProducts.map((p) => p.slug),
+            ...catalogCandidates.map((p) => p.slug),
+          ],
+          resolvedSelection
+        ).catch((err) => {
+          handleCompareIsrError('compare hub item slugs', err);
+          return null;
+        })
+      : await getItemSlugsFor(
+          [
+            ...initialProducts.map((p) => p.slug),
+            ...catalogCandidates.map((p) => p.slug),
+          ],
+          resolvedSelection
+        ).catch((err) => {
+          handleCompareIsrError('compare hub item slugs', err);
+          return null;
+        });
   const rawItemSlugBySlug = baseItemSlugBySlug
-    ? await getItemSlugsFor(rawCandidateSlugs, resolvedSelection)
+    ? typeof getItemSlugsForResult === 'function'
+      ? await readCompareItemSlugsStrict(
+          'compare hub raw item slugs',
+          rawCandidateSlugs,
+          resolvedSelection
+        ).catch((err) => {
+          handleCompareIsrError('compare hub raw item slugs', err);
+          return null;
+        })
+      : await getItemSlugsFor(rawCandidateSlugs, resolvedSelection).catch(
+          (err) => {
+            handleCompareIsrError('compare hub raw item slugs', err);
+            return null;
+          }
+        )
     : null;
   const itemSlugBySlug = baseItemSlugBySlug
     ? { ...rawItemSlugBySlug, ...baseItemSlugBySlug }
@@ -432,129 +479,104 @@ export default async function ComparePhonesPage({
     )
   );
 
-  const safeActiveCategory =
-    typeof activeCategory === 'string' &&
-    isCanonicalCategorySlug(activeCategory.trim())
-      ? activeCategory.trim()
-      : null;
+  // Canonical /compare hub always points breadcrumb step 2 to /categories
+  // rather than a fallback product category (DOS/Rate#4624, DOS/Rate#7080).
+  const breadcrumbCatalogPath = '/categories';
 
-  const explicitCategoryParam = compareCategoryParam({
-    category: resolvedSearchParams?.category,
-    cat: resolvedSearchParams?.cat,
-  });
-  const safeExplicitCategory =
-    typeof explicitCategoryParam === 'string' &&
-    isCanonicalCategorySlug(explicitCategoryParam.trim())
-      ? explicitCategoryParam.trim()
-      : null;
-
-  // Canonical /compare without an explicit category query points breadcrumb
-  // step 2 to /categories rather than a fallback product category (DOS/Rate#4624).
-  const breadcrumbCatalogPath = safeExplicitCategory
-    ? `/${safeExplicitCategory}`
-    : hasExplicitSlugs && safeActiveCategory
-      ? `/${safeActiveCategory}`
-      : '/categories';
-
-  let compareHubStructuredData: Record<string, unknown> | null = null;
-  if (!hasExplicitSlugs) {
-    const canonicalUrl = `${SITE_URL}/compare`;
-    const itemListId = `${canonicalUrl}#itemlist`;
-    const hubName = cleanJsonLdText(t('compareMetaDefaultTitle'), 200);
-    const hubDescription = cleanJsonLdText(t('compareMetaDefaultDesc'), 500);
-    const breadcrumbNode = buildBreadcrumbListNode(
-      [
-        { name: t('breadcrumbHome'), item: SITE_URL },
-        {
-          name: t('breadcrumbCatalog'),
-          item: `${SITE_URL}${breadcrumbCatalogPath}`,
-        },
-        { name: t('breadcrumbCompare'), item: canonicalUrl },
-      ],
-      canonicalUrl
-    );
-    const { items: popularPairItems, extraProducts: fallbackPairProducts } =
-      await resolveCompareHubPopularPairs({
-        formattedCandidates,
-        activeCategory,
-        itemSlugBySlug,
-        hasItemSlugLookup: baseItemSlugBySlug !== null,
-        populatedCategorySlugs,
-        resolvedSelection,
-        lang,
-      });
-    const popularPairsItemList =
-      popularPairItems.length > 0
-        ? buildSummaryItemListNode({
-            name: hubName,
-            description: hubDescription,
-            items: popularPairItems,
-            maxItems: 5,
-          })
-        : null;
-    const hasPopularPairs =
-      popularPairsItemList !== null && popularPairsItemList.numberOfItems > 0;
-    const compareHubDateModified = resolveJsonLdDateModified(
-      null,
-      [...catalogCandidates, ...initialProducts, ...fallbackPairProducts].map(
-        (p) => p.updated_at
-      )
-    );
-    const compareHubSpeakable = buildSpeakableSpecification([
-      'h1',
-      '[data-testid="compare-hub-subtitle"]',
-    ]);
-    const compareHubDataset = hasPopularPairs
-      ? buildDatasetJsonLd({
-          path: '/compare',
+  const canonicalUrl = `${SITE_URL}/compare`;
+  const itemListId = `${canonicalUrl}#itemlist`;
+  const hubName = cleanJsonLdText(t('compareMetaDefaultTitle'), 200);
+  const hubDescription = cleanJsonLdText(t('compareMetaDefaultDesc'), 500);
+  const breadcrumbNode = buildBreadcrumbListNode(
+    [
+      { name: t('breadcrumbHome'), item: SITE_URL },
+      {
+        name: t('breadcrumbCatalog'),
+        item: `${SITE_URL}${breadcrumbCatalogPath}`,
+      },
+      { name: t('breadcrumbCompare'), item: canonicalUrl },
+    ],
+    canonicalUrl
+  );
+  const { items: popularPairItems, extraProducts: fallbackPairProducts } =
+    await resolveCompareHubPopularPairs({
+      formattedCandidates,
+      activeCategory,
+      itemSlugBySlug,
+      hasItemSlugLookup: baseItemSlugBySlug !== null,
+      populatedCategorySlugs,
+      resolvedSelection,
+      lang,
+    });
+  const popularPairsItemList =
+    popularPairItems.length > 0
+      ? buildSummaryItemListNode({
           name: hubName,
-          description: hubDescription || hubName,
-          locale: lang,
-          dateModified: compareHubDateModified,
-          keywords: [
-            'Vietnam product comparison',
-            'standardized spec comparison',
-            'VND price history comparison',
-            '5-star verified consumer reviews',
-          ],
-          variableMeasured: [
-            'Standardized product specifications',
-            '5-star buyer rating',
-            '5-star expert rating',
-            'VND retail price range',
-          ],
+          description: hubDescription,
+          items: popularPairItems,
+          maxItems: 5,
         })
       : null;
-    const collectionPageNode = {
-      '@type': 'CollectionPage' as const,
-      '@id': `${canonicalUrl}#webpage`,
-      url: canonicalUrl,
-      name: hubName,
-      ...(hubDescription ? { description: hubDescription } : {}),
-      inLanguage: lang,
-      isPartOf: buildRateWebSiteRef(),
-      publisher: buildRateOrganizationRef(),
-      ...(compareHubDateModified
-        ? { dateModified: compareHubDateModified }
-        : {}),
-      ...(compareHubSpeakable ? { speakable: compareHubSpeakable } : {}),
-      ...(breadcrumbNode?.['@id']
-        ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
-        : {}),
-      ...(hasPopularPairs ? { mainEntity: { '@id': itemListId } } : {}),
-    };
-    compareHubStructuredData = {
-      '@context': 'https://schema.org',
-      '@graph': [
-        ...(breadcrumbNode ? [breadcrumbNode] : []),
-        collectionPageNode,
-        ...(hasPopularPairs
-          ? [{ '@id': itemListId, ...popularPairsItemList }]
-          : []),
-        ...(compareHubDataset ? [compareHubDataset] : []),
-      ],
-    };
-  }
+  const hasPopularPairs =
+    popularPairsItemList !== null && popularPairsItemList.numberOfItems > 0;
+  const compareHubDateModified = resolveJsonLdDateModified(
+    null,
+    [...catalogCandidates, ...initialProducts, ...fallbackPairProducts].map(
+      (p) => p.updated_at
+    )
+  );
+  const compareHubSpeakable = buildSpeakableSpecification([
+    'h1',
+    '[data-testid="compare-hub-subtitle"]',
+  ]);
+  const compareHubDataset = hasPopularPairs
+    ? buildDatasetJsonLd({
+        path: '/compare',
+        name: hubName,
+        description: hubDescription || hubName,
+        locale: lang,
+        dateModified: compareHubDateModified,
+        keywords: [
+          'Vietnam product comparison',
+          'standardized spec comparison',
+          'VND price history comparison',
+          '5-star verified consumer reviews',
+        ],
+        variableMeasured: [
+          'Standardized product specifications',
+          '5-star buyer rating',
+          '5-star expert rating',
+          'VND retail price range',
+        ],
+      })
+    : null;
+  const collectionPageNode = {
+    '@type': 'CollectionPage' as const,
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    name: hubName,
+    ...(hubDescription ? { description: hubDescription } : {}),
+    inLanguage: lang,
+    isPartOf: buildRateWebSiteRef(),
+    publisher: buildRateOrganizationRef(),
+    ...(compareHubDateModified ? { dateModified: compareHubDateModified } : {}),
+    ...(compareHubSpeakable ? { speakable: compareHubSpeakable } : {}),
+    ...(breadcrumbNode?.['@id']
+      ? { breadcrumb: { '@id': breadcrumbNode['@id'] } }
+      : {}),
+    ...(hasPopularPairs ? { mainEntity: { '@id': itemListId } } : {}),
+  };
+  const compareHubStructuredData = {
+    '@context': 'https://schema.org',
+    '@graph': [
+      ...(breadcrumbNode ? [breadcrumbNode] : []),
+      collectionPageNode,
+      ...(hasPopularPairs
+        ? [{ '@id': itemListId, ...popularPairsItemList }]
+        : []),
+      ...(compareHubDataset ? [compareHubDataset] : []),
+    ],
+  };
 
   const formattedInitialProducts = initialProducts.map((p) =>
     withCompareWorkspaceProductDto(

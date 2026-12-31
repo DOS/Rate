@@ -10,6 +10,7 @@ import {
   getRateClient,
   RateDataUnavailableError,
 } from '@/lib/rate-api';
+import { isBuildOrUnconfiguredRateEnv } from '@/lib/isr-guards';
 import {
   getCachedCompareMasterProducts,
   getCachedMasterProducts,
@@ -18,8 +19,15 @@ import {
   sanitizeCachedProductSlug,
 } from './index';
 import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
-import { resolveCompareTargets } from './item-compare';
-import { groupCatalogRowsByItem, whenItemModel } from './item-directory';
+import {
+  resolveCompareTargets,
+  resolveCompareTargetsResult,
+} from './item-compare';
+import {
+  groupCatalogRowsByItem,
+  groupCatalogRowsByItemWithStatus,
+  whenItemModel,
+} from './item-directory';
 import { ITEM_VARIANT_SLUG_SUFFIX } from './item-model';
 import {
   HAS_CONTROL_CHAR_RE,
@@ -1083,10 +1091,10 @@ async function readItemComparison(
   };
 }
 
-/** Read full comparison rows in URL order, without relying on the visitor's tray. */
-export async function getRequestedComparison(
+async function readRequestedComparison(
   tokens: readonly string[],
-  params: CompareSearchParams
+  params: CompareSearchParams,
+  strict: boolean
 ) {
   const safeTokens = denseArrayElements(tokens).filter(
     (token): token is string =>
@@ -1096,10 +1104,24 @@ export async function getRequestedComparison(
   );
   if (!safeTokens.length) return { products: [], resolvedSelection: undefined };
   const paramsMap = readParamsMap(params);
-  const rawItemTargets: unknown = await resolveCompareTargets(
-    safeTokens,
-    (pin) => legacyTarget(pin, paramsMap)?.master
-  );
+  let rawItemTargets: unknown;
+  if (strict && typeof resolveCompareTargetsResult === 'function') {
+    const targetResult = await resolveCompareTargetsResult(
+      safeTokens,
+      (pin) => legacyTarget(pin, paramsMap)?.master
+    );
+    if (targetResult.degraded) {
+      throw new RateDataUnavailableError('compare targets', {
+        message: 'item target resolution degraded during compare lookup',
+      });
+    }
+    rawItemTargets = targetResult.targets;
+  } else {
+    rawItemTargets = await resolveCompareTargets(
+      safeTokens,
+      (pin) => legacyTarget(pin, paramsMap)?.master
+    );
+  }
   if (safeIsArray(rawItemTargets)) {
     return readItemComparison(
       rawItemTargets as { variantSlug: string; itemId: string | null }[]
@@ -1145,6 +1167,13 @@ export async function getRequestedComparison(
           slug: master,
           message: formatErrorMessage(err),
         });
+        if (strict) {
+          throw err instanceof RateDataUnavailableError
+            ? err
+            : new RateDataUnavailableError('compare alias', {
+                message: formatErrorMessage(err),
+              });
+        }
         return master;
       }
     })
@@ -1161,8 +1190,31 @@ export async function getRequestedComparison(
   return { products, resolvedSelection: null };
 }
 
-/** Initial columns and picker candidates for a visit to the compare page. */
-export async function getComparePageSelection(params: CompareSearchParams) {
+/** Read full comparison rows in URL order, without relying on the visitor's tray. */
+export async function getRequestedComparison(
+  tokens: readonly string[],
+  params: CompareSearchParams
+) {
+  return readRequestedComparison(tokens, params, false);
+}
+
+/**
+ * Strict companion to `getRequestedComparison` that fails closed with
+ * `RateDataUnavailableError` on degraded Item target resolution or alias
+ * lookup failures so edge-cached `/api/compare-selection` never caches a
+ * transient outage as a confirmed empty comparison (DOS/Rate#7080).
+ */
+export async function getRequestedComparisonStrict(
+  tokens: readonly string[],
+  params: CompareSearchParams
+) {
+  return readRequestedComparison(tokens, params, true);
+}
+
+async function readComparePageSelection(
+  params: CompareSearchParams,
+  strictItemGrouping: boolean
+) {
   const paramsMap = readParamsMap(params);
   const tokens = parseCompareSlugs(
     paramsMap.get('slugs') as string | string[] | undefined
@@ -1178,10 +1230,24 @@ export async function getComparePageSelection(params: CompareSearchParams) {
   // RATE_ITEM_MODEL on: collapse multiple storage variants of one Item in the
   // picker and tokenless defaults while keeping each standing variant's own
   // row fields for the 10-group matrix (#1820).
-  const rawGrouped: unknown =
-    resolvedSelection === null
-      ? rawCatalogCandidates
-      : await groupCatalogRowsByItem(rawCatalogCandidates);
+  let rawGrouped: unknown;
+  if (resolvedSelection === null) {
+    rawGrouped = rawCatalogCandidates;
+  } else if (
+    strictItemGrouping &&
+    typeof groupCatalogRowsByItemWithStatus === 'function'
+  ) {
+    const groupedResult =
+      await groupCatalogRowsByItemWithStatus(rawCatalogCandidates);
+    if (groupedResult.degraded && !isBuildOrUnconfiguredRateEnv()) {
+      throw new RateDataUnavailableError('compare item catalog grouping', {
+        message: 'item link lookup degraded during ISR revalidation',
+      });
+    }
+    rawGrouped = groupedResult.rows;
+  } else {
+    rawGrouped = await groupCatalogRowsByItem(rawCatalogCandidates);
+  }
   const groupedCandidates: ItemCatalogRow[] =
     rawGrouped === rawCatalogCandidates
       ? rawCatalogCandidates
@@ -1273,4 +1339,21 @@ export async function getComparePageSelection(params: CompareSearchParams) {
     hasExplicitEmpty,
     resolvedSelection,
   };
+}
+
+/** Initial columns and picker candidates for a visit to the compare page. */
+export async function getComparePageSelection(params: CompareSearchParams) {
+  return readComparePageSelection(params, false);
+}
+
+/**
+ * Strict ISR companion to `getComparePageSelection` that fails closed with
+ * `RateDataUnavailableError` when item grouping degrades at runtime so cached
+ * `/compare` never persists ungrouped variant duplicates during an outage
+ * (DOS/Rate#7080).
+ */
+export async function getComparePageSelectionStrict(
+  params: CompareSearchParams
+) {
+  return readComparePageSelection(params, true);
 }

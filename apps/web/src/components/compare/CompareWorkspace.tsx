@@ -85,6 +85,7 @@ import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  isCanonicalCategorySlug,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
@@ -97,6 +98,7 @@ import {
   resolveProductImageUrl,
   usableImageUrls,
 } from '@/lib/rate-domain-shell';
+import { compareCategoryParam } from '@/lib/compare-params';
 import {
   buildPopular1v1BattlesForCategory,
   rankMasterProductsForLeaderboard,
@@ -172,6 +174,7 @@ import {
   canonicalVersusOrder,
   isParseableVersusPair,
   itemSlugFromProductAnswer,
+  parseCompareToken,
   productFromProductAnswer,
   versusHref,
 } from '@/lib/item-compare';
@@ -1932,6 +1935,377 @@ export function parseCompareAutocompleteAnswer(
     }
   );
   return results;
+}
+
+const MAX_COMPARE_URL_QUERY_LENGTH = 8_192;
+const MAX_COMPARE_URL_CSV_LENGTH = 4_096;
+const MAX_COMPARE_URL_SLUG_LENGTH = 256;
+const MAX_COMPARE_VARIANT_HINTS = 16;
+const SAFE_COMPARE_URL_SLUG_RE = /^[a-zA-Z0-9._-]+$/;
+
+export interface ParsedCompareUrlSelection {
+  readonly slugs: string[];
+  readonly variantHints: Readonly<Record<string, string>>;
+  readonly category: CanonicalCategorySlug | null;
+  readonly hasExplicitEmpty: boolean;
+  readonly hasSelectionParams: boolean;
+  readonly selectionKey: string;
+  readonly rawPreset: string | null;
+  readonly rawWeights: string | null;
+}
+
+export type CompareCategoryFetchResult =
+  | { readonly status: 'ok'; readonly products: CompareProductTitleInput[] }
+  | { readonly status: 'aborted' }
+  | { readonly status: 'error' };
+
+export type CompareSelectionFetchResult =
+  | {
+      readonly status: 'ok';
+      readonly products: CompareProductTitleInput[];
+      readonly itemSlugBySlug: Readonly<Record<string, string>> | null;
+    }
+  | { readonly status: 'aborted' }
+  | { readonly status: 'error' };
+
+function isSafeCompareUrlToken(raw: string): boolean {
+  if (
+    !raw ||
+    raw.length > MAX_COMPARE_URL_SLUG_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    UNSAFE_OBJECT_KEYS.has(raw.toLowerCase())
+  ) {
+    return false;
+  }
+  const parsed = parseCompareToken(raw);
+  if (!parsed.slug || UNSAFE_OBJECT_KEYS.has(parsed.slug.toLowerCase())) {
+    return false;
+  }
+  if (!SAFE_COMPARE_URL_SLUG_RE.test(parsed.slug)) {
+    return false;
+  }
+  if (
+    parsed.variantKey &&
+    (UNSAFE_OBJECT_KEYS.has(parsed.variantKey.toLowerCase()) ||
+      !SAFE_COMPARE_URL_SLUG_RE.test(parsed.variantKey))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Pure client-side parser for `/compare` URL selection query parameters
+ * (`?slugs=`, `?cat=`, `?category=`, `?empty=`) when `/compare` is served from
+ * ISR without reading server `searchParams` (DOS/Rate#7080).
+ */
+export function parseCompareUrlSelection(
+  input: unknown
+): ParsedCompareUrlSelection {
+  const emptyResult: ParsedCompareUrlSelection = {
+    slugs: [],
+    variantHints: Object.create(null) as Record<string, string>,
+    category: null,
+    hasExplicitEmpty: false,
+    hasSelectionParams: false,
+    selectionKey: '',
+    rawPreset: null,
+    rawWeights: null,
+  };
+  if (input === null || input === undefined) return emptyResult;
+
+  try {
+    let params: URLSearchParams;
+    if (typeof input === 'string') {
+      const trimmed = input.trim();
+      if (!trimmed) return emptyResult;
+      const withoutQuestion = trimmed.startsWith('?')
+        ? trimmed.slice(1)
+        : trimmed;
+      if (!withoutQuestion) return emptyResult;
+      params = new URLSearchParams(
+        withoutQuestion.slice(0, MAX_COMPARE_URL_QUERY_LENGTH)
+      );
+    } else if (
+      typeof URLSearchParams === 'function' &&
+      input instanceof URLSearchParams
+    ) {
+      params = input;
+    } else {
+      return emptyResult;
+    }
+
+    const rawSlugs = params.get('slugs');
+    const slugs: string[] = [];
+    const seen = new Set<string>();
+    if (
+      typeof rawSlugs === 'string' &&
+      rawSlugs.length > 0 &&
+      !HAS_CONTROL_CHAR_RE.test(rawSlugs) &&
+      !HAS_LONE_SURROGATE_RE.test(rawSlugs)
+    ) {
+      const bounded = sliceUtf16Safe(rawSlugs, MAX_COMPARE_URL_CSV_LENGTH);
+      for (const part of bounded.split(',')) {
+        const token = part.trim();
+        if (!token || !isSafeCompareUrlToken(token) || seen.has(token)) {
+          continue;
+        }
+        seen.add(token);
+        slugs.push(token);
+        if (slugs.length >= MAX_COMPARE_ITEMS) break;
+      }
+    }
+
+    const rawCategory = compareCategoryParam({
+      category: params.get('category') ?? undefined,
+      cat: params.get('cat') ?? undefined,
+    });
+    const category =
+      rawCategory && isCanonicalCategorySlug(rawCategory) ? rawCategory : null;
+
+    const rawEmpty = params.get('empty');
+    const cleanedEmpty =
+      typeof rawEmpty === 'string' &&
+      rawEmpty.length <= 32 &&
+      !HAS_CONTROL_CHAR_RE.test(rawEmpty) &&
+      !HAS_LONE_SURROGATE_RE.test(rawEmpty)
+        ? rawEmpty.trim().toLowerCase()
+        : '';
+    const hasExplicitEmpty =
+      slugs.length === 0 && (cleanedEmpty === '1' || cleanedEmpty === 'true');
+
+    const variantHints = Object.create(null) as Record<string, string>;
+    const hintKeyParts: string[] = [];
+    let hintCount = 0;
+    for (const [key, value] of params.entries()) {
+      if (hintCount >= MAX_COMPARE_VARIANT_HINTS) break;
+      if (
+        !key.startsWith('variant.') ||
+        key.length > MAX_COMPARE_URL_SLUG_LENGTH + 8 ||
+        UNSAFE_OBJECT_KEYS.has(key.toLowerCase()) ||
+        HAS_CONTROL_CHAR_RE.test(key) ||
+        HAS_LONE_SURROGATE_RE.test(key)
+      ) {
+        continue;
+      }
+      if (
+        typeof value !== 'string' ||
+        !value.trim() ||
+        value.length > MAX_COMPARE_URL_SLUG_LENGTH ||
+        HAS_CONTROL_CHAR_RE.test(value) ||
+        HAS_LONE_SURROGATE_RE.test(value)
+      ) {
+        continue;
+      }
+      const trimmedVal = value.trim();
+      setOwnProperty(variantHints, key, trimmedVal);
+      hintKeyParts.push(`${key}=${trimmedVal}`);
+      hintCount += 1;
+    }
+    hintKeyParts.sort();
+
+    const hasSelectionParams =
+      slugs.length > 0 || category !== null || hasExplicitEmpty;
+    const hintSuffix =
+      hintKeyParts.length > 0 ? `|${hintKeyParts.join('&')}` : '';
+    const selectionKey =
+      slugs.length > 0
+        ? `slugs:${slugs.join(',')}${hintSuffix}`
+        : hasExplicitEmpty
+          ? `empty:${category ?? ''}`
+          : category
+            ? `cat:${category}`
+            : '';
+
+    const rawPreset = params.get('preset');
+    const rawWeights = params.get('weights');
+
+    return {
+      slugs,
+      variantHints,
+      category,
+      hasExplicitEmpty,
+      hasSelectionParams,
+      selectionKey,
+      rawPreset:
+        typeof rawPreset === 'string' &&
+        !HAS_CONTROL_CHAR_RE.test(rawPreset) &&
+        !HAS_LONE_SURROGATE_RE.test(rawPreset)
+          ? rawPreset
+          : null,
+      rawWeights:
+        typeof rawWeights === 'string' &&
+        !HAS_CONTROL_CHAR_RE.test(rawWeights) &&
+        !HAS_LONE_SURROGATE_RE.test(rawWeights)
+          ? rawWeights
+          : null,
+    };
+  } catch {
+    return emptyResult;
+  }
+}
+
+export function hasCompareUrlSelectionParams(input: unknown): boolean {
+  return parseCompareUrlSelection(input).hasSelectionParams;
+}
+
+export async function fetchCompareSelectionFromApi(
+  slugs: readonly string[],
+  variantHints: Readonly<Record<string, string>>,
+  locale: string,
+  signal: AbortSignal,
+  isCancelled: () => boolean = () => false
+): Promise<CompareSelectionFetchResult> {
+  if (isCancelled() || isCompareSignalAborted(signal)) {
+    return { status: 'aborted' };
+  }
+  const query = new URLSearchParams();
+  query.set('slugs', slugs.join(','));
+  query.set('locale', toFormatLocale(locale));
+  for (const [key, value] of Object.entries(variantHints)) {
+    if (key.startsWith('variant.') && typeof value === 'string' && value) {
+      query.set(key, value);
+    }
+  }
+  let fetchPromise: Promise<Response>;
+  try {
+    fetchPromise = Promise.resolve(
+      fetch(`/api/compare-selection?${query.toString()}`, {
+        signal,
+        redirect: 'error',
+      })
+    );
+  } catch (syncErr) {
+    fetchPromise = Promise.reject(syncErr);
+  }
+
+  try {
+    const racedFetch = await raceCompareWithSignal(fetchPromise, signal);
+    if (racedFetch.aborted || isCancelled() || isCompareSignalAborted(signal)) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noopCompare);
+      return { status: 'aborted' };
+    }
+    const bounded = await readBoundedCompareJsonResponse(
+      racedFetch.value,
+      signal
+    );
+    if (!bounded.ok) {
+      return bounded.aborted || isCancelled() || isCompareSignalAborted(signal)
+        ? { status: 'aborted' }
+        : { status: 'error' };
+    }
+    if (
+      !isPlainRecord(bounded.value) ||
+      hasCompareUnsafeOwnKey(bounded.value)
+    ) {
+      return { status: 'error' };
+    }
+    const okProp = readSafeOwnPropStrict(bounded.value, 'ok');
+    const productsProp = readSafeOwnPropStrict(bounded.value, 'products');
+    if (
+      !okProp.ok ||
+      okProp.value !== true ||
+      !productsProp.ok ||
+      !safeIsArray(productsProp.value)
+    ) {
+      return { status: 'error' };
+    }
+    const products: CompareProductTitleInput[] = [];
+    forEachOwnArrayEntry(productsProp.value, MAX_COMPARE_ITEMS, (entry) => {
+      if (!isPlainRecord(entry) || hasCompareUnsafeOwnKey(entry)) return;
+      const slugProp = readSafeOwnPropStrict(entry, 'slug');
+      if (
+        !slugProp.ok ||
+        typeof slugProp.value !== 'string' ||
+        !slugProp.value.trim()
+      ) {
+        return;
+      }
+      products.push(entry as unknown as CompareProductTitleInput);
+    });
+    const itemSlugProp = readSafeOwnPropStrict(bounded.value, 'itemSlugBySlug');
+    let itemSlugBySlug: Record<string, string> | null = null;
+    if (
+      itemSlugProp.ok &&
+      isPlainRecord(itemSlugProp.value) &&
+      !hasCompareUnsafeOwnKey(itemSlugProp.value)
+    ) {
+      const safeMap: Record<string, string> = {};
+      for (const [k, v] of Object.entries(itemSlugProp.value)) {
+        if (
+          k &&
+          !UNSAFE_OBJECT_KEYS.has(k.toLowerCase()) &&
+          typeof v === 'string' &&
+          v.trim()
+        ) {
+          setOwnProperty(safeMap, k, v);
+        }
+      }
+      itemSlugBySlug = safeMap;
+    }
+    return { status: 'ok', products, itemSlugBySlug };
+  } catch {
+    return isCompareSignalAborted(signal) || isCancelled()
+      ? { status: 'aborted' }
+      : { status: 'error' };
+  }
+}
+
+export async function fetchCompareCategoryProducts(
+  category: CanonicalCategorySlug,
+  locale: string,
+  signal: AbortSignal,
+  isCancelled: () => boolean = () => false
+): Promise<CompareCategoryFetchResult> {
+  if (isCancelled() || isCompareSignalAborted(signal)) {
+    return { status: 'aborted' };
+  }
+  let fetchPromise: Promise<Response>;
+  try {
+    fetchPromise = Promise.resolve(
+      fetch(
+        `/api/v1/rate/products?category=${encodeURIComponent(category)}&limit=${MAX_COMPARE_AUTOCOMPLETE_ITEMS}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
+        { signal, redirect: 'error' }
+      )
+    );
+  } catch (syncErr) {
+    fetchPromise = Promise.reject(syncErr);
+  }
+
+  try {
+    const racedFetch = await raceCompareWithSignal(fetchPromise, signal);
+    if (racedFetch.aborted || isCancelled() || isCompareSignalAborted(signal)) {
+      fetchPromise.then((lateRes) => {
+        cancelUnreadResponseBody(lateRes);
+      }, noopCompare);
+      return { status: 'aborted' };
+    }
+    const bounded = await readBoundedCompareJsonResponse(
+      racedFetch.value,
+      signal
+    );
+    if (!bounded.ok) {
+      return bounded.aborted || isCancelled() || isCompareSignalAborted(signal)
+        ? { status: 'aborted' }
+        : { status: 'error' };
+    }
+    const parsed = parseCompareAutocompleteAnswer(
+      bounded.value,
+      category,
+      locale
+    );
+    if (parsed === null) {
+      return { status: 'error' };
+    }
+    return { status: 'ok', products: parsed };
+  } catch {
+    return isCompareSignalAborted(signal) || isCancelled()
+      ? { status: 'aborted' }
+      : { status: 'error' };
+  }
 }
 
 export async function fetchCompareFullProductRow(
@@ -4298,28 +4672,25 @@ export function mergeCustomFieldsCompareGroup(
   ];
 }
 
-function CompareUrlWeightsSync({
-  categorySlug,
+function CompareUrlSelectionSync({
   onSync,
+  retryTick,
 }: {
-  readonly categorySlug: string;
   readonly onSync: (
-    cat: string,
-    rawPreset: string | null,
-    rawWeights: string | null
+    selection: ParsedCompareUrlSelection,
+    forceRetry?: boolean
   ) => void;
+  readonly retryTick: number;
 }) {
   const searchParams = useSearchParams();
-  const rawPreset = searchParams.get('preset');
-  const rawWeights = searchParams.get('weights');
-  const categorySlugRef = useRef(categorySlug);
+  const searchKey = searchParams.toString();
+  const lastRetryTickRef = useRef(retryTick);
   useEffect(() => {
-    categorySlugRef.current = categorySlug;
-  }, [categorySlug]);
-  useEffect(
-    () => onSync(categorySlugRef.current, rawPreset, rawWeights),
-    [rawPreset, rawWeights, onSync]
-  );
+    const forceRetry = lastRetryTickRef.current !== retryTick;
+    lastRetryTickRef.current = retryTick;
+    const parsed = parseCompareUrlSelection(searchKey);
+    onSync(parsed, forceRetry);
+  }, [searchKey, retryTick, onSync]);
   return null;
 }
 
@@ -4334,7 +4705,7 @@ const HEADER_DUPLICATE_MATRIX_ROW_IDS: ReadonlySet<string> = new Set([
 
 export default function CompareWorkspace({
   initialProducts,
-  catalogCandidates,
+  catalogCandidates: baseCatalogCandidates,
   initialCategory = 'smartphones',
   hasExplicitCategory = false,
   hasExplicitSlugs = false,
@@ -4350,6 +4721,37 @@ export default function CompareWorkspace({
   const router = useRouter();
   const specDict = useMemo(() => getSpecUiDictionary(locale), [locale]);
   const categoryTabs = useMemo(() => buildCategoryTabs(t), [t]);
+  const [urlCategoryCandidates, setUrlCategoryCandidates] = useState<
+    MasterProduct[]
+  >([]);
+  const catalogCandidates = useMemo(() => {
+    if (urlCategoryCandidates.length === 0) return baseCatalogCandidates;
+    const seen = new Set(baseCatalogCandidates.map((c) => c.slug));
+    const merged = [...baseCatalogCandidates];
+    for (const candidate of urlCategoryCandidates) {
+      if (candidate?.slug && !seen.has(candidate.slug)) {
+        seen.add(candidate.slug);
+        merged.push(candidate);
+      }
+    }
+    return merged;
+  }, [baseCatalogCandidates, urlCategoryCandidates]);
+  const lastHandledUrlSelectionKeyRef = useRef<string | null>(null);
+  const urlSelectionControllerRef = useRef<AbortController | null>(null);
+  const [isUrlSelectionPending, setIsUrlSelectionPending] = useState(() => {
+    if (layout !== 'compare' || typeof window === 'undefined') return false;
+    const parsed = parseCompareUrlSelection(window.location.search);
+    return (
+      parsed.slugs.length > 0 ||
+      (parsed.category !== null && !parsed.hasExplicitEmpty)
+    );
+  });
+  const [urlSelectionError, setUrlSelectionError] = useState(false);
+  const [urlSelectionRetryTick, setUrlSelectionRetryTick] = useState(0);
+  const pendingUrlWeightsRef = useRef<{
+    rawPreset: string | null;
+    rawWeights: string | null;
+  }>({ rawPreset: null, rawWeights: null });
   const [activeCategory, setActiveCategory] = useState<CanonicalCategorySlug>(
     () =>
       initialProducts.length > 0
@@ -4395,6 +4797,9 @@ export default function CompareWorkspace({
       mountedRef.current = false;
       remoteSearchGenerationRef.current += 1;
       copiedLinkSeqRef.current += 1;
+      urlSelectionControllerRef.current?.abort();
+      urlSelectionControllerRef.current = null;
+      lastHandledUrlSelectionKeyRef.current = null;
       clearCompareToastTimer(copiedLinkTimerRef);
       clearCompareToastTimer(watchedAllToastTimerRef);
     };
@@ -4504,20 +4909,8 @@ export default function CompareWorkspace({
     [layout]
   );
 
-  const handleCompareUrlWeightsSync = useCallback(
-    (cat: string, rawPreset: string | null, rawWeights: string | null) => {
-      const parsed = parseUseCaseWeightsFromParams(cat, {
-        preset: rawPreset ?? undefined,
-        weights: rawWeights ?? undefined,
-      });
-      setWeightMode(parsed.mode);
-      setCategoryWeights(parsed.weights);
-    },
-    []
-  );
-
   useEffect(() => {
-    if (layout !== 'compare') return;
+    if (layout !== 'compare' || isUrlSelectionPending) return;
     if (!canWeighCompare) {
       if (weightMode !== 'default' || showWeightSliders) {
         const defaults = defaultCategoryWeights(activeCategory);
@@ -4551,6 +4944,7 @@ export default function CompareWorkspace({
     }
   }, [
     layout,
+    isUrlSelectionPending,
     canWeighCompare,
     weightMode,
     categoryWeights,
@@ -5012,6 +5406,8 @@ export default function CompareWorkspace({
     showDiffOnly,
     weightMode,
     showWeightSliders,
+    isUrlSelectionPending,
+    urlSelectionError,
   ]);
 
   useEffect(() => {
@@ -5167,8 +5563,277 @@ export default function CompareWorkspace({
     };
   }, [storedProducts, locale, initialProducts]);
 
+  const layoutRef = useRef(layout);
+  const localeRef = useRef(locale);
+  const activeCategoryRef = useRef(activeCategory);
+  const initialCategoryRef = useRef(initialCategory);
+  const initialProductsRef = useRef(initialProducts);
+  const baseCatalogCandidatesRef = useRef(baseCatalogCandidates);
+  const versusSlugMapRef = useRef(versusSlugMap);
+  const itemSlugBySlugRef = useRef(itemSlugBySlug);
+  const clearReplaceModeRef = useRef(clearReplaceMode);
+  useEffect(() => {
+    layoutRef.current = layout;
+    localeRef.current = locale;
+    activeCategoryRef.current = activeCategory;
+    initialCategoryRef.current = initialCategory;
+    initialProductsRef.current = initialProducts;
+    baseCatalogCandidatesRef.current = baseCatalogCandidates;
+    versusSlugMapRef.current = versusSlugMap;
+    itemSlugBySlugRef.current = itemSlugBySlug;
+    clearReplaceModeRef.current = clearReplaceMode;
+  });
+
+  const handleCompareUrlSelectionSync = useCallback(
+    (selection: ParsedCompareUrlSelection, forceRetry = false) => {
+      if (layoutRef.current !== 'compare') return;
+      pendingUrlWeightsRef.current = {
+        rawPreset: selection.rawPreset,
+        rawWeights: selection.rawWeights,
+      };
+      if (!selection.hasSelectionParams) {
+        const hadNonEmptySelection =
+          lastHandledUrlSelectionKeyRef.current !== null &&
+          lastHandledUrlSelectionKeyRef.current !== '';
+        lastHandledUrlSelectionKeyRef.current = '';
+        urlSelectionControllerRef.current?.abort();
+        urlSelectionControllerRef.current = null;
+        setIsUrlSelectionPending(false);
+        setUrlSelectionError(false);
+        if (hadNonEmptySelection) {
+          // Navigating from ?slugs= or ?empty=1 back to bare /compare reuses
+          // the same ISR RSC props in Next 16, so explicitly restore defaults.
+          const defaultProducts = initialProductsRef.current;
+          const defaultCat =
+            defaultProducts.length > 0
+              ? getMasterProductCategorySlug(defaultProducts[0]!)
+              : initialCategoryRef.current;
+          const dedupedDefaults = dedupeCompareProductsByItem(
+            defaultProducts.filter(
+              (p) => getMasterProductCategorySlug(p) === defaultCat
+            ),
+            buildCompareVersusSlugMap(
+              [...baseCatalogCandidatesRef.current, ...defaultProducts],
+              itemSlugBySlugRef.current
+            )
+          );
+          const parsedWeights = parseUseCaseWeightsFromParams(defaultCat, {
+            preset: selection.rawPreset ?? undefined,
+            weights: selection.rawWeights ?? undefined,
+          });
+          clearReplaceModeRef.current();
+          prevSyncedCategoryRef.current = defaultCat;
+          setSpecsExpanded(false);
+          setActiveCategory(defaultCat);
+          setWeightMode(parsedWeights.mode);
+          setCategoryWeights(parsedWeights.weights);
+          setShowWeightSliders(false);
+          setProducts(dedupedDefaults);
+        } else {
+          const parsedWeights = parseUseCaseWeightsFromParams(
+            activeCategoryRef.current,
+            {
+              preset: selection.rawPreset ?? undefined,
+              weights: selection.rawWeights ?? undefined,
+            }
+          );
+          setWeightMode(parsedWeights.mode);
+          setCategoryWeights(parsedWeights.weights);
+        }
+        return;
+      }
+      if (
+        !forceRetry &&
+        lastHandledUrlSelectionKeyRef.current === selection.selectionKey
+      ) {
+        const parsedWeights = parseUseCaseWeightsFromParams(
+          activeCategoryRef.current,
+          {
+            preset: selection.rawPreset ?? undefined,
+            weights: selection.rawWeights ?? undefined,
+          }
+        );
+        setWeightMode(parsedWeights.mode);
+        setCategoryWeights(parsedWeights.weights);
+        return;
+      }
+      lastHandledUrlSelectionKeyRef.current = selection.selectionKey;
+      urlSelectionControllerRef.current?.abort();
+      const controller = new AbortController();
+      urlSelectionControllerRef.current = controller;
+      const activeLocale = localeRef.current;
+
+      if (selection.hasExplicitEmpty) {
+        const nextCat = selection.category ?? activeCategoryRef.current;
+        clearReplaceModeRef.current();
+        prevSyncedCategoryRef.current = nextCat;
+        setIsUrlSelectionPending(false);
+        setUrlSelectionError(false);
+        setActiveCategory(nextCat);
+        setProducts([]);
+        return;
+      }
+
+      if (selection.slugs.length > 0) {
+        setIsUrlSelectionPending(true);
+        setUrlSelectionError(false);
+        void (async () => {
+          const result = await fetchCompareSelectionFromApi(
+            selection.slugs,
+            selection.variantHints,
+            activeLocale,
+            controller.signal,
+            () => !mountedRef.current || controller.signal.aborted
+          );
+          if (controller.signal.aborted || !mountedRef.current) return;
+          if (result.status === 'aborted') return;
+          if (result.status === 'error') {
+            setIsUrlSelectionPending(false);
+            setUrlSelectionError(true);
+            return;
+          }
+
+          setUrlSelectionError(false);
+          if (result.products.length === 0) {
+            const nextCat = selection.category ?? initialCategoryRef.current;
+            const nextWeights = parseUseCaseWeightsFromParams(nextCat, {
+              preset: pendingUrlWeightsRef.current.rawPreset ?? undefined,
+              weights: pendingUrlWeightsRef.current.rawWeights ?? undefined,
+            });
+            clearReplaceModeRef.current();
+            prevSyncedCategoryRef.current = nextCat;
+            setSpecsExpanded(false);
+            setActiveCategory(nextCat);
+            setWeightMode(nextWeights.mode);
+            setCategoryWeights(nextWeights.weights);
+            setProducts([]);
+            setIsUrlSelectionPending(false);
+            return;
+          }
+
+          const formattedRows = result.products.map((row) =>
+            withResolvedCompareDisplayName(row, activeLocale, {
+              categorySlug: getMasterProductCategorySlug(row),
+            })
+          );
+          const targetCat = getMasterProductCategorySlug(formattedRows[0]!);
+          const sameCatRows = formattedRows.filter(
+            (row) => getMasterProductCategorySlug(row) === targetCat
+          );
+          const seenSlugs = new Set<string>();
+          const uniqueRows: MasterProduct[] = [];
+          for (const row of sameCatRows) {
+            if (!row.slug || seenSlugs.has(row.slug)) continue;
+            seenSlugs.add(row.slug);
+            fullRowsRef.current.set(row.slug, row);
+            uniqueRows.push(row);
+          }
+
+          if (result.itemSlugBySlug) {
+            const returnedMap = result.itemSlugBySlug;
+            setClientItemSlugs((prev) => ({ ...prev, ...returnedMap }));
+          }
+
+          const parsedWeights = parseUseCaseWeightsFromParams(targetCat, {
+            preset: pendingUrlWeightsRef.current.rawPreset ?? undefined,
+            weights: pendingUrlWeightsRef.current.rawWeights ?? undefined,
+          });
+
+          clearReplaceModeRef.current();
+          prevSyncedCategoryRef.current = targetCat;
+          setSpecsExpanded(false);
+          setActiveCategory(targetCat);
+          setWeightMode(parsedWeights.mode);
+          setCategoryWeights(parsedWeights.weights);
+          setProducts(uniqueRows);
+          setIsUrlSelectionPending(false);
+        })();
+        return;
+      }
+
+      if (selection.category) {
+        const nextCat = selection.category;
+        const pool = baseCatalogCandidatesRef.current;
+        const localDefaults = pickCompareCategoryDefaults(
+          pool,
+          nextCat,
+          versusSlugMapRef.current,
+          3
+        );
+        const parsedWeights = parseUseCaseWeightsFromParams(nextCat, {
+          preset: selection.rawPreset ?? undefined,
+          weights: selection.rawWeights ?? undefined,
+        });
+        clearReplaceModeRef.current();
+        prevSyncedCategoryRef.current = nextCat;
+        setSpecsExpanded(false);
+        setUrlSelectionError(false);
+        setActiveCategory(nextCat);
+        setWeightMode(parsedWeights.mode);
+        setCategoryWeights(parsedWeights.weights);
+        setProducts(localDefaults);
+        if (localDefaults.length >= 3) {
+          setIsUrlSelectionPending(false);
+          return;
+        }
+        setIsUrlSelectionPending(true);
+        void (async () => {
+          const catResult = await fetchCompareCategoryProducts(
+            nextCat,
+            activeLocale,
+            controller.signal,
+            () => !mountedRef.current || controller.signal.aborted
+          );
+          if (controller.signal.aborted || !mountedRef.current) return;
+          if (catResult.status === 'aborted') return;
+          if (catResult.status === 'error') {
+            setIsUrlSelectionPending(false);
+            setUrlSelectionError(true);
+            return;
+          }
+          const fetchedRows = catResult.products;
+          if (fetchedRows.length > 0) {
+            setUrlCategoryCandidates((prev) => {
+              const seen = new Set(prev.map((p) => p.slug));
+              const next = [...prev];
+              for (const row of fetchedRows) {
+                if (row.slug && !seen.has(row.slug)) {
+                  seen.add(row.slug);
+                  next.push(row);
+                }
+              }
+              return next;
+            });
+            const mergedPool = [
+              ...baseCatalogCandidatesRef.current,
+              ...fetchedRows,
+            ];
+            const nextDefaults = pickCompareCategoryDefaults(
+              mergedPool,
+              nextCat,
+              buildCompareVersusSlugMap(mergedPool, itemSlugBySlugRef.current),
+              3
+            );
+            if (nextDefaults.length > 0) {
+              setProducts(nextDefaults);
+            }
+          }
+          setIsUrlSelectionPending(false);
+        })();
+      }
+    },
+    []
+  );
+
   // Sync local products state when server initialProducts prop updates (e.g. Back/Forward navigation)
   useEffect(() => {
+    if (
+      layout === 'compare' &&
+      typeof window !== 'undefined' &&
+      hasCompareUrlSelectionParams(window.location.search)
+    ) {
+      return;
+    }
     const first = initialProducts[0];
     if (!first && !hasExplicitSlugs && !hasExplicitEmpty) return;
     const cat = first ? getMasterProductCategorySlug(first) : initialCategory;
@@ -5203,6 +5868,7 @@ export default function CompareWorkspace({
           )
     );
   }, [
+    layout,
     initialProducts,
     initialCategory,
     hasExplicitSlugs,
@@ -5216,16 +5882,33 @@ export default function CompareWorkspace({
     if (restoredTrayRef.current) return;
     restoredTrayRef.current = true;
 
-    if (!hasExplicitSlugs && !hasExplicitEmpty) {
+    const urlSelection =
+      layout === 'compare' && typeof window !== 'undefined'
+        ? parseCompareUrlSelection(window.location.search)
+        : null;
+    const hasExplicitUrlSlugsOrEmpty = Boolean(
+      urlSelection &&
+      (urlSelection.slugs.length > 0 || urlSelection.hasExplicitEmpty)
+    );
+
+    if (!hasExplicitSlugs && !hasExplicitEmpty && !hasExplicitUrlSlugsOrEmpty) {
+      const explicitCat = hasExplicitCategory
+        ? initialCategory
+        : (urlSelection?.category ?? null);
       const restored = resolveCompareTrayRestore(
         getCompareTray(),
         catalogCandidates,
         itemSlugBySlug,
-        hasExplicitCategory ? initialCategory : null
+        explicitCat
       );
       if (restored) {
+        urlSelectionControllerRef.current?.abort();
+        urlSelectionControllerRef.current = null;
+        setIsUrlSelectionPending(false);
+        setUrlSelectionError(false);
         setActiveCategory(restored.activeCategory);
         setProducts(restored.products);
+        lastHandledUrlSelectionKeyRef.current = `slugs:${restored.slugsCsv}`;
         let restoredQuery = `?cat=${encodeURIComponent(restored.activeCategory)}&slugs=${restored.slugsCsv}`;
         if (
           typeof window !== 'undefined' &&
@@ -5302,6 +5985,13 @@ export default function CompareWorkspace({
     const baseQuery = slugsCsv
       ? `?slugs=${slugsCsv}`
       : `?category=${targetCat}&empty=1`;
+    lastHandledUrlSelectionKeyRef.current = slugsCsv
+      ? `slugs:${slugsCsv}`
+      : `empty:${targetCat}`;
+    urlSelectionControllerRef.current?.abort();
+    urlSelectionControllerRef.current = null;
+    setIsUrlSelectionPending(false);
+    setUrlSelectionError(false);
     let finalQuery = baseQuery;
     if (targetCat !== activeCategory || sameCategoryProducts.length < 2) {
       const nextDefaults = defaultCategoryWeights(targetCat);
@@ -7866,15 +8556,48 @@ export default function CompareWorkspace({
   return (
     <div className="min-w-0 max-w-full">
       <Suspense fallback={null}>
-        <CompareUrlWeightsSync
-          categorySlug={activeCategory}
-          onSync={handleCompareUrlWeightsSync}
+        <CompareUrlSelectionSync
+          onSync={handleCompareUrlSelectionSync}
+          retryTick={urlSelectionRetryTick}
         />
       </Suspense>
-      {controlsBlock}
-      {popularBlock}
-      {summaryBlock}
-      {matrixBlock}
+      {urlSelectionError ? (
+        <div
+          role="alert"
+          data-testid="compare-url-selection-error"
+          className="mb-[16px] flex flex-wrap items-center justify-between gap-[12px] rounded-[12px] border border-border-subtle bg-elevated px-[16px] py-[12px] text-[14px] text-fg-primary"
+        >
+          <span>{t('urlSelectionLoadError')}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setUrlSelectionRetryTick((n) => n + 1)}
+          >
+            {t('urlSelectionRetry')}
+          </Button>
+        </div>
+      ) : isUrlSelectionPending ? (
+        <Card
+          data-testid="compare-url-selection-loading"
+          aria-busy="true"
+          className="min-h-[420px] p-[20px]"
+        >
+          <div className="mb-[16px] h-[28px] w-[240px] animate-pulse rounded-[8px] bg-elevated" />
+          <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 lg:grid-cols-3">
+            <div className="h-[220px] animate-pulse rounded-[12px] bg-elevated" />
+            <div className="h-[220px] animate-pulse rounded-[12px] bg-elevated" />
+            <div className="hidden h-[220px] animate-pulse rounded-[12px] bg-elevated lg:block" />
+          </div>
+        </Card>
+      ) : (
+        <>
+          {controlsBlock}
+          {popularBlock}
+          {summaryBlock}
+          {matrixBlock}
+        </>
+      )}
     </div>
   );
 }

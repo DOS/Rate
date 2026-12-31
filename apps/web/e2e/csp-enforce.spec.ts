@@ -23,6 +23,7 @@ import { expect, test } from '@playwright/test';
 const CACHED_PUBLIC_ROUTES = [
   '/',
   '/categories',
+  '/compare',
   '/deals',
   '/leaderboard',
   '/merchants',
@@ -31,7 +32,6 @@ const CACHED_PUBLIC_ROUTES = [
 const DYNAMIC_PUBLIC_ROUTES = [
   '/smartphones',
   '/businesses',
-  '/compare',
   '/inspect',
 ] as const;
 

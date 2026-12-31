@@ -60,6 +60,7 @@ const PRIVATE_DISALLOW_PATHS = [
   '/api/alerts',
   '/api/v1/auth',
   '/api/csp-report',
+  '/api/compare-selection$',
   '/api/deals-rows$',
   '/api/leaderboard-rows$',
   '/api/reviews/',

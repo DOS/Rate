@@ -3524,7 +3524,6 @@ async function runTrustAndMerchantsJsonLdSuite() {
         () =>
           ComparePhonesPage({
             params: Promise.resolve({ locale: 'en' }),
-            searchParams: Promise.resolve({}),
           }),
         'CollectionPage',
         '/compare',
