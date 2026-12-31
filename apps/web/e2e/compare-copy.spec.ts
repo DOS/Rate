@@ -10,7 +10,7 @@ const PAGES = [
   },
   {
     path: '/compare/iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb',
-    radarRow: 'versus-radar-row',
+    radarRow: 'compare-radar-row',
   },
 ];
 
@@ -27,8 +27,24 @@ for (const locale of ['vi', 'en']) {
         ]);
       expect((await page.goto(path))?.status()).toBe(200);
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
+      // On /compare/[versus], LazyCompareWorkspace mounts once its sentinel
+      // nears the viewport, so scroll it into view before checking the row.
+      await page.evaluate(() => {
+        const sentinel = document.querySelector<HTMLElement>(
+          '[data-lazy-section="compare-workspace"]'
+        );
+        if (!sentinel) return;
+        const rect = sentinel.getBoundingClientRect();
+        const targetY = Math.max(
+          0,
+          window.scrollY + rect.top - Math.round(window.innerHeight * 0.5)
+        );
+        window.scrollTo({ top: targetY, behavior: 'instant' });
+      });
       // The price signal row is rendered, so the check below covers it.
-      await expect(page.getByTestId(radarRow)).toBeVisible();
+      await expect(page.getByTestId(radarRow)).toBeVisible({
+        timeout: 15_000,
+      });
       // CSS uppercases some eyebrows, so compare in lower case.
       const text = (await page.locator('body').innerText()).toLowerCase();
       for (const jargon of JARGON) expect(text).not.toContain(jargon);

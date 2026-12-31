@@ -636,9 +636,10 @@ async function main() {
         html.includes('rate-scoreboard-dark'),
         `${locale}: renders scoreboard SSR facade dark card`
       );
-      assert.ok(
+      assert.equal(
         html.includes('data-testid="versus-radar-row"'),
-        `${locale}: renders scoreboard SSR facade radar row`
+        false,
+        `${locale}: scoreboard SSR facade must not duplicate versus-radar-row (DOS/Rate#7034)`
       );
       assert.ok(
         html.includes('data-testid="versus-switcher-stub"'),
