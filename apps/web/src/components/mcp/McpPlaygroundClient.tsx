@@ -3325,7 +3325,13 @@ export default function McpPlaygroundClient({
                     copy.digestCopiedOutputAnnouncement
                   )
                 }
-                aria-label={copy.digestCopyOutputAriaLabel}
+                aria-label={
+                  copyState?.target === 'digest-output'
+                    ? copyState.ok
+                      ? copy.copiedLabel
+                      : copy.copyFailedLabel
+                    : copy.digestCopyOutputAriaLabel
+                }
                 className="min-h-[44px]"
               >
                 {copyState?.target === 'digest-output' && copyState.ok ? (
@@ -3469,7 +3475,13 @@ export default function McpPlaygroundClient({
                   copy.copiedConfigAnnouncement
                 )
               }
-              aria-label={`${copy.copyConfigAriaPrefix} ${selectedClient.label}`}
+              aria-label={
+                copyState?.target === 'config'
+                  ? copyState.ok
+                    ? copy.copiedLabel
+                    : copy.copyFailedLabel
+                  : `${copy.copyConfigAriaPrefix} ${selectedClient.label}`
+              }
               className="min-h-[44px] shrink-0"
             >
               {copyState?.target === 'config' && copyState.ok ? (
