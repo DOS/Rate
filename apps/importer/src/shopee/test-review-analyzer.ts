@@ -9,6 +9,8 @@ import { readFileSync } from 'node:fs';
 import {
   AiReviewAnalyzer,
   BURST_AUDITOR_DETECTOR,
+  CROSS_REVIEW_SEEDING_DETECTOR,
+  REVIEW_LAYER1_GATE_DETECTOR,
   accountAgeBucket,
   assessReview6Axes,
   compute6AxisWeightBreakdown,
@@ -725,10 +727,12 @@ async function run() {
       false,
       'When .rpc() is provided, master_products rating is updated exclusively by SQL RPC'
     );
-    // 6c. Flags written by the burst auditor (DOS/Rate#322) and by the community
-    // review RPC survive re-analysis.
+    // 6c. Flags written by the burst auditor (DOS/Rate#322), the cross-review
+    // seeding auditor, the Layer 1 gate, and the community review RPC survive re-analysis.
     assert.deepEqual(flagReads[0]!.detectors, [
       BURST_AUDITOR_DETECTOR,
+      CROSS_REVIEW_SEEDING_DETECTOR,
+      REVIEW_LAYER1_GATE_DETECTOR,
       'rate-community-guard',
       'rate-jreviews-guard',
     ]);
