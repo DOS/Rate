@@ -2763,6 +2763,7 @@ export default function ShoppingIntentPanel({
   const lastFailedRetryPayloadRef = useRef<ShoppingIntentRetryPayload | null>(
     null
   );
+  const goalInputRef = useRef<HTMLInputElement | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const compareFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -2969,8 +2970,6 @@ export default function ShoppingIntentPanel({
             lastFailedRetryPayloadRef.current =
               nextAction === 'check_all' ? { kind: 'check_all' } : null;
           } else if (outcome.ok && options?.manual) {
-            setLastFailedAction(null);
-            lastFailedRetryPayloadRef.current = null;
             const totalPausedSkipped =
               (options.pausedCount ?? 0) + outcome.skippedPausedCount;
             if (totalPausedSkipped > 0) {
@@ -3528,7 +3527,7 @@ export default function ShoppingIntentPanel({
       isMatching ||
       isBatchChecking;
     const payload = lastFailedRetryPayloadRef.current;
-    dispatchShoppingIntentRetryAction({
+    const dispatched = dispatchShoppingIntentRetryAction({
       errorKind,
       lastFailedAction,
       isBusy,
@@ -3555,6 +3554,9 @@ export default function ShoppingIntentPanel({
         },
       },
     });
+    if (dispatched) {
+      goalInputRef.current?.focus({ preventScroll: true });
+    }
   };
 
   const handleToggleSavedAlerts = (item: SavedShoppingIntent) => {
@@ -4093,6 +4095,7 @@ export default function ShoppingIntentPanel({
               {t('intentInputLabel')}
             </label>
             <Input
+              ref={goalInputRef}
               id={`${sectionId}-goal-input`}
               type="text"
               maxLength={MAX_SHOPPING_INTENT_QUERY_LENGTH}

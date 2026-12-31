@@ -389,6 +389,16 @@ describe('shopping-intent error retry source contracts', () => {
     assert.match(source, /data-testid="shopping-intent-error-retry-btn"/);
     assert.match(source, /aria-disabled=\{isMatching \|\| isBatchChecking\}/);
     assert.match(source, /isMatchingRef\.current = true;/);
+    assert.match(
+      source,
+      /goalInputRef\.current\?\.focus\(\{ preventScroll: true \}\)/
+    );
+    const batchSuccessMatch = source.match(
+      /else if \(outcome\.ok && options\?\.manual\) \{([\s\S]*?)\n {10}\}/
+    );
+    assert.ok(batchSuccessMatch, 'expected manual batch success branch');
+    assert.doesNotMatch(batchSuccessMatch[1]!, /setLastFailedAction\(/);
+    assert.doesNotMatch(batchSuccessMatch[1]!, /lastFailedRetryPayloadRef/);
     assert.doesNotMatch(source, /[\u2013\u2014]/);
   });
 });
