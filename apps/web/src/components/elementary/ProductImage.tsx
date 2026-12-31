@@ -145,6 +145,24 @@ export function clearFailedProductImageUrls(): void {
   notifyFailedImageCacheListeners();
 }
 
+export interface LoadedProductImageState {
+  readonly src: string | null;
+  readonly url: string;
+}
+
+/**
+ * Returns the instance's loaded URL only when it belongs to the currently
+ * requested source so a reused unkeyed ProductImage never sticks to a previous
+ * selection (e.g. switching thumbnails in ProductHeroGallery).
+ */
+export function resolveScopedLoadedProductImageUrl(
+  loaded: LoadedProductImageState | null,
+  requestedSrc: string | null
+): string | null {
+  if (!loaded || requestedSrc === null) return null;
+  return loaded.src === requestedSrc ? loaded.url : null;
+}
+
 /**
  * Picks the first candidate not rejected locally or by a fresh entry in the
  * client-only failed-URL cache. Falls back to `nextUnfailedImage` outside a
@@ -153,10 +171,18 @@ export function clearFailedProductImageUrls(): void {
 export function pickClientProductImageCandidate(
   candidates: readonly string[],
   failed: readonly string[],
-  now = Date.now()
+  now = Date.now(),
+  loadedUrl?: string | null
 ): string | null {
   if (!isBrowserEnv()) {
     return nextUnfailedImage(candidates, failed);
+  }
+  if (
+    loadedUrl &&
+    candidates.includes(loadedUrl) &&
+    !failed.includes(loadedUrl)
+  ) {
+    return loadedUrl;
   }
   for (const candidate of candidates) {
     if (!failed.includes(candidate) && !isFailedEntryFresh(candidate, now)) {
@@ -358,17 +384,23 @@ export default function ProductImage({
   ...imgProps
 }: ProductImageProps) {
   const [failed, setFailed] = useState<readonly string[]>([]);
+  const [loaded, setLoaded] = useState<LoadedProductImageState | null>(null);
   // When a `srcSet` entry fails (e.g. a CDN-resized hero rendition), drop
   // `srcSet` first and retry the original `src` before advancing to fallbacks.
   const [srcSetFailedFor, setSrcSetFailedFor] = useState<string | null>(null);
   const ref = useRef<HTMLImageElement>(null);
   const { safeSrc, safeResizedPrimary, candidates } =
     resolveProductImageCandidates(src, fallbackSrcs, resizeWidth);
+  const requestedSrc = safeSrc ?? candidates[0] ?? null;
+  const loadedUrl = resolveScopedLoadedProductImageUrl(loaded, requestedSrc);
   // Server and initial hydration use `nextUnfailedImage` deterministically;
-  // post-mount client renders skip URLs already recorded in the failed cache.
+  // post-mount client renders skip URLs already recorded in the failed cache,
+  // while preserving an instance's already-loaded healthy URL for the same
+  // requested source.
   const current = useSyncExternalStore(
     subscribeFailedImageCache,
-    () => pickClientProductImageCandidate(candidates, failed),
+    () =>
+      pickClientProductImageCandidate(candidates, failed, undefined, loadedUrl),
     () => nextUnfailedImage(candidates, failed)
   );
   const safeSrcSet =
@@ -382,17 +414,26 @@ export default function ProductImage({
 
   useEffect(() => {
     const el = ref.current;
-    if (current && el && el.complete && el.naturalWidth === 0) {
+    if (!current || !el || !el.complete) return;
+    if (el.naturalWidth > 0) {
+      setLoaded((prev) =>
+        prev?.src === requestedSrc && prev.url === current
+          ? prev
+          : { src: requestedSrc, url: current }
+      );
+    } else if (el.naturalWidth === 0) {
       if (safeSrcSet) {
         setSrcSetFailedFor(current);
+        setLoaded((prev) => (prev?.url === current ? null : prev));
       } else {
         rememberFailedProductImageUrl(current);
         setFailed((prev) =>
           prev.includes(current) ? prev : [...prev, current]
         );
+        setLoaded((prev) => (prev?.url === current ? null : prev));
       }
     }
-  }, [current, safeSrcSet]);
+  }, [current, requestedSrc, safeSrcSet]);
 
   const trimmedOfficialLogo =
     typeof officialLogoUrl === 'string' ? officialLogoUrl.trim() : '';
@@ -440,12 +481,22 @@ export default function ProductImage({
     }
     return placeholder;
   }
+  const handleLoad = (event: React.SyntheticEvent<HTMLImageElement>) => {
+    setLoaded((prev) =>
+      prev?.src === requestedSrc && prev.url === current
+        ? prev
+        : { src: requestedSrc, url: current }
+    );
+    imgProps.onLoad?.(event);
+  };
   const markFailed = () => {
     if (safeSrcSet) {
       setSrcSetFailedFor(current);
+      setLoaded((prev) => (prev?.url === current ? null : prev));
     } else {
       rememberFailedProductImageUrl(current);
       setFailed((prev) => (prev.includes(current) ? prev : [...prev, current]));
+      setLoaded((prev) => (prev?.url === current ? null : prev));
     }
   };
   const safeAlt = sanitizeText(imgProps.alt ?? '');
@@ -468,6 +519,7 @@ export default function ProductImage({
       ref={ref}
       srcSet={safeSrcSet}
       src={current}
+      onLoad={handleLoad}
       onError={markFailed}
     />
   );
