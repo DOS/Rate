@@ -983,7 +983,7 @@ export function NavbarDarkDynamic({
                 <li className="hidden! min-[992px]:inline-flex! items-center">
                   <NavbarUserMenu onNavigate={handleNavLinkClick} />
                 </li>
-                <li className="flex w-full items-center pt-[8px] min-[992px]:hidden!">
+                <li className="flex w-full! min-w-0! items-center pt-[8px] min-[992px]:hidden!">
                   <NavbarMobileAuth onNavigate={handleNavLinkClick} />
                 </li>
                 <li className="flex items-center min-[992px]:hidden!">

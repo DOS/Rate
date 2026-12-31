@@ -163,6 +163,13 @@ async function main() {
     let unsubscribeCalls = 0;
     const signOutScopes: Array<string | undefined> = [];
     let nextSignOutError: unknown = null;
+    let nextSignOutClearsSession = false;
+    let currentSession: { readonly user?: unknown } | null = {
+      user: {
+        email: 'buyer@rate.vn',
+        user_metadata: { full_name: 'Buyer One' },
+      },
+    };
     let authChangeCb:
       | ((event: string, session: { readonly user?: unknown } | null) => void)
       | null = null;
@@ -172,12 +179,7 @@ async function main() {
         async getSession() {
           return {
             data: {
-              session: {
-                user: {
-                  email: 'buyer@rate.vn',
-                  user_metadata: { full_name: 'Buyer One' },
-                },
-              },
+              session: currentSession,
             },
           };
         },
@@ -195,6 +197,10 @@ async function main() {
         },
         async signOut(options) {
           signOutScopes.push(options?.scope);
+          if (nextSignOutClearsSession) {
+            currentSession = null;
+            authChangeCb?.('SIGNED_OUT', null);
+          }
           return { error: nextSignOutError };
         },
       },
@@ -246,8 +252,9 @@ async function main() {
       initial: 'V',
     });
 
-    // 5c. signOut resolving with { error } preserves signed-in state & returns ok: false.
+    // 5c. signOut resolving with { error } while session remains active preserves signed-in state.
     nextSignOutError = new Error('network down');
+    nextSignOutClearsSession = false;
     const failedSignOut = await performNavbarSignOut();
     assert.deepEqual(failedSignOut, { ok: false });
     assert.deepEqual(signOutScopes, ['local']);
@@ -257,14 +264,27 @@ async function main() {
       initial: 'V',
     });
 
-    // 5d. signOut succeeding clears snapshot & returns ok: true.
-    nextSignOutError = null;
-    const okSignOut = await performNavbarSignOut();
-    assert.deepEqual(okSignOut, { ok: true });
+    // 5d. signOut resolving with { error } AFTER local session is already cleared (auth-js
+    // emits SIGNED_OUT before network call) treats missing session as signed out.
+    nextSignOutError = new Error('network offline');
+    nextSignOutClearsSession = true;
+    const localClearedSignOut = await performNavbarSignOut();
+    assert.deepEqual(localClearedSignOut, { ok: true });
     assert.deepEqual(signOutScopes, ['local', 'local']);
     assert.equal(getNavbarAuthUserSnapshot(), null);
 
-    // 5e. Unsubscribing one of two subscribers keeps listener alive; last tears down.
+    // 5e. signOut succeeding clears snapshot & returns ok: true.
+    emitAuth('SIGNED_IN', {
+      user: { email: 'vip2@rate.vn', user_metadata: { name: 'VIP Two' } },
+    });
+    nextSignOutError = null;
+    nextSignOutClearsSession = true;
+    const okSignOut = await performNavbarSignOut();
+    assert.deepEqual(okSignOut, { ok: true });
+    assert.deepEqual(signOutScopes, ['local', 'local', 'local']);
+    assert.equal(getNavbarAuthUserSnapshot(), null);
+
+    // 5f. Unsubscribing one of two subscribers keeps listener alive; last tears down.
     unsub1();
     assert.equal(unsubscribeCalls, 0);
     unsub2();

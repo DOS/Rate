@@ -268,10 +268,10 @@ export function resetNavbarAuthStoreForTests(): void {
 }
 
 /**
- * Signs out this device (`scope: 'local'`) so other devices keep their session
- * and local cookies are cleared even offline. Checks the returned `{ error }`
- * (auth-js resolves rather than throws on network/5xx errors) and keeps the
- * signed-in state when sign-out fails.
+ * Signs out this device (`scope: 'local'`) so other devices keep their session.
+ * Note that auth-js clears local storage and emits `SIGNED_OUT` before the
+ * network call, so a returned `{ error }` may still mean the local session is
+ * gone; re-check `getSession()` and treat a missing session as signed out.
  */
 export async function performNavbarSignOut(): Promise<{
   readonly ok: boolean;
@@ -283,6 +283,15 @@ export async function performNavbarSignOut(): Promise<{
     const supabase = await activeSupabaseLoader();
     const result = await supabase.auth.signOut({ scope: 'local' });
     if (result?.error) {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (!data?.session) {
+          setAuthUserSnapshot(null);
+          return { ok: true };
+        }
+      } catch {
+        // Keep signed-in state when session status cannot be confirmed.
+      }
       return { ok: false };
     }
     setAuthUserSnapshot(null);
@@ -506,7 +515,10 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
         aria-expanded={open}
         aria-controls={menuId}
         aria-label={triggerAriaLabel}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          setSignOutError(false);
+          setOpen((prev) => !prev);
+        }}
         onKeyDown={handleTriggerKeyDown}
         className="inline-flex h-9 min-h-[36px] shrink-0 cursor-pointer items-center gap-[5px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[8px] text-[13px] font-semibold text-fg-primary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-bg-elevated)] hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
       >
@@ -774,8 +786,8 @@ export function NavbarMobileAuth({ onNavigate }: NavbarMobileAuthProps) {
 
   if (user) {
     return (
-      <div className="flex w-full flex-col gap-[4px]">
-        <div className="flex w-full items-center justify-between gap-[8px] rounded-[8px] bg-[var(--rate-bg-elevated)] px-[10px] py-[8px]">
+      <div className="flex w-full min-w-0 flex-col gap-[4px]">
+        <div className="flex w-full min-w-0 items-center justify-between gap-[8px] rounded-[8px] bg-[var(--rate-bg-elevated)] px-[10px] py-[8px]">
           <div className="flex min-w-0 items-center gap-[8px]">
             <span
               aria-hidden="true"
