@@ -1950,7 +1950,14 @@ export interface ParsedCompareUrlSelection {
   readonly hasExplicitEmpty: boolean;
   readonly hasSelectionParams: boolean;
   readonly selectionKey: string;
+  readonly rawPreset: string | null;
+  readonly rawWeights: string | null;
 }
+
+export type CompareCategoryFetchResult =
+  | { readonly status: 'ok'; readonly products: CompareProductTitleInput[] }
+  | { readonly status: 'aborted' }
+  | { readonly status: 'error' };
 
 export type CompareSelectionFetchResult =
   | {
@@ -2003,6 +2010,8 @@ export function parseCompareUrlSelection(
     hasExplicitEmpty: false,
     hasSelectionParams: false,
     selectionKey: '',
+    rawPreset: null,
+    rawWeights: null,
   };
   if (input === null || input === undefined) return emptyResult;
 
@@ -2109,6 +2118,9 @@ export function parseCompareUrlSelection(
             ? `cat:${category}`
             : '';
 
+    const rawPreset = params.get('preset');
+    const rawWeights = params.get('weights');
+
     return {
       slugs,
       variantHints,
@@ -2116,6 +2128,18 @@ export function parseCompareUrlSelection(
       hasExplicitEmpty,
       hasSelectionParams,
       selectionKey,
+      rawPreset:
+        typeof rawPreset === 'string' &&
+        !HAS_CONTROL_CHAR_RE.test(rawPreset) &&
+        !HAS_LONE_SURROGATE_RE.test(rawPreset)
+          ? rawPreset
+          : null,
+      rawWeights:
+        typeof rawWeights === 'string' &&
+        !HAS_CONTROL_CHAR_RE.test(rawWeights) &&
+        !HAS_LONE_SURROGATE_RE.test(rawWeights)
+          ? rawWeights
+          : null,
     };
   } catch {
     return emptyResult;
@@ -2235,9 +2259,9 @@ export async function fetchCompareCategoryProducts(
   locale: string,
   signal: AbortSignal,
   isCancelled: () => boolean = () => false
-): Promise<CompareProductTitleInput[]> {
+): Promise<CompareCategoryFetchResult> {
   if (isCancelled() || isCompareSignalAborted(signal)) {
-    return [];
+    return { status: 'aborted' };
   }
   let fetchPromise: Promise<Response>;
   try {
@@ -2257,20 +2281,30 @@ export async function fetchCompareCategoryProducts(
       fetchPromise.then((lateRes) => {
         cancelUnreadResponseBody(lateRes);
       }, noopCompare);
-      return [];
+      return { status: 'aborted' };
     }
     const bounded = await readBoundedCompareJsonResponse(
       racedFetch.value,
       signal
     );
-    if (!bounded.ok || isCancelled() || isCompareSignalAborted(signal)) {
-      return [];
+    if (!bounded.ok) {
+      return bounded.aborted || isCancelled() || isCompareSignalAborted(signal)
+        ? { status: 'aborted' }
+        : { status: 'error' };
     }
-    return (
-      parseCompareAutocompleteAnswer(bounded.value, category, locale) ?? []
+    const parsed = parseCompareAutocompleteAnswer(
+      bounded.value,
+      category,
+      locale
     );
+    if (parsed === null) {
+      return { status: 'error' };
+    }
+    return { status: 'ok', products: parsed };
   } catch {
-    return [];
+    return isCompareSignalAborted(signal) || isCancelled()
+      ? { status: 'aborted' }
+      : { status: 'error' };
   }
 }
 
@@ -4638,31 +4672,6 @@ export function mergeCustomFieldsCompareGroup(
   ];
 }
 
-function CompareUrlWeightsSync({
-  categorySlug,
-  onSync,
-}: {
-  readonly categorySlug: string;
-  readonly onSync: (
-    cat: string,
-    rawPreset: string | null,
-    rawWeights: string | null
-  ) => void;
-}) {
-  const searchParams = useSearchParams();
-  const rawPreset = searchParams.get('preset');
-  const rawWeights = searchParams.get('weights');
-  const categorySlugRef = useRef(categorySlug);
-  useEffect(() => {
-    categorySlugRef.current = categorySlug;
-  }, [categorySlug]);
-  useEffect(
-    () => onSync(categorySlugRef.current, rawPreset, rawWeights),
-    [rawPreset, rawWeights, onSync]
-  );
-  return null;
-}
-
 function CompareUrlSelectionSync({
   onSync,
   retryTick,
@@ -4897,19 +4906,6 @@ export default function CompareWorkspace({
       );
     },
     [layout]
-  );
-
-  const handleCompareUrlWeightsSync = useCallback(
-    (cat: string, rawPreset: string | null, rawWeights: string | null) => {
-      pendingUrlWeightsRef.current = { rawPreset, rawWeights };
-      const parsed = parseUseCaseWeightsFromParams(cat, {
-        preset: rawPreset ?? undefined,
-        weights: rawWeights ?? undefined,
-      });
-      setWeightMode(parsed.mode);
-      setCategoryWeights(parsed.weights);
-    },
-    []
   );
 
   useEffect(() => {
@@ -5567,6 +5563,8 @@ export default function CompareWorkspace({
   const layoutRef = useRef(layout);
   const localeRef = useRef(locale);
   const activeCategoryRef = useRef(activeCategory);
+  const initialCategoryRef = useRef(initialCategory);
+  const initialProductsRef = useRef(initialProducts);
   const baseCatalogCandidatesRef = useRef(baseCatalogCandidates);
   const versusSlugMapRef = useRef(versusSlugMap);
   const itemSlugBySlugRef = useRef(itemSlugBySlug);
@@ -5575,6 +5573,8 @@ export default function CompareWorkspace({
     layoutRef.current = layout;
     localeRef.current = locale;
     activeCategoryRef.current = activeCategory;
+    initialCategoryRef.current = initialCategory;
+    initialProductsRef.current = initialProducts;
     baseCatalogCandidatesRef.current = baseCatalogCandidates;
     versusSlugMapRef.current = versusSlugMap;
     itemSlugBySlugRef.current = itemSlugBySlug;
@@ -5584,18 +5584,77 @@ export default function CompareWorkspace({
   const handleCompareUrlSelectionSync = useCallback(
     (selection: ParsedCompareUrlSelection, forceRetry = false) => {
       if (layoutRef.current !== 'compare') return;
+      pendingUrlWeightsRef.current = {
+        rawPreset: selection.rawPreset,
+        rawWeights: selection.rawWeights,
+      };
       if (!selection.hasSelectionParams) {
+        const hadNonEmptySelection =
+          lastHandledUrlSelectionKeyRef.current !== null &&
+          lastHandledUrlSelectionKeyRef.current !== '';
         lastHandledUrlSelectionKeyRef.current = '';
         urlSelectionControllerRef.current?.abort();
         urlSelectionControllerRef.current = null;
         setIsUrlSelectionPending(false);
         setUrlSelectionError(false);
+        if (hadNonEmptySelection) {
+          // Navigating from ?slugs= or ?empty=1 back to bare /compare reuses
+          // the same ISR RSC props in Next 16, so explicitly restore defaults.
+          const defaultProducts = initialProductsRef.current;
+          const defaultCat =
+            defaultProducts.length > 0
+              ? getMasterProductCategorySlug(defaultProducts[0]!)
+              : initialCategoryRef.current;
+          const dedupedDefaults = dedupeCompareProductsByItem(
+            defaultProducts.filter(
+              (p) => getMasterProductCategorySlug(p) === defaultCat
+            ),
+            buildCompareVersusSlugMap(
+              [...baseCatalogCandidatesRef.current, ...defaultProducts],
+              itemSlugBySlugRef.current
+            )
+          );
+          const parsedWeights = parseUseCaseWeightsFromParams(defaultCat, {
+            preset: selection.rawPreset ?? undefined,
+            weights: selection.rawWeights ?? undefined,
+          });
+          clearReplaceModeRef.current();
+          prevSyncedCategoryRef.current = defaultCat;
+          setSpecsExpanded(false);
+          setActiveCategory(defaultCat);
+          setWeightMode(parsedWeights.mode);
+          setCategoryWeights(parsedWeights.weights);
+          setShowWeightSliders(false);
+          setProducts(dedupedDefaults);
+        } else if (
+          selection.rawPreset !== null ||
+          selection.rawWeights !== null
+        ) {
+          const parsedWeights = parseUseCaseWeightsFromParams(
+            activeCategoryRef.current,
+            {
+              preset: selection.rawPreset ?? undefined,
+              weights: selection.rawWeights ?? undefined,
+            }
+          );
+          setWeightMode(parsedWeights.mode);
+          setCategoryWeights(parsedWeights.weights);
+        }
         return;
       }
       if (
         !forceRetry &&
         lastHandledUrlSelectionKeyRef.current === selection.selectionKey
       ) {
+        const parsedWeights = parseUseCaseWeightsFromParams(
+          activeCategoryRef.current,
+          {
+            preset: selection.rawPreset ?? undefined,
+            weights: selection.rawWeights ?? undefined,
+          }
+        );
+        setWeightMode(parsedWeights.mode);
+        setCategoryWeights(parsedWeights.weights);
         return;
       }
       lastHandledUrlSelectionKeyRef.current = selection.selectionKey;
@@ -5693,8 +5752,8 @@ export default function CompareWorkspace({
           3
         );
         const parsedWeights = parseUseCaseWeightsFromParams(nextCat, {
-          preset: pendingUrlWeightsRef.current.rawPreset ?? undefined,
-          weights: pendingUrlWeightsRef.current.rawWeights ?? undefined,
+          preset: selection.rawPreset ?? undefined,
+          weights: selection.rawWeights ?? undefined,
         });
         clearReplaceModeRef.current();
         prevSyncedCategoryRef.current = nextCat;
@@ -5710,13 +5769,20 @@ export default function CompareWorkspace({
         }
         setIsUrlSelectionPending(true);
         void (async () => {
-          const fetchedRows = await fetchCompareCategoryProducts(
+          const catResult = await fetchCompareCategoryProducts(
             nextCat,
             activeLocale,
             controller.signal,
             () => !mountedRef.current || controller.signal.aborted
           );
           if (controller.signal.aborted || !mountedRef.current) return;
+          if (catResult.status === 'aborted') return;
+          if (catResult.status === 'error') {
+            setIsUrlSelectionPending(false);
+            setUrlSelectionError(true);
+            return;
+          }
+          const fetchedRows = catResult.products;
           if (fetchedRows.length > 0) {
             setUrlCategoryCandidates((prev) => {
               const seen = new Set(prev.map((p) => p.slug));
@@ -8485,12 +8551,8 @@ export default function CompareWorkspace({
           onSync={handleCompareUrlSelectionSync}
           retryTick={urlSelectionRetryTick}
         />
-        <CompareUrlWeightsSync
-          categorySlug={activeCategory}
-          onSync={handleCompareUrlWeightsSync}
-        />
       </Suspense>
-      {urlSelectionError && (
+      {urlSelectionError ? (
         <div
           role="alert"
           data-testid="compare-url-selection-error"
@@ -8506,11 +8568,27 @@ export default function CompareWorkspace({
             {t('urlSelectionRetry')}
           </Button>
         </div>
+      ) : isUrlSelectionPending ? (
+        <Card
+          data-testid="compare-url-selection-loading"
+          aria-busy="true"
+          className="min-h-[420px] p-[20px]"
+        >
+          <div className="mb-[16px] h-[28px] w-[240px] animate-pulse rounded-[8px] bg-elevated" />
+          <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 lg:grid-cols-3">
+            <div className="h-[220px] animate-pulse rounded-[12px] bg-elevated" />
+            <div className="h-[220px] animate-pulse rounded-[12px] bg-elevated" />
+            <div className="hidden h-[220px] animate-pulse rounded-[12px] bg-elevated lg:block" />
+          </div>
+        </Card>
+      ) : (
+        <>
+          {controlsBlock}
+          {popularBlock}
+          {summaryBlock}
+          {matrixBlock}
+        </>
       )}
-      {controlsBlock}
-      {popularBlock}
-      {summaryBlock}
-      {matrixBlock}
     </div>
   );
 }

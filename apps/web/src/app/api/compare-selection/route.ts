@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  getRequestedComparison,
+  getRequestedComparisonStrict,
   parseCompareSlugs,
 } from '@/server/rate/compare-selection';
 import { getMasterProductCategorySlug } from '@/server/rate';
@@ -107,7 +107,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const { products, resolvedSelection } = await getRequestedComparison(
+    const { products, resolvedSelection } = await getRequestedComparisonStrict(
       requestedSlugs,
       queryParams
     );

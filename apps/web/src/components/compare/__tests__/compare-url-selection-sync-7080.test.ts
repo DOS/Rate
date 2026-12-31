@@ -26,6 +26,8 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
       hasExplicitEmpty: false,
       hasSelectionParams: false,
       selectionKey: '',
+      rawPreset: null,
+      rawWeights: null,
     });
     assert.equal(hasCompareUrlSelectionParams('?utm_source=ads&ref=1'), false);
     assert.equal(hasCompareUrlSelectionParams('?empty=false'), false);
@@ -40,8 +42,17 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
         hasExplicitEmpty: false,
         hasSelectionParams: true,
         selectionKey: 'slugs:iphone-16-pro,galaxy-s25-ultra',
+        rawPreset: null,
+        rawWeights: null,
       }
     );
+
+    const catWithPreset = parseCompareUrlSelection(
+      '?cat=laptops&preset=study_work'
+    );
+    assert.equal(catWithPreset.category, 'laptops');
+    assert.equal(catWithPreset.rawPreset, 'study_work');
+    assert.equal(catWithPreset.rawWeights, null);
 
     const hinted = parseCompareUrlSelection(
       '?slugs=acme@1024gb,e2e-solo-phone&variant.acme@1024gb=acme-retail-1tb'
@@ -201,13 +212,16 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
       }) as typeof fetch;
 
       const controller = new AbortController();
-      const rows = await fetchCompareCategoryProducts(
+      const catRes = await fetchCompareCategoryProducts(
         'laptops',
         'vi',
         controller.signal
       );
-      assert.equal(rows.length, 1);
-      assert.equal(rows[0]!.slug, 'macbook-air-m4');
+      assert.equal(catRes.status, 'ok');
+      if (catRes.status === 'ok') {
+        assert.equal(catRes.products.length, 1);
+        assert.equal(catRes.products[0]!.slug, 'macbook-air-m4');
+      }
       assert.equal(calls.length, 1);
       assert.match(
         calls[0]!.url,
@@ -215,7 +229,7 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
       );
       assert.equal(calls[0]!.init?.redirect, 'error');
 
-      // Non-OK response fails closed to empty array
+      // Non-OK response returns error status (never disguised as empty category)
       globalThis.fetch = (async () =>
         new Response('error', { status: 503 })) as typeof fetch;
       const errRows = await fetchCompareCategoryProducts(
@@ -223,7 +237,7 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
         'en',
         new AbortController().signal
       );
-      assert.deepEqual(errRows, []);
+      assert.deepEqual(errRows, { status: 'error' });
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -251,7 +265,9 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
     assert.doesNotMatch(comparePageSrc, /\bsearchParams\b/);
     assert.match(workspaceSrc, /CompareUrlSelectionSync/);
     assert.match(workspaceSrc, /data-testid="compare-url-selection-error"/);
+    assert.match(workspaceSrc, /data-testid="compare-url-selection-loading"/);
     assert.match(workspaceSrc, /fetchCompareSelectionFromApi/);
+    assert.match(workspaceSrc, /hadNonEmptySelection/);
     assert.match(
       workspaceSrc,
       /if \(layout !== 'compare' \|\| isUrlSelectionPending\) return;/

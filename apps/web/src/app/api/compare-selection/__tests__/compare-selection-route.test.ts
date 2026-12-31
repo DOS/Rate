@@ -34,6 +34,11 @@ describe('/api/compare-selection route (DOS/Rate#7080)', () => {
       products: [sampleProduct],
       resolvedSelection: ['acme-retail-1tb'],
     });
+    let resolveCompareTargetsResultImpl: () => Promise<{
+      targets: Array<{ variantSlug: string; itemId: string | null }> | null;
+      degraded: boolean;
+    }> = async () => ({ targets: null, degraded: false });
+    let useRealStrictResolver = false;
     let getItemSlugsImpl: () => Promise<{
       slugs: Record<string, string> | null;
       degraded: boolean;
@@ -58,14 +63,32 @@ describe('/api/compare-selection route (DOS/Rate#7080)', () => {
         >;
         return {
           ...real,
-          getRequestedComparison: async (
+          getRequestedComparisonStrict: async (
             tokens: readonly string[],
             params: Record<string, string | string[] | undefined>
           ) => {
             capturedTokens = tokens;
             capturedParams = params;
+            if (useRealStrictResolver) {
+              return (
+                real.getRequestedComparisonStrict as (
+                  t: readonly string[],
+                  p: Record<string, string | string[] | undefined>
+                ) => Promise<unknown>
+              )(tokens, params);
+            }
             return getRequestedComparisonImpl();
           },
+        };
+      }
+      if (req === './item-compare' || req === '@/server/rate/item-compare') {
+        const real = origLoad.call(this, req, parent, isMain) as Record<
+          string,
+          unknown
+        >;
+        return {
+          ...real,
+          resolveCompareTargetsResult: () => resolveCompareTargetsResultImpl(),
         };
       }
       if (req === '@/server/rate/item-directory') {
@@ -157,6 +180,27 @@ describe('/api/compare-selection route (DOS/Rate#7080)', () => {
       );
       assert.equal(errRes.status, 503);
       assert.equal(errRes.headers.get('cache-control'), 'no-store');
+
+      // Real getRequestedComparisonStrict with degraded resolveCompareTargetsResult -> 503 no-store
+      const { getRequestedComparisonStrict } =
+        await import('@/server/rate/compare-selection');
+      resolveCompareTargetsResultImpl = async () => ({
+        targets: null,
+        degraded: true,
+      });
+      await assert.rejects(
+        () => getRequestedComparisonStrict(['acme-phone'], {}),
+        (err: unknown) =>
+          err instanceof Error && err.name === 'RateDataUnavailableError'
+      );
+      useRealStrictResolver = true;
+      const degradedTargetRes = await GET(
+        new NextRequest(
+          'https://rate.vn/api/compare-selection?slugs=acme-phone'
+        )
+      );
+      assert.equal(degradedTargetRes.status, 503);
+      assert.equal(degradedTargetRes.headers.get('cache-control'), 'no-store');
     } finally {
       mod._load = origLoad;
     }
