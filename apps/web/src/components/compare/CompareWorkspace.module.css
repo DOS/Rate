@@ -667,6 +667,16 @@
     }
   }
 
+  /* At 992px-1132px, 185px + 3*220px + 176px + 32px gaps + 80px padding = 1133px,
+     so let the 3 product tracks shrink below 220px to stay aligned without overflow
+     (DOS/Rate#7054). */
+  @media (min-width: 992px) and (max-width: 1132.98px) {
+    .floatingStickyGrid,
+    .floatingStickyGrid[data-cols='3'] {
+      grid-template-columns: 185px repeat(3, minmax(0, 1fr)) 176px;
+    }
+  }
+
   .floatingThumb {
     display: flex;
     align-items: center;
@@ -909,6 +919,10 @@
     .addSlotTh,
     .addSlotTd {
       display: none !important;
+    }
+
+    .specMatrix {
+      table-layout: auto;
     }
 
     .specFadeCollapsed::after {

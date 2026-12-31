@@ -4,7 +4,10 @@ import {
   sanitizeTraySlug,
 } from '@/components/compare/compare-tray';
 import type { CanonicalCategorySlug } from '@/lib/canonical-category-slugs';
-import { isNonRetailCategoryOrEntity } from '@/lib/category-entity-slugs';
+import {
+  isNonRetailCategoryOrEntity,
+  isServiceCategorySlug,
+} from '@/lib/category-entity-slugs';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -49,6 +52,7 @@ export interface AssistantPageContextInput {
   readonly heading?: unknown;
   readonly traySlugs?: unknown;
   readonly locale?: unknown;
+  readonly category?: unknown;
 }
 
 const VALID_LOCALES: ReadonlySet<string> = new Set(['vi', 'en']);
@@ -181,6 +185,27 @@ function cleanPageTitle(heading: unknown, title: unknown): string | undefined {
   return stripped || cleanTitle;
 }
 
+function readCompareCategoryFromDom(): string | undefined {
+  if (typeof document === 'undefined') return undefined;
+  try {
+    const link = document.querySelector?.('a[href*="/leaderboard?cat="]');
+    const href = link?.getAttribute?.('href');
+    if (!href) return undefined;
+    const qIdx = href.indexOf('?');
+    if (qIdx < 0) return undefined;
+    const path = href.slice(0, qIdx).toLowerCase();
+    if (!/^(?:\/(?:vi|en))?\/leaderboard$/.test(path)) return undefined;
+    const query = href.slice(qIdx + 1).split('#', 1)[0] ?? '';
+    const cat = new URLSearchParams(query).get('cat');
+    const normalized = sanitizeInlineText(cat, 64, false).toLowerCase();
+    return normalized && isCanonicalTrayCategorySlug(normalized)
+      ? normalized
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readBrowserContextInput(
   fallbackLocale?: unknown
 ): AssistantPageContextInput {
@@ -192,6 +217,7 @@ function readBrowserContextInput(
   let title = '';
   let heading = '';
   let traySlugs: string[] = [];
+  let category: string | undefined;
   try {
     pathname = window.location?.pathname ?? '/';
     search = window.location?.search ?? '';
@@ -202,6 +228,12 @@ function readBrowserContextInput(
   try {
     title = document?.title ?? '';
     heading = document?.querySelector('main h1, h1')?.textContent ?? '';
+    if (
+      /(?:^|\/)compare(?:\/|$)/i.test(pathname) &&
+      !/[?&](?:cat|category)=/i.test(search)
+    ) {
+      category = readCompareCategoryFromDom();
+    }
   } catch {
     title = '';
     heading = '';
@@ -220,6 +252,7 @@ function readBrowserContextInput(
     heading,
     traySlugs,
     locale: fallbackLocale,
+    ...(category ? { category } : {}),
   };
 }
 
@@ -263,8 +296,13 @@ export function extractAssistantPageContext(
     pageType = 'compare';
     slug = sanitizeRouteSegment(second);
     const catParam = filters?.cat ?? filters?.category;
-    if (catParam && isCanonicalTrayCategorySlug(catParam.toLowerCase())) {
-      category = catParam.toLowerCase();
+    const rawCategory =
+      catParam ??
+      (typeof source.category === 'string'
+        ? sanitizeInlineText(source.category, 64, false)
+        : undefined);
+    if (rawCategory && isCanonicalTrayCategorySlug(rawCategory.toLowerCase())) {
+      category = rawCategory.toLowerCase();
     }
   } else if (first === 'leaderboard') {
     pageType = 'leaderboard';
@@ -853,13 +891,292 @@ function boundQuickPrompt(text: string): string {
   return sliceUtf16Safe(cleaned, MAX_QUICK_PROMPT_LEN).trim();
 }
 
+const NON_RETAIL_COMPARE_TOKENS: ReadonlySet<string> = new Set([
+  // Places
+  'restaurant',
+  'restaurants',
+  'cafe',
+  'cafes',
+  'hotel',
+  'hotels',
+  'resort',
+  'resorts',
+  'homestay',
+  'homestays',
+  'villa',
+  'villas',
+  'dental',
+  'dentist',
+  'dentists',
+  'gym',
+  'gyms',
+  'fitness',
+  'yoga',
+  'pilates',
+  'spa',
+  'spas',
+  'aesthetic',
+  'aesthetics',
+  'dermatology',
+  'ielts',
+  'toeic',
+  'residence',
+  'residences',
+  'apartment',
+  'apartments',
+  'condo',
+  'condos',
+  'condominium',
+  'condominiums',
+  'hospital',
+  'hospitals',
+  'clinic',
+  'clinics',
+  'school',
+  'schools',
+  'university',
+  'universities',
+  'academy',
+  'academies',
+  'college',
+  'colleges',
+  // Organizations
+  'developer',
+  'developers',
+  'contractor',
+  'contractors',
+  'vietcombank',
+  'techcombank',
+  'agribank',
+  'sacombank',
+  'seabank',
+  'eximbank',
+  'hdbank',
+  'vpbank',
+  'mbbank',
+  'tpbank',
+  'bidv',
+  'vib',
+  'shb',
+  'ocb',
+  'msb',
+  'acb',
+  // Services
+  'vps',
+  'hosting',
+  'telecom',
+  'isp',
+  'broadband',
+  'savings',
+  'cashback',
+  'visa',
+  'mastercard',
+  'jcb',
+  'amex',
+]);
+
+const NON_RETAIL_COMPARE_PHRASES: readonly string[] = [
+  'credit-card',
+  'credit-cards',
+  'term-deposit',
+  'term-deposits',
+  'medical-center',
+  'medical-centers',
+  'english-center',
+  'english-centers',
+  'real-estate',
+  'property-management',
+  'bank-branch',
+  'bank-branches',
+  'bank-savings',
+  'internet-telecom',
+  'vps-hosting',
+  'hosting-provider',
+  'hosting-providers',
+  'telecom-provider',
+  'telecom-providers',
+  'nha-hang',
+  'khach-san',
+  'nha-khoa',
+  'phong-tap',
+  'phong-gym',
+  'tham-my',
+  'trung-tam-tieng-anh',
+  'du-an',
+  'khu-do-thi',
+  'chung-cu',
+  'can-ho-chung-cu',
+  'can-ho-cao-cap',
+  'can-ho-dich-vu',
+  'du-an-can-ho',
+  'bat-dong-san',
+  'chi-nhanh',
+  'phong-giao-dich',
+  'benh-vien',
+  'phong-kham',
+  'truong-hoc',
+  'dai-hoc',
+  'chu-dau-tu',
+  'nha-thau',
+  'quan-ly-van-hanh',
+  'ngan-hang',
+  'vien-thong',
+  'nha-mang',
+  'cap-quang',
+  'lai-suat',
+  'the-tin-dung',
+];
+
+const RETAIL_BANK_PREFIX_TOKENS: ReadonlySet<string> = new Set([
+  'power',
+  'data',
+  'sound',
+  'memory',
+]);
+
+const RETAIL_COFFEE_SUFFIX_TOKENS: ReadonlySet<string> = new Set([
+  'maker',
+  'machine',
+  'grinder',
+  'bean',
+  'beans',
+  'pod',
+  'pods',
+  'capsule',
+  'capsules',
+]);
+
+const RETAIL_SAVING_PREFIX_TOKENS: ReadonlySet<string> = new Set([
+  'energy',
+  'power',
+  'water',
+]);
+
+const RETAIL_CA_PHE_PREFIX_PHRASES: readonly string[] = [
+  'may-pha-ca-phe',
+  'may-xay-ca-phe',
+];
+
+const RETAIL_TIET_KIEM_SUFFIX_PHRASES: readonly string[] = [
+  'tiet-kiem-dien',
+  'tiet-kiem-nuoc',
+  'tiet-kiem-nang-luong',
+];
+
+function hasNonRetailPhraseWithExclusion(
+  padded: string,
+  phrase: string,
+  excludedPhrases: readonly string[]
+): boolean {
+  const needle = `-${phrase}-`;
+  let searchFrom = 0;
+  while (searchFrom < padded.length) {
+    const idx = padded.indexOf(needle, searchFrom);
+    if (idx < 0) return false;
+    const isExcluded = excludedPhrases.some((excl) => {
+      const exclNeedle = `-${excl}-`;
+      const exclOffset = excl.indexOf(phrase);
+      if (exclOffset < 0) return false;
+      const start = idx - exclOffset;
+      return start >= 0 && padded.startsWith(exclNeedle, start);
+    });
+    if (!isExcluded) return true;
+    searchFrom = idx + phrase.length + 1;
+  }
+  return false;
+}
+
+function isNonRetailAssistantCategory(categorySlug: unknown): boolean {
+  return (
+    isNonRetailCategoryOrEntity(categorySlug) ||
+    isServiceCategorySlug(categorySlug)
+  );
+}
+
+function normalizeCompareCueText(raw: string): string {
+  const cleaned = sanitizeInlineText(raw, 240, true);
+  if (!cleaned) return '';
+  const collapsed = cleaned
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-');
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && collapsed.charCodeAt(start) === 45) start += 1;
+  while (end > start && collapsed.charCodeAt(end - 1) === 45) end -= 1;
+  return collapsed.slice(start, end);
+}
+
+function hasNonRetailCompareCue(ctx: AssistantPageContext): boolean {
+  if (ctx.pageType !== 'compare' || ctx.category) return false;
+  const candidates: string[] = [];
+  if (ctx.slug) candidates.push(ctx.slug);
+  if (ctx.title) candidates.push(ctx.title);
+  for (const raw of candidates) {
+    const normalized = normalizeCompareCueText(raw);
+    if (!normalized) continue;
+    const padded = `-${normalized}-`;
+    for (const phrase of NON_RETAIL_COMPARE_PHRASES) {
+      if (padded.includes(`-${phrase}-`)) return true;
+    }
+    if (
+      hasNonRetailPhraseWithExclusion(
+        padded,
+        'ca-phe',
+        RETAIL_CA_PHE_PREFIX_PHRASES
+      )
+    ) {
+      return true;
+    }
+    if (
+      hasNonRetailPhraseWithExclusion(
+        padded,
+        'tiet-kiem',
+        RETAIL_TIET_KIEM_SUFFIX_PHRASES
+      )
+    ) {
+      return true;
+    }
+    const tokens = normalized.split('-').filter(Boolean);
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]!;
+      if (NON_RETAIL_COMPARE_TOKENS.has(token)) return true;
+      if (
+        token === 'saving' &&
+        !RETAIL_SAVING_PREFIX_TOKENS.has(tokens[i - 1] ?? '')
+      ) {
+        return true;
+      }
+      if (
+        (token === 'bank' || token === 'banks') &&
+        !RETAIL_BANK_PREFIX_TOKENS.has(tokens[i - 1] ?? '')
+      ) {
+        return true;
+      }
+      if (
+        token === 'coffee' &&
+        !RETAIL_COFFEE_SUFFIX_TOKENS.has(tokens[i + 1] ?? '')
+      ) {
+        return true;
+      }
+      if (token === 'fiber' && tokens[i - 1] !== 'carbon') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function getAssistantQuickPrompts(
   ctx: AssistantPageContext
 ): readonly [string, string, string] {
   const base = QUICK_PROMPTS[ctx.locale][ctx.pageType];
   const entity = sanitizePromptEntity(ctx.title);
   const catLabel = resolvePromptCategoryLabel(ctx.category, ctx.locale);
-  const isNonRetail = isNonRetailCategoryOrEntity(ctx.category);
+  const isNonRetail =
+    isNonRetailAssistantCategory(ctx.category) || hasNonRetailCompareCue(ctx);
   const compareCount = resolvePromptCompareCount(ctx);
   const versusPair =
     ctx.pageType === 'compare' ? parseVersusSlugLabels(ctx.slug) : null;
@@ -1028,6 +1345,20 @@ export function getAssistantQuickPrompts(
         }
         return base;
       case 'deals':
+        if (isNonRetail) {
+          const target = catLabel ?? 'options in this category';
+          return [
+            boundQuickPrompt(
+              `Which ${target} have the most authentic 5-star reviews?`
+            ),
+            boundQuickPrompt(
+              `Summarize real pros and cons across top ${target}`
+            ),
+            boundQuickPrompt(
+              `Compare trust and quality among leading ${target}`
+            ),
+          ];
+        }
         if (catLabel) {
           return [
             boundQuickPrompt(
@@ -1246,6 +1577,20 @@ export function getAssistantQuickPrompts(
       }
       return base;
     case 'deals':
+      if (isNonRetail) {
+        const target = catLabel ?? 'đơn vị';
+        return [
+          boundQuickPrompt(
+            `Những ${target} nào có đánh giá 5 sao thật và uy tín nhất?`
+          ),
+          boundQuickPrompt(
+            `Tóm tắt ưu nhược điểm thực tế của các ${target} nổi bật`
+          ),
+          boundQuickPrompt(
+            `So sánh độ uy tín và chất lượng giữa các ${target} hàng đầu`
+          ),
+        ];
+      }
       if (catLabel) {
         return [
           boundQuickPrompt(

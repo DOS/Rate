@@ -334,6 +334,26 @@ function main() {
     );
   }
 
+  // 1c. At 992px-1132.98px, base and 3-col sticky grids allow product tracks to
+  // shrink below 220px to avoid horizontal overflow (DOS/Rate#7054).
+  const midDesktopMediaMatch = workspaceCssSrc.match(
+    /@media\s*\(min-width:\s*992px\)\s+and\s+\(max-width:\s*1132\.98px\)\s*\{([\s\S]*?)\n {2}\}/
+  );
+  assert.ok(
+    midDesktopMediaMatch,
+    'CompareWorkspace.module.css must declare @media (min-width: 992px) and (max-width: 1132.98px)'
+  );
+  assert.ok(
+    (midDesktopMediaMatch.index ?? -1) > (desktopMediaMatch.index ?? -1),
+    '@media (min-width: 992px) and (max-width: 1132.98px) must follow @media (min-width: 992px) so it overrides the 220px minimum'
+  );
+  const midDesktopMediaCss = midDesktopMediaMatch[1] ?? '';
+  assert.match(
+    midDesktopMediaCss,
+    /\.floatingStickyGrid,\s*\.floatingStickyGrid\[data-cols='3'\]\s*\{\s*grid-template-columns:\s*185px repeat\(3, minmax\(0, 1fr\)\) 176px;\s*\}/,
+    '992px-1132.98px media query must use minmax(0, 1fr) for the 3 product tracks alongside 185px label and 176px quick-add tracks'
+  );
+
   const printMediaMatch = workspaceCssSrc.match(
     /@media\s+print\s*\{([\s\S]*?)\n {2}\}/
   );
@@ -346,6 +366,11 @@ function main() {
     printMediaCss,
     /\.addSlotTh,\s*\.addSlotTd\s*\{\s*display:\s*none !important;\s*\}/,
     '@media print must hide .addSlotTh and .addSlotTd with display: none !important;'
+  );
+  assert.match(
+    printMediaCss,
+    /\.specMatrix\s*\{\s*table-layout:\s*auto;\s*\}/,
+    '@media print must set .specMatrix { table-layout: auto; }'
   );
 
   // 2. Zero em-dashes, en-dashes, or HTML dash entities.
