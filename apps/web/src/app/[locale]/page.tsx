@@ -1672,10 +1672,6 @@ export default async function Home({
       >
         <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="relative mx-auto mb-[16px] max-w-[960px] py-[4px] text-center sm:mb-[20px]">
-            <div className="mb-[10px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary sm:mb-[12px] sm:py-[8px]">
-              <HomeIcon name="shieldCheck" className="text-ink-success" />
-              <span>{tRate('home.heroBadge')}</span>
-            </div>
             <h1 className="mt-[0px]! mb-[10px]! text-[clamp(2rem,4.4vw,2.85rem)]! leading-[1.14]! font-bold! tracking-[-0.03em]! text-fg-primary! sm:mb-[12px]!">
               {tRate('home.heroTitlePrefix')}{' '}
               <span
@@ -1798,18 +1794,12 @@ export default async function Home({
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="rate-section-head">
             <div>
-              <span className="rate-eyebrow mb-[8px]">
-                {tRate('home.catBadge')}
-              </span>
-              <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+              <h2 className="mt-[0px]! mb-[0px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                 {tRate('home.catTitlePrefix')}{' '}
                 <span className="text-ink-primary">
                   {tRate('home.catTitleHighlight')}
                 </span>
               </h2>
-              <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                {tRate('home.catSubtitle')}
-              </p>
             </div>
             <div className="rate-section-links">
               <IntentLink href="/inspect" data-slot="link">
@@ -1843,18 +1833,12 @@ export default async function Home({
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="rate-section-head">
               <div>
-                <span className="rate-eyebrow mb-[8px]">
-                  {tRate('home.featuredBadge')}
-                </span>
-                <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+                <h2 className="mt-[0px]! mb-[0px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                   {tRate('home.featuredTitlePrefix')}{' '}
                   <span className="text-ink-primary">
                     {tRate('home.featuredTitleHighlight')}
                   </span>
                 </h2>
-                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                  {tRate('home.featuredSubtitle')}
-                </p>
               </div>
               <div className="rate-section-links">
                 {quickCompareSlugs.length >= 2 && (
@@ -2010,9 +1994,6 @@ export default async function Home({
               <div className="rate-scoreboard-dark rate-surface-dark rate-battles mt-[48px]">
                 <div className="rate-section-head">
                   <div>
-                    <span className="rate-eyebrow mb-[8px]">
-                      {tHome('popularBattlesBadge')}
-                    </span>
                     <h3 className="rate-battles-title mt-[0px]! mb-[0px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
                       {tHome('popularBattlesTitle')}
                     </h3>
@@ -2126,18 +2107,12 @@ export default async function Home({
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="rate-section-head">
             <div>
-              <span className="rate-eyebrow mb-[8px]">
-                {tRate('home.merchantBadge')}
-              </span>
-              <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+              <h2 className="mt-[0px]! mb-[0px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                 {tRate('home.merchantTitlePrefix')}{' '}
                 <span className="text-ink-primary">
                   {tRate('home.merchantTitleHighlight')}
                 </span>
               </h2>
-              <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                {tRate('home.merchantSubtitle')}
-              </p>
             </div>
             <div className="rate-section-links">
               <IntentLink href="/merchants" data-slot="link">
@@ -2172,18 +2147,12 @@ export default async function Home({
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="rate-section-head">
               <div>
-                <span className="rate-eyebrow mb-[8px]">
-                  {tRate('home.reviewsBadge')}
-                </span>
-                <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+                <h2 className="mt-[0px]! mb-[0px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                   {tRate('home.reviewsTitlePrefix')}{' '}
                   <span className="text-ink-primary">
                     {tRate('home.reviewsTitleHighlight')}
                   </span>
                 </h2>
-                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                  {tRate('home.reviewsSubtitle')}
-                </p>
               </div>
               <div className="rate-review-stats">
                 <span className="rate-radar-tag is-good">
@@ -2226,19 +2195,13 @@ export default async function Home({
       <section className="rate-home-capabilities-section border-t-[1px] border-solid border-border-subtle bg-elevated py-[48px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="mx-auto mb-[24px] max-w-[960px] text-center">
-            <span className="rate-eyebrow mb-[8px]">
-              {tRate('home.whyBadge')}
-            </span>
-            <h2 className="mt-[0px]! mb-[8px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+            <h2 className="mt-[0px]! mb-[0px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
               {tRate('home.whyTitlePrefix')}{' '}
               <span className="text-ink-primary">
                 {tRate('home.whyTitleHighlight')}
               </span>
               ?
             </h2>
-            <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-              {tRate('home.whySubtitle')}
-            </p>
           </div>
 
           <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
@@ -2292,10 +2255,7 @@ export default async function Home({
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="rate-section-head">
               <div>
-                <span className="rate-eyebrow mb-[8px]">
-                  {tRate('home.dirBadge')}
-                </span>
-                <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+                <h2 className="mt-[0px]! mb-[0px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
                   {tRate('home.dirTitlePrefix')}{' '}
                   <span className="text-ink-primary">
                     {tRate('home.dirTitleHighlight', {
@@ -2303,9 +2263,6 @@ export default async function Home({
                     })}
                   </span>
                 </h2>
-                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
-                  {tRate('home.dirSubtitle')}
-                </p>
               </div>
               <div className="rate-section-links">
                 <IntentLink href="/categories" data-slot="link">

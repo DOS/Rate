@@ -128,11 +128,8 @@ function main() {
   );
   const homeIconTags = homePageSrc.match(/<HomeIcon\b[^>]*>/g) ?? [];
   assert.ok(
-    homeIconTags.some(
-      (tag) =>
-        /\bname="shieldCheck"/.test(tag) && /\btext-ink-success\b/.test(tag)
-    ),
-    'app/[locale]/page.tsx hero badge must render <HomeIcon name="shieldCheck" className="text-ink-success" /> (DOS/Rate#3904)'
+    homeIconTags.some((tag) => /\bname="shieldCheck"/.test(tag)),
+    'app/[locale]/page.tsx must render <HomeIcon name="shieldCheck" /> (DOS/Rate#3904, #7028)'
   );
   assert.doesNotMatch(
     homePageSrc,
