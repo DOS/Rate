@@ -742,16 +742,37 @@ async function readBoundedRadarJson(
   }
 }
 
-async function runDealRadarRequest(
+export interface FetchDealRadarResult {
+  readonly ok: boolean;
+  readonly radar: CrossPlatformDealRadarResponse | null;
+  readonly cacheable: boolean;
+}
+
+async function runDealRadarRequestWithStatus(
   fetch: typeof globalThis.fetch,
+  endpoint: string,
   timeoutMs: number,
-  maxBytes: number
-): Promise<CrossPlatformDealRadarResponse | null> {
+  maxBytes: number,
+  externalSignal?: AbortSignal | null
+): Promise<FetchDealRadarResult> {
   const controller = createAbortControllerSafe();
   let timedOut = false;
   let responseHandled = false;
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
   let resolveTimeout: (() => void) | null = null;
+  let onExternalAbort: (() => void) | null = null;
+
+  if (externalSignal) {
+    if (isSignalAborted(externalSignal)) {
+      return { ok: false, radar: null, cacheable: false };
+    }
+    onExternalAbort = () => abortControllerSafe(controller);
+    try {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    } catch {
+      return { ok: false, radar: null, cacheable: false };
+    }
+  }
 
   const timeoutPromise = new Promise<typeof REQUEST_TIMED_OUT>((resolve) => {
     resolveTimeout = () => resolve(REQUEST_TIMED_OUT);
@@ -769,7 +790,7 @@ async function runDealRadarRequest(
       // detached Chromium stale-while-revalidate background requests on
       // `s-maxage` responses; in-memory `radarRequest` deduplicates within a
       // page load and Vercel Edge still serves cached responses.
-      fetch(RADAR_ENDPOINT, {
+      fetch(endpoint, {
         redirect: 'error',
         cache: 'no-store',
         ...(controller ? { signal: controller.signal } : {}),
@@ -793,14 +814,31 @@ async function runDealRadarRequest(
         responseHandled = true;
         safeCancelBody(raced);
       }
-      return null;
+      return { ok: false, radar: null, cacheable: false };
     }
 
     responseHandled = true;
     if (!isValidRadarResponse(raced, maxBytes)) {
       safeCancelBody(raced);
-      return null;
+      return { ok: false, radar: null, cacheable: false };
     }
+
+    let cacheControl = '';
+    try {
+      const headers = (raced as { headers?: unknown }).headers;
+      if (headers && typeof headers === 'object') {
+        const getHeader = (headers as { get?: unknown }).get;
+        if (typeof getHeader === 'function') {
+          const val = (
+            getHeader as (this: unknown, name: string) => unknown
+          ).call(headers, 'cache-control');
+          if (typeof val === 'string') cacheControl = val;
+        }
+      }
+    } catch {
+      cacheControl = '';
+    }
+    const cacheable = !cacheControl.toLowerCase().includes('no-store');
 
     const json = await readBoundedRadarJson(
       raced,
@@ -809,17 +847,69 @@ async function runDealRadarRequest(
       timeoutPromise
     );
     if (timedOut || isSignalAborted(controller?.signal) || json === null) {
-      return null;
+      return { ok: false, radar: null, cacheable: false };
     }
-    return unwrapRadarPayload(json);
+    const radar = unwrapRadarPayload(json);
+    if (radar === null) {
+      return { ok: false, radar: null, cacheable: false };
+    }
+    return { ok: true, radar, cacheable };
   } catch {
-    return null;
+    return { ok: false, radar: null, cacheable: false };
   } finally {
     if (timeoutId !== null) {
       clearTimeout(timeoutId);
       timeoutId = null;
     }
+    if (externalSignal && onExternalAbort) {
+      try {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      } catch {
+        // Ignore listener removal errors on custom signals
+      }
+    }
   }
+}
+
+async function runDealRadarRequest(
+  fetch: typeof globalThis.fetch,
+  timeoutMs: number,
+  maxBytes: number
+): Promise<CrossPlatformDealRadarResponse | null> {
+  const result = await runDealRadarRequestWithStatus(
+    fetch,
+    RADAR_ENDPOINT,
+    timeoutMs,
+    maxBytes
+  );
+  return result.radar;
+}
+
+/**
+ * Fetches a category-scoped Deal Radar payload using the shared bounded,
+ * timeout-guarded radar reader and surfaces whether the response is cacheable
+ * (`no-store` degraded responses remain transient, DOS/Rate#7075).
+ */
+export function fetchDealRadarForCategory(
+  categorySlug: string,
+  locale: string,
+  options?: FetchDealRadarOptions & { readonly signal?: AbortSignal | null }
+): Promise<FetchDealRadarResult> {
+  const resolvedFetch = resolveFetchFn(options?.fetchImpl);
+  if (!resolvedFetch || typeof categorySlug !== 'string' || !categorySlug) {
+    return Promise.resolve({ ok: false, radar: null, cacheable: false });
+  }
+  const safeCat = encodeURIComponent(categorySlug);
+  const safeLocale = encodeURIComponent(locale || 'vi');
+  const timeoutMs = resolveTimeoutMs(options?.timeoutMs);
+  const maxBytes = resolveMaxBytes(options?.maxBytes);
+  return runDealRadarRequestWithStatus(
+    resolvedFetch,
+    `/api/v1/rate/deals?cat=${safeCat}&limit=50&locale=${safeLocale}`,
+    timeoutMs,
+    maxBytes,
+    options?.signal ?? null
+  );
 }
 
 function normalizeInitialPayload(

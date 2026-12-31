@@ -69,7 +69,10 @@ import {
   type CrossPlatformPriceSpreadItem,
 } from '@/lib/deal-radar-client';
 import RadarBadge from '@/components/radar/RadarBadge';
-import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
+import {
+  fetchDealRadarForCategory,
+  useDealRadarIndex,
+} from '@/components/radar/use-deal-radar';
 import {
   formatListingPrice,
   formatNumber,
@@ -565,6 +568,7 @@ export default function DealFinderWorkspace({
     const safeCat = encodeURIComponent(categoryFilter);
     const fetchRows: Promise<CategoryRowsFetchResult | null> = needRows
       ? fetch(`/api/deals-rows?category=${safeCat}&locale=${safeLocale}`, {
+          redirect: 'error',
           signal: controller.signal,
         })
           .then(async (res) => {
@@ -584,34 +588,9 @@ export default function DealFinderWorkspace({
           .catch(() => ({ ok: false, rows: [] as MasterProduct[] }))
       : Promise.resolve(null);
     const fetchRadar: Promise<CategoryRadarFetchResult | null> = needRadar
-      ? fetch(
-          `/api/v1/rate/deals?cat=${safeCat}&limit=50&locale=${safeLocale}`,
-          { signal: controller.signal }
-        )
-          .then(async (res) => {
-            if (!res.ok) {
-              return { ok: false, radar: null, cacheable: false };
-            }
-            const cacheControl =
-              typeof res.headers?.get === 'function'
-                ? (res.headers.get('cache-control') ?? '')
-                : '';
-            const cacheable = !cacheControl.toLowerCase().includes('no-store');
-            const body: unknown = await res.json();
-            if (!isPlainRecord(body) || readSafeOwnProp(body, 'ok') !== true) {
-              return { ok: false, radar: null, cacheable: false };
-            }
-            const data = readSafeOwnProp(body, 'data');
-            if (!isPlainRecord(data)) {
-              return { ok: false, radar: null, cacheable: false };
-            }
-            return {
-              ok: true,
-              radar: data as unknown as CrossPlatformDealRadarResponse,
-              cacheable,
-            };
-          })
-          .catch(() => ({ ok: false, radar: null, cacheable: false }))
+      ? fetchDealRadarForCategory(categoryFilter, locale, {
+          signal: controller.signal,
+        })
       : Promise.resolve(null);
 
     void Promise.all([fetchRows, fetchRadar]).then(([rowsRes, radarRes]) => {

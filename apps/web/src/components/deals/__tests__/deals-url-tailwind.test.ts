@@ -1198,8 +1198,8 @@ function testCategoryDeepLinkMerging() {
     'DealFinderWorkspace must fetch category products from /api/deals-rows'
   );
   assert.ok(
-    workspaceSrc.includes('/api/v1/rate/deals?cat='),
-    'DealFinderWorkspace must fetch category radar for ?cat= deep links'
+    workspaceSrc.includes('fetchDealRadarForCategory('),
+    'DealFinderWorkspace must fetch category radar via shared fetchDealRadarForCategory'
   );
   assert.ok(
     workspaceSrc.includes('data-testid="deals-category-loading"'),
