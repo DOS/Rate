@@ -715,6 +715,34 @@ function testSsrAcrossLocalesAndUrlInit() {
       defaultHtml.includes('data-store-brand="lazada"'),
       `${locale}: Deal Radar trap list renders visual store brand badges`
     );
+    // DOS/Rate#6985: fake-markup trap cards display sanitized marketMedianPrice inline.
+    const expectedTrapMedian =
+      locale === 'vi' ? 'Trung vị: 17.000.000 ₫' : 'Median: 17,000,000 ₫';
+    assert.ok(
+      defaultHtml.includes(expectedTrapMedian),
+      `${locale}: Deal Radar trap card must display its market median base inline`
+    );
+
+    const trapFilterHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(DealFinderWorkspace, {
+          products,
+          dealRadar: radarPayload,
+          initialUrlState: {
+            saleMode: 'inflated_presale_warnings',
+          },
+        })
+      )
+    );
+    const trapCalloutMatch = trapFilterHtml.match(
+      /data-testid="deals-card-trap-callout"[^>]*>([\s\S]*?)<\/div>/
+    );
+    assert.ok(
+      trapCalloutMatch && trapCalloutMatch[1]?.includes(expectedTrapMedian),
+      `${locale}: ranked trap callout must display its market median base inline`
+    );
     assert.ok(
       defaultHtml.includes(
         'rate-tabular mt-[4px] flex flex-wrap items-center gap-[8px] font-bold text-ink-danger'

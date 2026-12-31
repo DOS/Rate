@@ -434,8 +434,6 @@ export const DEALS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
   'radarBannerBadge',
   'radarScannedSummary',
   'genuineDealsHeader',
-  'medianPriceLabel',
-  'medianPriceLabelCurrency',
   'fakeTrapsHeader',
   'claimedOrigLabel',
   'fakeMarkupBadge',
