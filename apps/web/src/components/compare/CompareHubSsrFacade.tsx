@@ -64,6 +64,7 @@ import {
   resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
+  usableImageUrls,
   type CanonicalCategorySlug,
 } from '@/lib/rate-domain-shell';
 import {
@@ -87,6 +88,7 @@ import styles from './CompareWorkspace.module.css';
 import { isPlainOrDelegatedRecord } from '@/lib/client-guards';
 
 const MAX_COMPARE_ITEMS = 4;
+const MAX_COMPARE_FALLBACK_IMAGES = 6;
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
@@ -162,6 +164,51 @@ export function safeCompareMediaUrl(raw: unknown): string {
     return cleaned;
   }
   return safeExternalHttpUrl(cleaned) ?? '';
+}
+
+/**
+ * Collects distinct, sanitized secondary stored image URLs for a compare
+ * product, excluding the already-selected primary thumbnail so ProductImage
+ * can try stored fallbacks before rendering ImagePlaceholder.
+ */
+export function compareProductFallbackSrcs(
+  product: Pick<MasterProduct, 'thumbnail' | 'images'>,
+  primarySrc: string | null | undefined,
+  maxFallbacks = MAX_COMPARE_FALLBACK_IMAGES
+): string[] | undefined {
+  const cap =
+    typeof maxFallbacks === 'number' &&
+    Number.isFinite(maxFallbacks) &&
+    maxFallbacks > 0
+      ? Math.floor(maxFallbacks)
+      : 0;
+  if (cap === 0) return undefined;
+
+  const primary = safeCompareMediaUrl(primarySrc);
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const consider = (raw: unknown): void => {
+    if (out.length >= cap) return;
+    const url = safeCompareMediaUrl(raw);
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    if (primary && url === primary) return;
+    out.push(url);
+  };
+
+  if (isPlainOrDelegatedRecord(product)) {
+    consider(readOwnField(product, 'thumbnail'));
+    const images = readOwnField(product, 'images');
+    if (Array.isArray(images)) {
+      for (const img of usableImageUrls(images)) {
+        consider(img);
+        if (out.length >= cap) break;
+      }
+    }
+  }
+
+  return out.length > 0 ? out : undefined;
 }
 
 function readOwnField(obj: Record<string, unknown>, key: string): unknown {
@@ -1788,6 +1835,7 @@ export default function CompareHubSsrFacade({
               const cardThumb = safeCompareMediaUrl(
                 resolveProductImageUrl(p.slug, productImageUrl(p))
               );
+              const cardFallbacks = compareProductFallbackSrcs(p, cardThumb);
               const cardHref = resolveProductHref(p, versusSlugMap);
               const cardCatSlug = getMasterProductCategorySlug(p);
               const isCardOrganization = isOrganizationEntity(p);
@@ -1819,6 +1867,9 @@ export default function CompareHubSsrFacade({
                       <ProductImage
                         loading="eager"
                         src={cardThumb}
+                        {...(cardFallbacks
+                          ? { fallbackSrcs: cardFallbacks }
+                          : {})}
                         alt=""
                         width={44}
                         height={44}
@@ -1964,6 +2015,10 @@ export default function CompareHubSsrFacade({
                       const thumb = safeCompareMediaUrl(
                         resolveProductImageUrl(p.slug, productImageUrl(p))
                       );
+                      const thumbFallbacks = compareProductFallbackSrcs(
+                        p,
+                        thumb
+                      );
                       const colCatSlug = getMasterProductCategorySlug(p);
                       const isColOrganization = isOrganizationEntity(p);
                       const colCur = resolveListingPriceCurrency({
@@ -1995,6 +2050,9 @@ export default function CompareHubSsrFacade({
                                   ? { fetchPriority: 'high' as const }
                                   : {})}
                                 src={thumb}
+                                {...(thumbFallbacks
+                                  ? { fallbackSrcs: thumbFallbacks }
+                                  : {})}
                                 alt={p.name}
                                 width={36}
                                 height={36}

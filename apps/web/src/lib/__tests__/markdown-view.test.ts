@@ -1198,8 +1198,12 @@ async function runTests() {
     claimedDiscountPct: 17,
     fakeMarkupPct: 0,
     jreviewsScore10: 8.5,
+    ratingSource: 'expert' as 'expert' | 'buyer' | 'marketplace' | 'none',
     explanationVi: 'Re hon trung vi.',
   };
+  const { ratingSource: _omittedHomeRatingSource, ...baseHomeDealNoSource } =
+    baseHomeDeal;
+  void _omittedHomeRatingSource;
 
   const homeDealsSingleRoundMd = renderHomeMarkdown({
     locale: 'en',
@@ -1331,6 +1335,147 @@ async function runTests() {
     );
   }
 
+  // DOS/Rate#6962: renderHomeMarkdown gates Top Genuine Deals score label on resolveDealRatingSource
+  const homeDealsProvenanceMd = renderHomeMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    stats,
+    topDeals: [
+      {
+        ...baseHomeDeal,
+        id: 'home-src-buyer',
+        productName: 'Home Deal Buyer',
+        rawRating5: 4.8,
+        jreviewsScore10: 9.6,
+        ratingSource: 'buyer',
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-src-marketplace',
+        productName: 'Home Deal Marketplace',
+        rawRating5: 4.7,
+        jreviewsScore10: 9.4,
+        ratingSource: 'marketplace',
+        expertScoreOrigin: 'automated_benchmark',
+      } as typeof baseHomeDeal,
+      {
+        ...baseHomeDeal,
+        id: 'home-src-none',
+        productName: 'Home Deal None',
+        rawRating5: 4.5,
+        jreviewsScore10: 9.0,
+        ratingSource: 'none',
+        expertScoreOrigin: 'automated_benchmark',
+      } as typeof baseHomeDeal,
+      {
+        ...baseHomeDealNoSource,
+        id: 'home-src-omitted',
+        productName: 'Home Deal Omitted',
+        rawRating5: 4.6,
+        jreviewsScore10: 9.2,
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-src-untrusted',
+        productName: 'Home Deal Untrusted',
+        rawRating5: 4.4,
+        jreviewsScore10: 8.8,
+        ratingSource: 'untrusted' as 'none',
+      },
+    ],
+  });
+  assertCleanMarkdown(
+    homeDealsProvenanceMd,
+    'renderHomeMarkdown ratingSource provenance'
+  );
+  const homeProvLines = homeDealsProvenanceMd.split('\n');
+  const getHomeDealLine = (name: string): string => {
+    const line = homeProvLines.find((l) => l.includes(`[${name}]`));
+    assert.ok(line, `expected home deal line for ${name}`);
+    return line;
+  };
+  assert.ok(
+    getHomeDealLine('Home Deal Buyer').includes(
+      '(Official Store, shopee, Buyer: ★ 4.8/5)'
+    )
+  );
+  assert.equal(getHomeDealLine('Home Deal Buyer').includes('Expert:'), false);
+  assert.ok(
+    getHomeDealLine('Home Deal Marketplace').includes(
+      '(Official Store, shopee, Marketplace: ★ 4.7/5)'
+    )
+  );
+  assert.equal(
+    getHomeDealLine('Home Deal Marketplace').includes('Expert:'),
+    false
+  );
+  assert.equal(
+    getHomeDealLine('Home Deal Marketplace').includes(
+      'Automated benchmark score:'
+    ),
+    false
+  );
+  for (const unratedName of [
+    'Home Deal None',
+    'Home Deal Omitted',
+    'Home Deal Untrusted',
+  ]) {
+    const line = getHomeDealLine(unratedName);
+    assert.ok(
+      line.endsWith('(Official Store, shopee)'),
+      `expected omitted score segment for ${unratedName}, got: ${line}`
+    );
+    assert.equal(line.includes('Expert:'), false);
+    assert.equal(line.includes('Automated benchmark score:'), false);
+    assert.equal(line.includes('★'), false);
+  }
+
+  const homeDealsProvenanceViMd = renderHomeMarkdown({
+    locale: 'vi',
+    observedAt: FIXED_OBSERVED_AT,
+    stats,
+    topDeals: [
+      {
+        ...baseHomeDeal,
+        id: 'home-src-buyer-vi',
+        productName: 'Home Deal Buyer VI',
+        rawRating5: 4.24,
+        jreviewsScore10: 8.5,
+        ratingSource: 'buyer',
+      },
+      {
+        ...baseHomeDeal,
+        id: 'home-src-expert-unscored-vi',
+        productName: 'Home Deal Expert Unscored VI',
+        rawRating5: null,
+        jreviewsScore10: null,
+        ratingSource: 'expert',
+      },
+    ],
+  });
+  assertCleanMarkdown(
+    homeDealsProvenanceViMd,
+    'renderHomeMarkdown ratingSource provenance vi'
+  );
+  assert.ok(
+    homeDealsProvenanceViMd
+      .split('\n')
+      .some(
+        (l) =>
+          l.includes('Home Deal Buyer VI') &&
+          l.includes('(Official Store, shopee, Buyer: ★ 4,2/5)')
+      )
+  );
+  assert.ok(
+    homeDealsProvenanceViMd
+      .split('\n')
+      .some(
+        (l) =>
+          l.includes('Home Deal Expert Unscored VI') &&
+          l.endsWith('(Official Store, shopee)')
+      )
+  );
+
   // DOS/Rate#6908: renderDealsMarkdown enforces ratingSource provenance and single-rounded rawRating5
   const dealsRatingProvenanceMd = renderDealsMarkdown({
     locale: 'en',
@@ -1434,7 +1579,7 @@ async function runTests() {
           ratingSource: 'none',
         },
         {
-          ...baseHomeDeal,
+          ...baseHomeDealNoSource,
           id: 'deal-omitted-source',
           productSlug: 'deal-omitted-source',
           productName: 'Deal Omitted Source',
