@@ -16,10 +16,15 @@ import { pickClientMessages } from '../../../lib/client-messages';
 import ShoppingIntentPanel, {
   dispatchShoppingIntentRetryAction,
   isRetryableIntentError,
+  resolveMatchCriteriaRetryTarget,
   resolveNextRetryActionForError,
   type IntentErrorKind,
   type ShoppingIntentRetryAction,
 } from '../ShoppingIntentPanel';
+import type {
+  SavedShoppingIntent,
+  ShoppingIntentCriteria,
+} from '@/lib/shopping-intent-types';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const panelPath = join(here, '..', 'ShoppingIntentPanel.tsx');
@@ -45,6 +50,37 @@ const localeCatalogs = {
   vi: viMessages as unknown as Record<string, unknown>,
   en: enMessages as unknown as Record<string, unknown>,
 } as const;
+
+const sampleCriteria: ShoppingIntentCriteria = {
+  categorySlug: 'laptops',
+  minPriceVnd: null,
+  maxPriceVnd: 25_000_000,
+  minRamGb: 32,
+  minStorageGb: 512,
+  brands: ['ASUS'],
+  trustedMerchantsOnly: true,
+  genuineDealsOnly: true,
+  minStars5: 4.5,
+  keywords: ['oled'],
+};
+
+function makeSavedIntent(
+  overrides: Partial<SavedShoppingIntent> = {}
+): SavedShoppingIntent {
+  return {
+    id: 'saved-1',
+    query: 'laptop oled 32gb',
+    criteria: sampleCriteria,
+    createdAt: '2026-12-10T08:00:00.000Z',
+    updatedAt: '2026-12-15T08:00:00.000Z',
+    syncState: 'local_only',
+    alertsEnabled: true,
+    paused: false,
+    lastCheckedAt: '2026-12-18T08:00:00.000Z',
+    lastSeenPricesByProductId: {},
+    ...overrides,
+  };
+}
 
 function renderPanel(
   locale: 'vi' | 'en',
@@ -216,6 +252,39 @@ describe('shopping-intent inline error retry helpers', () => {
       assert.equal(callCount, 0);
     }
   });
+
+  it('re-resolves saved intents against current list on match_criteria retry', () => {
+    const original = makeSavedIntent({ id: 'saved-1' });
+    const updatedCriteria: ShoppingIntentCriteria = {
+      ...sampleCriteria,
+      maxPriceVnd: 20_000_000,
+    };
+    const updated = makeSavedIntent({
+      id: 'saved-1',
+      criteria: updatedCriteria,
+    });
+
+    const refreshed = resolveMatchCriteriaRetryTarget({
+      criteria: sampleCriteria,
+      fromSaved: true,
+      savedIntent: original,
+      currentSavedIntents: [updated],
+    });
+    assert.deepEqual(refreshed.criteria, updatedCriteria);
+    assert.equal(refreshed.options.fromSaved, true);
+    assert.equal(refreshed.options.savedIntent, updated);
+
+    const removed = resolveMatchCriteriaRetryTarget({
+      criteria: sampleCriteria,
+      fromSaved: true,
+      savedIntent: original,
+      currentSavedIntents: [],
+    });
+    assert.deepEqual(removed.criteria, sampleCriteria);
+    assert.equal(removed.options.fromSaved, undefined);
+    assert.equal(removed.options.savedIntent, undefined);
+    assert.equal(removed.options.criteriaModified, false);
+  });
 });
 
 describe('shopping-intent inline error retry SSR rendering', () => {
@@ -247,9 +316,36 @@ describe('shopping-intent inline error retry SSR rendering', () => {
       initialErrorKind: 'generic',
       initialLastFailedAction: 'check_all',
       initialIsBatchChecking: true,
+      initialSavedIntents: [makeSavedIntent()],
     });
     assert.match(html, /data-testid="shopping-intent-error-retry-btn"/);
     assert.match(html, /aria-disabled="true"/);
+    assert.match(html, /aria-disabled:cursor-not-allowed/);
+    assert.match(html, /aria-disabled:opacity-50/);
+  });
+
+  it('hides check_all Retry button when no active saved intents remain', () => {
+    const emptyHtml = renderPanel('en', {
+      initialErrorKind: 'generic',
+      initialLastFailedAction: 'check_all',
+      initialSavedIntents: [],
+    });
+    assert.match(emptyHtml, /data-testid="shopping-intent-error"/);
+    assert.doesNotMatch(
+      emptyHtml,
+      /data-testid="shopping-intent-error-retry-btn"/
+    );
+
+    const allPausedHtml = renderPanel('vi', {
+      initialErrorKind: 'rate_limit',
+      initialLastFailedAction: 'check_all',
+      initialSavedIntents: [makeSavedIntent({ paused: true })],
+    });
+    assert.match(allPausedHtml, /data-testid="shopping-intent-error"/);
+    assert.doesNotMatch(
+      allPausedHtml,
+      /data-testid="shopping-intent-error-retry-btn"/
+    );
   });
 
   it('hides the Retry button on invalid errors, missing action, or none state', () => {

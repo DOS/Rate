@@ -255,6 +255,51 @@ export function dispatchShoppingIntentRetryAction(input: {
   }
 }
 
+export function resolveMatchCriteriaRetryTarget(input: {
+  readonly criteria: ShoppingIntentCriteria;
+  readonly fromSaved?: boolean;
+  readonly savedIntent?: SavedShoppingIntent;
+  readonly criteriaModified?: boolean;
+  readonly currentSavedIntents: readonly SavedShoppingIntent[];
+}): {
+  readonly criteria: ShoppingIntentCriteria;
+  readonly options: {
+    readonly fromSaved?: boolean;
+    readonly savedIntent?: SavedShoppingIntent;
+    readonly criteriaModified?: boolean;
+  };
+} {
+  if (input.fromSaved && input.savedIntent) {
+    const latest = input.currentSavedIntents.find(
+      (item) => item.id === input.savedIntent!.id
+    );
+    if (latest) {
+      return {
+        criteria: latest.criteria,
+        options: {
+          fromSaved: true,
+          savedIntent: latest,
+          criteriaModified: input.criteriaModified,
+        },
+      };
+    }
+    return {
+      criteria: input.criteria,
+      options: {
+        criteriaModified: input.criteriaModified ?? false,
+      },
+    };
+  }
+  return {
+    criteria: input.criteria,
+    options: {
+      fromSaved: input.fromSaved,
+      savedIntent: input.savedIntent,
+      criteriaModified: input.criteriaModified,
+    },
+  };
+}
+
 const PANEL_UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
@@ -3495,11 +3540,14 @@ export default function ShoppingIntentPanel({
         },
         onMatchCriteria: () => {
           if (payload?.kind === 'match_criteria') {
-            void runMatchForCriteria(payload.criteria, {
+            const target = resolveMatchCriteriaRetryTarget({
+              criteria: payload.criteria,
               fromSaved: payload.fromSaved,
               savedIntent: payload.savedIntent,
               criteriaModified: payload.criteriaModified,
+              currentSavedIntents: savedIntentsRef.current,
             });
+            void runMatchForCriteria(target.criteria, target.options);
           }
         },
         onCheckAll: () => {
@@ -3978,15 +4026,14 @@ export default function ShoppingIntentPanel({
     errorKind,
     matchResult,
   });
-  const canRetryFailedAction = isRetryableIntentError(
-    errorKind,
-    lastFailedAction
-  );
   const pausedSavedCount = useMemo(
     () => countPausedShoppingIntents(savedIntents),
     [savedIntents]
   );
   const activeSavedCount = Math.max(0, savedIntents.length - pausedSavedCount);
+  const canRetryFailedAction =
+    isRetryableIntentError(errorKind, lastFailedAction) &&
+    (lastFailedAction !== 'check_all' || activeSavedCount > 0);
 
   return (
     <section
@@ -5313,7 +5360,7 @@ export default function ShoppingIntentPanel({
               aria-disabled={isMatching || isBatchChecking}
               onClick={handleRetryFailedAction}
               data-testid="shopping-intent-error-retry-btn"
-              className="min-h-11 shrink-0 motion-reduce:transition-none sm:min-h-9"
+              className="min-h-11 shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 motion-reduce:transition-none sm:min-h-9"
             >
               {t('intentDrawerRetryBtn')}
             </Button>
