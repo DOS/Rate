@@ -808,10 +808,20 @@ async function main() {
   const llmsTxt = buildRateLlmsTxt();
   assert.ok(llmsTxt.includes('bank-branches'));
   assert.ok(
+    !llmsTxt.includes('(slugs: Real Estate'),
+    '/llms.txt must not leave literal Real Estate placeholder in slugs list'
+  );
+  assert.ok(
     llmsTxt.includes(
-      'Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, and `schools`'
+      '(slugs: `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, and `schools`)'
     )
   );
+  const aiDigestLine = llmsTxt
+    .split('\n')
+    .find((line) => line.includes('/api/v1/rate/ai-digest'));
+  assert.ok(aiDigestLine, '/llms.txt must document /api/v1/rate/ai-digest');
+  assert.ok(aiDigestLine.includes('Accept: text/markdown'));
+  assert.ok(aiDigestLine.includes('Vary: Accept'));
 
   assert.equal(
     formatPlaceKindLabel('bank-branches', 'vi'),
