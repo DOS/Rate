@@ -1096,13 +1096,17 @@ function isNonRetailAssistantCategory(categorySlug: unknown): boolean {
 function normalizeCompareCueText(raw: string): string {
   const cleaned = sanitizeInlineText(raw, 240, true);
   if (!cleaned) return '';
-  return cleaned
+  const collapsed = cleaned
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/[^a-z0-9]+/g, '-');
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && collapsed.charCodeAt(start) === 45) start += 1;
+  while (end > start && collapsed.charCodeAt(end - 1) === 45) end -= 1;
+  return collapsed.slice(start, end);
 }
 
 function hasNonRetailCompareCue(ctx: AssistantPageContext): boolean {
