@@ -722,7 +722,7 @@ export default function LeaderboardHubSsrFacade({
         </div>
         {totalHubCount > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT && (
           <div
-            className="mt-[20px] flex justify-center"
+            className="mt-[20px] flex flex-col items-center gap-[8px]"
             data-testid="leaderboard-hub-show-all-wrap"
           >
             <Button

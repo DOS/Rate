@@ -589,7 +589,9 @@ const _getCachedLeaderboardCategoryRows = cache(
       },
       ['rate-leaderboard-category-rows', categorySlug],
       {
-        revalidate: 600,
+        // Match the inner getCachedMasterProducts / item-links TTL (3600s) so
+        // nested unstable_cache never forces 6x more DB refreshes (#7082).
+        revalidate: 3600,
         tags: [RATE_CACHE_TAGS.PRODUCTS, categoryCacheTag(categorySlug)],
       }
     )(categorySlug)
