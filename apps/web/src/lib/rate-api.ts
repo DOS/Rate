@@ -7183,7 +7183,8 @@ export async function getMerchantProfileBase(
       variation: r.variation || null,
       created_at: r.created_at,
       ...(platformCreatedAt ? { platform_created_at: platformCreatedAt } : {}),
-      origin: r.origin === 'community' || r.origin === 'crawl' ? r.origin : null,
+      origin:
+        r.origin === 'community' || r.origin === 'crawl' ? r.origin : null,
       reviewer_type: r.reviewer_type === 'expert' ? 'expert' : 'user',
       upvotes,
       downvotes,
