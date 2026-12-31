@@ -420,7 +420,7 @@ const HubCategoryCard = memo(function HubCategoryCard({
             !isLikelyLogoImageUrl(item.thumbnail);
           return (
             <div
-              key={item.id}
+              key={item.id ?? item.slug}
               className={styles.hubRow}
               data-testid="hub-item-row"
             >
@@ -556,6 +556,8 @@ export interface LeaderboardHubShellProps {
   readonly initialCategory?: CanonicalCategorySlug;
   readonly initialView?: 'hub' | 'category';
   readonly hubPreviews?: readonly LeaderboardHubCategoryPreview[];
+  readonly hubTotalCount?: number;
+  readonly hubViewCounts?: Readonly<Record<string, number>>;
   readonly initialWeightMode?: ActiveWeightMode;
   readonly initialCustomWeights?: CategoryCriterionWeights;
   readonly initialShowWeightSliders?: boolean;
@@ -578,6 +580,8 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
     initialCategory = 'smartphones',
     initialView = 'hub',
     hubPreviews,
+    hubTotalCount,
+    hubViewCounts,
   } = props;
 
   const t = useTranslations('leaderboard');
@@ -593,6 +597,55 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
   const [hubQuery, setHubQuery] = useState('');
   const deferredHubQuery = useDeferredValue(hubQuery);
   const [showAllHub, setShowAllHub] = useState(false);
+  const [loadedHubPreviews, setLoadedHubPreviews] = useState<
+    readonly LeaderboardHubCategoryPreview[] | null
+  >(null);
+  const [loadingAllHub, setLoadingAllHub] = useState(false);
+
+  const activeHubPreviews = loadedHubPreviews ?? hubPreviews;
+  const needsMoreHubPreviews =
+    loadedHubPreviews === null &&
+    typeof hubTotalCount === 'number' &&
+    Number.isFinite(hubTotalCount) &&
+    hubTotalCount > (hubPreviews?.length ?? 0);
+  const isHubQueryActive = normalizeCategorySearchText(hubQuery).length > 0;
+
+  useEffect(() => {
+    if (!needsMoreHubPreviews || (!showAllHub && !isHubQueryActive)) {
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    setLoadingAllHub(true);
+    fetch(
+      `/api/leaderboard-rows?view=hub&locale=${encodeURIComponent(locale)}`,
+      {
+        signal: controller.signal,
+      }
+    )
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<{
+          previews?: readonly LeaderboardHubCategoryPreview[];
+        }>;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        if (Array.isArray(data?.previews) && data.previews.length > 0) {
+          setLoadedHubPreviews(data.previews);
+        }
+      })
+      .catch(() => {
+        // Keep the initially loaded boards visible on transient errors.
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingAllHub(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [needsMoreHubPreviews, showAllHub, isHubQueryActive, locale]);
 
   const handleEnterDetailFromUrl = useCallback((cat: CanonicalCategorySlug) => {
     setSelectedCategory(cat);
@@ -643,13 +696,24 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
 
   const viewCountBySlug = useMemo(() => {
     const map = new Map<CanonicalCategorySlug, number>();
-    if (hubPreviews) {
-      for (const preview of hubPreviews) {
-        map.set(preview.slug, preview.viewCount ?? 0);
+    if (hubViewCounts) {
+      for (const [slug, views] of Object.entries(hubViewCounts)) {
+        if (Number.isFinite(views) && views > 0) {
+          map.set(slug as CanonicalCategorySlug, views);
+        }
+      }
+    }
+    if (activeHubPreviews) {
+      for (const preview of activeHubPreviews) {
+        if (preview.viewCount && preview.viewCount > 0) {
+          map.set(preview.slug, preview.viewCount);
+        } else if (!map.has(preview.slug)) {
+          map.set(preview.slug, 0);
+        }
       }
     }
     return map;
-  }, [hubPreviews]);
+  }, [activeHubPreviews, hubViewCounts]);
 
   const pickerOptions: CategoryPickerOption[] = useMemo(() => {
     return categoryTabs
@@ -690,8 +754,12 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
   }, [hubPreviews, tabBySlug, pickerOptions]);
 
   const hasViewStats = useMemo(
-    () => hubPreviews?.some((p) => (p.viewCount ?? 0) > 0) ?? false,
-    [hubPreviews]
+    () =>
+      (activeHubPreviews?.some((p) => (p.viewCount ?? 0) > 0) ?? false) ||
+      Boolean(
+        hubViewCounts && Object.values(hubViewCounts).some((v) => Number(v) > 0)
+      ),
+    [activeHubPreviews, hubViewCounts]
   );
 
   const pickerCopy: CategoryPickerPopoverCopy = useMemo(
@@ -738,10 +806,10 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
   );
 
   const filteredHubPreviews = useMemo(() => {
-    if (!hubPreviews || hubPreviews.length === 0) return [];
+    if (!activeHubPreviews || activeHubPreviews.length === 0) return [];
     const normalized = normalizeCategorySearchText(deferredHubQuery);
-    if (!normalized) return hubPreviews;
-    return hubPreviews.filter((preview) => {
+    if (!normalized) return activeHubPreviews;
+    return activeHubPreviews.filter((preview) => {
       const tab = tabBySlug.get(preview.slug);
       const catHay = normalizeCategorySearchText(
         `${tab?.label ?? ''} ${preview.slug}`
@@ -753,13 +821,20 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
         ).includes(normalized)
       );
     });
-  }, [hubPreviews, deferredHubQuery, tabBySlug]);
+  }, [activeHubPreviews, deferredHubQuery, tabBySlug]);
 
   const isHubFiltering =
     normalizeCategorySearchText(deferredHubQuery).length > 0;
+  const knownHubTotal = isHubFiltering
+    ? filteredHubPreviews.length
+    : Math.max(
+        filteredHubPreviews.length,
+        needsMoreHubPreviews && typeof hubTotalCount === 'number'
+          ? Math.trunc(hubTotalCount)
+          : 0
+      );
   const canToggleHubAll =
-    !isHubFiltering &&
-    filteredHubPreviews.length > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT;
+    !isHubFiltering && knownHubTotal > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT;
   const visibleHubPreviews =
     canToggleHubAll && !showAllHub
       ? filteredHubPreviews.slice(0, LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT)
@@ -805,6 +880,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
       >
         <LazyLeaderboardExplorer
           {...props}
+          hubPreviews={activeHubPreviews}
           products={products}
           initialView="category"
           initialCategory={selectedCategory}
@@ -933,11 +1009,12 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
                   size="sm"
                   className="min-h-[44px] min-w-[220px] px-[20px] text-[14px] font-semibold"
                   aria-expanded={showAllHub}
+                  aria-busy={loadingAllHub || undefined}
                   onClick={() => setShowAllHub((prev) => !prev)}
                   data-testid="leaderboard-hub-show-all-btn"
                 >
                   {formatLeaderboardHubExpandLabel(
-                    filteredHubPreviews.length,
+                    knownHubTotal,
                     showAllHub,
                     locale
                   )}

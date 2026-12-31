@@ -2,10 +2,19 @@ import { NextRequest, NextResponse } from 'next/server';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   buildLeaderboardCategoryPayload,
+  buildLeaderboardHubPreviews,
   getLeaderboardCategoryProductsWithStatus,
+  getLeaderboardCategoryViewCountsWithStatus,
   getLeaderboardFilteredCountsWithStatus,
   parseLeaderboardCategory,
 } from '@/server/rate/leaderboard-rows';
+import { VALID_LEADERBOARD_CATEGORIES } from '@/lib/leaderboard-engine';
+import {
+  LEADERBOARD_HUB_FETCH_CONCURRENCY,
+  mapWithConcurrency,
+  trimHubPreviewForClient,
+} from '@/lib/leaderboard-hub';
+import { withFormattedDisplayName } from '@/lib/product-display-title';
 import type { FilteredReviewCountsByMaster } from '@/lib/leaderboard-engine';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
@@ -254,6 +263,91 @@ export async function GET(req: NextRequest) {
       PUBLIC_API_ERROR_HEADERS
     );
   }
+  const view = parseBoundedStringParam(
+    safeReadSearchParam(searchParams, 'view'),
+    16
+  );
+  const locale = normalizeRateLocale(
+    parseBoundedStringParam(safeReadSearchParam(searchParams, 'locale'), 8)
+  );
+  if (view === 'hub') {
+    try {
+      const [
+        productsResultsByCategory,
+        filteredCountsResult,
+        viewCountsResult,
+      ] = await Promise.all([
+        mapWithConcurrency(
+          VALID_LEADERBOARD_CATEGORIES,
+          LEADERBOARD_HUB_FETCH_CONCURRENCY,
+          (cat) => getLeaderboardCategoryProductsWithStatus(cat)
+        ),
+        getLeaderboardFilteredCountsWithStatus(),
+        getLeaderboardCategoryViewCountsWithStatus(),
+      ]);
+      let anyCategoryDegraded = false;
+      const formattedByCategory = productsResultsByCategory.map((res, idx) => {
+        const hasOwnRows = isPlainRecord(res) && Object.hasOwn(res, 'rows');
+        const hasOwnDegraded =
+          isPlainRecord(res) && Object.hasOwn(res, 'degraded');
+        if (!hasOwnDegraded || res.degraded !== false) {
+          anyCategoryDegraded = true;
+        }
+        const categorySlug = VALID_LEADERBOARD_CATEGORIES[idx]!;
+        const denseRows = denseArrayItems<MasterProduct>(
+          hasOwnRows ? res.rows : undefined,
+          MAX_SANITIZE_ARRAY_ITEMS
+        );
+        return denseRows.map((p) =>
+          withFormattedDisplayName(p, locale, { categorySlug })
+        );
+      });
+      const hasOwnCounts =
+        isPlainRecord(filteredCountsResult) &&
+        Object.hasOwn(filteredCountsResult, 'counts');
+      const hasOwnCountsDegraded =
+        isPlainRecord(filteredCountsResult) &&
+        Object.hasOwn(filteredCountsResult, 'degraded');
+      const safeCounts = sanitizeFilteredCounts(
+        hasOwnCounts ? filteredCountsResult.counts : undefined
+      );
+      const filteredCountsDegraded =
+        !hasOwnCountsDegraded || filteredCountsResult.degraded === true;
+      const hasOwnViews =
+        isPlainRecord(viewCountsResult) &&
+        Object.hasOwn(viewCountsResult, 'counts');
+      const hasOwnViewsDegraded =
+        isPlainRecord(viewCountsResult) &&
+        Object.hasOwn(viewCountsResult, 'degraded');
+      const safeViewCounts = sanitizeFilteredCounts(
+        hasOwnViews ? viewCountsResult.counts : undefined
+      );
+      const viewCountsDegraded =
+        !hasOwnViewsDegraded || viewCountsResult.degraded === true;
+      const previews = buildLeaderboardHubPreviews(
+        formattedByCategory,
+        locale,
+        safeCounts,
+        safeViewCounts,
+        { namesFormatted: true }
+      ).map(trimHubPreviewForClient);
+      const safePayload = sanitizePayloadValue({ previews });
+      return NextResponse.json(safePayload, {
+        status: 200,
+        headers:
+          anyCategoryDegraded || filteredCountsDegraded || viewCountsDegraded
+            ? PUBLIC_API_ERROR_HEADERS
+            : CACHE_HEADERS,
+      });
+    } catch (err) {
+      return jsonApiError(
+        503,
+        'Leaderboard hub previews are unavailable',
+        safeIsError(err) ? err : undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
+  }
   const category = parseLeaderboardCategory(
     parseBoundedStringParam(safeReadSearchParam(searchParams, 'category'), 32)
   );
@@ -265,9 +359,6 @@ export async function GET(req: NextRequest) {
       PUBLIC_API_ERROR_HEADERS
     );
   }
-  const locale = normalizeRateLocale(
-    parseBoundedStringParam(safeReadSearchParam(searchParams, 'locale'), 8)
-  );
   try {
     const [productsResult, filteredCountsResult] = await Promise.all([
       getLeaderboardCategoryProductsWithStatus(category),

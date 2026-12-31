@@ -12,7 +12,11 @@ import {
   isMissingSchemaTableError,
   isRateDataUnavailableError,
 } from '@/lib/isr-guards';
-import { RATE_CACHE_TAGS, withRateDataCache } from '@/server/rate/cache-tags';
+import {
+  RATE_CACHE_TAGS,
+  categoryCacheTag,
+  withRateDataCache,
+} from '@/server/rate/cache-tags';
 import { getItemCatalogPageWithStatus } from '@/server/rate/item-directory';
 import { withLeaderboardRow } from '@/lib/hero-products';
 import { sumCountsByItemRow } from '@/lib/item-directory';
@@ -328,9 +332,16 @@ function shadowPollutedProductKeys(record: Record<string, unknown>): void {
   }
 }
 
+const SKIPPED_LEADERBOARD_SOURCE_KEYS: ReadonlySet<string> = new Set([
+  'description',
+  'expert_review_summary',
+  'spec_provenance',
+]);
+
 function cloneSafeProductRecord(
   raw: unknown,
-  requireId: boolean
+  requireId: boolean,
+  slim = false
 ): MasterProduct | null {
   if (!isPlainRecord(raw)) return null;
   const hasOwnId = safeHasOwn(raw, 'id');
@@ -353,8 +364,31 @@ function cloneSafeProductRecord(
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     if (isUnsafeObjectKey(key)) continue;
+    if (slim && SKIPPED_LEADERBOARD_SOURCE_KEYS.has(key)) continue;
     if (key === 'id') {
       if (id) setOwnProperty(out, 'id', id);
+      continue;
+    }
+    if (slim && key === 'key_specs') {
+      const rawKeySpecs = safeGetOwn(raw, 'key_specs');
+      if (isPlainRecord(rawKeySpecs)) {
+        const cleanKeySpecs: Record<string, unknown> = {};
+        const ksKeys = safeOwnKeys(rawKeySpecs);
+        for (let j = 0; j < ksKeys.length; j += 1) {
+          const ksKey = ksKeys[j]!;
+          if (isUnsafeObjectKey(ksKey) || ksKey === 'price_spread_audit') {
+            continue;
+          }
+          setOwnProperty(
+            cleanKeySpecs,
+            ksKey,
+            cloneSafeValue(safeGetOwn(rawKeySpecs, ksKey), 1)
+          );
+        }
+        setOwnProperty(out, 'key_specs', cleanKeySpecs);
+      } else if (rawKeySpecs === null) {
+        setOwnProperty(out, 'key_specs', null);
+      }
       continue;
     }
     if (key === 'item_variants') {
@@ -407,12 +441,13 @@ function cloneSafeProductRecord(
 
 function sanitizeMasterProductRows(
   value: unknown,
-  requireId: boolean
+  requireId: boolean,
+  slim = false
 ): MasterProduct[] {
   const out: MasterProduct[] = [];
   const elements = denseArrayElements(value);
   for (let i = 0; i < elements.length; i += 1) {
-    const safeRow = cloneSafeProductRecord(elements[i], requireId);
+    const safeRow = cloneSafeProductRecord(elements[i], requireId, slim);
     if (safeRow) appendItem(out, safeRow);
   }
   return out;
@@ -510,6 +545,56 @@ export interface LeaderboardCategoryProductsResult {
   readonly degraded: boolean;
 }
 
+class LeaderboardCategoryDegradedError extends Error {
+  readonly fallbackRows: MasterProduct[];
+  constructor(fallbackRows: MasterProduct[]) {
+    super('leaderboard category products degraded');
+    this.name = 'LeaderboardCategoryDegradedError';
+    this.fallbackRows = fallbackRows;
+  }
+}
+
+const _getCachedLeaderboardCategoryRows = cache(
+  (categorySlug: CanonicalCategorySlug) =>
+    withRateDataCache(
+      async (safeCategory: CanonicalCategorySlug): Promise<MasterProduct[]> => {
+        const readBatch = async (offset: number, limit: number) => {
+          const batch = await getCachedMasterProducts({
+            categorySlug: safeCategory,
+            limit,
+            offset,
+            sort: 'rating_desc',
+          });
+          return sanitizeMasterProductRows(batch, true, true);
+        };
+        const pageResult = await getItemCatalogPageWithStatus(
+          readBatch,
+          0,
+          100,
+          'rating_desc'
+        );
+        const rawItems =
+          pageResult.rows !== null && pageResult.rows !== undefined
+            ? pageResult.rows
+            : await getCachedMasterProducts({
+                categorySlug: safeCategory,
+                limit: 100,
+                sort: 'rating_desc',
+              });
+        const safeRows = sanitizeMasterProductRows(rawItems, true, true);
+        if (pageResult.degraded) {
+          throw new LeaderboardCategoryDegradedError(safeRows);
+        }
+        return safeRows;
+      },
+      ['rate-leaderboard-category-rows', categorySlug],
+      {
+        revalidate: 600,
+        tags: [RATE_CACHE_TAGS.PRODUCTS, categoryCacheTag(categorySlug)],
+      }
+    )(categorySlug)
+);
+
 /**
  * Status-bearing companion to `getLeaderboardCategoryProducts` that surfaces
  * whether the Item catalog grouping degraded due to a transient `items` DB
@@ -527,6 +612,23 @@ export async function getLeaderboardCategoryProductsWithStatus(
     customCatalogPageWithStatus,
     readCachedMasterProducts,
   } = resolveLeaderboardDeps(deps);
+  const hasCustomDeps =
+    customCatalogPage !== null ||
+    customCatalogPageWithStatus !== null ||
+    readCachedMasterProducts !== getCachedMasterProducts;
+
+  if (!hasCustomDeps) {
+    try {
+      const rows = await _getCachedLeaderboardCategoryRows(normalizedCategory);
+      return { rows, degraded: false };
+    } catch (err) {
+      if (err instanceof LeaderboardCategoryDegradedError) {
+        return { rows: err.fallbackRows, degraded: true };
+      }
+      throw err;
+    }
+  }
+
   const readBatch = async (offset: number, limit: number) => {
     const batch = await readCachedMasterProducts({
       categorySlug: normalizedCategory,
@@ -1498,8 +1600,8 @@ export function buildLeaderboardHubPreviews(
                 ...(entry.expertReviewCount && entry.expertReviewCount > 0
                   ? { expertReviewCount: entry.expertReviewCount }
                   : {}),
-                ...(entry.expertScoreOrigin
-                  ? { expertScoreOrigin: entry.expertScoreOrigin }
+                ...(entry.expertScoreOrigin === 'automated_benchmark'
+                  ? { expertScoreOrigin: 'automated_benchmark' }
                   : {}),
               }
             : {}),

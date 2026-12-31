@@ -15,6 +15,13 @@ import {
   getLeaderboardFilteredCounts,
   getLeaderboardFilteredCountsWithStatus,
 } from '@/server/rate/leaderboard-rows';
+import {
+  LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT,
+  LEADERBOARD_HUB_FETCH_CONCURRENCY,
+  compactHubViewCounts,
+  mapWithConcurrency,
+  trimHubPreviewForClient,
+} from '@/lib/leaderboard-hub';
 import { RateDataUnavailableError } from '@/lib/rate-api';
 import { createLogger } from '@/lib/logger';
 import {
@@ -156,8 +163,10 @@ export default async function LeaderboardPage({ params }: PageProps) {
     filteredReviewCountsResult,
     categoryViewCountsResult,
   ] = await Promise.all([
-    Promise.all(
-      VALID_LEADERBOARD_CATEGORIES.map((categorySlug) =>
+    mapWithConcurrency(
+      VALID_LEADERBOARD_CATEGORIES,
+      LEADERBOARD_HUB_FETCH_CONCURRENCY,
+      (categorySlug) =>
         (typeof getLeaderboardCategoryProductsWithStatus === 'function'
           ? getLeaderboardCategoryProductsWithStatus(categorySlug)
           : getLeaderboardCategoryProducts(categorySlug).then((rows) => ({
@@ -176,7 +185,6 @@ export default async function LeaderboardPage({ params }: PageProps) {
           }
           return { rows: [], degraded: false };
         })
-      )
     ),
     // Real counts of excluded stored reviews (DOS/Rate#1139). Fail closed
     // during runtime ISR revalidation when degraded so zeroed counts are
@@ -283,13 +291,25 @@ export default async function LeaderboardPage({ params }: PageProps) {
     const slug = getMasterProductCategorySlug(p);
     categoryCounts[slug] = (categoryCounts[slug] ?? 0) + 1;
   }
-  const hubPreviews = buildLeaderboardHubPreviews(
+  const allHubPreviews = buildLeaderboardHubPreviews(
     formattedByCategory,
     resolvedLocale,
     filteredReviewCounts,
     categoryViewCounts,
     { namesFormatted: true }
   );
+  const hubTotalCount = allHubPreviews.length;
+  const hasMoreHubPreviews =
+    hubTotalCount > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT;
+  const hubViewCounts = hasMoreHubPreviews
+    ? compactHubViewCounts(allHubPreviews)
+    : {};
+  const hasHubViewCounts = Object.keys(hubViewCounts).length > 0;
+  // Ship only the initially visible boards and stripped preview fields over
+  // RSC; boards 9+ load on demand via /api/leaderboard-rows?view=hub (#7082).
+  const hubPreviews = allHubPreviews
+    .slice(0, LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT)
+    .map(trimHubPreviewForClient);
 
   const copy = {
     title: t('title'),
@@ -487,12 +507,16 @@ export default async function LeaderboardPage({ params }: PageProps) {
             <LazyLeaderboardHubShell
               categoryCounts={categoryCounts}
               hubPreviews={hubPreviews}
+              {...(hasMoreHubPreviews ? { hubTotalCount } : {})}
+              {...(hasHubViewCounts ? { hubViewCounts } : {})}
               initialView="hub"
               locale={resolvedLocale}
               ssrFallback={
                 <LeaderboardHubSsrFacade
                   categoryCounts={categoryCounts}
                   hubPreviews={hubPreviews}
+                  {...(hasMoreHubPreviews ? { hubTotalCount } : {})}
+                  {...(hasHubViewCounts ? { hubViewCounts } : {})}
                   initialView="hub"
                   locale={resolvedLocale}
                 />
