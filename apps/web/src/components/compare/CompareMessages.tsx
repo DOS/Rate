@@ -109,8 +109,6 @@ export const COMPARE_VERSUS_ONLY_KEYS: ReadonlySet<string> = new Set([
   'leading1v1Badge',
   'leadingDeltaNote',
   'labScorePending',
-  'price60dStable',
-  'radarRowTitle',
   'md1v1Heading',
   'mdLeadingDevice',
   'mdScoreDelta',

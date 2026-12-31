@@ -639,24 +639,13 @@
     gap: 24px;
   }
 
-  .ft-eyebrow {
-    margin-bottom: 8px;
-  }
-
   .ft-cta-title {
-    margin: 0 0 8px !important;
+    margin: 0 !important;
     font-size: 22px !important;
     font-weight: 700 !important;
     line-height: 1.35 !important;
     letter-spacing: -0.02em !important;
     color: var(--rate-fg-primary) !important;
-  }
-
-  .ft-cta-desc {
-    margin: 0 !important;
-    font-size: 15px !important;
-    line-height: 1.6 !important;
-    color: var(--rate-fg-secondary) !important;
   }
 
   .ft-cta-actions {
