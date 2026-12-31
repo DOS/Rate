@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Warms the core Rate hub pages in both locales (vi, en) right after a
 // Production deploy so the first visitor does not pay the cold ISR render
-// (DOS/Rate#7032). Run automatically by the `warm-prod-hubs` job in
-// .github/workflows/deploy-vercel-prebuilt.yml.
+// (DOS/Rate#7032). Run automatically by the separate cancellable workflow
+// .github/workflows/warm-prod-hubs.yml (DOS/Rate#7083).
 //
 //   node scripts/ops/warm-hubs.mjs [--base-url https://rate.vn]
 //     [--expect-commit <sha>] [--wait-commit 120]
