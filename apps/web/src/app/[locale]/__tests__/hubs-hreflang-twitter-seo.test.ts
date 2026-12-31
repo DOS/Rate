@@ -238,8 +238,8 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
       'deals/page.tsx must keep buildOgTruthCardImage('
     );
     assert.ok(
-      dealsSrc.includes('catalogRobotsMetadata('),
-      'deals/page.tsx must preserve catalogRobotsMetadata('
+      dealsSrc.includes('export const revalidate = 600;'),
+      'deals/page.tsx must export revalidate = 600 (DOS/Rate#7075)'
     );
 
     const devSrc = readFileSync(join(localeDir, 'developers/page.tsx'), 'utf8');
@@ -395,7 +395,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           import('../developers/page'),
         ]);
 
-      assert.equal(dealsMod.dynamic, 'force-dynamic');
+      assert.equal(dealsMod.revalidate, 600);
       assert.equal(leaderboardMod.revalidate, 600);
       assert.equal(inspectMod.dynamic, 'force-dynamic');
       assert.equal(developersMod.revalidate, 3600);
@@ -408,7 +408,6 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         >;
         const dealsMeta = await dealsMod.generateMetadata({
           params: Promise.resolve({ locale }),
-          searchParams: Promise.resolve({}),
         });
         const expectedDealsImage = buildOgTruthCardImage({
           type: 'deals',
@@ -542,42 +541,20 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         );
       }
 
-      // /deals with optional searchParams omitted remains indexable
-      const omittedSearchDealsMeta = await dealsMod.generateMetadata({
+      // /deals is ISR canonical (no searchParams read), so metadata stays indexable
+      const canonicalDealsMeta = await dealsMod.generateMetadata({
         params: Promise.resolve({ locale: 'vi' }),
       });
       assert.equal(
-        omittedSearchDealsMeta.robots,
+        canonicalDealsMeta.robots,
         undefined,
-        '/deals with omitted searchParams must stay indexable'
+        '/deals canonical ISR metadata must stay indexable'
       );
       assertCookieOnlyCanonicalNoDuplicateHreflang(
-        omittedSearchDealsMeta,
+        canonicalDealsMeta,
         '/deals',
-        '/deals (omitted searchParams)'
+        '/deals (canonical ISR)'
       );
-
-      // Query-param noindex preservation on /deals
-      for (const query of [
-        { cat: 'smartphones' },
-        { q: 'iphone' },
-        { sort: 'discount' },
-      ]) {
-        const filteredDealsMeta = await dealsMod.generateMetadata({
-          params: Promise.resolve({ locale: 'en' }),
-          searchParams: Promise.resolve(query),
-        });
-        assert.deepEqual(
-          filteredDealsMeta.robots,
-          { index: false, follow: true },
-          `/deals with ${JSON.stringify(query)} must preserve noindex, follow`
-        );
-        assertCookieOnlyCanonicalNoDuplicateHreflang(
-          filteredDealsMeta,
-          '/deals',
-          `/deals filtered ${JSON.stringify(query)}`
-        );
-      }
 
       // Query-param noindex preservation on /inspect
       for (const query of [
@@ -619,7 +596,6 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         await Promise.all([
           dealsMod.generateMetadata({
             params: Promise.resolve({ locale: 'fr' }),
-            searchParams: Promise.resolve({}),
           }),
           leaderboardMod.generateMetadata({
             params: Promise.resolve({ locale: 'fr' }),
@@ -704,7 +680,6 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         const dealsPopulatedHtml = renderToStaticMarkup(
           await dealsMod.default({
             params: Promise.resolve({ locale }),
-            searchParams: Promise.resolve({}),
           })
         );
         const dealsPopulatedScripts = extractJsonLdScripts(dealsPopulatedHtml);
@@ -808,7 +783,6 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         const dealsEmptyHtml = renderToStaticMarkup(
           await dealsMod.default({
             params: Promise.resolve({ locale }),
-            searchParams: Promise.resolve({}),
           })
         );
         const dealsEmptyScripts = extractJsonLdScripts(dealsEmptyHtml);
@@ -837,44 +811,21 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         );
       }
 
-      // 1c. /deals filtered noindex views omit hub JSON-LD even when deals exist
+      // 1c. /deals canonical ISR always emits 1 unified JSON-LD script
       mockDealRadar = populatedRadar;
-      for (const query of [
-        { cat: 'smartphones' },
-        { q: 'iphone' },
-        { sort: 'discount' },
-        { page: '2' },
-      ]) {
-        const filteredDealsHtml = renderToStaticMarkup(
-          await dealsMod.default({
-            params: Promise.resolve({ locale: 'en' }),
-            searchParams: Promise.resolve(query),
-          })
-        );
-        assert.equal(
-          extractJsonLdScripts(filteredDealsHtml).length,
-          0,
-          `/deals with filtered noindex query ${JSON.stringify(query)} must omit hub JSON-LD`
-        );
-      }
-
-      // 1d. /deals with omitted searchParams or empty query stays indexable and emits unified JSON-LD
-      for (const searchParams of [undefined, Promise.resolve({ q: '' })]) {
-        const indexableDealsHtml = renderToStaticMarkup(
-          await dealsMod.default({
-            params: Promise.resolve({ locale: 'vi' }),
-            ...(searchParams ? { searchParams } : {}),
-          })
-        );
-        const scripts = extractJsonLdScripts(indexableDealsHtml);
-        assert.equal(
-          scripts.length,
-          1,
-          '/deals clean/empty query must still emit 1 unified JSON-LD script'
-        );
-        const graph = assertCleanGraph(scripts[0]!, '/deals clean query');
-        assert.equal(graph.length, 4);
-      }
+      const indexableDealsHtml = renderToStaticMarkup(
+        await dealsMod.default({
+          params: Promise.resolve({ locale: 'vi' }),
+        })
+      );
+      const cleanScripts = extractJsonLdScripts(indexableDealsHtml);
+      assert.equal(
+        cleanScripts.length,
+        1,
+        '/deals canonical ISR must emit 1 unified JSON-LD script'
+      );
+      const cleanGraph = assertCleanGraph(cleanScripts[0]!, '/deals clean');
+      assert.equal(cleanGraph.length, 4);
 
       // 1e. /deals normalizes unknown locale ('fr' -> 'vi') and omits ItemList/mainEntity when deals have only unresolvable hrefs
       mockDealRadar = {
@@ -912,7 +863,6 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
       const dealsUnknownLocaleHtml = renderToStaticMarkup(
         await dealsMod.default({
           params: Promise.resolve({ locale: 'fr' }),
-          searchParams: Promise.resolve({}),
         })
       );
       const dealsUnknownScripts = extractJsonLdScripts(dealsUnknownLocaleHtml);

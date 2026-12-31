@@ -23,6 +23,7 @@ const STATIC_EDITORIAL_PAGES = new Set([
 
 const PRIMARY_HUB_PAGES = new Set([
   '[locale]/page.tsx',
+  '[locale]/deals/page.tsx',
   '[locale]/leaderboard/page.tsx',
   '[locale]/merchants/page.tsx',
   '[locale]/watchlist/page.tsx',

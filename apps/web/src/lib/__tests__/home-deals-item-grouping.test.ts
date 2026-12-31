@@ -686,26 +686,55 @@ async function main() {
     );
   }
 
-  // /deals fallback when Item endpoint errors: returns ungrouped rows cleanly,
-  // while a primary catalog read failure still rejects so ISR keeps the last good page.
+  // /deals ISR Wave 81 guard (DOS/Rate#7075): runtime Item endpoint outage
+  // fails closed with RateDataUnavailableError so ISR retains the last good
+  // snapshot, while ItemModelUnavailableError and build-phase renders still
+  // fail open to ungrouped rows, and a primary catalog read failure rejects.
   process.env.RATE_ITEM_MODEL = 'item';
+  const fallbackRow = makePhone(
+    '99999999-9999-4999-8999-999999999991',
+    'fallback-phone-128gb',
+    'Fallback Phone 128GB',
+    'Apple',
+    19_990_000,
+    19_990_000,
+    4.6,
+    8.8,
+    128
+  );
   itemsEndpointFailing = true;
-  const fallbackDeals = await loadDealsCatalogProducts(async () => [
-    makePhone(
-      '99999999-9999-4999-8999-999999999991',
-      'fallback-phone-128gb',
-      'Fallback Phone 128GB',
-      'Apple',
-      19_990_000,
-      19_990_000,
-      4.6,
-      8.8,
-      128
-    ),
-  ]);
-  assert.equal(fallbackDeals.length, 1);
-  assert.equal(fallbackDeals[0]?.slug, 'fallback-phone-128gb');
+  await assert.rejects(
+    () => loadDealsCatalogProducts(async () => [fallbackRow]),
+    (err: unknown) => err instanceof RateDataUnavailableError
+  );
+  const prevNextPhaseDeals = process.env.NEXT_PHASE;
+  process.env.NEXT_PHASE = 'phase-production-build';
+  try {
+    const buildFallbackDeals = await loadDealsCatalogProducts(async () => [
+      fallbackRow,
+    ]);
+    assert.equal(buildFallbackDeals.length, 1);
+    assert.equal(buildFallbackDeals[0]?.slug, 'fallback-phone-128gb');
+  } finally {
+    if (prevNextPhaseDeals === undefined) {
+      delete process.env.NEXT_PHASE;
+    } else {
+      process.env.NEXT_PHASE = prevNextPhaseDeals;
+    }
+  }
   itemsEndpointFailing = false;
+
+  const missingSchemaDeals = await loadDealsCatalogProducts(
+    async () => [fallbackRow],
+    async () => {
+      throw new ItemModelUnavailableError('items', {
+        code: 'PGRST205',
+        message: 'table missing',
+      });
+    }
+  );
+  assert.equal(missingSchemaDeals.length, 1);
+  assert.equal(missingSchemaDeals[0]?.slug, 'fallback-phone-128gb');
 
   await assert.rejects(
     () =>

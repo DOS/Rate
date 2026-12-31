@@ -20,6 +20,7 @@ export const CACHED_STATIC_PAGE_SEGMENTS: readonly string[] = [
   'about-us',
   'categories',
   'contact-us',
+  'deals',
   'developers',
   'faq',
   'leaderboard',

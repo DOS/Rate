@@ -705,24 +705,20 @@ async function runCategoryGenerateMetadataSuite() {
   }
 }
 
+// /deals moved to canonical ISR (revalidate = 600) with no server searchParams read (DOS/Rate#7075).
 const dealsSrc = fs.readFileSync(
   path.join(localeDir, 'deals', 'page.tsx'),
   'utf8'
 );
 assert.match(
   dealsSrc,
-  /export async function generateMetadata\(\{\s*params,\s*searchParams,?\s*\}/,
-  'deals/page.tsx generateMetadata must accept searchParams'
+  /export const revalidate\s*=\s*600;/,
+  'deals/page.tsx must export revalidate = 600'
 );
-assert.match(
+assert.doesNotMatch(
   dealsSrc,
-  /catalogRobotsMetadata\(resolvedSearch,\s*\[\]\)/,
-  'deals/page.tsx must call catalogRobotsMetadata(resolvedSearch, [])'
-);
-assert.match(
-  dealsSrc,
-  /\.\.\.\(robots\s*\?\s*\{\s*robots\s*\}\s*:\s*\{\s*\}\)/,
-  'deals/page.tsx must wire conditional robots metadata'
+  /export const dynamic\s*=\s*'force-dynamic';/,
+  'deals/page.tsx must not export force-dynamic'
 );
 
 const compareSrc = fs.readFileSync(

@@ -860,7 +860,7 @@ describe('/deals RSC client payload slimming (DOS/Rate#4597)', () => {
     );
   });
 
-  test('deals/page.tsx wires client slimming while preserving force-dynamic, noindex, JSON-LD, and Suspense streaming', () => {
+  test('deals/page.tsx wires client slimming while preserving ISR revalidate, JSON-LD, and Suspense streaming', () => {
     const pageSrc = readFileSync(
       path.join(webSrcDir, 'app/[locale]/deals/page.tsx'),
       'utf8'
@@ -870,8 +870,8 @@ describe('/deals RSC client payload slimming (DOS/Rate#4597)', () => {
       'utf8'
     );
 
-    assert.match(pageSrc, /export const dynamic = 'force-dynamic';/);
-    assert.match(pageSrc, /catalogRobotsMetadata\(resolvedSearch,\s*\[\]\)/);
+    assert.match(pageSrc, /export const revalidate = 600;/);
+    assert.doesNotMatch(pageSrc, /export const dynamic = 'force-dynamic';/);
     assert.match(pageSrc, /<Suspense fallback=\{<LiveCouponsSkeleton \/>\}>/);
     assert.match(pageSrc, /<JsonLd data=\{dealsStructuredData\} \/>/);
     assert.match(pageSrc, /slimDealsProductForClient\(/);

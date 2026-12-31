@@ -919,6 +919,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
   function resetMockHandlers() {
     homeMasterProducts = [makeProduct()];
+    homeMasterProductsFn = async () => homeMasterProducts;
     homeGroupWithStatusFn = async (rows) => ({
       rows,
       itemModelActive: true,
@@ -1007,7 +1008,11 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     });
   }
 
+  let homeMasterProductsFn: () => Promise<MasterProduct[]> = async () => [
+    makeProduct(),
+  ];
   let HomeMod: typeof import('../page');
+  let DealsMod: typeof import('../deals/page');
   let MerchantMod: typeof import('../merchants/[id]/page');
   let MerchantsMod: typeof import('../merchants/page');
   let PdpMod: typeof import('../smartphones/[slug]/page');
@@ -1046,7 +1051,8 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           req !== '@/components/business/business-labels' &&
           req !== '@/components/merchants/merchant-review-filters' &&
           req !== '@/components/product/compact-client-props' &&
-          req !== '@/components/home/compact-hero-products')
+          req !== '@/components/home/compact-hero-products' &&
+          req !== '@/components/deals/deals-client-payload')
       ) {
         return noopProxyModule;
       }
@@ -1117,6 +1123,11 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           getSimilarMerchantsForProfile: async () => [],
         };
       }
+      if (req === '@/server/rate/accesstrade-coupons') {
+        return {
+          getCachedLiveCoupons: async () => [],
+        };
+      }
       if (req === '@/server/rate/place-photo-bridge-loader') {
         return {
           loadPlacePhotoBridge: async () => null,
@@ -1171,7 +1182,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           getCachedHomeExpertMasterProducts: async () => [],
           getCachedMasterPlaceDetailsBatch: (ids: string[]) =>
             homePlaceDetailsBatchFn(ids),
-          getCachedMasterProducts: async () => homeMasterProducts,
+          getCachedMasterProducts: () => homeMasterProductsFn(),
           getCachedMerchantsList: () => homeMerchantsFn(),
           getCachedRatePlatformStats: () => homeStatsFn(),
           getCrossPlatformDealRadar: async () => EMPTY_DEAL_RADAR,
@@ -1259,6 +1270,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
     const [
       homeMod,
+      dealsMod,
       merchantMod,
       merchantsMod,
       pdpMod,
@@ -1270,6 +1282,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       rewardsMod,
     ] = await Promise.all([
       import('../page?test4909=1' as '../page'),
+      import('../deals/page?test4909=1' as '../deals/page'),
       import('../merchants/[id]/page?test4909=1' as '../merchants/[id]/page'),
       import('../merchants/page?test4909=1' as '../merchants/page'),
       import(
@@ -1290,6 +1303,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     ]);
 
     HomeMod = homeMod;
+    DealsMod = dealsMod;
     MerchantMod = merchantMod;
     MerchantsMod = merchantsMod;
     PdpMod = pdpMod;
@@ -1301,6 +1315,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     RewardsMod = rewardsMod;
 
     assert.equal(HomeMod.revalidate, 600);
+    assert.equal(DealsMod.revalidate, 600);
     assert.equal(MerchantMod.revalidate, 1800);
     assert.equal(MerchantsMod.revalidate, 600);
     assert.equal(PdpMod.revalidate, 1800);
@@ -1839,6 +1854,144 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
                 slug: placeProduct.slug,
               }),
               categoryBasePath: '/cafes',
+            })
+          )
+        );
+      });
+    }
+  });
+
+  it('Deals: fails closed on runtime catalog, grouping, deal-radar, and populated-category outages, fails open on build/unconfigured/missing-schema (DOS/Rate#7075)', async () => {
+    const strictOutage = () =>
+      new RateDataUnavailableError(
+        'populated category slugs',
+        RUNTIME_TIMEOUT_ERR
+      );
+
+    await withEnv(RUNTIME_ENV, async () => {
+      // Healthy render succeeds
+      resetMockHandlers();
+      assert.ok(
+        React.isValidElement(
+          await DealsMod.default({ params: Promise.resolve({ locale: 'vi' }) })
+        )
+      );
+
+      // Primary/supplementary catalog DB outage -> fails closed
+      resetMockHandlers();
+      homeMasterProductsFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => DealsMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Item grouping degraded status -> fails closed
+      resetMockHandlers();
+      homeGroupWithStatusFn = async (rows) => ({
+        rows,
+        itemModelActive: true,
+        degraded: true,
+      });
+      await assert.rejects(
+        () => DealsMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Item grouping runtime throw -> fails closed
+      resetMockHandlers();
+      homeGroupWithStatusFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => DealsMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Deal radar degraded flags -> fail closed
+      for (const patch of [
+        { degraded: true },
+        { categoryMapDegraded: true },
+        { itemLinksDegraded: true },
+      ]) {
+        resetMockHandlers();
+        merchantDealRadarWithStatusFn = async () => ({
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: false,
+          itemLinksDegraded: false,
+          degraded: false,
+          ...patch,
+        });
+        await assert.rejects(
+          () => DealsMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+          isRateUnavailable
+        );
+      }
+
+      // Deal radar runtime throw -> fails closed
+      resetMockHandlers();
+      merchantDealRadarWithStatusFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => DealsMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Populated category slugs strict outage -> fails closed
+      resetMockHandlers();
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
+      };
+      await assert.rejects(
+        () => DealsMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Missing schema / item model unavailable -> fails open cleanly
+      for (const missingErr of [
+        MISSING_PGRST205,
+        MISSING_42P01,
+        ITEM_MODEL_MISSING,
+      ]) {
+        resetMockHandlers();
+        homeGroupWithStatusFn = async () => {
+          throw missingErr;
+        };
+        merchantDealRadarWithStatusFn = async () => {
+          throw missingErr;
+        };
+        assert.ok(
+          React.isValidElement(
+            await DealsMod.default({
+              params: Promise.resolve({ locale: 'vi' }),
+            })
+          )
+        );
+      }
+    });
+
+    // Build phase & unconfigured env fail open on degraded flags and transient throws
+    for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
+      await withEnv(env, async () => {
+        resetMockHandlers();
+        homeGroupWithStatusFn = async (rows) => ({
+          rows,
+          itemModelActive: true,
+          degraded: true,
+        });
+        merchantDealRadarWithStatusFn = async () => ({
+          radar: EMPTY_DEAL_RADAR,
+          categoryMapDegraded: true,
+          itemLinksDegraded: true,
+          degraded: true,
+        });
+        populatedCategorySlugsStrictFn = async () => [];
+        assert.ok(
+          React.isValidElement(
+            await DealsMod.default({
+              params: Promise.resolve({ locale: 'en' }),
             })
           )
         );

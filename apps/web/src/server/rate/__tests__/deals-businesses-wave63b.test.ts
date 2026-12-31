@@ -1019,7 +1019,7 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
     }
   });
 
-  it('emits Dataset, SpeakableSpecification, and dateModified JSON-LD on clean /deals and suppresses on noindex filter views (DOS/Rate#4514)', async () => {
+  it('emits Dataset, SpeakableSpecification, and dateModified JSON-LD on canonical ISR /deals (DOS/Rate#4514, #7075)', async () => {
     const Module = nodeRequire('node:module') as {
       _load: (request: string, parent: unknown, isMain: boolean) => unknown;
     };
@@ -1157,7 +1157,6 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
       const dealsMod = (await import(dealsJsonLdModulePath)) as {
         default: (props: {
           params: Promise<{ locale: string }>;
-          searchParams?: Promise<Record<string, string | string[] | undefined>>;
         }) => Promise<React.ReactElement>;
       };
 
@@ -1211,16 +1210,6 @@ describe('Public businesses withRateDataCache & SEO noindex hygiene (DOS/Rate#45
         distribution[0]?.contentUrl,
         'https://rate.vn/api/v1/rate/deals'
       );
-
-      // Noindex filtered /deals views suppress JSON-LD completely.
-      capturedPayloads.length = 0;
-      const filteredTree = await dealsMod.default({
-        params: Promise.resolve({ locale: 'en' }),
-        searchParams: Promise.resolve({ cat: 'smartphones' }),
-      });
-      const filteredHtml = renderToStaticMarkup(filteredTree);
-      assert.equal(filteredHtml.includes('data-deals-jsonld="true"'), false);
-      assert.equal(capturedPayloads.length, 0);
     } finally {
       Module._load = origLoad;
     }

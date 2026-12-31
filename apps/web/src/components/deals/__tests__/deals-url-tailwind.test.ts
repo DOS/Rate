@@ -911,12 +911,10 @@ function testSourceContracts() {
     );
   }
 
-  // SSR searchParams wiring on deals/page.tsx
+  // Canonical ISR wiring on deals/page.tsx (DOS/Rate#7075)
   for (const token of [
-    "export const dynamic = 'force-dynamic';",
+    'export const revalidate = 600;',
     "const canonicalUrl = 'https://rate.vn/deals';",
-    'parseDealsUrlParams',
-    'initialUrlState={initialUrlState}',
     'mainClassName="bg-canvas"',
     'min-h-[44px] sm:min-h-9',
     'text-fg-primary!',
