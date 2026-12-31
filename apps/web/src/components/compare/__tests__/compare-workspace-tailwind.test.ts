@@ -272,9 +272,14 @@ function main() {
     webSrcDir,
     'components/compare/CompareWorkspace.tsx'
   );
+  const workspaceCssPath = join(
+    webSrcDir,
+    'components/compare/CompareWorkspace.module.css'
+  );
 
   const tailwindSrc = readFileSync(tailwindPath, 'utf8');
   const workspaceSrc = readFileSync(workspacePath, 'utf8');
+  const workspaceCssSrc = readFileSync(workspaceCssPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
   // 1. tailwind.css registers directory-level @source globs covering CompareWorkspace.tsx.
@@ -290,9 +295,63 @@ function main() {
     );
   }
 
+  // 1b. Floating sticky header aligns with the 176px quick-add column on desktop
+  // (1-3 products) and hides quick-add cells in print (DOS/Rate#7043).
+  const desktopMediaMatch = workspaceCssSrc.match(
+    /@media\s*\(min-width:\s*992px\)\s*\{([\s\S]*?)\n {2}\}/
+  );
+  assert.ok(
+    desktopMediaMatch,
+    'CompareWorkspace.module.css must declare @media (min-width: 992px)'
+  );
+  const desktopMediaCss = desktopMediaMatch[1] ?? '';
+  for (const [selector, expectedRule] of [
+    [
+      'default .floatingStickyGrid',
+      /\.floatingStickyGrid\s*\{[^}]*grid-template-columns:\s*185px repeat\(3, minmax\(220px, 1fr\)\) 176px;/,
+    ],
+    [
+      ".floatingStickyGrid[data-cols='1']",
+      /\.floatingStickyGrid\[data-cols='1'\]\s*\{[^}]*grid-template-columns:\s*185px minmax\(220px, 1fr\) 176px;/,
+    ],
+    [
+      ".floatingStickyGrid[data-cols='2']",
+      /\.floatingStickyGrid\[data-cols='2'\]\s*\{[^}]*grid-template-columns:\s*185px repeat\(2, minmax\(220px, 1fr\)\) 176px;/,
+    ],
+    [
+      ".floatingStickyGrid[data-cols='3']",
+      /\.floatingStickyGrid\[data-cols='3'\]\s*\{[^}]*grid-template-columns:\s*185px repeat\(3, minmax\(220px, 1fr\)\) 176px;/,
+    ],
+    [
+      ".floatingStickyGrid[data-cols='4']",
+      /\.floatingStickyGrid\[data-cols='4'\]\s*\{[^}]*grid-template-columns:\s*185px repeat\(4, minmax\(220px, 1fr\)\);/,
+    ],
+  ] as const) {
+    assert.match(
+      desktopMediaCss,
+      expectedRule,
+      `${selector} must match expected desktop grid-template-columns`
+    );
+  }
+
+  const printMediaMatch = workspaceCssSrc.match(
+    /@media\s+print\s*\{([\s\S]*?)\n {2}\}/
+  );
+  assert.ok(
+    printMediaMatch,
+    'CompareWorkspace.module.css must declare @media print'
+  );
+  const printMediaCss = printMediaMatch[1] ?? '';
+  assert.match(
+    printMediaCss,
+    /\.addSlotTh,\s*\.addSlotTd\s*\{\s*display:\s*none !important;\s*\}/,
+    '@media print must hide .addSlotTh and .addSlotTd with display: none !important;'
+  );
+
   // 2. Zero em-dashes, en-dashes, or HTML dash entities.
   for (const [label, src] of [
     ['CompareWorkspace.tsx', workspaceSrc],
+    ['CompareWorkspace.module.css', workspaceCssSrc],
     ['tailwind.css', tailwindSrc],
     ['compare-workspace-tailwind.test.ts', selfSrc],
   ] as const) {

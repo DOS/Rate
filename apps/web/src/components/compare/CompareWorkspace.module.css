@@ -631,22 +631,22 @@
 
     .floatingStickyGrid {
       display: grid;
-      grid-template-columns: 185px repeat(3, minmax(220px, 1fr));
+      grid-template-columns: 185px repeat(3, minmax(220px, 1fr)) 176px;
       align-items: center;
       gap: 8px;
       width: 100%;
     }
 
     .floatingStickyGrid[data-cols='1'] {
-      grid-template-columns: 185px minmax(220px, 1fr);
+      grid-template-columns: 185px minmax(220px, 1fr) 176px;
     }
 
     .floatingStickyGrid[data-cols='2'] {
-      grid-template-columns: 185px repeat(2, minmax(220px, 1fr));
+      grid-template-columns: 185px repeat(2, minmax(220px, 1fr)) 176px;
     }
 
     .floatingStickyGrid[data-cols='3'] {
-      grid-template-columns: 185px repeat(3, minmax(220px, 1fr));
+      grid-template-columns: 185px repeat(3, minmax(220px, 1fr)) 176px;
     }
 
     .floatingStickyGrid[data-cols='4'] {
@@ -904,6 +904,11 @@
     .floatingStickyDock,
     .specCollapseFooter {
       display: none;
+    }
+
+    .addSlotTh,
+    .addSlotTd {
+      display: none !important;
     }
 
     .specFadeCollapsed::after {
