@@ -334,24 +334,48 @@ function main() {
     );
   }
 
-  // 1c. At 992px-1132.98px, base and 3-col sticky grids allow product tracks to
-  // shrink below 220px to avoid horizontal overflow (DOS/Rate#7054).
-  const midDesktopMediaMatch = workspaceCssSrc.match(
-    /@media\s*\(min-width:\s*992px\)\s+and\s+\(max-width:\s*1132\.98px\)\s*\{([\s\S]*?)\n {2}\}/
+  // 1c. At 992px-1151.98px (3-col, including classic 15-17px scrollbars + stable
+  // gutter) and 992px-1195.98px (4-col), sticky grids allow product tracks to shrink
+  // below 220px to avoid horizontal overflow (DOS/Rate#7054, DOS/Rate#7062).
+  const midDesktop3ColMatch = workspaceCssSrc.match(
+    /@media\s*\(min-width:\s*992px\)\s+and\s+\(max-width:\s*1151\.98px\)\s*\{([\s\S]*?)\n {2}\}/
   );
   assert.ok(
-    midDesktopMediaMatch,
-    'CompareWorkspace.module.css must declare @media (min-width: 992px) and (max-width: 1132.98px)'
+    midDesktop3ColMatch,
+    'CompareWorkspace.module.css must declare @media (min-width: 992px) and (max-width: 1151.98px)'
   );
   assert.ok(
-    (midDesktopMediaMatch.index ?? -1) > (desktopMediaMatch.index ?? -1),
-    '@media (min-width: 992px) and (max-width: 1132.98px) must follow @media (min-width: 992px) so it overrides the 220px minimum'
+    (midDesktop3ColMatch.index ?? -1) > (desktopMediaMatch.index ?? -1),
+    '@media (min-width: 992px) and (max-width: 1151.98px) must follow @media (min-width: 992px) so it overrides the 220px minimum'
   );
-  const midDesktopMediaCss = midDesktopMediaMatch[1] ?? '';
+  const midDesktop3ColCss = midDesktop3ColMatch[1] ?? '';
   assert.match(
-    midDesktopMediaCss,
+    midDesktop3ColCss,
     /\.floatingStickyGrid,\s*\.floatingStickyGrid\[data-cols='3'\]\s*\{\s*grid-template-columns:\s*185px repeat\(3, minmax\(0, 1fr\)\) 176px;\s*\}/,
-    '992px-1132.98px media query must use minmax(0, 1fr) for the 3 product tracks alongside 185px label and 176px quick-add tracks'
+    '992px-1151.98px media query must use minmax(0, 1fr) for the 3 product tracks alongside 185px label and 176px quick-add tracks'
+  );
+  assert.doesNotMatch(
+    workspaceCssSrc,
+    /max-width:\s*1132\.98px/,
+    'CompareWorkspace.module.css must replace the old 1132.98px cutoff with 1151.98px'
+  );
+
+  const midDesktop4ColMatch = workspaceCssSrc.match(
+    /@media\s*\(min-width:\s*992px\)\s+and\s+\(max-width:\s*1195\.98px\)\s*\{([\s\S]*?)\n {2}\}/
+  );
+  assert.ok(
+    midDesktop4ColMatch,
+    'CompareWorkspace.module.css must declare @media (min-width: 992px) and (max-width: 1195.98px)'
+  );
+  assert.ok(
+    (midDesktop4ColMatch.index ?? -1) > (desktopMediaMatch.index ?? -1),
+    '@media (min-width: 992px) and (max-width: 1195.98px) must follow @media (min-width: 992px) so it overrides the 220px minimum'
+  );
+  const midDesktop4ColCss = midDesktop4ColMatch[1] ?? '';
+  assert.match(
+    midDesktop4ColCss,
+    /\.floatingStickyGrid\[data-cols='4'\]\s*\{\s*grid-template-columns:\s*185px repeat\(4, minmax\(0, 1fr\)\);\s*\}/,
+    '992px-1195.98px media query must use minmax(0, 1fr) for the 4 product tracks alongside 185px label track'
   );
 
   const printMediaMatch = workspaceCssSrc.match(
