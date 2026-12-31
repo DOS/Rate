@@ -315,14 +315,15 @@ describe('38-vertical catalog and detail a11y/SEO hardening (DOS/Rate#4786)', ()
         `${locale}: merchant audit caption must match priceHistoryMerchantAuditHeading`
       );
 
-      // 2. Merchant filter buttons (All + 2 offers) and 3 time-range buttons (30d/90d/all) carry min-h-[44px] sm:min-h-9
+      // 2. Merchant filter buttons (All + 2 offers), 3 time-range buttons (30d/90d/all),
+      //    and the legend original-price toggle carry min-h-[44px] sm:min-h-9 (#6973)
       const pressedButtons = [
         ...html.matchAll(/<button[^>]*aria-pressed="(?:true|false)"[^>]*>/g),
       ];
       assert.equal(
         pressedButtons.length,
-        6,
-        `${locale}: expected 6 pressed buttons (All + 2 merchants + 30d/90d/all)`
+        7,
+        `${locale}: expected 7 pressed buttons (All + 2 merchants + 30d/90d/all + legend original toggle)`
       );
       for (const [btnTag] of pressedButtons) {
         assert.match(
