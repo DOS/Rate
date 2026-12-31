@@ -33,7 +33,6 @@ import { parseArgs } from 'node:util';
 import { fail, isMain, sleep } from './lib.mjs';
 import { isJsonContentType, parseHealthPayload } from './verify-live.mjs';
 import {
-  classify,
   mapPool,
   normalizeTimeoutMs,
   parseBaseUrl,
@@ -219,7 +218,12 @@ export async function waitForCommit(baseOrigin, expectedCommit, opts = {}) {
         lastCommit = null;
       }
       lastError = null;
-      if (lastStatus === 200 && lastCommit === expected) {
+      const commitMatches =
+        typeof lastCommit === 'string' &&
+        (lastCommit === expected ||
+          (expected.length < lastCommit.length &&
+            lastCommit.startsWith(expected)));
+      if (lastStatus === 200 && commitMatches) {
         return {
           ok: true,
           commit: lastCommit,
@@ -310,6 +314,23 @@ export async function getHubOnce(target, opts = {}) {
   }
 }
 
+/**
+ * Classifies a fixed hub target's attempts. Unlike sitemap warming, these
+ * canonical paths must answer HTTP 200; a 3xx redirect (never followed) means
+ * the page was not rendered and counts as 'error'.
+ */
+export function classifyHub(attempts) {
+  if (!Array.isArray(attempts) || attempts.length === 0) return 'error';
+  const is200 = (a) => a && !a.error && a.status === 200;
+  const first = attempts[0];
+  const second = attempts[1];
+  if (is200(first)) return 'ok';
+  if (first && typeof first.status === 'number' && first.status < 500) {
+    return 'error';
+  }
+  return is200(second) ? 'cold' : 'error';
+}
+
 /** GET a hub target with one retry on timeout, network error or 5xx. */
 export async function warmHub(target, opts = {}) {
   const attempts = [await getHubOnce(target, opts)];
@@ -321,7 +342,7 @@ export async function warmHub(target, opts = {}) {
     path: target.path,
     locale: target.locale,
     attempts,
-    outcome: classify(attempts),
+    outcome: classifyHub(attempts),
   };
 }
 

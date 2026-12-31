@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   buildTargets,
+  classifyHub,
   DEFAULT_BASE_URL,
   DEFAULT_HUB_PATHS,
   DEFAULT_LOCALES,
@@ -186,6 +187,44 @@ test('warmHub retries once on 5xx and timeout, but not on 4xx', async () => {
   } finally {
     clearTimeout(keepAlive);
   }
+});
+
+test('classifyHub and warmHub treat 3xx redirects as error without retrying', async () => {
+  assert.equal(classifyHub([{ status: 200 }]), 'ok');
+  assert.equal(classifyHub([{ status: 308 }]), 'error');
+  assert.equal(classifyHub([{ status: 504 }, { status: 200 }]), 'cold');
+  assert.equal(classifyHub([{ status: 504 }, { status: 307 }]), 'error');
+  assert.equal(classifyHub([{ status: 404 }]), 'error');
+
+  let calls = 0;
+  const redir = await warmHub(
+    { path: '/leaderboard', locale: 'vi', url: 'https://rate.vn/leaderboard' },
+    {
+      timeoutMs: 1000,
+      fetchImpl: async () => {
+        calls += 1;
+        return new Response('', { status: 308, headers: { location: '/other' } });
+      },
+    }
+  );
+  assert.equal(calls, 1);
+  assert.equal(redir.outcome, 'error');
+});
+
+test('waitForCommit accepts abbreviated commit SHA prefixes', async () => {
+  const fullSha = 'abcdef0123456789abcdef0123456789abcdef01';
+  const result = await waitForCommit('https://rate.vn', 'abcdef012345', {
+    waitMs: 5_000,
+    pollMs: 1_000,
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ status: 'ok', commit: fullSha }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.commit, fullSha);
+  assert.equal(result.attempts, 1);
 });
 
 test('waitForCommit polls /api/health until expected commit appears', async () => {
