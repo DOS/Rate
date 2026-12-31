@@ -1293,6 +1293,8 @@ export function filterPriceHistoryPoints(params: {
   timeRange: TimeRangeKey;
   latestTimestampMs: number;
   representativeIdByOfferId?: ReadonlyMap<string, string>;
+  unavailableOfferIds?: ReadonlySet<string>;
+  demotedOfferIds?: ReadonlySet<string>;
 }): PriceHistoryPoint[] {
   const {
     points,
@@ -1301,14 +1303,32 @@ export function filterPriceHistoryPoints(params: {
     timeRange,
     latestTimestampMs,
     representativeIdByOfferId,
+    unavailableOfferIds,
+    demotedOfferIds,
   } = params;
   const resolveId = (productId: string) =>
     representativeIdByOfferId?.get(productId) ?? productId;
   let pts: PriceHistoryPoint[];
   if (selectedProductId === PRICE_HISTORY_FILTER_TOP_5) {
-    pts = points.filter((p) => topMerchantIds.has(resolveId(p.product_id)));
+    pts = points.filter((p) => {
+      if (!topMerchantIds.has(resolveId(p.product_id))) return false;
+      if (topMerchantIds.has(p.product_id)) return true;
+      if (
+        unavailableOfferIds &&
+        isOfferIdInUnavailableSet(p.product_id, unavailableOfferIds)
+      ) {
+        return false;
+      }
+      if (
+        demotedOfferIds &&
+        isOfferIdInUnavailableSet(p.product_id, demotedOfferIds)
+      ) {
+        return false;
+      }
+      return true;
+    });
   } else if (selectedProductId !== PRICE_HISTORY_FILTER_ALL) {
-    pts = points.filter((p) => resolveId(p.product_id) === selectedProductId);
+    pts = points.filter((p) => p.product_id === selectedProductId);
   } else {
     pts = [...points];
   }
@@ -2128,6 +2148,8 @@ export default function PriceHistorySection({
         timeRange,
         latestTimestampMs,
         representativeIdByOfferId,
+        unavailableOfferIds,
+        demotedOfferIds,
       }),
     [
       validPoints,
@@ -2136,6 +2158,8 @@ export default function PriceHistorySection({
       timeRange,
       latestTimestampMs,
       representativeIdByOfferId,
+      unavailableOfferIds,
+      demotedOfferIds,
     ]
   );
 
@@ -2686,7 +2710,7 @@ export default function PriceHistorySection({
           </div>
           <div className="text-[13px] text-fg-secondary">
             {t('priceHistoryKpiCurrentMinSub', {
-              count: offerAnalyses.length,
+              count: rankedOfferAnalyses.length,
             })}
           </div>
         </Card>
