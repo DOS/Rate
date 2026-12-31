@@ -423,6 +423,12 @@ export function compactOffersForOffersExplorer(
     const pricingRisk = merchantObj
       ? resolveMerchantPricingRisk(merchantObj)
       : null;
+    const hasPricingRiskDetails =
+      pricingRisk !== null &&
+      (pricingRisk.reason_codes.length > 0 ||
+        pricingRisk.fake_sale_ratio_pct !== null ||
+        pricingRisk.bait_price_ratio_pct !== null ||
+        pricingRisk.seo_bait_oos_ratio_pct !== null);
     const reviewRiskScore = merchantObj
       ? finiteNumberOrNull(ownProp(merchantObj, 'review_risk_score'))
       : null;
@@ -445,7 +451,9 @@ export function compactOffersForOffersExplorer(
         ? { dosafe_risk_score: dosafeRiskScore }
         : {}),
       ...(pricingRisk !== null
-        ? { pricing_risk_score: pricingRisk.score, pricing_risk: pricingRisk }
+        ? hasPricingRiskDetails
+          ? { pricing_risk_score: pricingRisk.score, pricing_risk: pricingRisk }
+          : { pricing_risk_score: pricingRisk.score }
         : {}),
       ...(reviewRiskScore !== null
         ? { review_risk_score: reviewRiskScore }
@@ -521,10 +529,12 @@ export function compactPriceHistoryForClient(
       ownProp(rawPoint, 'price_original')
     );
     const rawCurrency = ownProp(rawPoint, 'currency');
-    const currency =
-      rawCurrency === 'VND' || rawCurrency === 'PCT' ? rawCurrency : undefined;
+    // Omit default 'VND' on history points; PriceHistorySection and Omnibus audit
+    // default missing currency back to 'VND' (DOS/Rate#7074).
+    const currency = rawCurrency === 'PCT' ? 'PCT' : undefined;
     const rawSource = ownProp(rawPoint, 'source');
-    const source = hasUsableToken(rawSource) ? rawSource : undefined;
+    // Only source === 'live_listing' is checked on the client (DOS/Rate#7074).
+    const source = rawSource === 'live_listing' ? 'live_listing' : undefined;
 
     points.push({
       product_id: productId,

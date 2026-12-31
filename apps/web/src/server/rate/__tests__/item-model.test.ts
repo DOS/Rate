@@ -865,11 +865,11 @@ async function main() {
     assert.doesNotMatch(src, /_request\.(url|nextUrl|headers)/);
   }
 
-  // Lazy sizes (DOS/Rate#1285): above 4 sizes, or ~150 KB of other sizes.
+  // Lazy sizes (DOS/Rate#1285, #7074): above 1 size (all multi-size Items).
   const lazy = await import('../../../lib/item-size-panel');
-  assert.equal(lazy.shouldLazyLoadSizes(4, 0), false);
+  assert.equal(lazy.shouldLazyLoadSizes(4, 0), true);
   assert.equal(lazy.shouldLazyLoadSizes(5, 0), true);
-  assert.equal(lazy.shouldLazyLoadSizes(2, 149_999), false);
+  assert.equal(lazy.shouldLazyLoadSizes(2, 149_999), true);
   assert.equal(lazy.shouldLazyLoadSizes(2, 150_000), true);
   assert.equal(lazy.shouldLazyLoadSizes(1, 500_000), false);
   assert.equal(

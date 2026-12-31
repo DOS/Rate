@@ -177,6 +177,8 @@ describe('Product page icons and IntentLink payload guards (DOS/Rate#3895)', () 
 
     const sharedSprites = new Set<ProductUiIconName>([
       'chevronDown',
+      'handThumbsDown',
+      'handThumbsUp',
       'shieldCheck',
     ]);
     const homeSprites = new Set<ProductUiIconName>([
@@ -290,7 +292,7 @@ describe('Product page icons and IntentLink payload guards (DOS/Rate#3895)', () 
       )
     );
     assert.ok(
-      collapsibleHtml.includes('/img/icons.svg?v=4#rate-icon-chevronDown')
+      collapsibleHtml.includes('/img/icons.svg?v=5#rate-icon-chevronDown')
     );
 
     for (const locale of LOCALES) {

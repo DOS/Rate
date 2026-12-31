@@ -23,6 +23,7 @@ import { expect, test } from '@playwright/test';
 const CACHED_PUBLIC_ROUTES = [
   '/',
   '/categories',
+  '/deals',
   '/leaderboard',
   '/merchants',
 ] as const;
@@ -31,7 +32,6 @@ const DYNAMIC_PUBLIC_ROUTES = [
   '/smartphones',
   '/businesses',
   '/compare',
-  '/deals',
   '/inspect',
 ] as const;
 
@@ -75,8 +75,9 @@ for (const { path, cached } of ALL_PUBLIC_ROUTES) {
     });
 
     await page.addInitScript(() => {
-      (window as unknown as { __cspViolations: CapturedViolation[] }).__cspViolations =
-        [];
+      (
+        window as unknown as { __cspViolations: CapturedViolation[] }
+      ).__cspViolations = [];
       document.addEventListener('securitypolicyviolation', (e) => {
         (
           window as unknown as { __cspViolations: CapturedViolation[] }
@@ -104,9 +105,10 @@ for (const { path, cached } of ALL_PUBLIC_ROUTES) {
     for (const directive of COMMON_REQUIRED_DIRECTIVES) {
       expect(policy, `${path} includes ${directive}`).toContain(directive);
     }
-    expect(policy, `${path} never allows unsafe-eval in production`).not.toContain(
-      "'unsafe-eval'"
-    );
+    expect(
+      policy,
+      `${path} never allows unsafe-eval in production`
+    ).not.toContain("'unsafe-eval'");
     expect(policy, `${path} never uses wildcard script-src`).not.toMatch(
       /script-src [^;]*\*/
     );
@@ -122,9 +124,10 @@ for (const { path, cached } of ALL_PUBLIC_ROUTES) {
       expect(policy, `${path} dynamic strict nonce script-src`).toMatch(
         /script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'sha256-[A-Za-z0-9+/=]+' 'strict-dynamic';/
       );
-      expect(policy, `${path} dynamic never allows unsafe-inline scripts`).not.toMatch(
-        /script-src [^;]*'unsafe-inline'/
-      );
+      expect(
+        policy,
+        `${path} dynamic never allows unsafe-inline scripts`
+      ).not.toMatch(/script-src [^;]*'unsafe-inline'/);
     }
 
     await page.waitForLoadState('networkidle');
@@ -278,8 +281,9 @@ test('enforced CSP allows client-side navigation across dynamic and cached route
   });
 
   await page.addInitScript(() => {
-    (window as unknown as { __cspViolations: CapturedViolation[] }).__cspViolations =
-      [];
+    (
+      window as unknown as { __cspViolations: CapturedViolation[] }
+    ).__cspViolations = [];
     document.addEventListener('securitypolicyviolation', (e) => {
       (
         window as unknown as { __cspViolations: CapturedViolation[] }
@@ -293,7 +297,9 @@ test('enforced CSP allows client-side navigation across dynamic and cached route
     });
   });
 
-  const res = await page.goto('/smartphones', { waitUntil: 'domcontentloaded' });
+  const res = await page.goto('/smartphones', {
+    waitUntil: 'domcontentloaded',
+  });
   expect(res?.status()).toBe(200);
   await page.waitForLoadState('networkidle');
 
@@ -311,9 +317,8 @@ test('enforced CSP allows client-side navigation across dynamic and cached route
 
   const navState = await page.evaluate(() => ({
     marker: (window as unknown as { __cspNavMarker?: string }).__cspNavMarker,
-    violations: (
-      window as unknown as { __cspViolations: CapturedViolation[] }
-    ).__cspViolations,
+    violations: (window as unknown as { __cspViolations: CapturedViolation[] })
+      .__cspViolations,
   }));
   expect(navState.marker).toBe('kept');
   expect(navState.violations).toEqual([]);

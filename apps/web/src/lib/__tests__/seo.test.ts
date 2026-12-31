@@ -2563,8 +2563,8 @@ function main() {
       dealsPageSrc.includes('buildBreadcrumbListNode(') &&
       dealsPageSrc.includes('buildSummaryItemListNode(') &&
       dealsPageSrc.includes("'@graph':") &&
-      dealsPageSrc.includes('catalogRobotsMetadata(resolvedSearch, [])'),
-    'deals/page.tsx must emit a single unified CollectionPage + BreadcrumbList + optional ItemList @graph and omit hub JSON-LD on filtered noindex queries'
+      dealsPageSrc.includes('export const revalidate = 600;'),
+    'deals/page.tsx must export revalidate = 600 and emit a single unified CollectionPage + BreadcrumbList + optional ItemList @graph'
   );
 
   // sanitizeOgCardText normalizes NFD Vietnamese/Czech diacritics, strips U+00AD SHY & unmapped codepoints, replaces ₫ and dashes, and strips emojis

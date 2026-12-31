@@ -167,6 +167,7 @@ export default function CatalogSortDropdown({
           >
             <IntentLink
               href={item.href}
+              rel="nofollow"
               aria-current={item.active ? 'true' : undefined}
             >
               {item.label}
