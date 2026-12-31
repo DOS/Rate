@@ -88,6 +88,14 @@ describe('Wave 262: Non-retail /compare without ?cat=, /deals?cat=<non-retail>, 
         pathname: '/compare/card-a-vs-card-b',
         heading: 'So sánh Thẻ tín dụng HSBC vs VIB',
       },
+      {
+        pathname: '/compare/phuc-long-vs-highlands',
+        heading: 'Quán cà phê Phúc Long vs Highlands',
+      },
+      {
+        pathname: '/compare/vcb-vs-acb',
+        heading: 'Gói tiết kiệm Vietcombank vs ACB',
+      },
     ];
 
     for (const locale of ['vi', 'en'] as const) {
@@ -213,6 +221,9 @@ describe('Wave 262: Non-retail /compare without ?cat=, /deals?cat=<non-retail>, 
       'anker-power-bank-20000-vs-ugreen-power-bank-20000',
       'philips-coffee-maker-vs-delonghi-coffee-maker',
       'carbon-fiber-case-a-vs-carbon-fiber-case-b',
+      'may-pha-ca-phe-a-vs-may-pha-ca-phe-b',
+      'tu-lanh-a-tiet-kiem-dien-vs-tu-lanh-b',
+      'may-lanh-inverter-energy-saving-vs-may-lanh-b',
       'card-alpha-vs-card-beta',
     ] as const;
 

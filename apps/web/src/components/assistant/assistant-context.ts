@@ -967,7 +967,6 @@ const NON_RETAIL_COMPARE_TOKENS: ReadonlySet<string> = new Set([
   'telecom',
   'isp',
   'broadband',
-  'saving',
   'savings',
   'cashback',
   'visa',
@@ -997,7 +996,6 @@ const NON_RETAIL_COMPARE_PHRASES: readonly string[] = [
   'telecom-provider',
   'telecom-providers',
   'nha-hang',
-  'ca-phe',
   'khach-san',
   'nha-khoa',
   'phong-tap',
@@ -1007,7 +1005,10 @@ const NON_RETAIL_COMPARE_PHRASES: readonly string[] = [
   'du-an',
   'khu-do-thi',
   'chung-cu',
-  'can-ho',
+  'can-ho-chung-cu',
+  'can-ho-cao-cap',
+  'can-ho-dich-vu',
+  'du-an-can-ho',
   'bat-dong-san',
   'chi-nhanh',
   'phong-giao-dich',
@@ -1022,7 +1023,6 @@ const NON_RETAIL_COMPARE_PHRASES: readonly string[] = [
   'vien-thong',
   'nha-mang',
   'cap-quang',
-  'tiet-kiem',
   'lai-suat',
   'the-tin-dung',
 ];
@@ -1045,6 +1045,46 @@ const RETAIL_COFFEE_SUFFIX_TOKENS: ReadonlySet<string> = new Set([
   'capsule',
   'capsules',
 ]);
+
+const RETAIL_SAVING_PREFIX_TOKENS: ReadonlySet<string> = new Set([
+  'energy',
+  'power',
+  'water',
+]);
+
+const RETAIL_CA_PHE_PREFIX_PHRASES: readonly string[] = [
+  'may-pha-ca-phe',
+  'may-xay-ca-phe',
+];
+
+const RETAIL_TIET_KIEM_SUFFIX_PHRASES: readonly string[] = [
+  'tiet-kiem-dien',
+  'tiet-kiem-nuoc',
+  'tiet-kiem-nang-luong',
+];
+
+function hasNonRetailPhraseWithExclusion(
+  padded: string,
+  phrase: string,
+  excludedPhrases: readonly string[]
+): boolean {
+  const needle = `-${phrase}-`;
+  let searchFrom = 0;
+  while (searchFrom < padded.length) {
+    const idx = padded.indexOf(needle, searchFrom);
+    if (idx < 0) return false;
+    const isExcluded = excludedPhrases.some((excl) => {
+      const exclNeedle = `-${excl}-`;
+      const exclOffset = excl.indexOf(phrase);
+      if (exclOffset < 0) return false;
+      const start = idx - exclOffset;
+      return start >= 0 && padded.startsWith(exclNeedle, start);
+    });
+    if (!isExcluded) return true;
+    searchFrom = idx + phrase.length + 1;
+  }
+  return false;
+}
 
 function isNonRetailAssistantCategory(categorySlug: unknown): boolean {
   return (
@@ -1077,10 +1117,34 @@ function hasNonRetailCompareCue(ctx: AssistantPageContext): boolean {
     for (const phrase of NON_RETAIL_COMPARE_PHRASES) {
       if (padded.includes(`-${phrase}-`)) return true;
     }
+    if (
+      hasNonRetailPhraseWithExclusion(
+        padded,
+        'ca-phe',
+        RETAIL_CA_PHE_PREFIX_PHRASES
+      )
+    ) {
+      return true;
+    }
+    if (
+      hasNonRetailPhraseWithExclusion(
+        padded,
+        'tiet-kiem',
+        RETAIL_TIET_KIEM_SUFFIX_PHRASES
+      )
+    ) {
+      return true;
+    }
     const tokens = normalized.split('-').filter(Boolean);
     for (let i = 0; i < tokens.length; i += 1) {
       const token = tokens[i]!;
       if (NON_RETAIL_COMPARE_TOKENS.has(token)) return true;
+      if (
+        token === 'saving' &&
+        !RETAIL_SAVING_PREFIX_TOKENS.has(tokens[i - 1] ?? '')
+      ) {
+        return true;
+      }
       if (
         (token === 'bank' || token === 'banks') &&
         !RETAIL_BANK_PREFIX_TOKENS.has(tokens[i - 1] ?? '')
