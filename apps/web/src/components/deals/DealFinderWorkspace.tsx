@@ -219,15 +219,18 @@ function hasRenderableThumbUrl(value: unknown): boolean {
 
 /**
  * Merges category-scoped products fetched on demand for `?cat=` deep links
- * into the canonical ISR global top-100 list without duplicating IDs or Items
- * (DOS/Rate#7075).
+ * into the canonical ISR global top-100 list without duplicating IDs, slugs,
+ * or Item canonical keys (`item_slug || slug`). Primary rows produced by
+ * `slimDealsProductForClient` omit `id` and drop `item_slug` when it equals
+ * `slug`, so deduplication must cover all three keys (DOS/Rate#7075).
  */
 export function mergeUniqueDealProducts(
   primary: readonly MasterProduct[],
   extra: readonly MasterProduct[]
 ): MasterProduct[] {
   const seenIds = new Set<string>();
-  const seenItemSlugs = new Set<string>();
+  const seenSlugs = new Set<string>();
+  const seenCanonicalKeys = new Set<string>();
   const merged: MasterProduct[] = [];
   for (const row of [...primary, ...extra]) {
     if (!isPlainRecord(row)) continue;
@@ -236,12 +239,17 @@ export function mergeUniqueDealProducts(
       typeof rawId === 'string' || typeof rawId === 'number'
         ? String(rawId)
         : '';
+    const rawSlug = readSafeOwnProp(row, 'slug');
+    const slug = typeof rawSlug === 'string' ? rawSlug : '';
     const rawItemSlug = readSafeOwnProp(row, 'item_slug');
     const itemSlug = typeof rawItemSlug === 'string' ? rawItemSlug : '';
+    const canonicalKey = itemSlug || slug;
     if (id && seenIds.has(id)) continue;
-    if (itemSlug && seenItemSlugs.has(itemSlug)) continue;
+    if (slug && seenSlugs.has(slug)) continue;
+    if (canonicalKey && seenCanonicalKeys.has(canonicalKey)) continue;
     if (id) seenIds.add(id);
-    if (itemSlug) seenItemSlugs.add(itemSlug);
+    if (slug) seenSlugs.add(slug);
+    if (canonicalKey) seenCanonicalKeys.add(canonicalKey);
     merged.push(row);
   }
   return merged;
@@ -438,6 +446,9 @@ export default function DealFinderWorkspace({
       }
     >
   >(() => new Map());
+  const [categoryFetchPendingKey, setCategoryFetchPendingKey] = useState<
+    string | null
+  >(null);
   const radarStoreDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const radarStoreSummaryRef = useRef<HTMLElement | null>(null);
 
@@ -446,6 +457,8 @@ export default function DealFinderWorkspace({
   const cachedCategoryEntry = categoryCacheKey
     ? categoryDataCache.get(categoryCacheKey)
     : undefined;
+  const isCategoryFetchPending =
+    categoryCacheKey !== '' && categoryFetchPendingKey === categoryCacheKey;
 
   useEffect(() => {
     if (
@@ -458,51 +471,88 @@ export default function DealFinderWorkspace({
       return;
     }
     const controller = new AbortController();
+    setCategoryFetchPendingKey(categoryCacheKey);
     const safeLocale = encodeURIComponent(locale);
     const safeCat = encodeURIComponent(categoryFilter);
     const fetchRows = fetch(
-      `/api/leaderboard-rows?category=${safeCat}&locale=${safeLocale}`,
+      `/api/deals-rows?category=${safeCat}&locale=${safeLocale}`,
       { signal: controller.signal }
     )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body: unknown) => {
-        if (!isPlainRecord(body)) return [] as MasterProduct[];
+      .then(async (res) => {
+        if (!res.ok) {
+          return { ok: false, rows: [] as MasterProduct[] };
+        }
+        const body: unknown = await res.json();
+        if (!isPlainRecord(body)) {
+          return { ok: false, rows: [] as MasterProduct[] };
+        }
         const rows = readSafeOwnProp(body, 'rows');
-        return Array.isArray(rows) ? (rows as MasterProduct[]) : [];
+        if (!Array.isArray(rows)) {
+          return { ok: false, rows: [] as MasterProduct[] };
+        }
+        return { ok: true, rows: rows as MasterProduct[] };
       })
-      .catch(() => [] as MasterProduct[]);
+      .catch(() => ({ ok: false, rows: [] as MasterProduct[] }));
     const fetchRadar = fetch(
       `/api/v1/rate/deals?cat=${safeCat}&limit=50&locale=${safeLocale}`,
       { signal: controller.signal }
     )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body: unknown) => {
+      .then(async (res) => {
+        if (!res.ok) {
+          return {
+            ok: false,
+            radar: null as CrossPlatformDealRadarResponse | null,
+          };
+        }
+        const body: unknown = await res.json();
         if (!isPlainRecord(body) || readSafeOwnProp(body, 'ok') !== true) {
-          return null;
+          return {
+            ok: false,
+            radar: null as CrossPlatformDealRadarResponse | null,
+          };
         }
         const data = readSafeOwnProp(body, 'data');
-        return isPlainRecord(data)
-          ? (data as unknown as CrossPlatformDealRadarResponse)
-          : null;
+        if (!isPlainRecord(data)) {
+          return {
+            ok: false,
+            radar: null as CrossPlatformDealRadarResponse | null,
+          };
+        }
+        return {
+          ok: true,
+          radar: data as unknown as CrossPlatformDealRadarResponse,
+        };
       })
-      .catch(() => null);
+      .catch(() => ({
+        ok: false,
+        radar: null as CrossPlatformDealRadarResponse | null,
+      }));
 
-    void Promise.all([fetchRows, fetchRadar]).then(
-      ([extraProducts, extraRadar]) => {
-        if (controller.signal.aborted) return;
-        setCategoryDataCache((prev) => {
-          const next = new Map(prev);
-          next.set(categoryCacheKey, {
-            products: extraProducts,
-            dealRadar: extraRadar,
-          });
-          return next;
-        });
+    void Promise.all([fetchRows, fetchRadar]).then(([rowsRes, radarRes]) => {
+      if (controller.signal.aborted) return;
+      setCategoryFetchPendingKey((prev) =>
+        prev === categoryCacheKey ? null : prev
+      );
+      // Cache only when both category requests succeed so transient errors
+      // never pin an empty category snapshot until remount (DOS/Rate#7075).
+      if (!rowsRes.ok || !radarRes.ok) {
+        return;
       }
-    );
+      setCategoryDataCache((prev) => {
+        const next = new Map(prev);
+        next.set(categoryCacheKey, {
+          products: rowsRes.rows,
+          dealRadar: radarRes.radar,
+        });
+        return next;
+      });
+    });
 
     return () => {
       controller.abort();
+      setCategoryFetchPendingKey((prev) =>
+        prev === categoryCacheKey ? null : prev
+      );
     };
   }, [categoryFilter, categoryCacheKey, cachedCategoryEntry, locale]);
 
@@ -2001,37 +2051,54 @@ export default function DealFinderWorkspace({
 
       {/* Ranked Deals Grid */}
       {rankedDeals.length === 0 ? (
-        <Card className="rate-card p-[32px] text-center sm:p-[48px]">
-          <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
-            {campaignFilter === 'genuine_sale_drops' &&
-            baseRankedDeals.length > 0
-              ? t('campaignEmptyGenuine')
-              : campaignFilter === 'inflated_presale_warnings' &&
-                  baseRankedDeals.length > 0
-                ? t('campaignEmptyTraps')
-                : t('emptyBudgetText', {
-                    budget: formatNumber(maxBudgetVnd, locale),
-                  })}
-          </p>
-          <Button
-            type="button"
-            variant="outline-primary"
-            size="sm"
-            wrap
-            className="min-h-[44px] sm:min-h-9"
-            onClick={() => {
-              pendingUrlApplyKeyRef.current = null;
-              focusCardIndex.current = 0;
-              applyUrlState(
-                resolveDealsResetState(urlState, baseRankedDeals.length > 0)
-              );
-            }}
+        isCategoryFetchPending ? (
+          <Card
+            className="rate-card p-[24px] sm:p-[32px]"
+            aria-busy="true"
+            data-testid="deals-category-loading"
           >
-            {campaignFilter !== 'all' && baseRankedDeals.length > 0
-              ? t('campaignResetBtn')
-              : t('resetBudgetBtn')}
-          </Button>
-        </Card>
+            <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
+              {Array.from({ length: 4 }, (_, idx) => (
+                <div
+                  key={idx}
+                  className="h-[180px] animate-pulse rounded-[12px] border border-border-subtle bg-elevated"
+                />
+              ))}
+            </div>
+          </Card>
+        ) : (
+          <Card className="rate-card p-[32px] text-center sm:p-[48px]">
+            <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+              {campaignFilter === 'genuine_sale_drops' &&
+              baseRankedDeals.length > 0
+                ? t('campaignEmptyGenuine')
+                : campaignFilter === 'inflated_presale_warnings' &&
+                    baseRankedDeals.length > 0
+                  ? t('campaignEmptyTraps')
+                  : t('emptyBudgetText', {
+                      budget: formatNumber(maxBudgetVnd, locale),
+                    })}
+            </p>
+            <Button
+              type="button"
+              variant="outline-primary"
+              size="sm"
+              wrap
+              className="min-h-[44px] sm:min-h-9"
+              onClick={() => {
+                pendingUrlApplyKeyRef.current = null;
+                focusCardIndex.current = 0;
+                applyUrlState(
+                  resolveDealsResetState(urlState, baseRankedDeals.length > 0)
+                );
+              }}
+            >
+              {campaignFilter !== 'all' && baseRankedDeals.length > 0
+                ? t('campaignResetBtn')
+                : t('resetBudgetBtn')}
+            </Button>
+          </Card>
+        )
       ) : (
         <>
           <div

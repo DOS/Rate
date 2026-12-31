@@ -29,6 +29,8 @@ import {
   sanitizeDealsBudget,
   syncDealsHistory,
 } from '../../../lib/deals-url';
+import { withDealRow } from '../../../lib/hero-products';
+import { slimDealsProductForClient } from '../deals-client-payload';
 import DealFinderWorkspace, {
   mergeDealRadarPayloads,
   mergeUniqueDealProducts,
@@ -1004,25 +1006,55 @@ function testSourceContracts() {
 }
 
 function testCategoryDeepLinkMerging() {
+  // Build primary rows with the exact SSR slimming pipeline so `id` is stripped
+  // and `item_slug === slug` is omitted, matching production Flight data.
   const globalSmartphones: MasterProduct[] = [
-    {
-      id: 'phone-1',
-      slug: 'iphone-16-pro',
-      item_slug: 'iphone-16-pro',
-      name: 'iPhone 16 Pro',
-      brand: 'Apple',
-      metadata: { category_slug: 'smartphones' },
-      min_price: 25_000_000,
-      max_price: 27_000_000,
-      merchant_count: 5,
-    } as unknown as MasterProduct,
+    slimDealsProductForClient(
+      withDealRow({
+        id: 'phone-1',
+        slug: 'iphone-16-pro',
+        item_slug: 'iphone-16-pro',
+        name: 'iPhone 16 Pro',
+        brand: 'Apple',
+        model_key: 'apple:iphone-16-pro',
+        metadata: { category_slug: 'smartphones' },
+        min_price: 25_000_000,
+        max_price: 27_000_000,
+        merchant_count: 5,
+      } as unknown as MasterProduct)
+    ) as unknown as MasterProduct,
+    slimDealsProductForClient(
+      withDealRow({
+        id: 'phone-2',
+        slug: 'galaxy-s25-128gb',
+        item_slug: 'galaxy-s25',
+        name: 'Galaxy S25 128GB',
+        brand: 'Samsung',
+        model_key: 'samsung:galaxy-s25:128gb',
+        metadata: { category_slug: 'smartphones' },
+        min_price: 18_000_000,
+        max_price: 19_000_000,
+        merchant_count: 4,
+      } as unknown as MasterProduct)
+    ) as unknown as MasterProduct,
   ];
-  // Simulate a category completely missing from the global top-100 ISR payload.
-  const fetchedAirPurifiers: MasterProduct[] = [
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(globalSmartphones[0]!, 'id'),
+    false,
+    'slimmed primary fixture must omit id'
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(globalSmartphones[0]!, 'item_slug'),
+    false,
+    'slimmed primary fixture must omit item_slug when it equals slug'
+  );
+
+  // Simulate fetched rows containing: exact slug dup (with id), another variant
+  // sharing item_slug, and a category completely absent from the global top-100.
+  const fetchedRows: MasterProduct[] = [
     {
       id: 'phone-1',
       slug: 'iphone-16-pro',
-      item_slug: 'iphone-16-pro',
       name: 'iPhone 16 Pro Duplicate',
       brand: 'Apple',
       metadata: { category_slug: 'smartphones' },
@@ -1030,25 +1062,38 @@ function testCategoryDeepLinkMerging() {
       max_price: 27_000_000,
     } as unknown as MasterProduct,
     {
-      id: 'air-1',
-      slug: 'xiaomi-air-purifier-4-compact',
-      item_slug: 'xiaomi-air-purifier-4-compact',
-      name: 'Xiaomi Smart Air Purifier 4 Compact',
-      brand: 'Xiaomi',
-      metadata: { category_slug: 'air-purifiers' },
-      min_price: 1_990_000,
-      max_price: 2_490_000,
-      merchant_count: 4,
+      id: 'phone-2-256gb',
+      slug: 'galaxy-s25-256gb',
+      item_slug: 'galaxy-s25',
+      name: 'Galaxy S25 256GB Same Item',
+      brand: 'Samsung',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 21_000_000,
+      max_price: 22_000_000,
     } as unknown as MasterProduct,
+    slimDealsProductForClient(
+      withDealRow({
+        id: 'air-1',
+        slug: 'xiaomi-air-purifier-4-compact',
+        item_slug: 'xiaomi-air-purifier-4-compact',
+        name: 'Xiaomi Smart Air Purifier 4 Compact',
+        brand: 'Xiaomi',
+        model_key: 'xiaomi:air-purifier-4-compact',
+        metadata: { category_slug: 'air-purifiers' },
+        min_price: 1_990_000,
+        max_price: 2_490_000,
+        merchant_count: 4,
+      } as unknown as MasterProduct)
+    ) as unknown as MasterProduct,
   ];
 
   const mergedProducts = mergeUniqueDealProducts(
     globalSmartphones,
-    fetchedAirPurifiers
+    fetchedRows
   );
   assert.deepEqual(
-    mergedProducts.map((p) => p.id),
-    ['phone-1', 'air-1']
+    mergedProducts.map((p) => p.slug),
+    ['iphone-16-pro', 'galaxy-s25-128gb', 'xiaomi-air-purifier-4-compact']
   );
 
   const baseRadar = {
@@ -1089,12 +1134,20 @@ function testCategoryDeepLinkMerging() {
     'utf8'
   );
   assert.ok(
-    workspaceSrc.includes('/api/leaderboard-rows?category='),
-    'DealFinderWorkspace must fetch category products for ?cat= deep links'
+    workspaceSrc.includes('/api/deals-rows?category='),
+    'DealFinderWorkspace must fetch category products from /api/deals-rows'
   );
   assert.ok(
     workspaceSrc.includes('/api/v1/rate/deals?cat='),
     'DealFinderWorkspace must fetch category radar for ?cat= deep links'
+  );
+  assert.ok(
+    workspaceSrc.includes('if (!rowsRes.ok || !radarRes.ok)'),
+    'DealFinderWorkspace must only cache successful category fetches'
+  );
+  assert.ok(
+    workspaceSrc.includes('data-testid="deals-category-loading"'),
+    'DealFinderWorkspace must render a loading state while fetching ?cat= data'
   );
 }
 
