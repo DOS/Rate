@@ -56,7 +56,11 @@ import {
   slimDealsProductForClient,
   slimDealsRadarForClient,
 } from '@/components/deals/deals-client-payload';
-import { getCachedLiveCoupons } from '@/server/rate/accesstrade-coupons';
+import { dedupeDealsRadarAgainstProducts } from '@/components/deals/deals-radar-hydrate';
+import {
+  getCachedLiveCoupons,
+  getCachedLiveCouponsWithStatus,
+} from '@/server/rate/accesstrade-coupons';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { resolveRadarProductHref } from '@/lib/deal-radar';
 import {
@@ -262,7 +266,19 @@ function LiveCouponsSkeleton() {
  * latency never blocks /deals TTFB or above-the-fold DealFinderWorkspace LCP.
  */
 async function DealsLiveCouponsSection() {
-  const liveCoupons = await getCachedLiveCoupons({ limit: 18 }).catch(() => []);
+  const couponResult =
+    typeof getCachedLiveCouponsWithStatus === 'function'
+      ? await getCachedLiveCouponsWithStatus({ limit: 18 })
+      : {
+          coupons: await getCachedLiveCoupons({ limit: 18 }).catch(() => []),
+          degraded: false,
+        };
+  if (couponResult.degraded && !isBuildOrUnconfiguredRateEnv()) {
+    throw new RateDataUnavailableError('deals live coupons', {
+      message: 'live coupons lookup degraded during ISR revalidation',
+    });
+  }
+  const liveCoupons = couponResult.coupons;
   return (
     <>
       {liveCoupons.length > 0 && (
@@ -476,6 +492,10 @@ export default async function DealsPage({ params }: PageProps) {
     slimDealRadarForDealsPage(dealRadar, lang),
     lang
   );
+  const clientDealRadar = dedupeDealsRadarAgainstProducts(
+    slimDealRadar,
+    dealProducts
+  );
 
   return (
     <ClientMessages scope="deals">
@@ -556,7 +576,7 @@ export default async function DealsPage({ params }: PageProps) {
 
             <LazyDealFinderWorkspace
               products={dealProducts}
-              dealRadar={slimDealRadar}
+              dealRadar={clientDealRadar}
               ssrFallback={
                 <DealFinderSsrFacade
                   products={dealProducts}

@@ -788,6 +788,11 @@ function isAllowedJsonContentType(headers: unknown): boolean {
   return JSON_MEDIA_TYPE_RE.test(mediaType);
 }
 
+export interface LiveCouponsResult {
+  readonly coupons: LiveCouponItem[];
+  readonly degraded: boolean;
+}
+
 async function fetchSingleOffersUrl(
   url: string,
   config: {
@@ -797,7 +802,7 @@ async function fetchSingleOffersUrl(
     readonly affiliateEnv: AffiliateEnvConfig | undefined;
     readonly timeoutMs: number;
   }
-): Promise<LiveCouponItem[]> {
+): Promise<LiveCouponsResult> {
   const controller = new AbortController();
   let timedOut = false;
   let resolveTimeout!: (value: typeof FETCH_TIMED_OUT) => void;
@@ -857,11 +862,11 @@ async function fetchSingleOffersUrl(
       ) {
         cancelUnreadResponseBody(raced as Response);
       }
-      return [];
+      return { coupons: [], degraded: true };
     }
 
     if (raced === null || typeof raced !== 'object' || safeIsArray(raced)) {
-      return [];
+      return { coupons: [], degraded: true };
     }
     response = raced as Response;
 
@@ -877,12 +882,12 @@ async function fetchSingleOffersUrl(
       !isAllowedJsonContentType(headersField.value)
     ) {
       cancelUnreadResponseBody(response);
-      return [];
+      return { coupons: [], degraded: true };
     }
 
     if (timedOut || isSignalAbortedSafe(controller.signal)) {
       cancelUnreadResponseBody(response);
-      return [];
+      return { coupons: [], degraded: true };
     }
 
     handedToBodyReader = true;
@@ -892,17 +897,20 @@ async function fetchSingleOffersUrl(
       controller.signal
     );
     if (!bodyRead.ok) {
-      return [];
+      return { coupons: [], degraded: true };
     }
-    return parseAccesstradeCouponsPayload(bodyRead.value, {
-      limit: config.limit,
-      affiliateEnv: config.affiliateEnv,
-    });
+    return {
+      coupons: parseAccesstradeCouponsPayload(bodyRead.value, {
+        limit: config.limit,
+        affiliateEnv: config.affiliateEnv,
+      }),
+      degraded: false,
+    };
   } catch {
     if (response !== null && !handedToBodyReader) {
       cancelUnreadResponseBody(response);
     }
-    return [];
+    return { coupons: [], degraded: true };
   } finally {
     if (timerId !== null) {
       clearTimeout(timerId);
@@ -911,17 +919,25 @@ async function fetchSingleOffersUrl(
   }
 }
 
-export async function getCachedLiveCoupons(
-  options: {
-    limit?: number;
-    fetchFn?: typeof fetch;
-    apiKey?: string;
-    affiliateEnv?: AffiliateEnvConfig;
-    timeoutMs?: number;
-  } = {}
-): Promise<LiveCouponItem[]> {
+export interface GetCachedLiveCouponsOptions {
+  limit?: number;
+  fetchFn?: typeof fetch;
+  apiKey?: string;
+  affiliateEnv?: AffiliateEnvConfig;
+  timeoutMs?: number;
+}
+
+/**
+ * Fetches live Accesstrade coupons along with a `degraded` flag distinguishing
+ * transient upstream/timeout/parse failures from a legitimate empty coupon list
+ * so ISR routes like `/deals` never cache an outage as empty for 600s
+ * (DOS/Rate#7081).
+ */
+export async function getCachedLiveCouponsWithStatus(
+  options: GetCachedLiveCouponsOptions = {}
+): Promise<LiveCouponsResult> {
   if (options !== undefined && !isStrictPlainRecord(options)) {
-    return [];
+    return { coupons: [], degraded: false };
   }
 
   let rawApiKey: unknown;
@@ -943,7 +959,7 @@ export async function getCachedLiveCoupons(
       !affiliateEnvProp.ok ||
       !timeoutMsProp.ok
     ) {
-      return [];
+      return { coupons: [], degraded: false };
     }
 
     rawApiKey =
@@ -957,7 +973,7 @@ export async function getCachedLiveCoupons(
 
     if (fetchFnProp.present && fetchFnProp.value !== undefined) {
       if (typeof fetchFnProp.value !== 'function') {
-        return [];
+        return { coupons: [], degraded: false };
       }
       fetchImpl = fetchFnProp.value as typeof fetch;
     }
@@ -965,7 +981,7 @@ export async function getCachedLiveCoupons(
     if (affiliateEnvProp.present && affiliateEnvProp.value !== undefined) {
       const sanitizedEnv = sanitizeAffiliateEnv(affiliateEnvProp.value);
       if (!sanitizedEnv.ok) {
-        return [];
+        return { coupons: [], degraded: false };
       }
       affiliateEnv = sanitizedEnv.value;
     }
@@ -978,11 +994,11 @@ export async function getCachedLiveCoupons(
   }
 
   const apiKey = normalizeValidApiKey(rawApiKey);
-  if (!apiKey) return [];
+  if (!apiKey) return { coupons: [], degraded: false };
 
   const resolvedFetch =
     fetchImpl ?? (typeof fetch === 'function' ? fetch : null);
-  if (!resolvedFetch) return [];
+  if (!resolvedFetch) return { coupons: [], degraded: false };
 
   try {
     const settled = await Promise.allSettled(
@@ -997,15 +1013,36 @@ export async function getCachedLiveCoupons(
       )
     );
 
-    const buckets = settled
-      .filter(
-        (res): res is PromiseFulfilledResult<LiveCouponItem[]> =>
-          res.status === 'fulfilled' && res.value.length > 0
-      )
-      .map((res) => res.value);
+    let anyDegraded = false;
+    let anyHealthy = false;
+    const buckets: LiveCouponItem[][] = [];
+    for (const res of settled) {
+      if (res.status === 'rejected') {
+        anyDegraded = true;
+        continue;
+      }
+      if (res.value.degraded) {
+        anyDegraded = true;
+      } else {
+        anyHealthy = true;
+      }
+      if (res.value.coupons.length > 0) {
+        buckets.push(res.value.coupons);
+      }
+    }
 
-    return mergeInterleavedCoupons(buckets, limit);
+    const coupons = mergeInterleavedCoupons(buckets, limit);
+    const degraded =
+      (!anyHealthy && anyDegraded) || (anyDegraded && coupons.length === 0);
+    return { coupons, degraded };
   } catch {
-    return [];
+    return { coupons: [], degraded: true };
   }
+}
+
+export async function getCachedLiveCoupons(
+  options: GetCachedLiveCouponsOptions = {}
+): Promise<LiveCouponItem[]> {
+  const { coupons } = await getCachedLiveCouponsWithStatus(options);
+  return coupons;
 }

@@ -70,6 +70,7 @@ import {
   DEALS_SHOPPING_INTENT_ANCHOR_HREF,
   buildDealsShoppingIntentPresets,
 } from './deals-intent-presets';
+import { hydrateDealsRadarFromProducts } from './deals-radar-hydrate';
 import LazyDealsAiTriage from './LazyDealsAiTriage';
 import styles from './DealFinderWorkspace.module.css';
 
@@ -211,8 +212,9 @@ export default function DealFinderSsrFacade({
   const page = resolvedInitialState.page;
   const visibleCount = page * DEALS_PAGE_SIZE;
 
-  const safeDealRadar = sanitizeDealRadarPayload(dealRadar);
-  const radarIndex = buildInitialRadarIndex(dealRadar);
+  const hydratedDealRadar = hydrateDealsRadarFromProducts(dealRadar, products);
+  const safeDealRadar = sanitizeDealRadarPayload(hydratedDealRadar);
+  const radarIndex = buildInitialRadarIndex(hydratedDealRadar);
   const availablePersonas = availableDealPersonas(products, categoryFilter);
   const persona: PersonaKey = availablePersonas.includes(chosenPersona)
     ? chosenPersona
