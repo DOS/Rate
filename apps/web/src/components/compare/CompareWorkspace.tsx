@@ -4323,6 +4323,15 @@ function CompareUrlWeightsSync({
   return null;
 }
 
+// Rows already displayed in every desktop column header (<thead>) and mobile
+// product card (price, buyer stars, expert stars) are omitted from the matrix
+// body while remaining in buildSpecGroups for non-matrix callers (DOS/Rate#7033).
+const HEADER_DUPLICATE_MATRIX_ROW_IDS: ReadonlySet<string> = new Set([
+  'rating_weighted',
+  'expert_rating',
+  'min_price',
+]);
+
 export default function CompareWorkspace({
   initialProducts,
   catalogCandidates,
@@ -4737,27 +4746,32 @@ export default function CompareWorkspace({
     return mergeCustomFieldsCompareGroup(baseGroups, customGroup);
   }, [allSpecGroups, activeCategory, products, locale]);
 
-  // No row that every column leaves empty, and with `showDiffOnly` no row
-  // where every column agrees (DOS/Rate#1186).
+  // No row that every column leaves empty, no rows already surfaced in the
+  // column header, and with `showDiffOnly` no row where every column agrees
+  // (DOS/Rate#1186, DOS/Rate#7033).
   const visibleSpecGroups = useMemo(
     () =>
       specGroups
         .map((group) => ({
           ...group,
-          rows: group.rows.filter((row) =>
-            compareRowIsShown(
-              // The text the cells show, where "N/A" becomes "-", localized
-              // part by part as the cells do (DOS/Rate#1392).
-              products.map((p) =>
-                row.renderLocalizedCell
-                  ? row.renderLocalizedCell(p).text
-                  : compareCellShownText(
-                      (row.screenValue ?? row.renderCell ?? row.renderValue)(p),
-                      locale
-                    )
-              ),
-              showDiffOnly
-            )
+          rows: group.rows.filter(
+            (row) =>
+              !HEADER_DUPLICATE_MATRIX_ROW_IDS.has(row.id) &&
+              compareRowIsShown(
+                // The text the cells show, where "N/A" becomes "-", localized
+                // part by part as the cells do (DOS/Rate#1392).
+                products.map((p) =>
+                  row.renderLocalizedCell
+                    ? row.renderLocalizedCell(p).text
+                    : compareCellShownText(
+                        (row.screenValue ?? row.renderCell ?? row.renderValue)(
+                          p
+                        ),
+                        locale
+                      )
+                ),
+                showDiffOnly
+              )
           ),
         }))
         .filter((group) => group.rows.length > 0),
@@ -5838,6 +5852,8 @@ export default function CompareWorkspace({
   const tdLabelCls = `${tdBaseCls} bg-elevated text-left! font-semibold text-fg-secondary`;
   const tdWinnerCls = `${tdBaseCls} bg-status-good-bg font-bold text-status-good-fg`;
   const tdDangerCls = `${tdBaseCls} bg-status-bad-bg font-semibold text-status-bad-fg`;
+  const hasQuickAddCol = products.length < MAX_COMPARE_ITEMS;
+  const totalMatrixCols = products.length + 1 + (hasQuickAddCol ? 1 : 0);
 
   const controlsBlock = (
     <>
@@ -7224,7 +7240,7 @@ export default function CompareWorkspace({
                       unit: activeCategoryMeta.unitLabel,
                     })}
                   </caption>
-                  {/* Compact Product Column Headers (~104px, no empty 3rd/4th placeholder column) */}
+                  {/* Compact Product Column Headers (~104px) with desktop quick-add slot when < 4 */}
                   <thead className="bg-elevated">
                     <tr>
                       <th scope="col" className={styles.metaTh}>
@@ -7499,6 +7515,42 @@ export default function CompareWorkspace({
                           </th>
                         );
                       })}
+
+                      {hasQuickAddCol && (
+                        <th
+                          scope="col"
+                          className={styles.addSlotTh}
+                          data-testid="compare-quick-add-col"
+                        >
+                          <button
+                            type="button"
+                            className={styles.addSlotBtn}
+                            data-compare-slot-trigger="add"
+                            data-testid="compare-quick-add-col-btn"
+                            title={resolveCompareAddSlotAriaLabel(
+                              t,
+                              activeCategoryMeta.unitLabel
+                            )}
+                            onClick={() => {
+                              clearReplaceMode();
+                              setDropdownOpen(true);
+                              searchInputRef.current?.focus();
+                            }}
+                          >
+                            <span
+                              className={styles.addSlotPlus}
+                              aria-hidden="true"
+                            >
+                              +
+                            </span>
+                            <span>
+                              {t('addCategorySlotTitle', {
+                                category: activeCategoryMeta.label,
+                              })}
+                            </span>
+                          </button>
+                        </th>
+                      )}
                     </tr>
                   </thead>
 
@@ -7566,6 +7618,9 @@ export default function CompareWorkspace({
                             </td>
                           );
                         })}
+                        {hasQuickAddCol && (
+                          <td className={styles.addSlotTd} aria-hidden="true" />
+                        )}
                       </tr>
                     )}
                     {!isNonRetailCategory && (
@@ -7632,18 +7687,20 @@ export default function CompareWorkspace({
                             </td>
                           );
                         })}
+                        {hasQuickAddCol && (
+                          <td className={styles.addSlotTd} aria-hidden="true" />
+                        )}
                       </tr>
                     )}
                     {progressiveSpecs.groups.map((group) => {
                       const visibleRows = group.rows;
-                      const totalCols = products.length + 1;
                       const groupTitle = groupHeading(group);
 
                       return (
                         <React.Fragment key={group.id}>
                           <tr>
                             <td
-                              colSpan={totalCols}
+                              colSpan={totalMatrixCols}
                               className={styles.groupRowTd}
                             >
                               <CompareIcon
@@ -7708,46 +7765,8 @@ export default function CompareWorkspace({
                                           : `${tdBaseCls} text-fg-primary`
                                       }
                                     >
-                                      {/* Screen-only cells: stars for both the
-                                    buyer and the expert rating; exports keep
-                                    renderValue (#1528, #2062). */}
-                                      {row.id === 'expert_rating' ? (
-                                        !allExpertScoredAreAutomated &&
-                                        isRecordAutomatedBenchmarkOnly(p) &&
-                                        resolveCompareExpertRating5Shown(p) !=
-                                          null ? (
-                                          <ExpertStarRating
-                                            score10={
-                                              (resolveCompareExpertRating5Shown(
-                                                p
-                                              ) ?? 0) * 2
-                                            }
-                                            size="sm"
-                                            variant="single"
-                                            compactLabel={false}
-                                            isAutomatedBenchmark
-                                          />
-                                        ) : (
-                                          <StarRating
-                                            value={resolveCompareExpertRating5Shown(
-                                              p
-                                            )}
-                                            size="sm"
-                                            variant="single"
-                                            tone="expert"
-                                            emptyLabel="-"
-                                          />
-                                        )
-                                      ) : row.screenValue ? (
+                                      {row.screenValue ? (
                                         row.screenValue(p)
-                                      ) : row.id === 'rating_weighted' ? (
-                                        <StarRating
-                                          value={getEffectiveRating(p)}
-                                          count={resolveEffectiveReviewCount(p)}
-                                          size="sm"
-                                          variant="single"
-                                          emptyLabel={t('valNoReviews')}
-                                        />
                                       ) : row.renderLocalizedCell ? (
                                         (() => {
                                           const localized =
@@ -7781,6 +7800,12 @@ export default function CompareWorkspace({
                                     </td>
                                   );
                                 })}
+                                {hasQuickAddCol && (
+                                  <td
+                                    className={styles.addSlotTd}
+                                    aria-hidden="true"
+                                  />
+                                )}
                               </tr>
                             );
                           })}

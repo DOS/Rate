@@ -1034,32 +1034,6 @@ export default function CompareHubSsrFacade({
   const tdLabelCls = `${tdBaseCls} bg-elevated text-left! font-semibold text-fg-secondary`;
   const tdWinnerCls = `${tdBaseCls} bg-status-good-bg font-bold text-status-good-fg`;
 
-  const bestUserRating = computeBestNumeric(
-    products,
-    (p) => {
-      const r = getEffectiveRating(p);
-      return r > 0 ? shownRating(p) : null;
-    },
-    true
-  );
-  const bestExpertRating = computeBestNumeric(
-    products,
-    (p) => resolveExpertRating5Shown(p),
-    true
-  );
-  const bestMinPrice = computeBestNumeric(
-    products,
-    (p) => {
-      if (isOrganizationEntity(p)) return null;
-      const cur = resolveListingPriceCurrency({
-        categorySlug: getMasterProductCategorySlug(p),
-        metadata: p.metadata,
-      });
-      const safe = sanitizePriceVnd(p.min_price, cur);
-      return safe > 0 ? safe : null;
-    },
-    false
-  );
   const bestMerchantCount = computeBestNumeric(
     products,
     (p) => sanitizeMerchantCount(p.merchant_count),
@@ -1125,7 +1099,12 @@ export default function CompareHubSsrFacade({
       )
     : '';
 
-  const overviewRowCount = showValuePerPointRow ? 6 : 5;
+  const overviewRowCount =
+    (isOrganizationCategorySlug(activeCategory) ? 0 : 1) +
+    (isNonRetailCategory ? 0 : 1) +
+    (showValuePerPointRow ? 1 : 0);
+  const hasQuickAddCol = products.length < MAX_COMPARE_ITEMS;
+  const totalMatrixCols = products.length + 1 + (hasQuickAddCol ? 1 : 0);
   const detailSpecRowCount = countPopulatedDetailSpecKeys(products);
   const hiddenSpecRowCount = Math.max(
     0,
@@ -2152,6 +2131,34 @@ export default function CompareHubSsrFacade({
                         </th>
                       );
                     })}
+
+                    {hasQuickAddCol && (
+                      <th
+                        scope="col"
+                        className={styles.addSlotTh}
+                        data-testid="compare-quick-add-col"
+                      >
+                        <button
+                          type="button"
+                          className={styles.addSlotBtn}
+                          data-compare-slot-trigger="add"
+                          data-testid="compare-quick-add-col-btn"
+                          title={addSlotAriaLabel}
+                        >
+                          <span
+                            className={styles.addSlotPlus}
+                            aria-hidden="true"
+                          >
+                            +
+                          </span>
+                          <span>
+                            {t('addCategorySlotTitle', {
+                              category: activeCategoryMeta.label,
+                            })}
+                          </span>
+                        </button>
+                      </th>
+                    )}
                   </tr>
                 </thead>
 
@@ -2170,180 +2177,25 @@ export default function CompareHubSsrFacade({
                           {t('radarStableMedian')}
                         </td>
                       ))}
+                      {hasQuickAddCol && (
+                        <td className={styles.addSlotTd} aria-hidden="true" />
+                      )}
                     </tr>
                   )}
 
-                  <tr>
-                    <td
-                      colSpan={products.length + 1}
-                      className={styles.groupRowTd}
-                    >
-                      <CompareIcon
-                        name="starOutline"
-                        aria-hidden="true"
-                        className="mr-[8px] inline-block align-[-2px]"
-                      />
-                      {t('group0Title')}
-                    </td>
-                  </tr>
-
-                  {/* User Rating Row (always before Expert Rating) */}
-                  <tr>
-                    <th scope="row" className={`${tdLabelCls} font-medium`}>
-                      {t('rowRatingWeighted')}
-                    </th>
-                    {products.map((p) => {
-                      const r = getEffectiveRating(p);
-                      const numVal = r > 0 ? shownRating(p) : null;
-                      const isWinner =
-                        bestUserRating !== null &&
-                        numVal !== null &&
-                        numVal === bestUserRating;
-                      return (
-                        <td
-                          key={`rating_weighted-${p.id}`}
-                          data-label={p.name}
-                          data-compare-winner={isWinner ? 'true' : undefined}
-                          className={
-                            isWinner
-                              ? tdWinnerCls
-                              : `${tdBaseCls} text-fg-primary`
-                          }
-                        >
-                          <StarRating
-                            value={r}
-                            count={resolveEffectiveReviewCount(p)}
-                            size="sm"
-                            variant="single"
-                            emptyLabel={t('valNoReviews')}
-                          />
-                          {isWinner && (
-                            <Badge
-                              variant="success"
-                              className="ml-[4px] border-status-good-fg/40"
-                            >
-                              {t('bestBadge')}
-                            </Badge>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-
-                  {/* Expert Rating Row (5-star scale, strictly after User Rating) */}
-                  {(() => {
-                    const expertScored = products.filter(
-                      (p) => resolveExpertRating5Shown(p) != null
-                    );
-                    const allAutomated =
-                      expertScored.length > 0 &&
-                      expertScored.every((p) =>
-                        isRecordAutomatedBenchmarkOnly(p)
-                      );
-                    return (
-                      <tr>
-                        <th scope="row" className={`${tdLabelCls} font-medium`}>
-                          {allAutomated
-                            ? t('rowAutomatedBenchmarkRating')
-                            : t('rowExpertRating')}
-                        </th>
-                        {products.map((p) => {
-                          const exp5 = resolveExpertRating5Shown(p);
-                          const isWinner =
-                            bestExpertRating !== null &&
-                            exp5 !== null &&
-                            exp5 === bestExpertRating;
-                          return (
-                            <td
-                              key={`expert_rating-${p.id}`}
-                              data-label={p.name}
-                              data-compare-winner={
-                                isWinner ? 'true' : undefined
-                              }
-                              className={
-                                isWinner
-                                  ? tdWinnerCls
-                                  : `${tdBaseCls} text-fg-primary`
-                              }
-                            >
-                              {!allAutomated &&
-                              isRecordAutomatedBenchmarkOnly(p) &&
-                              exp5 !== null ? (
-                                <ExpertStarRating
-                                  score10={exp5 * 2}
-                                  size="sm"
-                                  variant="single"
-                                  compactLabel={false}
-                                  isAutomatedBenchmark
-                                />
-                              ) : (
-                                <StarRating
-                                  value={exp5}
-                                  size="sm"
-                                  variant="single"
-                                  tone="expert"
-                                  emptyLabel="-"
-                                />
-                              )}
-                              {isWinner && (
-                                <Badge
-                                  variant="success"
-                                  className="ml-[4px] border-status-good-fg/40"
-                                >
-                                  {t('bestBadge')}
-                                </Badge>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })()}
-
-                  {/* Min Price Row */}
-                  {!isOrganizationCategorySlug(activeCategory) && (
+                  {overviewRowCount > 0 && (
                     <tr>
-                      <th scope="row" className={`${tdLabelCls} font-medium`}>
-                        {t('rowMinPrice')}
-                      </th>
-                      {products.map((p) => {
-                        const catSlug = getMasterProductCategorySlug(p);
-                        const cur = resolveListingPriceCurrency({
-                          categorySlug: catSlug,
-                          metadata: p.metadata,
-                        });
-                        const safe = isOrganizationEntity(p)
-                          ? 0
-                          : sanitizePriceVnd(p.min_price, cur);
-                        const isWinner =
-                          bestMinPrice !== null &&
-                          safe > 0 &&
-                          safe === bestMinPrice;
-                        return (
-                          <td
-                            key={`min_price-${p.id}`}
-                            data-label={p.name}
-                            data-compare-winner={isWinner ? 'true' : undefined}
-                            className={
-                              isWinner
-                                ? tdWinnerCls
-                                : `${tdBaseCls} text-fg-primary`
-                            }
-                          >
-                            {isOrganizationEntity(p)
-                              ? '-'
-                              : formatPrice(p.min_price, locale, cur, catSlug)}
-                            {isWinner && (
-                              <Badge
-                                variant="success"
-                                className="ml-[4px] border-status-good-fg/40"
-                              >
-                                {t('bestBadge')}
-                              </Badge>
-                            )}
-                          </td>
-                        );
-                      })}
+                      <td
+                        colSpan={totalMatrixCols}
+                        className={styles.groupRowTd}
+                      >
+                        <CompareIcon
+                          name="starOutline"
+                          aria-hidden="true"
+                          className="mr-[8px] inline-block align-[-2px]"
+                        />
+                        {t('group0Title')}
+                      </td>
                     </tr>
                   )}
 
@@ -2390,6 +2242,9 @@ export default function CompareHubSsrFacade({
                           </td>
                         );
                       })}
+                      {hasQuickAddCol && (
+                        <td className={styles.addSlotTd} aria-hidden="true" />
+                      )}
                     </tr>
                   )}
 
@@ -2427,6 +2282,9 @@ export default function CompareHubSsrFacade({
                           </td>
                         );
                       })}
+                      {hasQuickAddCol && (
+                        <td className={styles.addSlotTd} aria-hidden="true" />
+                      )}
                     </tr>
                   )}
 
@@ -2494,6 +2352,9 @@ export default function CompareHubSsrFacade({
                           </td>
                         );
                       })}
+                      {hasQuickAddCol && (
+                        <td className={styles.addSlotTd} aria-hidden="true" />
+                      )}
                     </tr>
                   )}
                 </tbody>
