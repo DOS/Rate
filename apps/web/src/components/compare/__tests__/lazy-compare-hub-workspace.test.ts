@@ -721,18 +721,20 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
       const tbodyStart = facadeHtml.indexOf('<tbody');
       const tbodyEnd = facadeHtml.indexOf('</tbody>');
       const tbodyHtml = facadeHtml.slice(tbodyStart, tbodyEnd);
-      const bodyUserIdx =
-        tbodyHtml.indexOf('4.8') !== -1
-          ? tbodyHtml.indexOf('4.8')
-          : tbodyHtml.indexOf('4,8');
-      const bodyExpertIdx =
-        tbodyHtml.indexOf('4.6') !== -1
-          ? tbodyHtml.indexOf('4.6')
-          : tbodyHtml.indexOf('4,6');
-      assert.ok(
-        bodyUserIdx > -1 && bodyExpertIdx > -1 && bodyUserIdx < bodyExpertIdx,
-        `${locale}: matrix body must render User rating row before Expert rating row`
-      );
+      const localeCompare = RAW_MESSAGES[locale].compare as Record<
+        string,
+        string
+      >;
+      for (const dupKey of [
+        'rowRatingWeighted',
+        'rowExpertRating',
+        'rowMinPrice',
+      ] as const) {
+        assert.ok(
+          !tbodyHtml.includes(localeCompare[dupKey]!),
+          `${locale}: matrix body must omit duplicated header row ${dupKey} (DOS/Rate#7033)`
+        );
+      }
 
       // Wrapped LazyCompareHubWorkspace SSR includes full facade markup.
       const wrappedHtml = renderWithZeroConsoleErrors(
@@ -885,6 +887,81 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
     assert.ok(
       !sparseHtml.includes('data-testid="compare-spec-collapse-btn"'),
       'Sparse products (<= 8 total rows) must not emit compare-spec-collapse-btn'
+    );
+
+    // SSR parity (DOS/Rate#7033): 2-product matrix shows quick-add column, drops
+    // duplicate header rows from <tbody>, keeps extended metrics, and aligns colSpan.
+    const enCompare = RAW_MESSAGES.en.compare as Record<string, string>;
+    const sparseThead = sparseHtml.match(/<thead[\s\S]*?<\/thead>/)?.[0] ?? '';
+    const sparseTbody = sparseHtml.match(/<tbody[\s\S]*?<\/tbody>/)?.[0] ?? '';
+    assert.ok(
+      sparseThead.includes('data-testid="compare-quick-add-col"') &&
+        sparseThead.includes('data-compare-slot-trigger="add"'),
+      'SSR facade with 2 products must render quick-add column'
+    );
+    assert.equal(
+      (sparseThead.match(/<th\b/g) ?? []).length,
+      4,
+      'SSR facade with 2 products must render 4 <th> cells'
+    );
+    for (const dupKey of [
+      'rowRatingWeighted',
+      'rowExpertRating',
+      'rowMinPrice',
+    ] as const) {
+      assert.ok(
+        !sparseTbody.includes(enCompare[dupKey]!),
+        `SSR facade <tbody> must omit duplicated header row ${dupKey}`
+      );
+    }
+    assert.ok(
+      sparseTbody.includes(enCompare.rowPriceRange!) &&
+        sparseTbody.includes(enCompare.rowMerchantCount!) &&
+        sparseTbody.includes(enCompare.rowValuePerPoint!),
+      'SSR facade <tbody> must retain extended market_trust metrics'
+    );
+    assert.ok(
+      sparseTbody.includes('colSpan="4"') ||
+        sparseTbody.includes('colspan="4"'),
+      'SSR facade group divider colSpan must match 4 columns'
+    );
+
+    // 4-product matrix omits the quick-add column and aligns colSpan to 5.
+    const fourProducts = [
+      ...sparseProducts,
+      makePhone('sparse-c', 'Sparse C', 'BrandC', 12_000_000, 4.3, 7.6),
+      makePhone('sparse-d', 'Sparse D', 'BrandD', 13_000_000, 4.2, 7.4),
+    ];
+    const fourHtml = renderWithZeroConsoleErrors(
+      React.createElement(
+        IntlProvider,
+        {
+          locale: 'en',
+          messages: pickClientMessages(RAW_MESSAGES.en, 'compare'),
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(CompareHubSsrFacade, {
+          initialProducts: fourProducts,
+          catalogCandidates: fourProducts,
+          initialCategory: 'smartphones',
+          locale: 'en',
+        })
+      )
+    );
+    const fourThead = fourHtml.match(/<thead[\s\S]*?<\/thead>/)?.[0] ?? '';
+    const fourTbody = fourHtml.match(/<tbody[\s\S]*?<\/tbody>/)?.[0] ?? '';
+    assert.ok(
+      !fourThead.includes('data-testid="compare-quick-add-col"'),
+      'SSR facade with 4 products must omit quick-add column'
+    );
+    assert.equal(
+      (fourThead.match(/<th\b/g) ?? []).length,
+      5,
+      'SSR facade with 4 products must render 5 <th> cells'
+    );
+    assert.ok(
+      fourTbody.includes('colSpan="5"') || fourTbody.includes('colspan="5"'),
+      'SSR facade 4-product group divider colSpan must match 5 columns'
     );
   });
 

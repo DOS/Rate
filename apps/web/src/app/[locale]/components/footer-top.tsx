@@ -42,13 +42,9 @@ export default async function FooterTop({
       <div className="ft-wrap">
         <div className="ft-cta-grid">
           <div className="ft-cta-main">
-            <span className="rate-eyebrow ft-eyebrow">
-              {tFooter('bannerBadge')}
-            </span>
             <h2 id="rate-footer-cta-title" className="ft-cta-title">
               {tFooter('bannerTitle')}
             </h2>
-            <p className="ft-cta-desc">{tFooter('bannerDesc')}</p>
           </div>
 
           <div className="ft-cta-side">

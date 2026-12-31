@@ -414,8 +414,8 @@ async function runPart02() {
     compareWorkspaceRadarSrc.includes('useDealRadarIndex') &&
       compareWorkspaceRadarSrc.includes('compare-radar-row') &&
       versusScoreboardRadarSrc.includes('useDealRadarIndex') &&
-      versusScoreboardRadarSrc.includes('versus-radar-row'),
-    'CompareWorkspace and VersusInteractiveScoreboard must fetch /api/v1/rate/deals and render radar comparison rows (#94)'
+      !versusScoreboardRadarSrc.includes('versus-radar-row'),
+    'CompareWorkspace must render compare-radar-row and VersusInteractiveScoreboard must fetch /api/v1/rate/deals without duplicating versus-radar-row (#94, #7034)'
   );
 
   console.log(

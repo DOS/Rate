@@ -580,7 +580,7 @@ describe('Compare/Versus RSC Flight compaction, SEO 2026, WCAG & touch targets (
         const theadMatch = /<thead[\s\S]*?<\/thead>/.exec(html);
         assert.ok(theadMatch, `${locale} ${label}: missing <thead>`);
         const theadThs = theadMatch[0].match(/<th\b[^>]*>/g) ?? [];
-        assert.equal(theadThs.length, 3);
+        assert.equal(theadThs.length, 4);
         for (const th of theadThs) {
           assert.match(
             th,
@@ -594,8 +594,8 @@ describe('Compare/Versus RSC Flight compaction, SEO 2026, WCAG & touch targets (
         const rowThs =
           tbodyMatch[0].match(/<th\b[^>]*scope="row"[^>]*>/g) ?? [];
         assert.ok(
-          rowThs.length >= 6,
-          `${locale} ${label}: expected >=6 <th scope="row"> row labels in <tbody> (got ${rowThs.length})`
+          rowThs.length >= 4,
+          `${locale} ${label}: expected >=4 <th scope="row"> row labels in <tbody> (got ${rowThs.length})`
         );
 
         const highPriorityImgs = (html.match(/<img\b[^>]*>/g) ?? []).filter(

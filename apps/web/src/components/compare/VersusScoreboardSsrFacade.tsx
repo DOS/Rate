@@ -54,7 +54,7 @@ export interface VersusScoreboardSsrFacadeProps {
  *
  * Renders the exact default 1v1 scoreboard DOM, 5-star Buyer-before-Expert
  * ratings, preset chips, collapsed sliders toggle, criteria comparison rows,
- * export/swap triggers, and Deal Radar placeholder with CLS 0.000 without
+ * and export/swap triggers with CLS 0.000 without
  * bundling `VersusInteractiveScoreboard`, `UseCaseWeightBar`,
  * `use-case-weights`, `leaderboard-engine`, `csv-safe`, or `use-deal-radar`
  * into the initial `/compare/[versus]` client JavaScript.
@@ -339,7 +339,7 @@ export default function VersusScoreboardSsrFacade({
         {verdictAutomatedNames.length > 0 &&
           ` ${t('versusVerdictAutomatedBenchmarkSource', { name: verdictAutomatedNames.join(', ') })}`}
       </p>
-      <Card className="rate-scoreboard-dark p-[16px] text-[13px] md:p-[24px]">
+      <Card className="rate-scoreboard-dark mx-auto max-w-[960px] p-[16px] text-[13px] md:p-[24px]">
         {/* Top Action & Category Use-Case Filter Strip */}
         <div className="mb-[16px] border-b border-border-strong pb-[16px]">
           {showWeightBar ? (
@@ -527,14 +527,7 @@ export default function VersusScoreboardSsrFacade({
         )}
 
         {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
-        {!hasAnyCriterionScore && !showAutomatedSubjectiveCriteriaRows ? (
-          <div
-            data-testid="versus-criteria-empty"
-            className="mt-[8px] rounded-[8px] border border-border-subtle bg-surface/40 px-[12px] py-[10px] text-[13px] text-fg-secondary"
-          >
-            {t('criteriaSourceExpert')}: {noData}
-          </div>
-        ) : (
+        {(hasAnyCriterionScore || showAutomatedSubjectiveCriteriaRows) && (
           <>
             <div className="mt-[8px] text-fg-secondary">
               {t('criteriaSourceExpert')}
@@ -637,32 +630,6 @@ export default function VersusScoreboardSsrFacade({
             })}
           </>
         )}
-
-        {/* 1v1 Live Deal Radar & Fake-Sale Trap Comparison Row */}
-        <div
-          data-testid="versus-radar-row"
-          className="mt-[8px] grid grid-cols-12 items-center gap-[8px] border-t border-border-strong pt-[16px]"
-        >
-          <div className="col-span-4">
-            <Badge
-              variant="secondary"
-              className="rate-tabular max-w-full whitespace-normal"
-            >
-              {t('price60dStable')}
-            </Badge>
-          </div>
-          <div className="col-span-4 text-center font-semibold text-ink-warning">
-            {t('radarRowTitle')}
-          </div>
-          <div className="col-span-4 text-right">
-            <Badge
-              variant="secondary"
-              className="rate-tabular max-w-full whitespace-normal"
-            >
-              {t('price60dStable')}
-            </Badge>
-          </div>
-        </div>
       </Card>
     </>
   );

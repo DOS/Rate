@@ -76,7 +76,6 @@ import {
   type ScoredVersusItem,
   type VersusOverallScoreSource,
 } from '@/lib/versus-score';
-import RadarBadge from '@/components/radar/RadarBadge';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
@@ -1878,7 +1877,7 @@ export default function VersusInteractiveScoreboard({
           </span>
         )}
       </p>
-      <Card className="rate-scoreboard-dark p-[16px] text-[13px] md:p-[24px]">
+      <Card className="rate-scoreboard-dark mx-auto max-w-[960px] p-[16px] text-[13px] md:p-[24px]">
         {/* Top Action & RTINGS-Style Category Use-Case Filter Strip (#1864) */}
         <div className="mb-[16px] border-b border-border-strong pb-[16px]">
           <UseCaseWeightBar
@@ -2102,14 +2101,7 @@ export default function VersusInteractiveScoreboard({
         )}
 
         {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
-        {!hasAnyCriterionScore && !showAutomatedSubjectiveCriteriaRows ? (
-          <div
-            data-testid="versus-criteria-empty"
-            className="mt-[8px] rounded-[8px] border border-border-subtle bg-surface/40 px-[12px] py-[10px] text-[13px] text-fg-secondary"
-          >
-            {t('criteriaSourceExpert')}: {noData}
-          </div>
-        ) : (
+        {(hasAnyCriterionScore || showAutomatedSubjectiveCriteriaRows) && (
           <>
             <div className="mt-[8px] text-fg-secondary">
               {t('criteriaSourceExpert')}
@@ -2212,44 +2204,6 @@ export default function VersusInteractiveScoreboard({
             })}
           </>
         )}
-
-        {/* 1v1 Live Deal Radar & Fake-Sale Trap Comparison Row */}
-        <div
-          data-testid="versus-radar-row"
-          className="mt-[8px] grid grid-cols-12 items-center gap-[8px] border-t border-border-strong pt-[16px]"
-        >
-          <div className="col-span-4">
-            <RadarBadge
-              signal={getRadarSignal(radarIndex, scoreA.slug)}
-              minSpreadPct={Infinity}
-              emptyFallback={
-                <Badge
-                  variant="secondary"
-                  className="rate-tabular max-w-full whitespace-normal"
-                >
-                  {t('price60dStable')}
-                </Badge>
-              }
-            />
-          </div>
-          <div className="col-span-4 text-center font-semibold text-ink-warning">
-            {t('radarRowTitle')}
-          </div>
-          <div className="col-span-4 text-right">
-            <RadarBadge
-              signal={getRadarSignal(radarIndex, scoreB.slug)}
-              minSpreadPct={Infinity}
-              emptyFallback={
-                <Badge
-                  variant="secondary"
-                  className="rate-tabular max-w-full whitespace-normal"
-                >
-                  {t('price60dStable')}
-                </Badge>
-              }
-            />
-          </div>
-        </div>
       </Card>
     </>
   );
