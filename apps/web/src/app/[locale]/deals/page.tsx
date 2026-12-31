@@ -56,7 +56,12 @@ import {
   slimDealsProductForClient,
   slimDealsRadarForClient,
 } from '@/components/deals/deals-client-payload';
-import { getCachedLiveCoupons } from '@/server/rate/accesstrade-coupons';
+import { dedupeDealsRadarAgainstProducts } from '@/components/deals/deals-radar-hydrate';
+import {
+  getCachedLiveCoupons,
+  getCachedLiveCouponsWithStatus,
+  type LiveCouponItem,
+} from '@/server/rate/accesstrade-coupons';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { resolveRadarProductHref } from '@/lib/deal-radar';
 import {
@@ -256,13 +261,82 @@ function LiveCouponsSkeleton() {
   );
 }
 
+const LAST_GOOD_COUPONS_TTL_MS = 6 * 60 * 60 * 1_000;
+
+interface CachedCouponSnapshotEntry {
+  readonly coupon: LiveCouponItem;
+  readonly expiresAtMs: number | null;
+}
+
+let lastGoodDealsCoupons: {
+  readonly entries: readonly CachedCouponSnapshotEntry[];
+  readonly savedAtMs: number;
+} | null = null;
+
+function parseCouponExpiryEndMs(label: string | null): number | null {
+  if (typeof label !== 'string') return null;
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(label.trim());
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  const year = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return dt.getTime();
+}
+
 /**
  * Below-the-fold Accesstrade live coupons stream (DOS/Rate#4506).
  * Isolated inside a <Suspense> boundary so up to 4,000 ms external API tail
  * latency never blocks /deals TTFB or above-the-fold DealFinderWorkspace LCP.
+ *
+ * Never throws on optional coupon outages (DOS/Rate#7081): `/deals` has no
+ * build-time static snapshot, so throwing inside `<Suspense>` would turn a
+ * cold cache into HTTP 500 and block price/radar ISR revalidation on a warm
+ * cache. On `degraded === true`, keeps serving unexpired items from the
+ * bounded last-good coupon snapshot if fresh, otherwise omits the optional
+ * section gracefully.
  */
 async function DealsLiveCouponsSection() {
-  const liveCoupons = await getCachedLiveCoupons({ limit: 18 }).catch(() => []);
+  const couponResult =
+    typeof getCachedLiveCouponsWithStatus === 'function'
+      ? await getCachedLiveCouponsWithStatus({ limit: 18 })
+      : {
+          coupons: await getCachedLiveCoupons({ limit: 18 }).catch(() => []),
+          degraded: false,
+          expiresAtMsById: undefined,
+        };
+  const now = Date.now();
+  let liveCoupons: LiveCouponItem[];
+  if (couponResult.degraded) {
+    liveCoupons =
+      lastGoodDealsCoupons &&
+      now - lastGoodDealsCoupons.savedAtMs <= LAST_GOOD_COUPONS_TTL_MS
+        ? lastGoodDealsCoupons.entries
+            .filter(
+              (entry) => entry.expiresAtMs === null || entry.expiresAtMs >= now
+            )
+            .map((entry) => entry.coupon)
+        : [];
+  } else {
+    const entries: CachedCouponSnapshotEntry[] = couponResult.coupons.map(
+      (coupon) => ({
+        coupon,
+        expiresAtMs:
+          couponResult.expiresAtMsById?.get(coupon.id) ??
+          parseCouponExpiryEndMs(coupon.expiresDateLabel),
+      })
+    );
+    lastGoodDealsCoupons = { entries, savedAtMs: now };
+    liveCoupons = couponResult.coupons;
+  }
   return (
     <>
       {liveCoupons.length > 0 && (
@@ -476,6 +550,10 @@ export default async function DealsPage({ params }: PageProps) {
     slimDealRadarForDealsPage(dealRadar, lang),
     lang
   );
+  const clientDealRadar = dedupeDealsRadarAgainstProducts(
+    slimDealRadar,
+    dealProducts
+  );
 
   return (
     <ClientMessages scope="deals">
@@ -556,7 +634,7 @@ export default async function DealsPage({ params }: PageProps) {
 
             <LazyDealFinderWorkspace
               products={dealProducts}
-              dealRadar={slimDealRadar}
+              dealRadar={clientDealRadar}
               ssrFallback={
                 <DealFinderSsrFacade
                   products={dealProducts}

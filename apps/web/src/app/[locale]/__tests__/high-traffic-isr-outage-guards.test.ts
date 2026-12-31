@@ -885,6 +885,11 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
     degraded: false,
   });
+  let liveCouponsWithStatusFn: () => Promise<{
+    coupons: unknown[];
+    degraded: boolean;
+    expiresAtMsById?: ReadonlyMap<string, number>;
+  }> = async () => ({ coupons: [], degraded: false });
   let pdpPeerGroupingDegraded = false;
   let pdpItemRelationsFn: () => Promise<unknown> = async () =>
     EMPTY_ITEM_RELATIONS;
@@ -984,6 +989,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
       degraded: false,
     });
+    liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: false });
     pdpPeerGroupingDegraded = false;
     pdpItemRelationsFn = async () => EMPTY_ITEM_RELATIONS;
     pdpChainBranchesFn = async () => EMPTY_CHAIN_BRANCHES_PAYLOAD;
@@ -1052,7 +1058,8 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           req !== '@/components/merchants/merchant-review-filters' &&
           req !== '@/components/product/compact-client-props' &&
           req !== '@/components/home/compact-hero-products' &&
-          req !== '@/components/deals/deals-client-payload')
+          req !== '@/components/deals/deals-client-payload' &&
+          req !== '@/components/deals/deals-radar-hydrate')
       ) {
         return noopProxyModule;
       }
@@ -1125,7 +1132,9 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       }
       if (req === '@/server/rate/accesstrade-coupons') {
         return {
-          getCachedLiveCoupons: async () => [],
+          getCachedLiveCoupons: async () =>
+            (await liveCouponsWithStatusFn()).coupons,
+          getCachedLiveCouponsWithStatus: () => liveCouponsWithStatusFn(),
         };
       }
       if (req === '@/server/rate/place-photo-bridge-loader') {
@@ -1949,6 +1958,71 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         isRateUnavailable
       );
 
+      // Live coupons degraded -> survives without HTTP 500 and keeps last-good snapshot (DOS/Rate#7081)
+      resetMockHandlers();
+      const findSuspenseChild = (
+        node: React.ReactNode
+      ): React.ReactElement | null => {
+        if (!React.isValidElement(node)) return null;
+        if (node.type === React.Suspense) {
+          const child = (node.props as { children?: React.ReactNode }).children;
+          return React.isValidElement(child) ? child : null;
+        }
+        const children = (node.props as { children?: React.ReactNode })
+          .children;
+        for (const child of React.Children.toArray(children)) {
+          const found = findSuspenseChild(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const dealsTree = await DealsMod.default({
+        params: Promise.resolve({ locale: 'vi' }),
+      });
+      const couponsEl = findSuspenseChild(dealsTree);
+      assert.ok(couponsEl && typeof couponsEl.type === 'function');
+      const runCouponsSection =
+        couponsEl.type as () => Promise<React.ReactElement>;
+      // Healthy non-empty response seeds last-good snapshot
+      const sampleCoupon = {
+        id: 'c-1',
+        storeName: 'Shopee',
+        domain: 'shopee.vn',
+        code: 'TEST50K',
+        description: 'Giam 50K',
+        outboundUrl: 'https://shopee.vn',
+        expiresDateLabel: '31/12/2099',
+      };
+      const expiringSoonCoupon = {
+        id: 'c-expired',
+        storeName: 'Tiki',
+        domain: 'tiki.vn',
+        code: 'EXPIRED10K',
+        description: 'Expired during outage',
+        outboundUrl: 'https://tiki.vn',
+        expiresDateLabel: '31/12/2099',
+      };
+      liveCouponsWithStatusFn = async () => ({
+        coupons: [sampleCoupon, expiringSoonCoupon],
+        degraded: false,
+        expiresAtMsById: new Map([['c-expired', Date.now() - 1_000]]),
+      });
+      const healthyCouponsEl = await runCouponsSection();
+      assert.ok(React.isValidElement(healthyCouponsEl));
+      // Transient outage does NOT throw, preserves unexpired last-good coupons,
+      // and drops coupons whose end timestamp elapsed.
+      liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: true });
+      const degradedCouponsEl = await runCouponsSection();
+      assert.ok(React.isValidElement(degradedCouponsEl));
+      const degradedInner = React.Children.toArray(
+        (degradedCouponsEl.props as { children?: React.ReactNode }).children
+      ).find((child) => React.isValidElement(child)) as
+        React.ReactElement<{ coupons?: unknown[] }> | undefined;
+      assert.deepEqual(degradedInner?.props.coupons, [sampleCoupon]);
+      // Legitimate empty list clears last-good snapshot cleanly
+      liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: false });
+      assert.ok(React.isValidElement(await runCouponsSection()));
+
       // Missing schema / item model unavailable -> fails open cleanly
       for (const missingErr of [
         MISSING_PGRST205,
@@ -1988,11 +2062,39 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           degraded: true,
         });
         populatedCategorySlugsStrictFn = async () => [];
+        liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: true });
         assert.ok(
           React.isValidElement(
             await DealsMod.default({
               params: Promise.resolve({ locale: 'en' }),
             })
+          )
+        );
+        const buildTree = await DealsMod.default({
+          params: Promise.resolve({ locale: 'en' }),
+        });
+        const findSuspenseEl = (
+          node: React.ReactNode
+        ): React.ReactElement | null => {
+          if (!React.isValidElement(node)) return null;
+          if (node.type === React.Suspense) {
+            const child = (node.props as { children?: React.ReactNode })
+              .children;
+            return React.isValidElement(child) ? child : null;
+          }
+          const children = (node.props as { children?: React.ReactNode })
+            .children;
+          for (const child of React.Children.toArray(children)) {
+            const found = findSuspenseEl(child);
+            if (found) return found;
+          }
+          return null;
+        };
+        const buildCouponsEl = findSuspenseEl(buildTree);
+        assert.ok(buildCouponsEl && typeof buildCouponsEl.type === 'function');
+        assert.ok(
+          React.isValidElement(
+            await (buildCouponsEl.type as () => Promise<React.ReactElement>)()
           )
         );
       });

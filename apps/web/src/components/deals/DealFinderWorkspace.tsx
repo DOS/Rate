@@ -126,6 +126,7 @@ import {
   DEALS_SHOPPING_INTENT_ANCHOR_HREF,
   buildDealsShoppingIntentPresets,
 } from './deals-intent-presets';
+import { hydrateDealsRadarFromProducts } from './deals-radar-hydrate';
 import LazyDealsAiTriage from './LazyDealsAiTriage';
 import styles from './DealFinderWorkspace.module.css';
 
@@ -314,6 +315,25 @@ export interface CategoryFetchStateUpdate {
   >;
   readonly transientRadar: CrossPlatformDealRadarResponse | null;
   readonly rowsFailed: boolean;
+}
+
+/**
+ * Decides whether `/deals` keeps the category loading skeleton visible.
+ * Unfiltered views render category rows immediately as soon as rows settle,
+ * while campaign-filtered views (`genuine_sale_drops` /
+ * `inflated_presale_warnings`) wait for the radar request too so users never
+ * see a false empty state while radar signals are still loading
+ * (DOS/Rate#7081).
+ */
+export function shouldShowCategoryLoadingSkeleton(state: {
+  readonly isRowsPending: boolean;
+  readonly isRadarPending: boolean;
+  readonly isRowsFailed: boolean;
+  readonly campaignFilter: SeasonalSaleFilterMode;
+}): boolean {
+  if (state.isRowsPending) return true;
+  if (state.isRowsFailed) return false;
+  return state.campaignFilter !== 'all' && state.isRadarPending;
 }
 
 /**
@@ -523,6 +543,9 @@ export default function DealFinderWorkspace({
   const [categoryFetchPendingKey, setCategoryFetchPendingKey] = useState<
     string | null
   >(null);
+  const [categoryRadarPendingKey, setCategoryRadarPendingKey] = useState<
+    string | null
+  >(null);
   const [categoryRetryNonce, setCategoryRetryNonce] = useState<number>(0);
   const radarStoreDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const radarStoreSummaryRef = useRef<HTMLElement | null>(null);
@@ -543,62 +566,57 @@ export default function DealFinderWorkspace({
     categoryCacheKey !== '' && categoryRowsFailedKey === categoryCacheKey;
   const isCategoryFetchPending =
     categoryCacheKey !== '' && categoryFetchPendingKey === categoryCacheKey;
+  const isCategoryRadarPending =
+    categoryCacheKey !== '' && categoryRadarPendingKey === categoryCacheKey;
 
+  // Independent rows fetch so a slow radar (up to 10s) never delays rendering
+  // already-loaded category products, and a partial failure never triggers a
+  // redundant refetch of the other side (DOS/Rate#7081).
   useEffect(() => {
     const needRows = cachedCategoryRows === undefined;
-    const needRadar =
-      cachedCategoryRadar === undefined && activeTransientRadar === null;
     if (
       typeof window === 'undefined' ||
       typeof fetch !== 'function' ||
       categoryFilter === 'all' ||
       !categoryCacheKey ||
-      (!needRows && !needRadar)
+      !needRows
     ) {
       return;
     }
     const controller = new AbortController();
     setCategoryFetchPendingKey(categoryCacheKey);
-    if (needRows) {
-      setCategoryRowsFailedKey((prev) =>
-        prev === categoryCacheKey ? null : prev
-      );
-    }
+    setCategoryRowsFailedKey((prev) =>
+      prev === categoryCacheKey ? null : prev
+    );
     const safeLocale = encodeURIComponent(locale);
     const safeCat = encodeURIComponent(categoryFilter);
-    const fetchRows: Promise<CategoryRowsFetchResult | null> = needRows
-      ? fetch(`/api/deals-rows?category=${safeCat}&locale=${safeLocale}`, {
-          redirect: 'error',
-          signal: controller.signal,
-        })
-          .then(async (res) => {
-            if (!res.ok) {
-              return { ok: false, rows: [] as MasterProduct[] };
-            }
-            const body: unknown = await res.json();
-            if (!isPlainRecord(body)) {
-              return { ok: false, rows: [] as MasterProduct[] };
-            }
-            const rows = readSafeOwnProp(body, 'rows');
-            if (!Array.isArray(rows)) {
-              return { ok: false, rows: [] as MasterProduct[] };
-            }
-            return { ok: true, rows: rows as MasterProduct[] };
-          })
-          .catch(() => ({ ok: false, rows: [] as MasterProduct[] }))
-      : Promise.resolve(null);
-    const fetchRadar: Promise<CategoryRadarFetchResult | null> = needRadar
-      ? fetchDealRadarForCategory(categoryFilter, locale, {
-          signal: controller.signal,
-        })
-      : Promise.resolve(null);
-
-    void Promise.all([fetchRows, fetchRadar]).then(([rowsRes, radarRes]) => {
-      if (controller.signal.aborted) return;
-      setCategoryFetchPendingKey((prev) =>
-        prev === categoryCacheKey ? null : prev
-      );
-      if (rowsRes !== null) {
+    void fetch(`/api/deals-rows?category=${safeCat}&locale=${safeLocale}`, {
+      redirect: 'error',
+      signal: controller.signal,
+    })
+      .then(async (res): Promise<CategoryRowsFetchResult> => {
+        if (!res.ok) {
+          return { ok: false, rows: [] as MasterProduct[] };
+        }
+        const body: unknown = await res.json();
+        if (!isPlainRecord(body)) {
+          return { ok: false, rows: [] as MasterProduct[] };
+        }
+        const rows = readSafeOwnProp(body, 'rows');
+        if (!Array.isArray(rows)) {
+          return { ok: false, rows: [] as MasterProduct[] };
+        }
+        return { ok: true, rows: rows as MasterProduct[] };
+      })
+      .catch((): CategoryRowsFetchResult => ({
+        ok: false,
+        rows: [] as MasterProduct[],
+      }))
+      .then((rowsRes) => {
+        if (controller.signal.aborted) return;
+        setCategoryFetchPendingKey((prev) =>
+          prev === categoryCacheKey ? null : prev
+        );
         if (rowsRes.ok) {
           setCategoryRowsCache(
             (prev) =>
@@ -616,34 +634,7 @@ export default function DealFinderWorkspace({
         } else {
           setCategoryRowsFailedKey(categoryCacheKey);
         }
-      }
-      if (radarRes !== null) {
-        const preview = resolveCategoryFetchState(
-          categoryCacheKey,
-          new Map(),
-          new Map(),
-          null,
-          radarRes
-        );
-        if (radarRes.ok && radarRes.radar !== null && radarRes.cacheable) {
-          setCategoryRadarCache(
-            (prev) =>
-              resolveCategoryFetchState(
-                categoryCacheKey,
-                new Map(),
-                prev,
-                null,
-                radarRes
-              ).radarCache
-          );
-        } else if (preview.transientRadar !== null) {
-          setTransientCategoryRadar({
-            key: categoryCacheKey,
-            radar: preview.transientRadar,
-          });
-        }
-      }
-    });
+      });
 
     return () => {
       controller.abort();
@@ -655,6 +646,68 @@ export default function DealFinderWorkspace({
     categoryFilter,
     categoryCacheKey,
     cachedCategoryRows,
+    categoryRetryNonce,
+    locale,
+  ]);
+
+  // Independent Deal Radar fetch keyed only on radar cache state and retry
+  // nonce so rows settling or failing never refetches radar (DOS/Rate#7081).
+  useEffect(() => {
+    const needRadar =
+      cachedCategoryRadar === undefined && activeTransientRadar === null;
+    if (
+      typeof window === 'undefined' ||
+      typeof fetch !== 'function' ||
+      categoryFilter === 'all' ||
+      !categoryCacheKey ||
+      !needRadar
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    setCategoryRadarPendingKey(categoryCacheKey);
+    void fetchDealRadarForCategory(categoryFilter, locale, {
+      signal: controller.signal,
+    }).then((radarRes) => {
+      if (controller.signal.aborted) return;
+      setCategoryRadarPendingKey((prev) =>
+        prev === categoryCacheKey ? null : prev
+      );
+      const preview = resolveCategoryFetchState(
+        categoryCacheKey,
+        new Map(),
+        new Map(),
+        null,
+        radarRes
+      );
+      if (radarRes.ok && radarRes.radar !== null && radarRes.cacheable) {
+        setCategoryRadarCache(
+          (prev) =>
+            resolveCategoryFetchState(
+              categoryCacheKey,
+              new Map(),
+              prev,
+              null,
+              radarRes
+            ).radarCache
+        );
+      } else if (preview.transientRadar !== null) {
+        setTransientCategoryRadar({
+          key: categoryCacheKey,
+          radar: preview.transientRadar,
+        });
+      }
+    });
+
+    return () => {
+      controller.abort();
+      setCategoryRadarPendingKey((prev) =>
+        prev === categoryCacheKey ? null : prev
+      );
+    };
+  }, [
+    categoryFilter,
+    categoryCacheKey,
     cachedCategoryRadar,
     activeTransientRadar,
     categoryRetryNonce,
@@ -669,13 +722,18 @@ export default function DealFinderWorkspace({
     [products, cachedCategoryRows]
   );
 
+  const hydratedBaseDealRadar = useMemo(
+    () => hydrateDealsRadarFromProducts(dealRadar, products),
+    [dealRadar, products]
+  );
+
   const resolvedCategoryRadar = cachedCategoryRadar ?? activeTransientRadar;
   const effectiveDealRadar = useMemo(
     () =>
       resolvedCategoryRadar
-        ? mergeDealRadarPayloads(dealRadar, resolvedCategoryRadar)
-        : dealRadar,
-    [dealRadar, resolvedCategoryRadar]
+        ? mergeDealRadarPayloads(hydratedBaseDealRadar, resolvedCategoryRadar)
+        : hydratedBaseDealRadar,
+    [hydratedBaseDealRadar, resolvedCategoryRadar]
   );
 
   useEffect(() => {
@@ -2157,7 +2215,12 @@ export default function DealFinderWorkspace({
 
       {/* Ranked Deals Grid */}
       {rankedDeals.length === 0 ? (
-        isCategoryFetchPending ? (
+        shouldShowCategoryLoadingSkeleton({
+          isRowsPending: isCategoryFetchPending,
+          isRadarPending: isCategoryRadarPending,
+          isRowsFailed: isCategoryRowsFailed,
+          campaignFilter,
+        }) ? (
           <Card
             className="rate-card p-[24px] sm:p-[32px]"
             aria-busy="true"
