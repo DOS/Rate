@@ -39,7 +39,12 @@ import {
   formatPriceVnd,
   toFormatLocale,
 } from '@/lib/locale-format';
+import { formatExpertStarsText } from '@/lib/rating-display';
 import { cn } from '@/lib/utils';
+import {
+  isRateAssistantEnabled,
+  openAssistantWithPrompt,
+} from '@/components/assistant/LazyAssistantHost';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StoreBadge from '@/components/elementary/StoreBadge';
@@ -71,7 +76,10 @@ export { DEALS_TRIAGE_MAX_ITEMS };
 export const DEALS_TRIAGE_MAX_CONCURRENCY = 3;
 export const DEALS_TRIAGE_MAX_RESPONSE_BYTES = 64 * 1024;
 export const DEALS_TRIAGE_REQUEST_TIMEOUT_MS = 10_000;
+export const DEALS_TRIAGE_CLAW_PROMPT_MAX_LEN = 1_800;
 const MAX_TRIAGE_SCAN_ITEMS = 100;
+const MAX_TRIAGE_CLAW_ITEMS = 12;
+const MAX_TRIAGE_CLAW_NAME_LEN = 80;
 const MAX_SLUG_LEN = 120;
 const MAX_TRIAGE_REASONS = 5;
 const MAX_TRIAGE_REASON_SCAN = 20;
@@ -81,6 +89,8 @@ const MAX_CANONICAL_URL_LEN = 512;
 const SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
 const UNICODE_DASH_RE = /[\u2013\u2014]/g;
+const TEN_POINT_RATING_RE =
+  /(?<![\w/.,-])\d+(?:[.,]\d+)?\s*\/\s*10(?:\.0)?(?![\w/])/g;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export const TRIAGE_VERDICT_ORDER: readonly BuyOrWaitVerdict[] = [
@@ -679,6 +689,197 @@ export function rankTriageDeals(
     .map((row) => row.entry);
 }
 
+export function selectFailedTriageEntries(
+  entries: readonly CrossPlatformDealRadarItem[],
+  errorsBySlug: Readonly<Record<string, string>>
+): CrossPlatformDealRadarItem[] {
+  const failed: CrossPlatformDealRadarItem[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (!entry) continue;
+    if (Object.hasOwn(errorsBySlug, entry.productSlug)) {
+      failed.push(entry);
+    }
+  }
+  return failed;
+}
+
+export interface BuildDealsTriageClawPromptParams {
+  readonly entries: readonly CrossPlatformDealRadarItem[];
+  readonly resultsBySlug: Readonly<Record<string, BuyOrWaitResult>>;
+  readonly errorsBySlug?: Readonly<Record<string, string>>;
+  readonly locale: DealsAiTriageLocale;
+  readonly maxItems?: number;
+  readonly maxLength?: number;
+}
+
+function sanitizeTriageClawName(raw: unknown, maxLen: number): string {
+  const cleaned = sanitizeTriageText(raw, maxLen);
+  if (!cleaned) return '';
+  return cleaned.replace(TEN_POINT_RATING_RE, '').replace(/\s+/g, ' ').trim();
+}
+
+export function buildDealsTriageClawPrompt(
+  params: BuildDealsTriageClawPromptParams
+): string | null {
+  if (!Array.isArray(params.entries) || params.entries.length === 0) {
+    return null;
+  }
+  const copy = resolveDealsAiTriageCopy(params.locale);
+  const formatLocale = toFormatLocale(params.locale);
+  const maxItems =
+    typeof params.maxItems === 'number' && Number.isFinite(params.maxItems)
+      ? Math.max(
+          1,
+          Math.min(MAX_TRIAGE_CLAW_ITEMS, Math.floor(params.maxItems))
+        )
+      : DEALS_TRIAGE_MAX_ITEMS;
+  const maxLen =
+    typeof params.maxLength === 'number' && Number.isFinite(params.maxLength)
+      ? Math.max(
+          120,
+          Math.min(
+            DEALS_TRIAGE_CLAW_PROMPT_MAX_LEN,
+            Math.floor(params.maxLength)
+          )
+        )
+      : DEALS_TRIAGE_CLAW_PROMPT_MAX_LEN;
+  const errorsBySlug = params.errorsBySlug;
+
+  const eligibleEntries: Array<{
+    readonly entry: CrossPlatformDealRadarItem;
+    readonly slug: string;
+    readonly advice: BuyOrWaitResult | undefined;
+    readonly priceVnd: number;
+  }> = [];
+  const seen = new Set<string>();
+  const scanLimit = Math.min(params.entries.length, MAX_TRIAGE_SCAN_ITEMS);
+
+  for (let i = 0; i < scanLimit; i += 1) {
+    const entry = params.entries[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const slug = sanitizeTriageSlug(entry.productSlug);
+    if (!slug) continue;
+    if (
+      isNonRetailCategoryOrEntity(
+        entry.categorySlug,
+        readOptionalEntityType(entry)
+      )
+    ) {
+      continue;
+    }
+    const currency =
+      entry.currency === 'PCT' || entry.currency === 'VND'
+        ? entry.currency
+        : resolveListingPriceCurrency({ categorySlug: entry.categorySlug });
+    if (currency === 'PCT') continue;
+
+    const advice = Object.hasOwn(params.resultsBySlug, entry.productSlug)
+      ? params.resultsBySlug[entry.productSlug]
+      : undefined;
+    if (advice && advice.currency === 'PCT') continue;
+
+    const { priceVnd } = resolveEvaluatedPriceVnd(entry, advice);
+    if (
+      typeof priceVnd !== 'number' ||
+      !Number.isFinite(priceVnd) ||
+      priceVnd <= 0 ||
+      priceVnd > MAX_VALID_VND_PRICE
+    ) {
+      continue;
+    }
+
+    const key = slug.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    eligibleEntries.push({ entry, slug, advice, priceVnd });
+  }
+
+  if (eligibleEntries.length === 0) return null;
+
+  const analyzed: BuyOrWaitResult[] = [];
+  for (let i = 0; i < eligibleEntries.length; i += 1) {
+    const advice = eligibleEntries[i]!.advice;
+    if (advice) analyzed.push(advice);
+  }
+  const summary = summarizeTriageVerdicts(analyzed);
+
+  const header = copy.askClawIntro;
+  const footer = copy.askClawQuestion;
+  const fixedParts: string[] = [header];
+  if (summary.total > 0 || summary.insufficientData > 0) {
+    fixedParts.push(
+      copy.askClawSummary({
+        buyNow: summary.buy_now,
+        goodPrice: summary.good_price,
+        waitForDrop: summary.wait_for_drop,
+        avoidInflated: summary.avoid_inflated,
+        insufficientData: summary.insufficientData,
+      })
+    );
+  }
+
+  const lines: string[] = [];
+  let usedLen = fixedParts.join('\n').length + 1 + footer.length;
+  let included = 0;
+
+  for (let i = 0; i < eligibleEntries.length && included < maxItems; i += 1) {
+    const row = eligibleEntries[i]!;
+    const rawName = localizedDealProductName(row.entry, params.locale);
+    const displayName =
+      sanitizeTriageClawName(rawName, MAX_TRIAGE_CLAW_NAME_LEN) || row.slug;
+    const label =
+      displayName.toLowerCase() === row.slug.toLowerCase()
+        ? row.slug
+        : `${displayName} (${row.slug})`;
+    const priceText = formatPriceVnd(row.priceVnd, formatLocale);
+    const starText = formatExpertStarsText(
+      row.entry.jreviewsScore10,
+      params.locale
+    );
+    const hasError = Boolean(
+      errorsBySlug && Object.hasOwn(errorsBySlug, row.entry.productSlug)
+    );
+    const statusLabel = !row.advice
+      ? hasError
+        ? copy.askClawError
+        : copy.askClawPending
+      : row.advice.insufficientData
+        ? copy.askClawInsufficient
+        : copy.verdictLabels[row.advice.verdict];
+
+    const segments = [priceText];
+    if (starText) segments.push(starText);
+    segments.push(statusLabel);
+
+    const line = `- ${label}: ${segments.join(', ')}`;
+    const remainingAfter = eligibleEntries.length - (included + 1);
+    const reserveForMore =
+      remainingAfter > 0 ? copy.askClawMore(remainingAfter).length + 1 : 0;
+    if (usedLen + line.length + 1 + reserveForMore > maxLen && included > 0) {
+      break;
+    }
+    lines.push(line);
+    usedLen += line.length + 1;
+    included += 1;
+  }
+
+  if (lines.length === 0) return null;
+  const remaining = eligibleEntries.length - included;
+  const parts = [...fixedParts, ...lines];
+  if (remaining > 0) {
+    parts.push(copy.askClawMore(remaining));
+  }
+  parts.push(footer);
+
+  const joined = sanitizeLoneSurrogates(parts.join('\n'))
+    .replace(UNICODE_DASH_RE, '-')
+    .trim();
+  if (!joined) return null;
+  const bounded = sliceUtf16Safe(joined, maxLen).trim();
+  return bounded.length > 0 ? bounded : null;
+}
+
 export function formatTriageDeltaVsPriorFloor(
   deltaPct: number | null | undefined,
   locale: DealsAiTriageLocale
@@ -1166,7 +1367,9 @@ export default function DealsAiTriage({
   const [cachedSlugs, setCachedSlugs] = useState<Record<string, boolean>>(() =>
     Object.create(null)
   );
-  const [runtimeSkippedPct, setRuntimeSkippedPct] = useState<number>(0);
+  const [runtimeSkippedPctSlugs, setRuntimeSkippedPctSlugs] = useState<
+    Record<string, boolean>
+  >(() => Object.create(null));
   const [status, setStatus] = useState<'idle' | 'running' | 'done'>(() =>
     Object.keys(initialResults ?? {}).length > 0 ||
     Object.keys(initialErrors ?? {}).length > 0
@@ -1287,16 +1490,7 @@ export default function DealsAiTriage({
         setResults(Object.create(null));
         setErrors(Object.create(null));
         setCachedSlugs(Object.create(null));
-        setRuntimeSkippedPct(0);
-      } else {
-        setErrors((prev) => {
-          const next = copyRecordWithoutProto(prev);
-          for (let i = 0; i < targetItems.length; i += 1) {
-            const slug = targetItems[i]?.productSlug;
-            if (slug) delete next[slug];
-          }
-          return next;
-        });
+        setRuntimeSkippedPctSlugs(Object.create(null));
       }
 
       const batch = await runBoundedDealsTriageBatch({
@@ -1325,8 +1519,26 @@ export default function DealsAiTriage({
               next[slug] = fromCache;
               return next;
             });
+            setErrors((prev) => {
+              if (!Object.hasOwn(prev, slug)) return prev;
+              const next = copyRecordWithoutProto(prev);
+              delete next[slug];
+              return next;
+            });
           } else if (outcome.kind === 'skip_pct') {
-            setRuntimeSkippedPct((count) => count + 1);
+            const normalizedSlug = slug.trim().toLowerCase();
+            setRuntimeSkippedPctSlugs((prev) => {
+              if (Object.hasOwn(prev, normalizedSlug)) return prev;
+              const next = copyRecordWithoutProto(prev);
+              next[normalizedSlug] = true;
+              return next;
+            });
+            setErrors((prev) => {
+              if (!Object.hasOwn(prev, slug)) return prev;
+              const next = copyRecordWithoutProto(prev);
+              delete next[slug];
+              return next;
+            });
           } else if (outcome.kind === 'error') {
             setErrors((prev) => {
               const next = copyRecordWithoutProto(prev);
@@ -1371,7 +1583,7 @@ export default function DealsAiTriage({
     setResults(Object.create(null));
     setErrors(Object.create(null));
     setCachedSlugs(Object.create(null));
-    setRuntimeSkippedPct(0);
+    setRuntimeSkippedPctSlugs(Object.create(null));
     setWatchNotice(null);
   }, [eligibleSlugKey, stopActiveScan]);
 
@@ -1422,17 +1634,56 @@ export default function DealsAiTriage({
     [rankedEntries, results, watchedSlugs]
   );
 
-  const errorCount = useMemo(() => {
-    let count = 0;
-    for (let i = 0; i < eligible.length; i += 1) {
-      if (Object.hasOwn(errors, eligible[i]!.productSlug)) {
-        count += 1;
-      }
-    }
-    return count;
-  }, [eligible, errors]);
+  const failedEntries = useMemo(
+    () => selectFailedTriageEntries(eligible, errors),
+    [eligible, errors]
+  );
+  const errorCount = failedEntries.length;
 
+  const runtimeSkippedPct = useMemo(
+    () => Object.keys(runtimeSkippedPctSlugs).length,
+    [runtimeSkippedPctSlugs]
+  );
   const totalSkippedPct = skippedPct + runtimeSkippedPct;
+  const assistantEnabled = isRateAssistantEnabled();
+  const clawPrompt = useMemo(
+    () =>
+      assistantEnabled
+        ? buildDealsTriageClawPrompt({
+            entries: rankedEntries.filter(
+              (entry) =>
+                !Object.hasOwn(
+                  runtimeSkippedPctSlugs,
+                  entry.productSlug.trim().toLowerCase()
+                )
+            ),
+            resultsBySlug: results,
+            errorsBySlug: errors,
+            locale: triageLocale,
+          })
+        : null,
+    [
+      assistantEnabled,
+      errors,
+      rankedEntries,
+      results,
+      runtimeSkippedPctSlugs,
+      triageLocale,
+    ]
+  );
+
+  const handleAskClaw = useCallback(() => {
+    if (!assistantEnabled || !clawPrompt) return;
+    openAssistantWithPrompt(clawPrompt);
+  }, [assistantEnabled, clawPrompt]);
+
+  const handleRetryFailed = useCallback(() => {
+    if (status === 'running' || failedEntries.length === 0) return;
+    void runAnalysis(failedEntries, {
+      forceRefresh: true,
+      append: true,
+    });
+  }, [failedEntries, runAnalysis, status]);
 
   const visibleEntries = useMemo(() => {
     return rankedEntries.filter((entry) => {
@@ -1656,6 +1907,20 @@ export default function DealsAiTriage({
                 : copy.bulkWatchDisabledBtn}
             </Button>
           )}
+
+          {assistantEnabled && clawPrompt !== null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              wrap
+              onClick={handleAskClaw}
+              data-testid="deals-ai-triage-ask-claw-btn"
+              className="min-h-[44px] motion-reduce:transition-none"
+            >
+              {copy.askClawBtn}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1735,14 +2000,28 @@ export default function DealsAiTriage({
         <div
           role="status"
           data-testid="deals-ai-triage-error-summary"
-          className="mt-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[12px] py-[10px] text-[13px] font-medium text-status-warn-fg"
+          className="mt-[12px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[12px] py-[10px] text-[13px] font-medium text-status-warn-fg"
         >
-          <CatalogUiIcon
-            name="exclamationTriangle"
-            aria-hidden="true"
-            className="shrink-0"
-          />
-          <span>{copy.partialErrorNotice(errorCount)}</span>
+          <div className="flex min-w-0 flex-1 items-center gap-[8px]">
+            <CatalogUiIcon
+              name="exclamationTriangle"
+              aria-hidden="true"
+              className="shrink-0"
+            />
+            <span>{copy.partialErrorNotice(errorCount)}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            wrap
+            aria-disabled={status === 'running'}
+            onClick={handleRetryFailed}
+            data-testid="deals-ai-triage-retry-failed-btn"
+            className="min-h-11 shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 motion-reduce:transition-none sm:min-h-9"
+          >
+            {copy.retryFailedBtn(errorCount)}
+          </Button>
         </div>
       )}
 
