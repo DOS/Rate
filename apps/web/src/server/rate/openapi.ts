@@ -8883,7 +8883,7 @@ function buildBaseRateOpenApiSpec(
                 },
                 'Content-Signal': {
                   description:
-                    'Machine-readable AI content usage signal (emitted on `format=markdown` responses).',
+                    'Machine-readable AI content usage signal (emitted on both `format=json` and `format=markdown` 200 responses).',
                   schema: {
                     type: 'string',
                     example: 'ai-train=yes, search=yes, ai-input=yes',
@@ -8894,8 +8894,16 @@ function buildBaseRateOpenApiSpec(
                     'Approximate LLM token count estimate for the Markdown response body (emitted on `format=markdown` responses).',
                   schema: { type: 'integer', example: 420 },
                 },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents search engines from indexing API responses (`noindex`; applied to both `format=json` and `format=markdown` 200 responses via `/api/:path*` in `next.config.mjs`, and also set explicitly by the route handler on `format=markdown`).',
+                  schema: {
+                    type: 'string',
+                    example: 'noindex',
+                  },
+                },
                 'Access-Control-Expose-Headers': {
-                  description: `Response headers readable by cross-origin browser clients. \`format=markdown\` responses include \`Content-Signal, X-Markdown-Tokens\` (see the example); \`format=json\` responses expose only the base list \`${PUBLIC_API_BASE_EXPOSE_HEADERS}\`.`,
+                  description: `Response headers readable by cross-origin browser clients. Both \`format=json\` and \`format=markdown\` 200 responses emit \`${PUBLIC_API_MARKDOWN_EXPOSE_HEADERS}\`, including \`Content-Signal\` and \`X-Markdown-Tokens\`.`,
                   schema: {
                     type: 'string',
                     example: PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
