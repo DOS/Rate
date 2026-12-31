@@ -116,6 +116,8 @@ export function sanitizeSwitcherLocale(
     : safeFallback;
 }
 
+const LOCALE_PREFIX_RE = /^(?:\/(?:vi|en|cs))+(?=\/|$)/i;
+
 export function sanitizeSwitcherPathname(rawPathname: unknown): string {
   const cleaned = stripUnsafeText(rawPathname).trim().slice(0, 1024);
   if (
@@ -125,7 +127,13 @@ export function sanitizeSwitcherPathname(rawPathname: unknown): string {
   ) {
     return '/';
   }
-  return cleaned.split(/[?#]/, 1)[0] || '/';
+  const pathOnly = (cleaned.split(/[?#]/, 1)[0] || '/').replace(
+    LOCALE_PREFIX_RE,
+    ''
+  );
+  // Collapse leading slashes after stripping a locale segment so "/en//host"
+  // never becomes a protocol-relative path (matches proxy.ts).
+  return `/${pathOnly.replace(/^\/+/, '')}`;
 }
 
 export function sanitizeSwitcherQueryString(rawSearch: unknown): string {
@@ -281,12 +289,15 @@ export function LocaleSwitcher({
     const safeNextLocale = sanitizeSwitcherLocale(nextLocale, currentLocale);
     if (safeNextLocale === currentLocale) return;
 
+    let cookieWriteFailed = false;
     try {
       if (typeof document !== 'undefined') {
         document.cookie = `NEXT_LOCALE=${safeNextLocale}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
       }
     } catch {
-      // Ignore blocked cookie writes in restricted contexts.
+      // Ignore blocked cookie writes in restricted contexts; fall back to
+      // locale-prefixed navigation so proxy.ts can emit Set-Cookie on 308.
+      cookieWriteFailed = true;
     }
 
     // Read at click time: useSearchParams would make the switcher
@@ -300,11 +311,17 @@ export function LocaleSwitcher({
     }
     const safePath = sanitizeSwitcherPathname(pathname);
     const queryParams = sanitizeSwitcherQueryString(rawSearch);
+    const targetHref =
+      queryParams.length > 0 ? `${safePath}?${queryParams}` : safePath;
     startTransition(() => {
-      router.replace(
-        queryParams.length > 0 ? `${safePath}?${queryParams}` : safePath,
-        { locale: safeNextLocale }
-      );
+      // Omit `{ locale }` after writing NEXT_LOCALE: next-intl's useRouter
+      // sets forcePrefix=true whenever options.locale is passed, overriding
+      // localePrefix: 'never' and bouncing through /vi/* or /en/* (308).
+      if (cookieWriteFailed) {
+        router.replace(targetHref, { locale: safeNextLocale });
+      } else {
+        router.replace(targetHref);
+      }
       router.refresh();
     });
   };

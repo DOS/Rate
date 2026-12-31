@@ -120,6 +120,17 @@ function testLocaleSwitcherGuards(): void {
     sanitizeSwitcherPathname(`/smartphones\u0000${LONE_HI}?a=1#top`),
     '/smartphones'
   );
+  // Strip explicit /vi, /en, /cs locale prefixes so switchers emit canonical paths (#7064).
+  assert.equal(sanitizeSwitcherPathname('/en/faq'), '/faq');
+  assert.equal(sanitizeSwitcherPathname('/vi/faq'), '/faq');
+  assert.equal(sanitizeSwitcherPathname('/cs/about-us'), '/about-us');
+  assert.equal(sanitizeSwitcherPathname('/EN/terms'), '/terms');
+  assert.equal(sanitizeSwitcherPathname('/en/vi/faq'), '/faq');
+  assert.equal(sanitizeSwitcherPathname('/en'), '/');
+  assert.equal(sanitizeSwitcherPathname('/en/'), '/');
+  assert.equal(sanitizeSwitcherPathname('/en//evil.example'), '/evil.example');
+  assert.equal(sanitizeSwitcherPathname('/english'), '/english');
+  assert.equal(sanitizeSwitcherPathname('/video-cards'), '/video-cards');
   assert.equal(sanitizeSwitcherPathname('//evil.example/phish'), '/');
   assert.equal(sanitizeSwitcherPathname('/\\evil.example'), '/');
   assert.equal(sanitizeSwitcherPathname('javascript:alert(1)'), '/');

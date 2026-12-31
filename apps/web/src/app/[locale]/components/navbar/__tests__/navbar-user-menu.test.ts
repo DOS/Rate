@@ -416,13 +416,18 @@ async function main() {
     assert.deepEqual(errorEvents, [false, true, false]);
     assert.equal(successCount, 1);
 
-    // 5h. Desktop User Menu locale switch VI -> EN writes NEXT_LOCALE=en,
-    // sanitizes path/query, replaces route with locale='en', and refreshes (#6997).
-    const replaceCalls: Array<{ href: string; locale: string }> = [];
+    // 5h. Desktop User Menu locale switch writes NEXT_LOCALE, sanitizes
+    // path/query (stripping any /vi|/en|/cs prefix), omits `{ locale }` so
+    // next-intl does not force /vi/* or /en/* under localePrefix: 'never'
+    // (#6997, #7064), and refreshes.
+    const replaceCalls: Array<{
+      href: string;
+      options: { locale?: string } | undefined;
+    }> = [];
     let refreshCalls = 0;
     const mockSwitchRouter = {
-      replace: (href: string, options: { locale: string }) => {
-        replaceCalls.push({ href, locale: options.locale });
+      replace: (href: string, options?: { locale?: string }) => {
+        replaceCalls.push({ href, options });
       },
       refresh: () => {
         refreshCalls += 1;
@@ -453,9 +458,42 @@ async function main() {
       'NEXT_LOCALE=en; path=/; max-age=31536000; SameSite=Lax'
     );
     assert.deepEqual(replaceCalls, [
-      { href: '/smartphones?brand=apple', locale: 'en' },
+      { href: '/smartphones?brand=apple', options: undefined },
     ]);
     assert.equal(refreshCalls, 1);
+
+    // EN -> VI across /faq (including unstripped /en/faq) and sibling trust routes
+    // emits canonical unprefixed paths without `{ locale }` (#7064).
+    for (const [inputPath, expectedPath] of [
+      ['/faq', '/faq'],
+      ['/en/faq', '/faq'],
+      ['/about-us', '/about-us'],
+      ['/en/about-us', '/about-us'],
+      ['/contact-us', '/contact-us'],
+      ['/privacy-policy', '/privacy-policy'],
+      ['/terms', '/terms'],
+    ] as const) {
+      const beforeCount: number = replaceCalls.length;
+      const beforeRefresh: number = refreshCalls;
+      const ok = applyNavbarLocaleSwitch({
+        nextLocale: 'vi',
+        currentLocale: 'en',
+        pathname: inputPath,
+        rawSearch: '',
+        router: mockSwitchRouter,
+      });
+      assert.equal(ok, true);
+      assert.equal(
+        cookieWrites.at(-1),
+        'NEXT_LOCALE=vi; path=/; max-age=31536000; SameSite=Lax'
+      );
+      assert.equal(replaceCalls.length, beforeCount + 1);
+      assert.deepEqual(replaceCalls.at(-1), {
+        href: expectedPath,
+        options: undefined,
+      });
+      assert.equal(refreshCalls, beforeRefresh + 1);
+    }
 
     const sanitizedSwitch = applyNavbarLocaleSwitch({
       nextLocale: 'vi',
@@ -465,8 +503,41 @@ async function main() {
       router: mockSwitchRouter,
     });
     assert.equal(sanitizedSwitch, true);
-    assert.deepEqual(replaceCalls.at(-1), { href: '/', locale: 'vi' });
-    assert.equal(refreshCalls, 2);
+    assert.deepEqual(replaceCalls.at(-1), { href: '/', options: undefined });
+
+    // Restricted cookie-write fallback passes `{ locale }` so proxy.ts can
+    // emit Set-Cookie on the 308 redirect.
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        get cookie() {
+          return '';
+        },
+        set cookie(_val: string) {
+          throw new Error('SecurityError: cookie write blocked');
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const fallbackSwitch = applyNavbarLocaleSwitch({
+        nextLocale: 'vi',
+        currentLocale: 'en',
+        pathname: '/en/faq',
+        rawSearch: '',
+        router: mockSwitchRouter,
+      });
+      assert.equal(fallbackSwitch, true);
+      assert.deepEqual(replaceCalls.at(-1), {
+        href: '/faq',
+        options: { locale: 'vi' },
+      });
+    } finally {
+      if (prevDocDesc) {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    }
   } finally {
     resetNavbarAuthStoreForTests();
     if (origWindowDesc) {
