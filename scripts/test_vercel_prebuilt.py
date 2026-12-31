@@ -474,7 +474,8 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.code = re.sub(r"(?m)^\s*#.*$", "", WORKFLOW)
         self.build_job, rest = self.code.split("\n  deploy-beta:\n")
-        self.deploy_beta_job, self.deploy_prod_job = rest.split("\n  deploy-prod:\n")
+        self.deploy_beta_job, prod_and_warm = rest.split("\n  deploy-prod:\n")
+        self.deploy_prod_job, self.warm_prod_hubs_job = prod_and_warm.split("\n  warm-prod-hubs:\n")
 
     def test_pull_requests_never_trigger_it(self):
         triggers = self.code.split("\npermissions:")[0].split("\non:\n")[1]
@@ -494,7 +495,11 @@ class WorkflowTests(unittest.TestCase):
             "runs-on: ${{ github.ref == 'refs/heads/main' && (vars.DOS_CI_RUNNER_PROD || 'ubuntu-24.04') || (github.ref == 'refs/heads/dev' && vars.DOS_CI_RUNNER || 'ubuntu-24.04') }}",
             self.build_job,
         )
-        for name, job in (("deploy-beta", self.deploy_beta_job), ("deploy-prod", self.deploy_prod_job)):
+        for name, job in (
+            ("deploy-beta", self.deploy_beta_job),
+            ("deploy-prod", self.deploy_prod_job),
+            ("warm-prod-hubs", self.warm_prod_hubs_job),
+        ):
             with self.subTest(job=name):
                 self.assertNotIn("DOS_CI", job)
                 self.assertIn("runs-on: ubuntu-24.04", job)
@@ -531,6 +536,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("VERCEL_ORG_ID: ${{ steps.validate.outputs.org_id }}", self.deploy_prod_job)
         self.assertIn("VERCEL_PROJECT_ID: ${{ steps.validate.outputs.project_id }}", self.deploy_prod_job)
         self.assertEqual({"secrets.VERCEL_TOKEN"}, set(re.findall(r"secrets\.\w+", self.deploy_prod_job)))
+
+    def test_warm_prod_hubs_runs_after_deploy_without_secrets(self):
+        self.assertIn("needs: deploy-prod\n", self.warm_prod_hubs_job)
+        self.assertIn(
+            "if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' }}",
+            self.warm_prod_hubs_job,
+        )
+        self.assertIn("continue-on-error: true\n", self.warm_prod_hubs_job)
+        self.assertIn("timeout-minutes: 8\n", self.warm_prod_hubs_job)
+        self.assertNotRegex(self.warm_prod_hubs_job, r"\bsecrets\s*[.\[]|toJSON\(secrets")
+        self.assertNotIn("environment:", self.warm_prod_hubs_job)
+        self.assertNotIn("VERCEL_TOKEN", self.warm_prod_hubs_job)
+        self.assertIn("node scripts/ops/warm-hubs.mjs", self.warm_prod_hubs_job)
+        self.assertIn("--base-url https://rate.vn", self.warm_prod_hubs_job)
+        self.assertIn('EXPECT_COMMIT: ${{ github.sha }}', self.warm_prod_hubs_job)
 
     def test_switched_off_pushes_neither_build_nor_cancel_manual_deploys(self):
         self.assertEqual(2, self.build_job.count("vars.VERCEL_PREBUILT_BETA_ENABLED == 'true'"))

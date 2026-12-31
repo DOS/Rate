@@ -324,3 +324,38 @@ jobs:
           fi
           echo "url=${url}" >> "${GITHUB_OUTPUT}"
           echo "Deployed Production ${GITHUB_SHA} to ${url}" >> "${GITHUB_STEP_SUMMARY}"
+
+  # Automatically warm the 4 key hubs (/, /leaderboard, /deals, /merchants)
+  # in both vi and en after a succeeded Production deploy (DOS/Rate#7032).
+  # Runs without secrets or environment scope; continue-on-error keeps a
+  # succeeded Production deploy green if a warm request encounters a hiccup.
+  warm-prod-hubs:
+    name: Warm Production hubs (vi + en)
+    needs: deploy-prod
+    if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Warm key hubs in vi and en
+        env:
+          EXPECT_COMMIT: ${{ github.sha }}
+        run: |
+          node scripts/ops/warm-hubs.mjs \
+            --base-url https://rate.vn \
+            --expect-commit "${EXPECT_COMMIT}" \
+            --wait-commit 120 \
+            --concurrency 2 \
+            --timeout 30
