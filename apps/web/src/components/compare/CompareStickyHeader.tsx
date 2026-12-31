@@ -26,6 +26,7 @@ export interface CompareStickyHeaderItem {
   readonly reviewsHref: string;
   readonly reviewsTitle: string;
   readonly thumbUrl: string | null;
+  readonly fallbackSrcs?: readonly string[];
   readonly categorySlug: CanonicalCategorySlug;
   readonly priceFormatted: string | null;
   readonly discountDelta?: CompareInlineDiscountDelta | null;
@@ -137,6 +138,9 @@ export default function CompareStickyHeader({
                 <div className={styles.floatingThumb}>
                   <ProductImage
                     src={item.thumbUrl}
+                    {...(item.fallbackSrcs && item.fallbackSrcs.length > 0
+                      ? { fallbackSrcs: item.fallbackSrcs }
+                      : {})}
                     alt=""
                     width={32}
                     height={32}

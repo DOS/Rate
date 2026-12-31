@@ -95,6 +95,7 @@ import {
   resolveEffectiveReviewCount,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
+  usableImageUrls,
 } from '@/lib/rate-domain-shell';
 import {
   buildPopular1v1BattlesForCategory,
@@ -704,6 +705,47 @@ export function computeCompareHeadToHeadSummary(
 }
 
 const COMPARE_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const MAX_COMPARE_FALLBACK_IMAGES = 6;
+
+function resolveCompareFallbackSrcs(
+  product: Pick<MasterProduct, 'thumbnail' | 'images'>,
+  primarySrc: string | null | undefined
+): string[] | undefined {
+  const primary = typeof primarySrc === 'string' ? primarySrc.trim() : '';
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const consider = (raw: unknown): void => {
+    if (out.length >= MAX_COMPARE_FALLBACK_IMAGES) return;
+    if (typeof raw !== 'string') return;
+    const url = raw.trim();
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    if (primary && url === primary) return;
+    out.push(url);
+  };
+
+  if (isPlainRecord(product)) {
+    const thumb = Object.hasOwn(product, 'thumbnail')
+      ? product.thumbnail
+      : undefined;
+    if (typeof thumb === 'string') {
+      const safeThumbs = usableImageUrls([thumb]);
+      if (safeThumbs[0]) consider(safeThumbs[0]);
+    }
+    const images = Object.hasOwn(product, 'images')
+      ? product.images
+      : undefined;
+    if (safeIsArray(images)) {
+      for (const img of usableImageUrls(images)) {
+        consider(img);
+        if (out.length >= MAX_COMPARE_FALLBACK_IMAGES) break;
+      }
+    }
+  }
+
+  return out.length > 0 ? out : undefined;
+}
 
 export function sanitizeComparePriceVnd(
   value: unknown,
@@ -6122,6 +6164,10 @@ export default function CompareWorkspace({
                           item.slug,
                           productImageUrl(item)
                         );
+                        const thumbFallbacks = resolveCompareFallbackSrcs(
+                          item,
+                          thumb
+                        );
                         const itemCatSlug = getMasterProductCategorySlug(item);
                         const isItemOrganization =
                           isCompareOrganizationEntity(item);
@@ -6159,6 +6205,9 @@ export default function CompareWorkspace({
                                     loading="lazy"
                                     decoding="async"
                                     src={thumb}
+                                    {...(thumbFallbacks
+                                      ? { fallbackSrcs: thumbFallbacks }
+                                      : {})}
                                     alt={item.name}
                                     width={36}
                                     height={36}
@@ -6846,6 +6895,8 @@ export default function CompareWorkspace({
                 t
               )
             : null;
+        const stickyThumb = resolveProductImageUrl(p.slug, productImageUrl(p));
+        const stickyFallbacks = resolveCompareFallbackSrcs(p, stickyThumb);
         return {
           id: p.id,
           slug: p.slug,
@@ -6853,7 +6904,8 @@ export default function CompareWorkspace({
           href,
           reviewsHref: `${href}#jreviews-section`,
           reviewsTitle: t('readReviewsAndScoreBtn'),
-          thumbUrl: resolveProductImageUrl(p.slug, productImageUrl(p)),
+          thumbUrl: stickyThumb,
+          ...(stickyFallbacks ? { fallbackSrcs: stickyFallbacks } : {}),
           categorySlug: colCatSlug,
           priceFormatted:
             formattedPrice && formattedPrice !== '-' ? formattedPrice : null,
@@ -6987,6 +7039,11 @@ export default function CompareWorkspace({
                 const cardExpertShown5 = resolveCompareExpertRating5Shown(p);
                 const cardExpert10 =
                   cardExpertShown5 != null ? cardExpertShown5 * 2 : null;
+                const cardThumb = resolveProductImageUrl(
+                  p.slug,
+                  productImageUrl(p)
+                );
+                const cardFallbacks = resolveCompareFallbackSrcs(p, cardThumb);
                 return (
                   <li
                     key={p.id}
@@ -6997,10 +7054,10 @@ export default function CompareWorkspace({
                       <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                         <ProductImage
                           loading="eager"
-                          src={resolveProductImageUrl(
-                            p.slug,
-                            productImageUrl(p)
-                          )}
+                          src={cardThumb}
+                          {...(cardFallbacks
+                            ? { fallbackSrcs: cardFallbacks }
+                            : {})}
                           alt=""
                           width={44}
                           height={44}
@@ -7190,6 +7247,10 @@ export default function CompareWorkspace({
                           p.slug,
                           productImageUrl(p)
                         );
+                        const thumbFallbacks = resolveCompareFallbackSrcs(
+                          p,
+                          thumb
+                        );
                         const colCatSlug = getMasterProductCategorySlug(p);
                         const isColOrganization =
                           isCompareOrganizationEntity(p);
@@ -7235,6 +7296,9 @@ export default function CompareWorkspace({
                                     ? { fetchPriority: 'high' as const }
                                     : {})}
                                   src={thumb}
+                                  {...(thumbFallbacks
+                                    ? { fallbackSrcs: thumbFallbacks }
+                                    : {})}
                                   alt={p.name}
                                   width={36}
                                   height={36}
