@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import { RateDataUnavailableError } from '@/lib/rate-api';
 import * as realApiHandler from '@/server/rate/api-handler';
+import { PUBLIC_API_MARKDOWN_EXPOSE_HEADERS } from '@/server/rate/api-handler';
 import * as realBuyOrWaitService from '@/server/rate/buy-or-wait';
 import { buildRateOpenApiSpec } from '@/server/rate/openapi';
 import type * as BuyOrWaitRouteModule from '../buy-or-wait/route';
@@ -110,13 +111,21 @@ async function withStubbedRoute(
 }
 
 describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', () => {
-  it('answers OPTIONS 204 with CORS, nosniff, and RateLimit-Policy headers', async () => {
+  it('answers OPTIONS 204 with CORS, nosniff, Content-Signal, expose headers, and RateLimit-Policy', async () => {
     await withStubbedRoute(
       async () => MOCK_RESULT,
       async (route) => {
         const res = await route.OPTIONS();
         assert.equal(res.status, 204);
         assert.equal(res.headers.get('access-control-allow-origin'), '*');
+        assert.equal(
+          res.headers.get('access-control-expose-headers'),
+          PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+        );
+        assert.equal(
+          res.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
+        );
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
         assert.equal(res.headers.get('ratelimit-limit'), '60');
         assert.equal(res.headers.get('ratelimit-remaining'), '60');
@@ -126,7 +135,7 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
     );
   });
 
-  it('answers 200 with rate-limit, nosniff, and cache headers', async () => {
+  it('answers 200 JSON with Vary Accept, Content-Signal, expose headers, rate-limit, nosniff, and cache headers', async () => {
     await withStubbedRoute(
       async () => MOCK_RESULT,
       async (route) => {
@@ -139,6 +148,15 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
         const res = await route.GET(req);
         assert.equal(res.status, 200);
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.equal(res.headers.get('vary'), 'Accept');
+        assert.equal(
+          res.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
+        );
+        assert.equal(
+          res.headers.get('access-control-expose-headers'),
+          PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+        );
         assert.equal(res.headers.get('ratelimit-limit'), '60');
         // Cacheable 200 responses emit policy-level headers, never per-client remaining.
         assert.equal(res.headers.get('ratelimit-remaining'), '60');
@@ -163,6 +181,188 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
           body.data.canonicalUrl,
           'https://rate.vn/smartphones/iphone-16-256gb'
         );
+      }
+    );
+  });
+
+  it('supports ?format=markdown for en, vi, and insufficient_data with Markdown headers and hygiene', async () => {
+    const viInsufficient = {
+      ok: true as const,
+      degraded: false,
+      data: {
+        ...MOCK_RESULT.data,
+        locale: 'vi' as const,
+        verdict: 'good_price' as const,
+        dataStatus: 'insufficient_data' as const,
+        insufficientData: true,
+        confidence: 30,
+        confidenceBand: 'low' as const,
+        suggestedTargetPriceVnd: null,
+        reasons: ['Chưa đủ 30 ngày lịch sử giá xác minh.'],
+      },
+    };
+
+    await withStubbedRoute(
+      async (params) => (params.locale === 'vi' ? viInsufficient : MOCK_RESULT),
+      async (route) => {
+        const enRes = await route.GET(
+          new NextRequest(
+            `${BASE_URL}?slug=iphone-16-256gb&locale=en&format=markdown`,
+            {
+              headers: {
+                'x-forwarded-for': '203.0.113.30',
+                accept: 'application/json',
+              },
+            }
+          )
+        );
+        assert.equal(enRes.status, 200);
+        assert.equal(
+          enRes.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+        assert.equal(enRes.headers.get('vary'), 'Accept');
+        assert.equal(
+          enRes.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
+        );
+        assert.equal(enRes.headers.get('x-robots-tag'), 'noindex');
+        assert.equal(
+          enRes.headers.get('access-control-expose-headers'),
+          PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+        );
+        const enText = await enRes.text();
+        assert.equal(
+          enRes.headers.get('x-markdown-tokens'),
+          String(Math.max(1, Math.ceil(enText.length / 4)))
+        );
+        assert.ok(
+          enText.includes('# Rate Buy-or-Wait Verdict: iphone-16-256gb')
+        );
+        assert.ok(
+          enText.includes('https://rate.vn/smartphones/iphone-16-256gb')
+        );
+        assert.ok(enText.includes('2026-12-28T00:00:00.000Z'));
+        assert.equal(EM_EN_DASH_RE.test(enText), false);
+        assert.equal(TEN_POINT_RE.test(enText), false);
+
+        const viRes = await route.GET(
+          new NextRequest(
+            `${BASE_URL}?slug=iphone-16-256gb&locale=vi&format=markdown`,
+            { headers: { 'x-forwarded-for': '203.0.113.31' } }
+          )
+        );
+        assert.equal(viRes.status, 200);
+        assert.equal(
+          viRes.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+        assert.equal(viRes.headers.get('x-robots-tag'), 'noindex');
+        const viText = await viRes.text();
+        assert.ok(
+          viText.includes('# Khuyến nghị Mua hay Chờ Rate: iphone-16-256gb')
+        );
+        assert.ok(viText.includes('`insufficient_data`'));
+        assert.ok(viText.includes('Tạm ẩn (chưa đủ dữ liệu)'));
+        assert.equal(EM_EN_DASH_RE.test(viText), false);
+        assert.equal(TEN_POINT_RE.test(viText), false);
+      }
+    );
+  });
+
+  it('negotiates Accept: text/markdown using RFC 9110 q-values and explicit ?format precedence', async () => {
+    await withStubbedRoute(
+      async () => MOCK_RESULT,
+      async (route) => {
+        const cases: Array<{
+          url: string;
+          accept: string;
+          expectedContentType: string;
+          expectMarkdownHeaders: boolean;
+        }> = [
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=en`,
+            accept: 'text/markdown',
+            expectedContentType: 'text/markdown; charset=utf-8',
+            expectMarkdownHeaders: true,
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=en`,
+            accept: 'text/markdown;q=0.9, application/json;q=0.5',
+            expectedContentType: 'text/markdown; charset=utf-8',
+            expectMarkdownHeaders: true,
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=en`,
+            accept: 'text/markdown;q=0.8, application/json;q=0.8',
+            expectedContentType: 'application/json',
+            expectMarkdownHeaders: false,
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=en`,
+            accept: 'text/markdown;q=0.5, application/json',
+            expectedContentType: 'application/json',
+            expectMarkdownHeaders: false,
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=en`,
+            accept: 'text/markdown;q=0',
+            expectedContentType: 'application/json',
+            expectMarkdownHeaders: false,
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=en`,
+            accept: 'text/markdown;q=0.8, text/html;q=0.8',
+            expectedContentType: 'application/json',
+            expectMarkdownHeaders: false,
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=en&format=json`,
+            accept: 'text/markdown',
+            expectedContentType: 'application/json',
+            expectMarkdownHeaders: false,
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=en&format=markdown`,
+            accept: 'application/json',
+            expectedContentType: 'text/markdown; charset=utf-8',
+            expectMarkdownHeaders: true,
+          },
+        ];
+
+        for (let i = 0; i < cases.length; i += 1) {
+          const tc = cases[i]!;
+          const res = await route.GET(
+            new NextRequest(tc.url, {
+              headers: {
+                accept: tc.accept,
+                'x-forwarded-for': `203.0.114.${i + 1}`,
+              },
+            })
+          );
+          assert.equal(res.status, 200, `Expected 200 for ${tc.accept}`);
+          assert.equal(
+            res.headers.get('content-type'),
+            tc.expectedContentType,
+            `Unexpected content-type for url=${tc.url} accept=${tc.accept}`
+          );
+          assert.equal(res.headers.get('vary'), 'Accept');
+          assert.equal(
+            res.headers.get('content-signal'),
+            'ai-train=yes, search=yes, ai-input=yes'
+          );
+          assert.equal(
+            res.headers.get('access-control-expose-headers'),
+            PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+          );
+          if (tc.expectMarkdownHeaders) {
+            assert.ok(Number(res.headers.get('x-markdown-tokens')) > 0);
+            assert.equal(res.headers.get('x-robots-tag'), 'noindex');
+          } else {
+            assert.equal(res.headers.get('x-markdown-tokens'), null);
+            assert.equal(res.headers.get('x-robots-tag'), null);
+          }
+        }
       }
     );
   });
@@ -305,19 +505,37 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
     );
   });
 
-  it('answers 400 on missing, duplicate, or invalid slug/locale parameters', async () => {
+  it('answers 400 on missing, duplicate, or invalid slug/locale/format parameters', async () => {
     await withStubbedRoute(
       async () => MOCK_RESULT,
       async (route) => {
         const cases = [
-          `${BASE_URL}`,
-          `${BASE_URL}?slug=a&slug=b`,
-          `${BASE_URL}?slug=../bad`,
-          `${BASE_URL}?slug=${'a'.repeat(121)}`,
-          `${BASE_URL}?slug=iphone-16-256gb&locale=fr`,
-          `${BASE_URL}?slug=iphone-16-256gb&locale=vi&locale=en`,
+          { url: `${BASE_URL}`, code: 'INVALID_SLUG' },
+          { url: `${BASE_URL}?slug=a&slug=b`, code: 'INVALID_SLUG' },
+          { url: `${BASE_URL}?slug=../bad`, code: 'INVALID_SLUG' },
+          { url: `${BASE_URL}?slug=${'a'.repeat(121)}`, code: 'INVALID_SLUG' },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=fr`,
+            code: 'INVALID_LOCALE',
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&locale=vi&locale=en`,
+            code: 'INVALID_LOCALE',
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&format=xml`,
+            code: 'INVALID_FORMAT',
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&format=`,
+            code: 'INVALID_FORMAT',
+          },
+          {
+            url: `${BASE_URL}?slug=iphone-16-256gb&format=json&format=markdown`,
+            code: 'INVALID_FORMAT',
+          },
         ];
-        for (const url of cases) {
+        for (const { url, code } of cases) {
           const res = await route.GET(
             new NextRequest(url, {
               headers: { 'x-forwarded-for': '203.0.113.11' },
@@ -326,6 +544,9 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
           assert.equal(res.status, 400, `Expected 400 for ${url}`);
           assert.equal(res.headers.get('cache-control'), 'no-store');
           assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+          const body = (await res.json()) as { ok: boolean; code: string };
+          assert.equal(body.ok, false);
+          assert.equal(body.code, code, `Expected code ${code} for ${url}`);
         }
       }
     );
@@ -466,6 +687,10 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
     assert.equal(op.operationId, 'getBuyOrWaitAdvice');
     const slugParam = op.parameters?.find((p) => p.name === 'slug');
     assert.equal(slugParam?.schema?.maxLength, 120);
+    const formatParam = op.parameters?.find((p) => p.name === 'format');
+    assert.ok(formatParam, 'Missing OpenAPI format parameter');
+    assert.deepEqual(formatParam?.schema?.enum, ['json', 'markdown']);
+    assert.equal(formatParam?.schema?.default, 'json');
     for (const status of ['200', '400', '404', '429', '500', '503']) {
       assert.ok(op.responses[status], `Missing OpenAPI response ${status}`);
     }
@@ -482,6 +707,20 @@ describe('GET /api/v1/rate/buy-or-wait route + OpenAPI parity (DOS/Rate#5953)', 
       resp200Headers?.['RateLimit-Policy']?.schema?.example,
       '60;w=60'
     );
+    assert.equal(resp200Headers?.Vary?.schema?.example, 'Accept');
+    assert.equal(
+      resp200Headers?.['Content-Signal']?.schema?.example,
+      'ai-train=yes, search=yes, ai-input=yes'
+    );
+    assert.ok(resp200Headers?.['X-Markdown-Tokens']);
+    assert.equal(resp200Headers?.['X-Robots-Tag']?.schema?.example, 'noindex');
+    assert.equal(
+      resp200Headers?.['Access-Control-Expose-Headers']?.schema?.example,
+      PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+    );
+    assert.ok(op.responses['200']?.content?.['application/json']);
+    assert.ok(op.responses['200']?.content?.['text/markdown']);
+    assert.match(op.responses['400']?.description ?? '', /INVALID_FORMAT/);
     const schemas = spec.components.schemas;
     assert.ok(schemas.BuyOrWaitResult, 'Missing BuyOrWaitResult schema');
     assert.ok(schemas.BuyOrWaitSignals, 'Missing BuyOrWaitSignals schema');

@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  formatBuyOrWaitMarkdown,
+  parseBuyOrWaitFormatStrict,
+  type BuyOrWaitResult,
+} from '@/lib/buy-or-wait';
+import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   isPlainRecord,
@@ -8,6 +13,7 @@ import {
   setOwnProperty,
 } from '@/lib/client-guards';
 import { isRateDataUnavailableError } from '@/lib/isr-guards';
+import { prefersMarkdownAccept } from '@/lib/markdown-view';
 import {
   DATA_FRESHNESS_HEADER,
   DATA_FRESHNESS_UNKNOWN,
@@ -20,6 +26,7 @@ import {
 import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
+  PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
   extractClientRateLimitKey,
@@ -35,6 +42,7 @@ import {
 } from '@/server/rate/buy-or-wait';
 
 const HTTP_ORIGIN_PREFIX_RE = /^https?:\/\//i;
+const ACCEPT_Q_VALUE_RE = /^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/;
 const MAX_REQUEST_URL_LENGTH = 8_192;
 const MAX_QUERY_PARAMS = 64;
 const RATE_LIMIT_WINDOW_SECONDS = 60;
@@ -88,6 +96,90 @@ function safeRequestHeaders(request: unknown): Headers {
     }
   }
   return new Headers();
+}
+
+function splitUnquotedAccept(
+  input: string,
+  delimiter: string
+): string[] | null {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (ch === '\\') {
+        if (i + 1 >= input.length) return null;
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (inQuotes) return null;
+  parts.push(input.slice(start));
+  return parts;
+}
+
+function parseAcceptMediaQ(params: string[]): number | null {
+  let q = 1;
+  for (const rawParam of params) {
+    const eqIdx = rawParam.indexOf('=');
+    if (eqIdx === -1) continue;
+    if (rawParam.slice(0, eqIdx).trim().toLowerCase() !== 'q') continue;
+    const val = rawParam.slice(eqIdx + 1).trim();
+    if (!ACCEPT_Q_VALUE_RE.test(val)) return null;
+    q = Number(val);
+  }
+  return q;
+}
+
+function shouldNegotiateMarkdown(acceptHeader: string | null): boolean {
+  if (
+    !prefersMarkdownAccept(acceptHeader) ||
+    typeof acceptHeader !== 'string'
+  ) {
+    return false;
+  }
+  if (!acceptHeader.toLowerCase().includes('application/json')) {
+    return true;
+  }
+  const ranges = splitUnquotedAccept(acceptHeader, ',');
+  if (ranges === null) {
+    return false;
+  }
+  let markdownQ = -1;
+  let jsonQ: number | null = null;
+  for (const rawRange of ranges) {
+    const trimmed = rawRange.trim();
+    if (!trimmed) continue;
+    const segments = splitUnquotedAccept(trimmed, ';');
+    if (segments === null) {
+      return false;
+    }
+    const [rawType, ...params] = segments;
+    const mediaType = (rawType ?? '').trim().toLowerCase();
+    if (mediaType !== 'text/markdown' && mediaType !== 'application/json') {
+      continue;
+    }
+    const q = parseAcceptMediaQ(params);
+    if (q === null) continue;
+    if (mediaType === 'text/markdown') {
+      markdownQ = Math.max(markdownQ, q);
+    } else {
+      jsonQ = jsonQ === null ? q : Math.max(jsonQ, q);
+    }
+  }
+  if (markdownQ <= 0) return false;
+  if (jsonQ !== null) return markdownQ > jsonQ;
+  return true;
 }
 
 function extractBoundedSearchParams(request: unknown): ExtractedSearchParams {
@@ -165,6 +257,8 @@ export async function OPTIONS() {
     status: 204,
     headers: {
       ...PUBLIC_API_NOSNIFF_HEADERS,
+      'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
+      'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
       ...buildPublicPolicyRateLimitHeaders(
         RATE_LIMIT_MAX_REQUESTS,
         RATE_LIMIT_WINDOW_SECONDS
@@ -175,7 +269,7 @@ export async function OPTIONS() {
 }
 
 /**
- * GET /api/v1/rate/buy-or-wait?slug=<slug>&locale=vi|en
+ * GET /api/v1/rate/buy-or-wait?slug=<slug>&locale=vi|en&format=json|markdown
  * Deterministic AI Buy-or-Wait timing advisor combining EU Omnibus 30-day
  * prior floor, 90-day cycle percentile, genuine-deal audit, review trust,
  * and verified stock coverage.
@@ -247,6 +341,30 @@ async function handleBuyOrWaitGet(
       );
     }
 
+    const formatValues = extracted.params.getAll('format');
+    if (formatValues.length > 1) {
+      return buildErrorResponse(
+        400,
+        'Duplicate format query parameter',
+        'INVALID_FORMAT',
+        rateLimitCheck
+      );
+    }
+    const format =
+      formatValues.length === 0
+        ? shouldNegotiateMarkdown(safeRequestHeaders(request).get('accept'))
+          ? 'markdown'
+          : 'json'
+        : parseBuyOrWaitFormatStrict(formatValues[0]);
+    if (!format) {
+      return buildErrorResponse(
+        400,
+        'Invalid format parameter. Expected json or markdown.',
+        'INVALID_FORMAT',
+        rateLimitCheck
+      );
+    }
+
     const result = await executeBuyOrWaitAdvice({
       slug: cleanSlug,
       locale,
@@ -271,10 +389,6 @@ async function handleBuyOrWaitGet(
       );
     }
 
-    const body = Object.create(null) as Record<string, unknown>;
-    setOwnProperty(body, 'ok', true);
-    setOwnProperty(body, 'data', result.data);
-
     const rateLimitHeaders = result.degraded
       ? withActiveRateLimitHeaders(rateLimitCheck)
       : buildPublicPolicyRateLimitHeaders(
@@ -282,19 +396,44 @@ async function handleBuyOrWaitGet(
           RATE_LIMIT_WINDOW_SECONDS
         );
 
+    const headers: Record<string, string> = {
+      ...PUBLIC_API_NOSNIFF_HEADERS,
+      'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
+      'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+      Vary: 'Accept',
+      ...rateLimitHeaders,
+      'Cache-Control': result.degraded
+        ? 'no-store'
+        : 'public, s-maxage=120, stale-while-revalidate=300',
+      [DATA_FRESHNESS_HEADER]:
+        result.freshnessSource === 'cache_snapshot'
+          ? DATA_FRESHNESS_UNKNOWN
+          : safeResolveBuyOrWaitFreshness(result.data),
+    };
+
+    if (format === 'markdown') {
+      const safeBody = sanitizeLoneSurrogates(
+        formatBuyOrWaitMarkdown(result.data as BuyOrWaitResult)
+      );
+      const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
+      return new NextResponse(safeBody, {
+        status: 200,
+        headers: {
+          ...headers,
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'X-Markdown-Tokens': String(tokenEstimate),
+          'X-Robots-Tag': 'noindex',
+        },
+      });
+    }
+
+    const body = Object.create(null) as Record<string, unknown>;
+    setOwnProperty(body, 'ok', true);
+    setOwnProperty(body, 'data', result.data);
+
     return NextResponse.json(body, {
       status: 200,
-      headers: {
-        ...PUBLIC_API_NOSNIFF_HEADERS,
-        ...rateLimitHeaders,
-        'Cache-Control': result.degraded
-          ? 'no-store'
-          : 'public, s-maxage=120, stale-while-revalidate=300',
-        [DATA_FRESHNESS_HEADER]:
-          result.freshnessSource === 'cache_snapshot'
-            ? DATA_FRESHNESS_UNKNOWN
-            : safeResolveBuyOrWaitFreshness(result.data),
-      },
+      headers,
     });
   } catch (error) {
     const errorHeaders: Record<string, string> = {
