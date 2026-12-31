@@ -606,6 +606,7 @@ export function setupStuckStateObserver(options: {
   doc?: JumpBarDocumentLike | null;
   cssObj?: JumpBarCssLike | null;
   IntersectionObserverCtor?: JumpBarIntersectionObserverConstructor | null;
+  ResizeObserverCtor?: JumpBarResizeObserverConstructor | null;
 }): () => void {
   const {
     shell,
@@ -616,6 +617,9 @@ export function setupStuckStateObserver(options: {
     IntersectionObserverCtor = typeof IntersectionObserver !== 'undefined'
       ? (IntersectionObserver as unknown as JumpBarIntersectionObserverConstructor)
       : undefined,
+    ResizeObserverCtor = typeof ResizeObserver !== 'undefined'
+      ? (ResizeObserver as unknown as JumpBarResizeObserverConstructor)
+      : undefined,
   } = options;
 
   if (!shell || typeof IntersectionObserverCtor !== 'function') {
@@ -625,44 +629,121 @@ export function setupStuckStateObserver(options: {
     return () => {};
   }
 
-  const topOffset = readStickyNavbarHeight(win, doc);
+  let currentTopOffset = readStickyNavbarHeight(win, doc);
   let disposed = false;
+  let generation = 0;
   let observer: JumpBarIntersectionObserverLike | null = null;
-  try {
-    observer = new IntersectionObserverCtor(
-      (entries) => {
-        if (disposed) return;
-        let latestStuck: boolean | null = null;
-        forEachObserverEntry(entries, (rawEntry) => {
-          if (disposed) return false;
-          if (!rawEntry || typeof rawEntry !== 'object') return;
-          const entry = rawEntry as JumpBarIntersectionEntryLike;
-          const ratio = entry.intersectionRatio;
-          if (typeof ratio !== 'number' || !Number.isFinite(ratio)) return;
-          const rect = entry.boundingClientRect;
-          if (!rect || typeof rect !== 'object') return;
-          const rectTop = rect.top;
-          if (typeof rectTop !== 'number' || !Number.isFinite(rectTop)) return;
-          latestStuck = ratio < 1 && rectTop <= topOffset + 2;
-        });
-        if (!disposed && latestStuck !== null) {
-          setStuck(latestStuck);
+
+  const attachObserver = (topOffset: number): boolean => {
+    if (disposed) return false;
+    const prev = observer;
+    const prevGen = generation;
+    const nextGen = prevGen + 1;
+    generation = nextGen;
+    let nextObserver: JumpBarIntersectionObserverLike | null = null;
+    try {
+      nextObserver = new IntersectionObserverCtor(
+        (entries) => {
+          if (disposed || nextGen !== generation) return;
+          let latestStuck: boolean | null = null;
+          forEachObserverEntry(entries, (rawEntry) => {
+            if (disposed || nextGen !== generation) return false;
+            if (!rawEntry || typeof rawEntry !== 'object') return;
+            const entry = rawEntry as JumpBarIntersectionEntryLike;
+            const ratio = entry.intersectionRatio;
+            if (typeof ratio !== 'number' || !Number.isFinite(ratio)) return;
+            const rect = entry.boundingClientRect;
+            if (!rect || typeof rect !== 'object') return;
+            const rectTop = rect.top;
+            if (typeof rectTop !== 'number' || !Number.isFinite(rectTop))
+              return;
+            latestStuck = ratio < 1 && rectTop <= topOffset + 2;
+          });
+          if (!disposed && nextGen === generation && latestStuck !== null) {
+            setStuck(latestStuck);
+          }
+        },
+        {
+          rootMargin: `-${topOffset + 1}px 0px 0px 0px`,
+          threshold: [1],
         }
-      },
-      {
-        rootMargin: `-${topOffset + 1}px 0px 0px 0px`,
-        threshold: [1],
+      );
+      nextObserver.observe(shell);
+      if (disposed || nextGen !== generation) {
+        safeDisconnect(nextObserver);
+        return false;
       }
-    );
-    observer.observe(shell);
-  } catch {
+      observer = nextObserver;
+      safeDisconnect(prev);
+      return true;
+    } catch {
+      if (generation === nextGen) {
+        generation = prevGen;
+      }
+      safeDisconnect(nextObserver);
+      return false;
+    }
+  };
+
+  if (!attachObserver(currentTopOffset)) {
     disposed = true;
     safeDisconnect(observer);
+    observer = null;
     return () => {};
   }
+
+  const handleHeaderResize = () => {
+    if (disposed) return;
+    const nextTopOffset = readStickyNavbarHeight(win, doc);
+    if (nextTopOffset === currentTopOffset) return;
+    if (attachObserver(nextTopOffset)) {
+      currentTopOffset = nextTopOffset;
+    }
+  };
+
+  let resizeAttached = false;
+  if (win) {
+    try {
+      if (typeof win.addEventListener === 'function') {
+        win.addEventListener('resize', handleHeaderResize, { passive: true });
+        resizeAttached = true;
+      }
+    } catch {
+      resizeAttached = false;
+    }
+  }
+
+  let ro: JumpBarResizeObserverLike | null = null;
+  if (typeof ResizeObserverCtor === 'function' && doc) {
+    try {
+      const header =
+        typeof doc.querySelector === 'function'
+          ? doc.querySelector('.header')
+          : null;
+      if (header) {
+        ro = new ResizeObserverCtor(handleHeaderResize);
+        ro.observe(header);
+      }
+    } catch {
+      safeDisconnect(ro);
+      ro = null;
+    }
+  }
+
   return () => {
     disposed = true;
+    safeDisconnect(ro);
+    ro = null;
     safeDisconnect(observer);
+    observer = null;
+    if (!resizeAttached || !win) return;
+    try {
+      if (typeof win.removeEventListener === 'function') {
+        win.removeEventListener('resize', handleHeaderResize);
+      }
+    } catch {
+      // Ignore listener removal errors.
+    }
   };
 }
 

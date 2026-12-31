@@ -6,6 +6,10 @@ const footerTopSrc = readFileSync(
   new URL('../footer-top.tsx', import.meta.url),
   'utf8'
 );
+const tailwindCssSrc = readFileSync(
+  new URL('../../../style/tailwind.css', import.meta.url),
+  'utf8'
+);
 
 test('footer-top renders 1 heading line with bannerTitle inside .ft-cta-main', () => {
   const mainMatch = footerTopSrc.match(
@@ -47,5 +51,14 @@ test('footer-top contains zero Unicode em-dashes or en-dashes', () => {
     footerTopSrc,
     /[\u2013\u2014]/,
     'footer-top.tsx must use ASCII hyphens instead of Unicode en/em-dashes'
+  );
+});
+
+test('tailwind.css omits dead .ft-eyebrow and .ft-cta-desc rules and resets .ft-cta-title margin', () => {
+  assert.doesNotMatch(tailwindCssSrc, /\.ft-eyebrow\b/);
+  assert.doesNotMatch(tailwindCssSrc, /\.ft-cta-desc\b/);
+  assert.match(
+    tailwindCssSrc,
+    /\.ft-cta-title\s*\{[^}]*margin:\s*0\s*!important;/
   );
 });

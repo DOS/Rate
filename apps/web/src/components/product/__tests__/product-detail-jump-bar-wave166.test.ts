@@ -666,6 +666,303 @@ describe('ProductDetailJumpBar Wave 166 hardening (DOS/Rate#5610)', () => {
     assert.deepEqual(stuckEvents, [true, false]);
   });
 
+  it('reconfigures setupStuckStateObserver on header resize and safely handles missing/throwing ResizeObserver (DOS/Rate#7065)', () => {
+    const shell: JumpBarElementLike = {};
+    let headerHeight = 66;
+    const headerEl: JumpBarElementLike = {
+      getBoundingClientRect: () => ({ height: headerHeight }),
+    };
+    const doc: JumpBarDocumentLike = {
+      querySelector: (selector) => (selector === '.header' ? headerEl : null),
+    };
+
+    const createdIO: Array<{
+      cb: (entries: Iterable<JumpBarIntersectionEntryLike>) => void;
+      options?: IntersectionObserverInit;
+      disconnected: number;
+      observed: unknown[];
+    }> = [];
+    const TestIO: JumpBarIntersectionObserverConstructor = class {
+      private record;
+      constructor(
+        cb: (entries: Iterable<JumpBarIntersectionEntryLike>) => void,
+        options?: IntersectionObserverInit
+      ) {
+        this.record = {
+          cb,
+          options,
+          disconnected: 0,
+          observed: [] as unknown[],
+        };
+        createdIO.push(this.record);
+      }
+      observe(target: unknown) {
+        this.record.observed.push(target);
+      }
+      disconnect() {
+        this.record.disconnected += 1;
+      }
+    };
+
+    const roObserved: unknown[] = [];
+    let roCallback: (() => void) | null = null;
+    let roDisconnects = 0;
+    const TestRO: JumpBarResizeObserverConstructor = class {
+      constructor(cb: () => void) {
+        roCallback = cb;
+      }
+      observe(target: unknown) {
+        roObserved.push(target);
+      }
+      disconnect() {
+        roDisconnects += 1;
+      }
+    };
+
+    let resizeListener: (() => void) | null = null;
+    let resizeRemoved = 0;
+    const win: JumpBarWindowLike = {
+      innerWidth: 1200,
+      addEventListener(type, listener) {
+        if (type === 'resize' && typeof listener === 'function') {
+          resizeListener = listener as () => void;
+        }
+      },
+      removeEventListener(type, listener) {
+        if (type === 'resize' && listener === resizeListener) {
+          resizeRemoved += 1;
+        }
+      },
+    };
+
+    const ioAt = (index: number) => {
+      const record = createdIO[index];
+      assert.ok(record, `Expected IntersectionObserver at index ${index}`);
+      return record;
+    };
+
+    const stuckEvents: boolean[] = [];
+    const cleanup = setupStuckStateObserver({
+      shell,
+      setStuck: (val) => stuckEvents.push(val),
+      win,
+      doc,
+      cssObj: { supports: () => false },
+      IntersectionObserverCtor: TestIO,
+      ResizeObserverCtor: TestRO,
+    });
+
+    assert.equal(createdIO.length, 1);
+    assert.equal(ioAt(0).options?.rootMargin, '-67px 0px 0px 0px');
+    assert.deepEqual(ioAt(0).observed, [shell]);
+    assert.deepEqual(roObserved, [headerEl]);
+    assert.ok(roCallback);
+    assert.ok(resizeListener);
+
+    // Same height resize does not recreate IntersectionObserver
+    (roCallback as () => void)();
+    assert.equal(createdIO.length, 1);
+
+    // Dynamic header height change replaces IntersectionObserver with updated rootMargin and threshold
+    headerHeight = 92;
+    (roCallback as () => void)();
+    assert.equal(createdIO.length, 2);
+    assert.equal(ioAt(0).disconnected, 1);
+    assert.equal(ioAt(1).options?.rootMargin, '-93px 0px 0px 0px');
+    assert.deepEqual(ioAt(1).observed, [shell]);
+
+    // Stale callback from disconnected previous observer is ignored
+    ioAt(0).cb([{ intersectionRatio: 0.5, boundingClientRect: { top: 66 } }]);
+    assert.deepEqual(stuckEvents, []);
+
+    // New observer evaluates stuck state against updated 92px header height
+    ioAt(1).cb([{ intersectionRatio: 0.5, boundingClientRect: { top: 93 } }]);
+    assert.deepEqual(stuckEvents, [true]);
+
+    // If reconfiguring IO throws on a subsequent header resize, failed observer is disconnected and previous IO stays live
+    let failOnNextIO = false;
+    let leakedReconfigDisconnects = 0;
+    const FlakyIO: JumpBarIntersectionObserverConstructor = class {
+      private record;
+      private shouldFail: boolean;
+      constructor(
+        cb: (entries: Iterable<JumpBarIntersectionEntryLike>) => void,
+        options?: IntersectionObserverInit
+      ) {
+        this.shouldFail = failOnNextIO;
+        this.record = {
+          cb,
+          options,
+          disconnected: 0,
+          observed: [] as unknown[],
+        };
+        if (!this.shouldFail) {
+          createdIO.push(this.record);
+        }
+      }
+      observe(target: unknown) {
+        if (this.shouldFail) {
+          throw new Error('reconfig observe boom');
+        }
+        this.record.observed.push(target);
+      }
+      disconnect() {
+        if (this.shouldFail) {
+          leakedReconfigDisconnects += 1;
+          return;
+        }
+        this.record.disconnected += 1;
+      }
+    };
+
+    const startIO = createdIO.length;
+    headerHeight = 60;
+    let flakyRoCb: (() => void) | null = null;
+    const FlakyRO: JumpBarResizeObserverConstructor = class {
+      constructor(cb: () => void) {
+        flakyRoCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+    };
+    const flakyStuckEvents: boolean[] = [];
+    const cleanupFlaky = setupStuckStateObserver({
+      shell,
+      setStuck: (val) => flakyStuckEvents.push(val),
+      win: { innerWidth: 1200 },
+      doc,
+      cssObj: { supports: () => false },
+      IntersectionObserverCtor: FlakyIO,
+      ResizeObserverCtor: FlakyRO,
+    });
+    assert.equal(createdIO.length, startIO + 1);
+    failOnNextIO = true;
+    headerHeight = 80;
+    assert.doesNotThrow(() => (flakyRoCb as unknown as () => void)());
+    assert.equal(leakedReconfigDisconnects, 1);
+    assert.equal(ioAt(startIO).disconnected, 0);
+    // Previous healthy IO still delivers stuck updates after failed reconfigure
+    ioAt(startIO).cb([
+      { intersectionRatio: 0.4, boundingClientRect: { top: 61 } },
+    ]);
+    assert.deepEqual(flakyStuckEvents, [true]);
+    cleanupFlaky();
+    assert.equal(ioAt(startIO).disconnected, 1);
+
+    // Cleanup disconnects RO, IO, removes resize listener, and blocks post-dispose callbacks
+    cleanup();
+    assert.equal(roDisconnects, 1);
+    assert.equal(ioAt(1).disconnected, 1);
+    assert.equal(resizeRemoved, 1);
+    headerHeight = 104;
+    (roCallback as () => void)();
+    (resizeListener as () => void)();
+    assert.equal(createdIO.length, startIO + 1);
+
+    // Missing ResizeObserver still falls back cleanly to window resize listener
+    const fallbackStart = createdIO.length;
+    let fallbackResizeCb: (() => void) | null = null;
+    let fallbackRemoved = 0;
+    headerHeight = 68;
+    const cleanupNoRO = setupStuckStateObserver({
+      shell,
+      setStuck: () => {},
+      win: {
+        innerWidth: 375,
+        addEventListener(type, listener) {
+          if (type === 'resize' && typeof listener === 'function') {
+            fallbackResizeCb = listener as () => void;
+          }
+        },
+        removeEventListener(type) {
+          if (type === 'resize') fallbackRemoved += 1;
+        },
+      },
+      doc,
+      cssObj: { supports: () => false },
+      IntersectionObserverCtor: TestIO,
+      ResizeObserverCtor: null,
+    });
+    assert.equal(createdIO.length, fallbackStart + 1);
+    assert.equal(ioAt(fallbackStart).options?.rootMargin, '-69px 0px 0px 0px');
+    headerHeight = 88;
+    (fallbackResizeCb as unknown as () => void)();
+    assert.equal(createdIO.length, fallbackStart + 2);
+    assert.equal(ioAt(fallbackStart).disconnected, 1);
+    assert.equal(
+      ioAt(fallbackStart + 1).options?.rootMargin,
+      '-89px 0px 0px 0px'
+    );
+    cleanupNoRO();
+    assert.equal(ioAt(fallbackStart + 1).disconnected, 1);
+    assert.equal(fallbackRemoved, 1);
+
+    // Throwing ResizeObserver constructor, observe, and disconnect never throw or leak
+    const ThrowingCtorRO: JumpBarResizeObserverConstructor = class {
+      constructor() {
+        throw new Error('RO ctor boom');
+      }
+      observe() {}
+      disconnect() {}
+    };
+    const cleanupThrowCtor = setupStuckStateObserver({
+      shell,
+      setStuck: () => {},
+      win: { innerWidth: 1200 },
+      doc,
+      cssObj: { supports: () => false },
+      IntersectionObserverCtor: TestIO,
+      ResizeObserverCtor: ThrowingCtorRO,
+    });
+    assert.doesNotThrow(() => cleanupThrowCtor());
+
+    let leakedRoDisconnects = 0;
+    const ThrowingObserveRO: JumpBarResizeObserverConstructor = class {
+      observe() {
+        throw new Error('RO observe boom');
+      }
+      disconnect() {
+        leakedRoDisconnects += 1;
+      }
+    };
+    const cleanupThrowObserve = setupStuckStateObserver({
+      shell,
+      setStuck: () => {},
+      win: { innerWidth: 1200 },
+      doc,
+      cssObj: { supports: () => false },
+      IntersectionObserverCtor: TestIO,
+      ResizeObserverCtor: ThrowingObserveRO,
+    });
+    assert.equal(leakedRoDisconnects, 1);
+    assert.doesNotThrow(() => cleanupThrowObserve());
+
+    let removedAfterRoDisconnectThrow = 0;
+    const ThrowingDisconnectRO: JumpBarResizeObserverConstructor = class {
+      observe() {}
+      disconnect() {
+        throw new Error('RO disconnect boom');
+      }
+    };
+    const cleanupThrowDisconnect = setupStuckStateObserver({
+      shell,
+      setStuck: () => {},
+      win: {
+        innerWidth: 1200,
+        addEventListener() {},
+        removeEventListener(type) {
+          if (type === 'resize') removedAfterRoDisconnectThrow += 1;
+        },
+      },
+      doc,
+      cssObj: { supports: () => false },
+      IntersectionObserverCtor: TestIO,
+      ResizeObserverCtor: ThrowingDisconnectRO,
+    });
+    assert.doesNotThrow(() => cleanupThrowDisconnect());
+    assert.equal(removedAfterRoDisconnectThrow, 1);
+  });
+
   it('hardens setupJumpBarClearanceSync so ResizeObserver failures never leak or skip removeProperty cleanup', () => {
     const styleProps = new Map<string, string>();
     let removedProp: string | null = null;
