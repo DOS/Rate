@@ -486,9 +486,10 @@ describe('compare-candidate-dto & CompareMessages delta (DOS/Rate#4625)', () => 
         legacyBytes - versusBytes >= (locale === 'vi' ? 8_000 : 7_500),
         `CompareMessages versus delta (${versusBytes}B) must save >= ${locale === 'vi' ? '8' : '7.5'} KB vs legacy (${legacyBytes}B) (${locale})`
       );
+      // Threshold reflects pruning unused price60dStable/radarRowTitle (#7063).
       assert.ok(
-        versusBytes - hubBytes >= (locale === 'vi' ? 3_500 : 3_000),
-        `CompareMessages hub delta (${hubBytes}B) must save >= ${locale === 'vi' ? '3.5' : '3.0'} KB vs versus delta (${versusBytes}B) (${locale})`
+        versusBytes - hubBytes >= (locale === 'vi' ? 3_400 : 3_000),
+        `CompareMessages hub delta (${hubBytes}B) must save >= ${locale === 'vi' ? '3.4' : '3.0'} KB vs versus delta (${versusBytes}B) (${locale})`
       );
     }
   });

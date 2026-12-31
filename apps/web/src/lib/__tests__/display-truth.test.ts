@@ -199,7 +199,6 @@ for (const locale of LOCALES) {
     ['merchants', 'mdRadarLine'],
     ['homePage', 'radarHomeBadge'],
     ['merchants', 'profileRadarBadge'],
-    ['compare', 'radarRowTitle'],
     ['compare', 'radarRowMatrixTitle'],
   ] as const) {
     const text = String(messages[ns]![key]);
@@ -212,7 +211,6 @@ for (const locale of LOCALES) {
   // genuine deals and fake sales, so they name the median instead (#1632).
   for (const [ns, key] of [
     ['merchants', 'profileRadarBadge'],
-    ['compare', 'radarRowTitle'],
     ['compare', 'radarRowMatrixTitle'],
   ] as const) {
     assert.match(
