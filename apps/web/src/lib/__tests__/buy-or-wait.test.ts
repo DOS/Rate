@@ -762,5 +762,21 @@ describe('buy-or-wait pure engine (DOS/Rate#5953)', () => {
     assert.equal(adversarialMd.includes('\nInjected heading'), false);
     assert.equal(EM_EN_DASH_RE.test(adversarialMd), false);
     assert.equal(TEN_POINT_RE.test(adversarialMd), false);
+
+    const escapedCellMd = formatBuyOrWaitMarkdown({
+      ...enResult,
+      signals: {
+        ...enResult.signals,
+        omnibusStatus: 'foo\\|bar|baz' as typeof enResult.signals.omnibusStatus,
+      },
+    });
+    assert.ok(
+      escapedCellMd.includes(
+        '| EU Omnibus 30d status | `foo\\\\\\|bar\\|baz` |'
+      ),
+      `Expected escaped backslash and pipe in table cell, got:\n${escapedCellMd}`
+    );
+    assert.equal(EM_EN_DASH_RE.test(escapedCellMd), false);
+    assert.equal(TEN_POINT_RE.test(escapedCellMd), false);
   });
 });
