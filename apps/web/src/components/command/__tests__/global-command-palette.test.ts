@@ -251,7 +251,7 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
       assert.doesNotMatch(
         standardHtml,
         /aria-expanded=/,
-        `${locale}: trigger must omit aria-expanded so header button[aria-expanded] matches LocaleSwitcher uniquely`
+        `${locale}: trigger must omit aria-expanded so header button[aria-expanded] matches NavbarUserMenu uniquely`
       );
       assert.equal(
         isAxeLabelContainedInName(

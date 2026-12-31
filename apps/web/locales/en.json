@@ -95,7 +95,14 @@
       "cmdSearchInspectQuery": "Deep search \"{query}\" in link check",
       "cmdSearching": "Searching...",
       "cmdEmpty": "No direct matches. Try another keyword or paste a product URL.",
-      "cmdFooterHint": "↑↓ navigate · Enter open · Esc close"
+      "cmdFooterHint": "↑↓ navigate · Enter open · Esc close",
+      "userMenuAria": "Account & preferences",
+      "accountLabel": "Account",
+      "signIn": "Sign in",
+      "register": "Register",
+      "signOut": "Sign out",
+      "themeLabel": "Theme",
+      "languageLabel": "Language"
     },
     "assistant": {
       "btn": "Ask Rate AI",

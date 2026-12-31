@@ -145,9 +145,9 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
     };
     const navSocial = document.querySelector('.nav-menu.nav-menu-social');
     const navControls = [
-      navSocial?.querySelector('[data-testid="theme-cycle"]') ?? null,
-      navSocial?.querySelector('button[aria-expanded]') ?? null,
-      navSocial?.querySelector('li.list-buttons a') ?? null,
+      navSocial?.querySelector('[data-testid="cmd-palette-trigger"]') ?? null,
+      navSocial?.querySelector('[data-testid="navbar-user-menu-trigger"]') ??
+        null,
     ].map(readBox);
     const actionControls = [
       document.querySelector(
