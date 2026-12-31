@@ -15,11 +15,13 @@ import {
   plausibleOffers,
 } from '@repo/shared-data/rules';
 import {
+  HAS_CONTROL_CHAR_RE,
   appendItem,
   isPlainRecord,
   normalizeZero,
   safeIsArray,
   sanitizeLoneSurrogates,
+  sliceUtf16Safe,
 } from '@/lib/client-guards';
 import {
   formatListingPrice,
@@ -54,8 +56,12 @@ const GOOD_PRICE_MAX_DELTA_PCT = 5;
 const MAX_ARRAY_ITEMS = 20_000;
 const MAX_SLUG_LEN = 120;
 const MAX_PATH_LEN = 512;
+const MAX_FORMAT_PARAM_LENGTH = 64;
 const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
+const EM_EN_DASH_RE = /[\u2013\u2014]/g;
+const BIDI_OR_FORMAT_CHAR_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 const SLUG_RE = /^[a-zA-Z0-9._-]+$/;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -63,6 +69,12 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+
+export const BUY_OR_WAIT_FORMATS = ['json', 'markdown'] as const;
+export type BuyOrWaitFormat = (typeof BUY_OR_WAIT_FORMATS)[number];
+const BUY_OR_WAIT_FORMAT_SET: ReadonlySet<string> = new Set(
+  BUY_OR_WAIT_FORMATS
+);
 
 export type BuyOrWaitLocale = 'vi' | 'en';
 export type BuyOrWaitVerdict =
@@ -1260,4 +1272,402 @@ export function evaluateBuyOrWait(
     observedAt,
     canonicalUrl,
   };
+}
+
+/** Strict parser for `format=json|markdown` (defaults to `json`). */
+export function parseBuyOrWaitFormatStrict(
+  raw: string | undefined
+): BuyOrWaitFormat | null {
+  if (raw === undefined) return 'json';
+  if (
+    raw.length > MAX_FORMAT_PARAM_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    sanitizeLoneSurrogates(raw) !== raw
+  ) {
+    return null;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!BUY_OR_WAIT_FORMAT_SET.has(normalized)) return null;
+  return normalized as BuyOrWaitFormat;
+}
+
+function sanitizeMarkdownText(raw: unknown, maxLen = 400): string {
+  if (typeof raw !== 'string') return '';
+  const bound =
+    typeof maxLen === 'number' && Number.isFinite(maxLen) && maxLen > 0
+      ? Math.trunc(maxLen)
+      : 400;
+  const preBounded =
+    raw.length > bound * 4 ? sliceUtf16Safe(raw, bound * 4) : raw;
+  const cleaned = sanitizeLoneSurrogates(preBounded)
+    .replace(BIDI_OR_FORMAT_CHAR_RE, '')
+    .replace(CONTROL_CHAR_RE, ' ')
+    .replace(EM_EN_DASH_RE, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sliceUtf16Safe(cleaned, bound).trim();
+}
+
+function sanitizeMarkdownCell(raw: unknown, maxLen = 160): string {
+  return sanitizeMarkdownText(raw, maxLen)
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|');
+}
+
+function toSafeCanonicalRateUrl(rawUrl: unknown, slug: string): string {
+  const cleaned = cleanText(rawUrl, MAX_PATH_LEN + 64);
+  if (
+    cleaned === CANONICAL_RATE_ORIGIN ||
+    cleaned.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
+  ) {
+    try {
+      const parsed = new URL(cleaned);
+      if (
+        parsed.protocol === 'https:' &&
+        parsed.origin === CANONICAL_RATE_ORIGIN
+      ) {
+        return parsed.toString().replace(EM_EN_DASH_RE, '-');
+      }
+    } catch {
+      // Fall back to canonical slug URL below.
+    }
+  }
+  return buildCanonicalUrl(sanitizeSlug(slug), null);
+}
+
+function formatVerdictLabel(
+  verdict: BuyOrWaitVerdict,
+  locale: BuyOrWaitLocale
+): string {
+  if (locale === 'en') {
+    switch (verdict) {
+      case 'buy_now':
+        return 'Buy now';
+      case 'good_price':
+        return 'Good price';
+      case 'wait_for_drop':
+        return 'Wait for drop';
+      case 'avoid_inflated':
+        return 'Avoid (inflated price)';
+    }
+  }
+  switch (verdict) {
+    case 'buy_now':
+      return 'Nên mua ngay';
+    case 'good_price':
+      return 'Giá tốt';
+    case 'wait_for_drop':
+      return 'Nên chờ giảm thêm';
+    case 'avoid_inflated':
+      return 'Tránh mua (giá thổi phồng)';
+  }
+}
+
+function formatConfidenceBandLabel(
+  band: BuyOrWaitConfidenceBand,
+  locale: BuyOrWaitLocale
+): string {
+  if (locale === 'en') {
+    return band;
+  }
+  switch (band) {
+    case 'high':
+      return 'cao';
+    case 'medium':
+      return 'trung bình';
+    case 'low':
+      return 'thấp';
+  }
+}
+
+function formatYesNo(value: boolean, locale: BuyOrWaitLocale): string {
+  if (locale === 'en') return value ? 'yes' : 'no';
+  return value ? 'có' : 'không';
+}
+
+function formatOptionalPriceCell(
+  value: number | null,
+  currency: 'VND' | 'PCT',
+  locale: BuyOrWaitLocale
+): string {
+  const num = finiteNumberOrNull(value);
+  if (num === null || num <= 0) return '-';
+  return sanitizeMarkdownCell(formatPriceText(num, currency, locale), 64);
+}
+
+/**
+ * Renders a `BuyOrWaitResult` as compact, RAG-friendly Markdown with a
+ * canonical https://rate.vn citation, observedAt timestamp, strict 5-star
+ * rating scale notice, and ASCII hyphens only.
+ */
+export function formatBuyOrWaitMarkdown(result: BuyOrWaitResult): string {
+  const safeResult: Record<string, unknown> = isPlainRecord(result)
+    ? result
+    : {};
+  const locale = normalizeLocale(ownProp(safeResult, 'locale'));
+  const isEn = locale === 'en';
+  const currency = normalizePriceCurrency(
+    typeof ownProp(safeResult, 'currency') === 'string'
+      ? (ownProp(safeResult, 'currency') as string)
+      : undefined
+  );
+  const slug = sanitizeSlug(ownProp(safeResult, 'slug')) || 'unknown';
+  const rawVerdict = ownProp(safeResult, 'verdict');
+  const verdict: BuyOrWaitVerdict =
+    rawVerdict === 'buy_now' ||
+    rawVerdict === 'good_price' ||
+    rawVerdict === 'wait_for_drop' ||
+    rawVerdict === 'avoid_inflated'
+      ? rawVerdict
+      : 'wait_for_drop';
+  const insufficientData = ownProp(safeResult, 'insufficientData') === true;
+  const rawDataStatus = ownProp(safeResult, 'dataStatus');
+  const dataStatus: BuyOrWaitDataStatus =
+    rawDataStatus === 'ok' && !insufficientData ? 'ok' : 'insufficient_data';
+  const rawConfidence = finiteNumberOrNull(ownProp(safeResult, 'confidence'));
+  const confidence =
+    rawConfidence === null
+      ? 0
+      : normalizeZero(Math.max(0, Math.min(100, Math.round(rawConfidence))));
+  const rawBand = ownProp(safeResult, 'confidenceBand');
+  const confidenceBand: BuyOrWaitConfidenceBand =
+    rawBand === 'high' || rawBand === 'medium' || rawBand === 'low'
+      ? rawBand
+      : confidence >= 75
+        ? 'high'
+        : confidence >= 45
+          ? 'medium'
+          : 'low';
+  const targetPrice = finiteNumberOrNull(
+    ownProp(safeResult, 'suggestedTargetPriceVnd')
+  );
+  const observedAtRaw = sanitizeMarkdownText(
+    ownProp(safeResult, 'observedAt'),
+    64
+  );
+  const observedAt = observedAtRaw || (isEn ? 'Unknown' : 'Không rõ');
+  const canonicalUrl = toSafeCanonicalRateUrl(
+    ownProp(safeResult, 'canonicalUrl'),
+    slug
+  );
+  const signals = isPlainRecord(ownProp(safeResult, 'signals'))
+    ? (ownProp(safeResult, 'signals') as Record<string, unknown>)
+    : {};
+
+  const targetText =
+    targetPrice !== null && targetPrice > 0
+      ? sanitizeMarkdownText(formatPriceText(targetPrice, currency, locale), 64)
+      : isEn
+        ? 'Withheld (insufficient data)'
+        : 'Tạm ẩn (chưa đủ dữ liệu)';
+
+  const lines: string[] = [];
+  lines.push(
+    isEn
+      ? `# Rate Buy-or-Wait Verdict: ${slug}`
+      : `# Khuyến nghị Mua hay Chờ Rate: ${slug}`
+  );
+  lines.push('');
+  lines.push(
+    `- ${isEn ? 'Verdict' : 'Kết luận'}: ${formatVerdictLabel(verdict, locale)} (\`${verdict}\`)`
+  );
+  lines.push(
+    `- ${isEn ? 'Data status' : 'Trạng thái dữ liệu'}: \`${dataStatus}\``
+  );
+  lines.push(
+    `- ${isEn ? 'Confidence' : 'Độ tin cậy'}: ${confidence}% (${formatConfidenceBandLabel(confidenceBand, locale)})`
+  );
+  lines.push(
+    `- ${isEn ? 'Suggested target price' : 'Giá mục tiêu gợi ý'}: ${targetText}`
+  );
+  lines.push(`- ${isEn ? 'Observed at' : 'Thời điểm ghi nhận'}: ${observedAt}`);
+  lines.push(`- ${isEn ? 'Canonical URL' : 'URL chính thức'}: ${canonicalUrl}`);
+  lines.push(
+    `- ${
+      isEn
+        ? 'Rating scale: all Rate ratings use a 5-star scale.'
+        : 'Thang đánh giá: mọi điểm đánh giá trên Rate đều dùng thang 5 sao.'
+    }`
+  );
+  lines.push('');
+
+  lines.push(isEn ? '## Reasons' : '## Lý do');
+  lines.push('');
+  const rawReasons = readDenseOwnArray(ownProp(safeResult, 'reasons'), 10);
+  const safeReasons: string[] = [];
+  for (let i = 0; i < rawReasons.length; i += 1) {
+    const cleaned = sanitizeMarkdownText(rawReasons[i], 400);
+    if (cleaned) appendItem(safeReasons, cleaned);
+  }
+  if (safeReasons.length === 0) {
+    lines.push(
+      isEn
+        ? '- No additional rationale provided.'
+        : '- Chưa có thêm lý do chi tiết.'
+    );
+  } else {
+    for (const reason of safeReasons) {
+      lines.push(`- ${reason}`);
+    }
+  }
+  lines.push('');
+
+  lines.push(isEn ? '## Verification Signals' : '## Chỉ số kiểm chứng');
+  lines.push('');
+  lines.push(isEn ? '| Signal | Value |' : '| Chỉ số | Giá trị |');
+  lines.push('| --- | --- |');
+
+  const windowTruncated = ownProp(signals, 'windowTruncated') === true;
+  const omnibusStatus = sanitizeMarkdownCell(
+    ownProp(signals, 'omnibusStatus') ?? 'insufficient_history',
+    64
+  );
+  const omnibusVerdict = sanitizeMarkdownCell(
+    windowTruncated
+      ? 'unverified_window'
+      : (ownProp(signals, 'omnibusVerdict') ?? 'unverified_window'),
+    64
+  );
+  const isOmnibusCertified =
+    !windowTruncated && ownProp(signals, 'isOmnibusCertified') === true;
+  const observedSpanDays = finiteNumberOrNull(
+    ownProp(signals, 'observedSpanDays')
+  );
+  const validObservationCount = finiteNumberOrNull(
+    ownProp(signals, 'validObservationCount')
+  );
+  const percentile90d = windowTruncated
+    ? null
+    : finiteNumberOrNull(ownProp(signals, 'percentile90d'));
+  const cycle90dSignal = sanitizeMarkdownCell(
+    windowTruncated
+      ? 'insufficient_data'
+      : (ownProp(signals, 'cycle90dSignal') ?? 'insufficient_data'),
+    64
+  );
+  const lowestInStock = finiteNumberOrNull(
+    ownProp(signals, 'lowestInStockPriceVnd')
+  );
+  const claimedOrig = finiteNumberOrNull(
+    ownProp(signals, 'claimedOriginalPriceVnd')
+  );
+  const priorFloor = windowTruncated
+    ? null
+    : finiteNumberOrNull(ownProp(signals, 'priorFloorPriceVnd'));
+  const low90d = windowTruncated
+    ? null
+    : finiteNumberOrNull(ownProp(signals, 'low90dVnd'));
+  const median90d = windowTruncated
+    ? null
+    : finiteNumberOrNull(ownProp(signals, 'median90dVnd'));
+  const high90d = windowTruncated
+    ? null
+    : finiteNumberOrNull(ownProp(signals, 'high90dVnd'));
+  const deltaPct = windowTruncated
+    ? null
+    : finiteNumberOrNull(ownProp(signals, 'deltaVsPriorFloorPct'));
+  const markupPct = windowTruncated
+    ? null
+    : finiteNumberOrNull(ownProp(signals, 'claimedVsPriorFloorMarkupPct'));
+  const inStockCount =
+    finiteNumberOrNull(ownProp(signals, 'inStockOfferCount')) ?? 0;
+  const trustedCount =
+    finiteNumberOrNull(ownProp(signals, 'trustedOfferCount')) ?? 0;
+  const outOfStockCount =
+    finiteNumberOrNull(ownProp(signals, 'outOfStockOfferCount')) ?? 0;
+  const reviewTrustStatus = sanitizeMarkdownCell(
+    ownProp(signals, 'reviewTrustStatus') ?? 'unverified',
+    32
+  );
+  const reviewAuthPct = finiteNumberOrNull(
+    ownProp(signals, 'reviewAuthenticPct')
+  );
+  const reviewTotal =
+    finiteNumberOrNull(ownProp(signals, 'reviewTotalAnalyzed')) ?? 0;
+
+  const rows: Array<[string, string]> = [
+    [
+      isEn ? 'EU Omnibus 30d status' : 'Trạng thái EU Omnibus 30 ngày',
+      `\`${omnibusStatus}\``,
+    ],
+    [
+      isEn ? 'EU Omnibus verdict' : 'Kết luận EU Omnibus',
+      `\`${omnibusVerdict}\``,
+    ],
+    [
+      isEn ? 'Omnibus certified' : 'Chứng nhận Omnibus',
+      formatYesNo(isOmnibusCertified, locale),
+    ],
+    [
+      isEn ? 'Observed span (days)' : 'Khoảng theo dõi (ngày)',
+      observedSpanDays !== null ? String(Math.round(observedSpanDays)) : '-',
+    ],
+    [
+      isEn ? 'Valid observations' : 'Số mẫu giá hợp lệ',
+      validObservationCount !== null
+        ? String(Math.round(validObservationCount))
+        : '-',
+    ],
+    [
+      isEn ? '90d cycle percentile' : 'Phân vị chu kỳ 90 ngày',
+      percentile90d !== null ? `P${normalizeZero(percentile90d)}` : '-',
+    ],
+    [
+      isEn ? '90d cycle signal' : 'Tín hiệu chu kỳ 90 ngày',
+      `\`${cycle90dSignal}\``,
+    ],
+    [
+      isEn ? 'Lowest in-stock price' : 'Giá còn hàng thấp nhất',
+      formatOptionalPriceCell(lowestInStock, currency, locale),
+    ],
+    [
+      isEn ? 'Claimed original price' : 'Giá gốc niêm yết',
+      formatOptionalPriceCell(claimedOrig, currency, locale),
+    ],
+    [
+      isEn ? '30d prior floor' : 'Đáy 30 ngày trước đó',
+      formatOptionalPriceCell(priorFloor, currency, locale),
+    ],
+    [
+      isEn ? '90d low / median / high' : '90 ngày (thấp / trung vị / cao)',
+      low90d === null && median90d === null && high90d === null
+        ? '-'
+        : `${formatOptionalPriceCell(low90d, currency, locale)} / ${formatOptionalPriceCell(median90d, currency, locale)} / ${formatOptionalPriceCell(high90d, currency, locale)}`,
+    ],
+    [
+      isEn ? 'Delta vs 30d floor' : 'Chênh lệch so với đáy 30 ngày',
+      deltaPct !== null
+        ? sanitizeMarkdownCell(formatSignedPctText(deltaPct, locale), 32)
+        : '-',
+    ],
+    [
+      isEn ? 'Claimed vs prior floor markup' : 'Giá gốc so với đáy 30 ngày',
+      markupPct !== null
+        ? sanitizeMarkdownCell(formatSignedPctText(markupPct, locale), 32)
+        : '-',
+    ],
+    [
+      isEn ? 'Offer coverage' : 'Độ phủ nơi bán',
+      isEn
+        ? `${Math.max(0, Math.round(inStockCount))} in stock, ${Math.max(0, Math.round(trustedCount))} trusted, ${Math.max(0, Math.round(outOfStockCount))} out of stock`
+        : `${Math.max(0, Math.round(inStockCount))} còn hàng, ${Math.max(0, Math.round(trustedCount))} tin cậy, ${Math.max(0, Math.round(outOfStockCount))} hết hàng`,
+    ],
+    [
+      isEn ? 'Review trust' : 'Độ tin cậy đánh giá',
+      reviewAuthPct !== null
+        ? `\`${reviewTrustStatus}\` (${formatPlainPercent(normalizeZero(reviewAuthPct), locale)}% ${isEn ? 'authentic' : 'tự nhiên'}, ${Math.max(0, Math.round(reviewTotal))} ${isEn ? 'analyzed' : 'đã phân tích'})`
+        : `\`${reviewTrustStatus}\` (${Math.max(0, Math.round(reviewTotal))} ${isEn ? 'analyzed' : 'đã phân tích'})`,
+    ],
+    [
+      isEn ? 'Window truncated' : 'Giới hạn phân trang lịch sử',
+      formatYesNo(windowTruncated, locale),
+    ],
+  ];
+
+  for (const [label, value] of rows) {
+    lines.push(`| ${label} | ${value} |`);
+  }
+  lines.push('');
+
+  return lines.join('\n').replace(EM_EN_DASH_RE, '-');
 }

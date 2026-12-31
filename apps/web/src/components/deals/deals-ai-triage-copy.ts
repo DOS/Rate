@@ -72,6 +72,21 @@ export interface DealsAiTriageCopy {
   readonly errorUnavailable: string;
   readonly errorNotFound: string;
   readonly retryBtn: string;
+  readonly retryFailedBtn: (count: number) => string;
+  readonly askClawBtn: string;
+  readonly askClawIntro: string;
+  readonly askClawSummary: (counts: {
+    readonly buyNow: number;
+    readonly goodPrice: number;
+    readonly waitForDrop: number;
+    readonly avoidInflated: number;
+    readonly insufficientData: number;
+  }) => string;
+  readonly askClawPending: string;
+  readonly askClawInsufficient: string;
+  readonly askClawError: string;
+  readonly askClawMore: (count: number) => string;
+  readonly askClawQuestion: string;
   readonly emptyFilterText: string;
   readonly loadingChunkText: string;
   readonly chunkErrorText: string;
@@ -166,6 +181,22 @@ const VI_COPY: DealsAiTriageCopy = {
   errorUnavailable: 'Dịch vụ phân tích tạm thời gián đoạn.',
   errorNotFound: 'Không tìm thấy sản phẩm trên hệ thống.',
   retryBtn: 'Thử lại',
+  retryFailedBtn: (count) => `Thử lại mục lỗi (${count})`,
+  askClawBtn: 'Hỏi DOS Claw về các deal này',
+  askClawIntro:
+    'Hãy giúp tôi so sánh và ưu tiên các deal bán lẻ VND này từ bộ sàng lọc AI của Rate:',
+  askClawSummary: (counts) => {
+    const base = `Tóm tắt khuyến nghị: Nên mua ngay ${counts.buyNow}, Giá tốt ${counts.goodPrice}, Chờ giảm thêm ${counts.waitForDrop}, Tránh giá ảo ${counts.avoidInflated}`;
+    return counts.insufficientData > 0
+      ? `${base} (chưa đủ dữ liệu: ${counts.insufficientData}).`
+      : `${base}.`;
+  },
+  askClawPending: 'chưa phân tích',
+  askClawInsufficient: 'chưa đủ dữ liệu',
+  askClawError: 'lỗi kiểm tra',
+  askClawMore: (count) => `...và ${count} deal khác.`,
+  askClawQuestion:
+    'Deal nào đáng mua nhất ngay lúc này, deal nào nên chờ giảm giá thêm, và có rủi ro nào cần lưu ý?',
   emptyFilterText: 'Không có deal nào khớp nhóm khuyến nghị này.',
   loadingChunkText: 'Đang tải bộ sàng lọc deal bằng AI...',
   chunkErrorText:
@@ -260,6 +291,22 @@ const EN_COPY: DealsAiTriageCopy = {
   errorUnavailable: 'Timing advisor is temporarily unavailable.',
   errorNotFound: 'Product was not found.',
   retryBtn: 'Retry',
+  retryFailedBtn: (count) => `Retry failed (${count})`,
+  askClawBtn: 'Ask DOS Claw about these deals',
+  askClawIntro:
+    'Help me compare and prioritize these VND retail deals from Rate AI Deal Timing Triage:',
+  askClawSummary: (counts) => {
+    const base = `Verdict summary: Buy now ${counts.buyNow}, Good price ${counts.goodPrice}, Wait for drop ${counts.waitForDrop}, Avoid inflated ${counts.avoidInflated}`;
+    return counts.insufficientData > 0
+      ? `${base} (insufficient data: ${counts.insufficientData}).`
+      : `${base}.`;
+  },
+  askClawPending: 'not analyzed yet',
+  askClawInsufficient: 'insufficient data',
+  askClawError: 'check failed',
+  askClawMore: (count) => `...and ${count} more deal(s).`,
+  askClawQuestion:
+    'Which deal is the strongest buy right now, which should I wait on, and what risks should I check?',
   emptyFilterText: 'No analyzed deals matched this verdict filter.',
   loadingChunkText: 'Loading AI Deal Timing Triage...',
   chunkErrorText:

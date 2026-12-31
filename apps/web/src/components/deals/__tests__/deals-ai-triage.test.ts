@@ -18,13 +18,20 @@ import type {
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
+import {
+  consumeAssistantPendingPrompt,
+  openAssistantWithPrompt,
+  resetAssistantStoreForTests,
+} from '@/components/assistant/LazyAssistantHost';
 import type { WatchlistItem } from '../../watchlist/watchlist-store';
 import DealFinderSsrFacade from '../DealFinderSsrFacade';
 import DealFinderWorkspace from '../DealFinderWorkspace';
 import DealsAiTriage, {
   buildDealsTriageCacheKey,
+  buildDealsTriageClawPrompt,
   buildTriageWatchlistItem,
   clampTriageConcurrency,
+  DEALS_TRIAGE_CLAW_PROMPT_MAX_LEN,
   DEALS_TRIAGE_MAX_CONCURRENCY,
   DEALS_TRIAGE_MAX_ITEMS,
   formatTriageDeltaVsPriorFloor,
@@ -36,6 +43,7 @@ import DealsAiTriage, {
   resolveEvaluatedPriceVnd,
   resolveTriageWatchTargetPrice,
   runBoundedDealsTriageBatch,
+  selectFailedTriageEntries,
   summarizeTriageVerdicts,
   type TriageInFlightEntry,
 } from '../DealsAiTriage';
@@ -261,6 +269,21 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
         copy.errorUnavailable,
         copy.errorNotFound,
         copy.retryBtn,
+        copy.retryFailedBtn(2),
+        copy.askClawBtn,
+        copy.askClawIntro,
+        copy.askClawSummary({
+          buyNow: 1,
+          goodPrice: 2,
+          waitForDrop: 1,
+          avoidInflated: 0,
+          insufficientData: 1,
+        }),
+        copy.askClawPending,
+        copy.askClawInsufficient,
+        copy.askClawError,
+        copy.askClawMore(3),
+        copy.askClawQuestion,
         copy.emptyFilterText,
         copy.loadingChunkText,
         copy.chunkErrorText,
@@ -1247,5 +1270,302 @@ describe('Deals AI Timing Triage (DOS/Rate#5995)', () => {
     assert.ok(triageSrc.includes('getWatchlist'));
     assert.ok(triageSrc.includes('subscribeWatchlist'));
     assert.equal(triageSrc.includes('expertScore10'), false);
+    assert.ok(triageSrc.includes("aria-disabled={status === 'running'}"));
+    assert.ok(
+      triageSrc.includes(
+        'runAnalysis(failedEntries, {\n      forceRefresh: true,\n      append: true,\n    })'
+      )
+    );
+    assert.ok(triageSrc.includes('openAssistantWithPrompt(clawPrompt)'));
+    assert.ok(
+      triageSrc.includes('runtimeSkippedPctSlugs'),
+      'DealsAiTriage must track runtime skip_pct slugs to exclude them from DOS Claw prompt'
+    );
+    assert.equal(
+      triageSrc.includes(
+        'delete next[slug];\n          }\n          return next;'
+      ),
+      false,
+      'append retries must keep old errors until each slug settles so cancel preserves unfinished failures and focus stays mounted'
+    );
+  });
+
+  it('scopes bulk retry to failed eligible deals and preserves succeeded results (DOS/Rate#7041)', () => {
+    const okDeal = makeRadarDeal('ok-deal');
+    const failedOne = makeRadarDeal('failed-1');
+    const failedTwo = makeRadarDeal('failed-2');
+    const eligible = [okDeal, failedOne, failedTwo];
+    const errors: Record<string, string> = {
+      'failed-1': 'Rate limit reached.',
+      'failed-2': 'Network error.',
+      'non-eligible-slug': 'Ignored.',
+    };
+
+    const scoped = selectFailedTriageEntries(eligible, errors);
+    assert.deepEqual(
+      scoped.map((d) => d.productSlug),
+      ['failed-1', 'failed-2']
+    );
+
+    // Partial error summary renders Retry failed (N) inside error summary banner.
+    const partialHtmlEn = renderWithProviders(
+      React.createElement(DealsAiTriage, {
+        genuineDeals: [okDeal, failedOne, failedTwo],
+        locale: 'en',
+        initialResults: {
+          'ok-deal': makeAdvice('ok-deal', 'buy_now'),
+        },
+        initialErrors: errors,
+      }),
+      'en'
+    );
+    const summaryStart = partialHtmlEn.indexOf(
+      'data-testid="deals-ai-triage-error-summary"'
+    );
+    const retryBtnStart = partialHtmlEn.indexOf(
+      'data-testid="deals-ai-triage-retry-failed-btn"'
+    );
+    assert.ok(summaryStart > 0);
+    assert.ok(
+      retryBtnStart > summaryStart,
+      'Retry failed button must be inside deals-ai-triage-error-summary'
+    );
+    const retryBtnMatch = partialHtmlEn.match(
+      /<button[^>]*data-testid="deals-ai-triage-retry-failed-btn"[^>]*>[\s\S]*?<\/button>/
+    );
+    assert.ok(retryBtnMatch, 'Retry failed button markup must exist');
+    const retryBtnHtml = retryBtnMatch[0];
+    assert.match(retryBtnHtml, /type="button"/);
+    assert.match(retryBtnHtml, /aria-disabled="false"/);
+    assert.match(retryBtnHtml, /min-h-11/);
+    assert.match(retryBtnHtml, /sm:min-h-9/);
+    assert.match(retryBtnHtml, /aria-disabled:cursor-not-allowed/);
+    assert.match(retryBtnHtml, /aria-disabled:opacity-50/);
+    assert.match(retryBtnHtml, /Retry failed \(2\)/);
+    assert.equal(EM_EN_DASH_RE.test(partialHtmlEn), false);
+    assert.equal(TEN_POINT_RE.test(partialHtmlEn), false);
+
+    // Vietnamese label matches count and stays ASCII hyphen-only.
+    const partialHtmlVi = renderWithProviders(
+      React.createElement(DealsAiTriage, {
+        genuineDeals: [failedOne],
+        locale: 'vi',
+        initialErrors: { 'failed-1': 'Lỗi mạng.' },
+      }),
+      'vi'
+    );
+    assert.match(partialHtmlVi, /Thử lại mục lỗi \(1\)/);
+    assert.equal(EM_EN_DASH_RE.test(partialHtmlVi), false);
+  });
+
+  it('builds bounded sanitized Ask DOS Claw prompt with 5-star ratings and zero /10 (DOS/Rate#7041)', () => {
+    const deals: CrossPlatformDealRadarItem[] = [
+      makeRadarDeal('phone-pro', {
+        productName: 'Phone Pro\u0007 \u2014 8.5/10\uD800',
+        priceCurrent: 16_000_000,
+        jreviewsScore10: 8.8,
+      }),
+      makeRadarDeal('laptop-air', {
+        productName: 'Laptop Air \u2013 Ultra',
+        priceCurrent: 22_000_000,
+        jreviewsScore10: 9.0,
+      }),
+      makeRadarDeal('watch-mini', {
+        productName: 'Watch Mini',
+        priceCurrent: 5_000_000,
+        jreviewsScore10: 0,
+      }),
+      makeRadarDeal('earbuds-x', {
+        productName: 'Earbuds X',
+        priceCurrent: 2_500_000,
+        jreviewsScore10: 7.4,
+      }),
+      makeRadarDeal('bank-pct', {
+        categorySlug: 'bank-savings',
+        currency: 'PCT',
+        priceCurrent: 5.5,
+      }),
+      makeRadarDeal('cafe-org', { categorySlug: 'cafes' }),
+      makeRadarDeal('phone-pro'), // duplicate
+      makeRadarDeal('../bad-slug'),
+    ];
+    const resultsBySlug: Record<string, BuyOrWaitResult> = {
+      'phone-pro': makeAdvice('phone-pro', 'buy_now', {
+        signals: {
+          ...makeAdvice('phone-pro', 'buy_now').signals,
+          lowestInStockPriceVnd: 15_200_000,
+        },
+      }),
+      'laptop-air': makeAdvice('laptop-air', 'wait_for_drop', {
+        insufficientData: true,
+        suggestedTargetPriceVnd: null,
+      }),
+    };
+    const errorsBySlug: Record<string, string> = {
+      'watch-mini': 'Timeout',
+    };
+
+    const promptEn = buildDealsTriageClawPrompt({
+      entries: deals,
+      resultsBySlug,
+      errorsBySlug,
+      locale: 'en',
+    });
+    assert.ok(promptEn);
+    assert.ok(promptEn.length <= DEALS_TRIAGE_CLAW_PROMPT_MAX_LEN);
+    assert.match(promptEn, /Verdict summary: Buy now 1/);
+    assert.match(promptEn, /insufficient data: 1/);
+    assert.match(promptEn, /15,200,000/);
+    assert.match(promptEn, /★ 4\.4/);
+    assert.match(promptEn, /★ 4\.5/);
+    assert.doesNotMatch(promptEn, /8\.5\/10/);
+    assert.match(promptEn, /Buy now/);
+    assert.match(promptEn, /insufficient data/);
+    assert.match(promptEn, /check failed/);
+    assert.match(promptEn, /not analyzed yet/);
+    assert.doesNotMatch(promptEn, /bank-pct/);
+    assert.doesNotMatch(promptEn, /cafe-org/);
+    assert.doesNotMatch(promptEn, /bad-slug/);
+    assert.equal(promptEn.includes('\u0007'), false);
+    assert.doesNotMatch(promptEn, /[\uD800-\uDFFF]/);
+    assert.equal(EM_EN_DASH_RE.test(promptEn), false);
+    assert.equal(TEN_POINT_RE.test(promptEn), false);
+
+    // Model codes containing /10 (e.g. AC0650/10) are preserved while x/10 ratings are stripped.
+    const modelCodePrompt = buildDealsTriageClawPrompt({
+      entries: [
+        makeRadarDeal('philips-purifier', {
+          productName: 'Philips AC0650/10 (9/10)',
+          priceCurrent: 2_900_000,
+        }),
+      ],
+      resultsBySlug: {},
+      locale: 'en',
+    });
+    assert.ok(modelCodePrompt);
+    assert.match(modelCodePrompt, /AC0650\/10/);
+    assert.doesNotMatch(modelCodePrompt, /9\/10/);
+
+    // Vietnamese locale uses comma decimals in 5-star ratings and Vietnamese summary.
+    const promptVi = buildDealsTriageClawPrompt({
+      entries: deals.slice(0, 2),
+      resultsBySlug,
+      locale: 'vi',
+    });
+    assert.ok(promptVi);
+    assert.match(promptVi, /Tóm tắt khuyến nghị: Nên mua ngay 1/);
+    assert.match(promptVi, /★ 4,4/);
+    assert.match(promptVi, /Nên mua ngay/);
+    assert.equal(EM_EN_DASH_RE.test(promptVi), false);
+    assert.equal(TEN_POINT_RE.test(promptVi), false);
+
+    // Bounded maxItems and maxLength.
+    const manyDeals = Array.from({ length: 8 }, (_, i) =>
+      makeRadarDeal(`deal-${i + 1}`, {
+        productName: `Deal item ${i + 1} ${'A'.repeat(60)}`,
+        priceCurrent: 10_000_000 + i * 500_000,
+        jreviewsScore10: 8.2,
+      })
+    );
+    const boundedItemsPrompt = buildDealsTriageClawPrompt({
+      entries: manyDeals,
+      resultsBySlug: {},
+      locale: 'en',
+      maxItems: 2,
+    });
+    assert.ok(boundedItemsPrompt);
+    assert.match(boundedItemsPrompt, /\.\.\.and 6 more deal\(s\)\./);
+
+    const tightlyBounded = buildDealsTriageClawPrompt({
+      entries: manyDeals,
+      resultsBySlug: {},
+      locale: 'en',
+      maxLength: 200,
+    });
+    assert.ok(tightlyBounded);
+    assert.ok(tightlyBounded.length <= 200);
+    assert.equal(EM_EN_DASH_RE.test(tightlyBounded), false);
+
+    // Non-retail / PCT only returns null.
+    assert.equal(
+      buildDealsTriageClawPrompt({
+        entries: [
+          makeRadarDeal('bank-only', {
+            categorySlug: 'bank-savings',
+            currency: 'PCT',
+          }),
+          makeRadarDeal('cafe-only', { categorySlug: 'cafes' }),
+        ],
+        resultsBySlug: {},
+        locale: 'en',
+      }),
+      null
+    );
+  });
+
+  it('renders Ask DOS Claw button only when assistant is enabled and queues prompt (DOS/Rate#7041)', () => {
+    const prevEnv = process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+    const deals = [makeRadarDeal('iphone-16', { jreviewsScore10: 9.2 })];
+    const initialResults = {
+      'iphone-16': makeAdvice('iphone-16', 'buy_now'),
+    };
+    try {
+      resetAssistantStoreForTests();
+      delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      const hiddenHtml = renderWithProviders(
+        React.createElement(DealsAiTriage, {
+          genuineDeals: deals,
+          locale: 'en',
+          initialResults,
+        }),
+        'en'
+      );
+      assert.doesNotMatch(
+        hiddenHtml,
+        /data-testid="deals-ai-triage-ask-claw-btn"/
+      );
+
+      process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = 'true';
+      const shownEn = renderWithProviders(
+        React.createElement(DealsAiTriage, {
+          genuineDeals: deals,
+          locale: 'en',
+          initialResults,
+        }),
+        'en'
+      );
+      assert.match(shownEn, /data-testid="deals-ai-triage-ask-claw-btn"/);
+      assert.match(shownEn, /Ask DOS Claw about these deals/);
+      assert.equal(TEN_POINT_RE.test(shownEn), false);
+      assert.equal(EM_EN_DASH_RE.test(shownEn), false);
+
+      const shownVi = renderWithProviders(
+        React.createElement(DealsAiTriage, {
+          genuineDeals: deals,
+          locale: 'vi',
+          initialResults,
+        }),
+        'vi'
+      );
+      assert.match(shownVi, /Hỏi DOS Claw về các deal này/);
+      assert.equal(TEN_POINT_RE.test(shownVi), false);
+      assert.equal(EM_EN_DASH_RE.test(shownVi), false);
+
+      const builtPrompt = buildDealsTriageClawPrompt({
+        entries: deals,
+        resultsBySlug: initialResults,
+        locale: 'en',
+      });
+      assert.ok(builtPrompt);
+      assert.equal(openAssistantWithPrompt(builtPrompt), true);
+      assert.equal(consumeAssistantPendingPrompt(), builtPrompt);
+    } finally {
+      resetAssistantStoreForTests();
+      if (prevEnv === undefined) {
+        delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      } else {
+        process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = prevEnv;
+      }
+    }
   });
 });

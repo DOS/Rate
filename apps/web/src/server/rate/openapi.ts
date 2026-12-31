@@ -8624,7 +8624,7 @@ function buildBaseRateOpenApiSpec(
           operationId: 'getBuyOrWaitAdvice',
           summary: 'Deterministic AI Buy-or-Wait timing advisor for a product',
           description:
-            'Evaluates EU Omnibus 30-day prior price-floor certification, 90-day cycle percentile, fake-strikethrough audit, review trust status, and verified in-stock offer depth to emit a deterministic timing verdict (`buy_now`, `good_price`, `wait_for_drop`, or `avoid_inflated`) with honest `insufficient_data` degradation when verified price history is shorter than 30 days or has a blackout gap. Limited to 60 requests per minute per client IP.',
+            'Evaluates EU Omnibus 30-day prior price-floor certification, 90-day cycle percentile, fake-strikethrough audit, review trust status, and verified in-stock offer depth to emit a deterministic timing verdict (`buy_now`, `good_price`, `wait_for_drop`, or `avoid_inflated`) with honest `insufficient_data` degradation when verified price history is shorter than 30 days or has a blackout gap. Returns JSON (`format=json`) or Markdown (`format=markdown`). When `format` is omitted, requests sending `Accept: text/markdown` (with RFC 9110 q > 0 and strictly higher than any explicit `application/json` or `text/html` quality; ties default to `json`) receive Markdown; explicit `format` always takes precedence, and 200 responses emit `Vary: Accept` for cache safety. Every Rate link uses the canonical `https://rate.vn` origin, all ratings use the 5-star scale, and all text uses ASCII hyphens only. Limited to 60 requests per minute per client IP.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -8650,11 +8650,23 @@ function buildBaseRateOpenApiSpec(
                 default: 'vi',
               },
             },
+            {
+              name: 'format',
+              in: 'query',
+              required: false,
+              description:
+                'Response format (`json` or `markdown`). When omitted, negotiates `markdown` when `Accept: text/markdown` has q > 0 and strictly exceeds any explicit `application/json` or `text/html` quality (ties default to `json`); otherwise defaults to `json`. Explicit `format` always overrides `Accept`.',
+              schema: {
+                type: 'string',
+                enum: ['json', 'markdown'],
+                default: 'json',
+              },
+            },
           ],
           responses: {
             '200': {
               description:
-                'Buy-or-wait timing verdict, confidence band, suggested target price in VND (null when insufficient data), rationale bullets, and supporting signals.',
+                'Buy-or-wait timing verdict, confidence band, suggested target price in VND (null when insufficient data), rationale bullets, and supporting signals in JSON (`application/json`) or Markdown (`text/markdown`) format.',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=120, stale-while-revalidate=300',
@@ -8688,26 +8700,65 @@ function buildBaseRateOpenApiSpec(
                     'Structured RFC RateLimit-Policy header advertising the 60 req/min quota and window duration in seconds.',
                   schema: { type: 'string', example: '60;w=60' },
                 },
-                'Access-Control-Expose-Headers': {
+                Vary: {
                   description:
-                    'Response headers readable by cross-origin browser clients.',
+                    'Indicates response representation negotiation varies on `Accept` (emitted on both JSON and Markdown 200 responses).',
                   schema: {
                     type: 'string',
-                    example: PUBLIC_API_BASE_EXPOSE_HEADERS,
+                    example: 'Accept',
+                  },
+                },
+                'Content-Signal': {
+                  description:
+                    'Machine-readable AI content usage signal (emitted on both `format=json` and `format=markdown` 200 responses and `OPTIONS`).',
+                  schema: {
+                    type: 'string',
+                    example: 'ai-train=yes, search=yes, ai-input=yes',
+                  },
+                },
+                'X-Markdown-Tokens': {
+                  description:
+                    'Approximate LLM token count estimate for the Markdown response body (emitted on `format=markdown` and `Accept: text/markdown`-negotiated Markdown 200 responses).',
+                  schema: { type: 'integer', example: 240 },
+                },
+                'X-Robots-Tag': {
+                  description:
+                    'Prevents search engines from indexing API responses (`noindex`; applied explicitly by the route handler on Markdown 200 responses).',
+                  schema: {
+                    type: 'string',
+                    example: 'noindex',
+                  },
+                },
+                'Access-Control-Expose-Headers': {
+                  description: `Response headers readable by cross-origin browser clients. Both \`format=json\` and \`format=markdown\` 200 responses (plus \`OPTIONS\`) emit \`${PUBLIC_API_MARKDOWN_EXPOSE_HEADERS}\`, including \`Content-Signal\` and \`X-Markdown-Tokens\`.`,
+                  schema: {
+                    type: 'string',
+                    example: PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
                   },
                 },
               },
-              content: jsonBody({
-                type: 'object',
-                required: ['ok', 'data'],
-                properties: {
-                  ok: { type: 'boolean', example: true },
-                  data: { $ref: '#/components/schemas/BuyOrWaitResult' },
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: ['ok', 'data'],
+                    properties: {
+                      ok: { type: 'boolean', example: true },
+                      data: { $ref: '#/components/schemas/BuyOrWaitResult' },
+                    },
+                  },
                 },
-              }),
+                'text/markdown': {
+                  schema: {
+                    type: 'string',
+                    description:
+                      'Compact Markdown buy-or-wait verdict with canonical https://rate.vn citation, observedAt timestamp, 5-star rating scale notice, and ASCII hyphens.',
+                  },
+                },
+              },
             },
             '400': publicActiveLimitErrorResponse(
-              'Missing, duplicate, or invalid `slug` or `locale` query parameter (`INVALID_QUERY`, `INVALID_SLUG`, or `INVALID_LOCALE`).',
+              'Missing, duplicate, or invalid `slug`, `locale`, or `format` query parameter (`INVALID_QUERY`, `INVALID_SLUG`, `INVALID_LOCALE`, or `INVALID_FORMAT`).',
               60,
               60
             ),

@@ -25,7 +25,9 @@ import WatchlistAiAdvisor, {
   buildAdvisorComboSelection,
   buildWatchlistPrioritizePrompt,
   clampAdvisorConcurrency,
+  filterAdvisorEntries,
   formatDeltaVsPriorFloor,
+  getFailedEligibleAdvisorItems,
   isAdvisorTargetSyncEligible,
   parseBuyOrWaitApiPayload,
   partitionAdvisorItems,
@@ -910,7 +912,15 @@ describe('WatchlistAiAdvisor Wave 192 blocker regressions (DOS/Rate#6005)', () =
     );
     assert.match(html, /data-testid="ai-advisor-insufficient-insuff-a"/);
     assert.match(html, /data-testid="ai-advisor-insufficient-insuff-b"/);
-    assert.doesNotMatch(html, /Good price/);
+    assert.match(html, /data-testid="ai-advisor-filter-insufficient_data"/);
+    assert.match(html, /Insufficient data \(2\)/);
+    assert.match(html, /All \(2\)/);
+    // Filter pills show Good price (0), while the item cards never show verdict badge/hint.
+    const resultsIdx = html.indexOf('data-testid="ai-advisor-results"');
+    assert.ok(resultsIdx >= 0);
+    const resultsHtml = html.slice(resultsIdx);
+    assert.doesNotMatch(resultsHtml, /Good price/);
+    assert.doesNotMatch(resultsHtml, /Buy now/);
     assert.doesNotMatch(html, /Near 30\/90-day floor/);
     assert.match(html, /90-day percentile/);
     assert.match(html, /8d \/ 4 samples/);
@@ -1210,21 +1220,23 @@ describe('WatchlistAiAdvisor Wave 192 blocker regressions (DOS/Rate#6005)', () =
     assert.match(html, /first 5 of 7 eligible items/);
   });
 
-  it('[P2] makes auto-start StrictMode-restartable and resets activeBucket on full rescans', () => {
+  it('[P2] makes auto-start StrictMode-restartable, locale-scoped, and resets activeBucket on full rescans', () => {
     const src = readFileSync(advisorPath, 'utf8');
     // Non-append rescan resets activeBucket to 'all'
     assert.match(
       src,
       /if \(!options\?\.append\)\s*\{\s*setActiveBucket\('all'\);/
     );
-    // Auto-start resets autoStartedRef on cleanup before completion
+    // Auto-start tracks advisorLocale instead of a plain boolean
     assert.match(
       src,
-      /autoStartCompletedRef\.current = false|autoStartCompletedRef = useRef\(false\)/
+      /autoStartCompletedRef = useRef<WatchlistAiAdvisorLocale \| null>\(null\)/
     );
+    assert.match(src, /autoStartCompletedRef\.current === advisorLocale/);
+    assert.match(src, /autoStartCompletedRef\.current !== targetLocale/);
     assert.match(
       src,
-      /if \(!autoStartCompletedRef\.current\)\s*\{\s*autoStartedRef\.current = false;\s*stopActiveScan\(\);/
+      /autoStartedRef\.current === targetLocale[\s\S]{0,80}autoStartedRef\.current = null;[\s\S]{0,80}stopActiveScan\(\);/
     );
   });
 });
@@ -1589,5 +1601,239 @@ describe('WatchlistAiAdvisor Wave 194 DOS Claw handoff & metadata-safe bulk appl
         process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = prevEnv;
       }
     }
+  });
+});
+
+describe('WatchlistAiAdvisor Wave 261 state/UX fixes (DOS/Rate#7042)', () => {
+  it('filters errorCount and failedEligible to current eligible slugs so removed items clear phantom errors', () => {
+    const remainingOk = makeAdvisorItem('keep-ok');
+    const remainingErr = makeAdvisorItem('keep-err');
+    const errors: Record<string, string> = {
+      'keep-err': 'Rate limit reached.',
+      'removed-err': 'Server timeout.',
+    };
+
+    const failed = getFailedEligibleAdvisorItems(
+      [remainingOk, remainingErr],
+      errors
+    );
+    assert.deepEqual(
+      failed.map((entry) => entry.item.slug),
+      ['keep-err']
+    );
+
+    // When all failed items have been removed from eligible, error banner disappears
+    // and All (N) reflects only current eligible items.
+    const htmlCleared = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items: [remainingOk],
+        locale: 'en',
+        initialResults: {
+          'keep-ok': makeBuyOrWaitResult('keep-ok', { verdict: 'buy_now' }),
+        },
+        initialErrors: {
+          'removed-err': 'Server timeout.',
+        },
+      }),
+      'en'
+    );
+    assert.doesNotMatch(htmlCleared, /data-testid="ai-advisor-error-summary"/);
+    assert.doesNotMatch(
+      htmlCleared,
+      /data-testid="ai-advisor-retry-failed-btn"/
+    );
+    assert.match(htmlCleared, /All \(1\)/);
+
+    // Mixed eligible + removed error only counts the eligible failure in banner and All (N).
+    const htmlScoped = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items: [remainingOk, remainingErr],
+        locale: 'en',
+        initialResults: {
+          'keep-ok': makeBuyOrWaitResult('keep-ok', { verdict: 'buy_now' }),
+        },
+        initialErrors: errors,
+      }),
+      'en'
+    );
+    assert.match(htmlScoped, /1 item\(s\) failed to load/);
+    assert.match(htmlScoped, /All \(2\)/);
+  });
+
+  it('renders bulk retry button inside error summary with accessible loading attributes and scoped append retry', () => {
+    const items = [
+      makeAdvisorItem('ok-item'),
+      makeAdvisorItem('fail-a'),
+      makeAdvisorItem('fail-b'),
+    ];
+    const htmlEn = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items,
+        locale: 'en',
+        initialResults: {
+          'ok-item': makeBuyOrWaitResult('ok-item', { verdict: 'good_price' }),
+        },
+        initialErrors: {
+          'fail-a': 'Network error.',
+          'fail-b': 'Rate limit reached.',
+          'removed-c': 'Gone.',
+        },
+      }),
+      'en'
+    );
+
+    const summaryStart = htmlEn.indexOf(
+      'data-testid="ai-advisor-error-summary"'
+    );
+    const summaryEnd = htmlEn.indexOf('data-testid="ai-advisor-filters"');
+    assert.ok(summaryStart >= 0 && summaryEnd > summaryStart);
+    const summaryHtml = htmlEn.slice(summaryStart, summaryEnd);
+    assert.match(summaryHtml, /data-testid="ai-advisor-retry-failed-btn"/);
+    assert.match(summaryHtml, /type="button"/);
+    assert.match(summaryHtml, /aria-disabled="false"/);
+    assert.match(summaryHtml, /min-h-11/);
+    assert.match(summaryHtml, /sm:min-h-9/);
+    assert.match(summaryHtml, /Retry failed \(2\)/);
+
+    const htmlVi = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items,
+        locale: 'vi',
+        initialErrors: {
+          'fail-a': 'Lỗi mạng.',
+        },
+      }),
+      'vi'
+    );
+    assert.match(htmlVi, /Thử lại mục lỗi \(1\)/);
+    assert.equal(EM_EN_DASH_RE.test(htmlVi), false);
+
+    const src = readFileSync(advisorPath, 'utf8');
+    assert.match(src, /aria-disabled=\{status === 'running'\}/);
+    assert.match(
+      src,
+      /runAnalysis\(failedEligible,\s*\{\s*forceRefresh:\s*true,\s*append:\s*true,?\s*\}\)/
+    );
+    // Append retries keep existing errors until each item resolves ok/skip_pct so Cancel
+    // never drops unfinished items and aria-disabled stays visible while retrying.
+    assert.doesNotMatch(
+      src,
+      /if \(!options\?\.append\)[\s\S]{0,300}\}\s*else\s*\{\s*setErrors\(/
+    );
+    assert.match(
+      src,
+      /if \(outcome\.kind === 'ok'\)[\s\S]{0,350}setErrors\(\(prev\) => \{\s*if \(!Object\.hasOwn\(prev, slug\)\) return prev;/
+    );
+    assert.match(
+      src,
+      /else if \(outcome\.kind === 'skip_pct'\) \{\s*setErrors\(\(prev\) => \{\s*if \(!Object\.hasOwn\(prev, slug\)\) return prev;/
+    );
+  });
+
+  it('shows filter pills when all results are insufficientData and filters the insufficient_data bucket', () => {
+    const items = [
+      makeAdvisorItem('buy-item'),
+      makeAdvisorItem('insuff-1'),
+      makeAdvisorItem('insuff-2'),
+    ];
+    const results: Record<string, BuyOrWaitResult> = {
+      'buy-item': makeBuyOrWaitResult('buy-item', { verdict: 'buy_now' }),
+      'insuff-1': makeBuyOrWaitResult('insuff-1', {
+        verdict: 'buy_now',
+        insufficientData: true,
+      }),
+      'insuff-2': makeBuyOrWaitResult('insuff-2', {
+        verdict: 'good_price',
+        insufficientData: true,
+      }),
+    };
+    const errors: Record<string, string> = {};
+
+    const onlyInsuff = filterAdvisorEntries({
+      eligible: items,
+      results,
+      errors,
+      activeBucket: 'insufficient_data',
+      status: 'done',
+    });
+    assert.deepEqual(
+      onlyInsuff.map((entry) => entry.item.slug),
+      ['insuff-1', 'insuff-2']
+    );
+
+    const onlyBuyNow = filterAdvisorEntries({
+      eligible: items,
+      results,
+      errors,
+      activeBucket: 'buy_now',
+      status: 'done',
+    });
+    assert.deepEqual(
+      onlyBuyNow.map((entry) => entry.item.slug),
+      ['buy-item']
+    );
+
+    const allOnlyInsuffHtml = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items: [makeAdvisorItem('insuff-1')],
+        locale: 'vi',
+        initialResults: {
+          'insuff-1': results['insuff-1']!,
+        },
+      }),
+      'vi'
+    );
+    assert.match(allOnlyInsuffHtml, /data-testid="ai-advisor-filters"/);
+    assert.match(
+      allOnlyInsuffHtml,
+      /data-testid="ai-advisor-filter-insufficient_data"/
+    );
+    assert.match(allOnlyInsuffHtml, /Chưa đủ dữ liệu \(1\)/);
+    assert.match(allOnlyInsuffHtml, /Tất cả \(1\)/);
+    assert.equal(EM_EN_DASH_RE.test(allOnlyInsuffHtml), false);
+
+    // Mixed view also renders insufficient_data pill alongside verdict counts.
+    const mixedHtml = renderWithProviders(
+      React.createElement(WatchlistAiAdvisor, {
+        items,
+        locale: 'en',
+        initialResults: results,
+      }),
+      'en'
+    );
+    assert.match(
+      mixedHtml,
+      /data-testid="ai-advisor-filter-insufficient_data"/
+    );
+    assert.match(mixedHtml, /Insufficient data \(2\)/);
+    assert.match(mixedHtml, /Buy now \(1\)/);
+    assert.match(mixedHtml, /All \(3\)/);
+  });
+
+  it('tracks advisorLocale in autoStartCompletedRef and updates it on cancel for vi <-> en re-scans', () => {
+    const src = readFileSync(advisorPath, 'utf8');
+    assert.match(
+      src,
+      /const autoStartedRef = useRef<WatchlistAiAdvisorLocale \| null>\(null\);/
+    );
+    assert.match(
+      src,
+      /const autoStartCompletedRef = useRef<WatchlistAiAdvisorLocale \| null>\(null\);/
+    );
+    // Clear previous completed locale when starting a new locale scan so vi -> en -> vi
+    // cannot abort en and stall in running state.
+    assert.match(
+      src,
+      /const targetLocale = advisorLocale;\s*autoStartCompletedRef\.current = null;\s*autoStartedRef\.current = targetLocale;/
+    );
+    assert.match(src, /autoStartCompletedRef\.current = targetLocale;/);
+    assert.match(
+      src,
+      /handleCancelScan = useCallback\(\(\) => \{\s*autoStartCompletedRef\.current = advisorLocale;/
+    );
+    assert.match(
+      src,
+      /\[advisorLocale, autoStart, runAnalysis, stopActiveScan\]/
+    );
   });
 });

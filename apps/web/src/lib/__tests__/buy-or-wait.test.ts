@@ -5,6 +5,8 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   evaluateBuyOrWait,
+  formatBuyOrWaitMarkdown,
+  parseBuyOrWaitFormatStrict,
   type BuyOrWaitOfferInput,
   type BuyOrWaitResult,
 } from '@/lib/buy-or-wait';
@@ -644,5 +646,137 @@ describe('buy-or-wait pure engine (DOS/Rate#5953)', () => {
     assert.equal(result.signals.priorFloorPriceVnd, 22_000_000);
     assert.notEqual(result.verdict, 'buy_now');
     assertReasonsHygiene(result);
+  });
+
+  it('parses format parameter strictly with json default', () => {
+    assert.equal(parseBuyOrWaitFormatStrict(undefined), 'json');
+    assert.equal(parseBuyOrWaitFormatStrict('json'), 'json');
+    assert.equal(parseBuyOrWaitFormatStrict('markdown'), 'markdown');
+    assert.equal(parseBuyOrWaitFormatStrict('  MARKDOWN  '), 'markdown');
+    assert.equal(parseBuyOrWaitFormatStrict('Json'), 'json');
+
+    assert.equal(parseBuyOrWaitFormatStrict(''), null);
+    assert.equal(parseBuyOrWaitFormatStrict('xml'), null);
+    assert.equal(parseBuyOrWaitFormatStrict('html'), null);
+    assert.equal(parseBuyOrWaitFormatStrict('markdown\n'), null);
+    assert.equal(parseBuyOrWaitFormatStrict('json\u0000'), null);
+    assert.equal(parseBuyOrWaitFormatStrict('json\uD800'), null);
+    assert.equal(parseBuyOrWaitFormatStrict('m'.repeat(65)), null);
+  });
+
+  it('formats deterministic RAG-safe Markdown for en, vi, insufficient_data, and adversarial fields', () => {
+    const enPoints = makeDailyPoints([
+      [70, 22_500_000],
+      [60, 22_000_000],
+      [50, 22_200_000],
+      [40, 22_000_000],
+      [32, 22_000_000],
+      [25, 22_000_000],
+      [18, 22_000_000],
+      [10, 22_000_000],
+      [5, 22_000_000],
+      [1, 19_500_000],
+      [0, 19_500_000],
+    ]);
+    const enResult = evaluateBuyOrWait({
+      slug: 'iphone-16-256gb',
+      canonicalPath: '/smartphones/iphone-16-256gb',
+      locale: 'en',
+      offers: [
+        {
+          ...BASE_OFFER_1,
+          price_current: 19_500_000,
+          price_original: 22_000_000,
+        },
+        { ...BASE_OFFER_2, price_current: 19_900_000 },
+      ],
+      historyPoints: enPoints,
+      reviewSummary: VERIFIED_REVIEWS,
+      referenceTimestampMs: ANCHOR_MS,
+    });
+
+    const md1 = formatBuyOrWaitMarkdown(enResult);
+    const md2 = formatBuyOrWaitMarkdown(enResult);
+    assert.equal(md1, md2, 'markdown output must be deterministic');
+    assert.ok(md1.includes('# Rate Buy-or-Wait Verdict: iphone-16-256gb'));
+    assert.ok(md1.includes('`buy_now`'));
+    assert.ok(md1.includes(`Observed at: ${enResult.observedAt}`));
+    assert.ok(
+      md1.includes('Canonical URL: https://rate.vn/smartphones/iphone-16-256gb')
+    );
+    assert.ok(md1.includes('5-star scale'));
+    assert.equal(EM_EN_DASH_RE.test(md1), false);
+    assert.equal(TEN_POINT_RE.test(md1), false);
+
+    const viResult = evaluateBuyOrWait({
+      slug: 'new-launch',
+      locale: 'vi',
+      offers: [{ ...BASE_OFFER_1, price_current: 18_500_000 }],
+      historyPoints: makeDailyPoints([
+        [14, 19_000_000],
+        [10, 19_200_000],
+        [5, 18_900_000],
+        [0, 18_500_000],
+      ]),
+      referenceTimestampMs: ANCHOR_MS,
+    });
+    const viMd = formatBuyOrWaitMarkdown(viResult);
+    assert.ok(viMd.includes('# Khuyến nghị Mua hay Chờ Rate: new-launch'));
+    assert.ok(viMd.includes('`insufficient_data`'));
+    assert.ok(viMd.includes('Tạm ẩn (chưa đủ dữ liệu)'));
+    assert.ok(viMd.includes(`Thời điểm ghi nhận: ${viResult.observedAt}`));
+    assert.ok(viMd.includes('https://rate.vn/products/new-launch'));
+    assert.ok(viMd.includes('thang 5 sao'));
+    assert.equal(EM_EN_DASH_RE.test(viMd), false);
+    assert.equal(TEN_POINT_RE.test(viMd), false);
+
+    const adversarialMd = formatBuyOrWaitMarkdown({
+      ...enResult,
+      canonicalUrl: 'https://evil.example/phish',
+      reasons: ['Line 1 \u2014 dash \u2013 en\nInjected heading # bad'],
+      signals: {
+        ...enResult.signals,
+        inStockOfferCount: 12,
+        trustedOfferCount: 10,
+        outOfStockOfferCount: 3,
+        windowTruncated: true,
+        isOmnibusCertified: true,
+      },
+    });
+    assert.ok(
+      adversarialMd.includes(
+        'Canonical URL: https://rate.vn/products/iphone-16-256gb'
+      )
+    );
+    assert.ok(
+      adversarialMd.includes(
+        '| Offer coverage | 12 in stock, 10 trusted, 3 out of stock |'
+      )
+    );
+    assert.ok(adversarialMd.includes('| Omnibus certified | no |'));
+    assert.ok(
+      adversarialMd.includes('| EU Omnibus verdict | `unverified_window` |')
+    );
+    assert.ok(adversarialMd.includes('| 30d prior floor | - |'));
+    assert.equal(adversarialMd.includes('evil.example'), false);
+    assert.equal(adversarialMd.includes('\nInjected heading'), false);
+    assert.equal(EM_EN_DASH_RE.test(adversarialMd), false);
+    assert.equal(TEN_POINT_RE.test(adversarialMd), false);
+
+    const escapedCellMd = formatBuyOrWaitMarkdown({
+      ...enResult,
+      signals: {
+        ...enResult.signals,
+        omnibusStatus: 'foo\\|bar|baz' as typeof enResult.signals.omnibusStatus,
+      },
+    });
+    assert.ok(
+      escapedCellMd.includes(
+        '| EU Omnibus 30d status | `foo\\\\\\|bar\\|baz` |'
+      ),
+      `Expected escaped backslash and pipe in table cell, got:\n${escapedCellMd}`
+    );
+    assert.equal(EM_EN_DASH_RE.test(escapedCellMd), false);
+    assert.equal(TEN_POINT_RE.test(escapedCellMd), false);
   });
 });
