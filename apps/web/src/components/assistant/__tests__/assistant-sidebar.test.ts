@@ -1857,6 +1857,7 @@ async function main(): Promise<void> {
   testKeyboardShortcutAndViewportOffset();
   testOverlayVsPushBreakpoint6925();
   testOverlayNativeDialog6950();
+  testPushEscapeAndScrollDeps6964();
   testPageContextExtractionAndQuickPrompts();
   testSafeMarkdownAndLinkSanitizer();
   testSseParserAndErrorClassifier();
@@ -2990,6 +2991,27 @@ function testOverlayNativeDialog6950(): void {
   assert.match(
     sidebarSrc,
     /if \(!isDesktop\) return;\s*const onKeyDown = \(event: KeyboardEvent\) => \{\s*if \(event\.key !== 'Escape'\) return;/
+  );
+}
+
+function testPushEscapeAndScrollDeps6964(): void {
+  const sidebarSrc = readFileSync(
+    join(assistantDir, 'AssistantSidebar.tsx'),
+    'utf8'
+  );
+
+  // Push-mode Escape handler must bail out before preventDefault() or closing
+  // when already defaultPrevented or when a modal <dialog> is open.
+  assert.match(
+    sidebarSrc,
+    /if \(!isDesktop\) return;\s*const onKeyDown = \(event: KeyboardEvent\) => \{\s*if \(event\.key !== 'Escape'\) return;\s*if \(event\.defaultPrevented\) return;\s*try \{\s*if \(document\.querySelector\('dialog:modal'\)\) return;\s*\} catch \{[^}]*\}\s*event\.preventDefault\(\);\s*if \(!handleDismissInlineOverlay\(\)\) \{\s*handleClose\(\);\s*\}/
+  );
+
+  // Auto-scroll effect must include isDesktop so switching across 1680px
+  // keeps the latest message scrolled into view.
+  assert.match(
+    sidebarSrc,
+    /const el = bodyRef\.current;\s*if \(!el\) return;\s*try \{\s*el\.scrollTop = el\.scrollHeight;\s*\} catch \{[^}]*\}\s*\}, \[messages, streaming, notice, isDesktop\]\);/
   );
 }
 

@@ -4850,6 +4850,12 @@ export default function AssistantSidebar({
     if (!isDesktop) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      if (event.defaultPrevented) return;
+      try {
+        if (document.querySelector('dialog:modal')) return;
+      } catch {
+        // Ignore unsupported :modal selector errors in legacy engines.
+      }
       event.preventDefault();
       if (!handleDismissInlineOverlay()) {
         handleClose();
@@ -4870,7 +4876,7 @@ export default function AssistantSidebar({
     } catch {
       // Ignore scroll errors.
     }
-  }, [messages, streaming, notice]);
+  }, [messages, streaming, notice, isDesktop]);
 
   const persistSessionId = useCallback((sid: string | null) => {
     sessionIdRef.current = sid;
