@@ -8,7 +8,7 @@ import { expect, test } from '@playwright/test';
 const PRODUCT = '/smartphones/iphone-16-pro-max-256gb';
 const COPY = {
   vi: {
-    radar: /(Dưới giá trung bình|Đáy giá đa sàn)\s*\(-4,9%\)/,
+    radar: /(Dưới giá trung vị|Đáy giá đa sàn)\s*\(-4,9%\)/,
     tier: /^(Độ tin cậy|Ít mẫu kiểm chứng|Chưa đủ mẫu kiểm chứng)/,
   },
   en: {
