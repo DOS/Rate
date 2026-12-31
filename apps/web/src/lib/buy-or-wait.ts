@@ -1309,7 +1309,9 @@ function sanitizeMarkdownText(raw: unknown, maxLen = 400): string {
 }
 
 function sanitizeMarkdownCell(raw: unknown, maxLen = 160): string {
-  return sanitizeMarkdownText(raw, maxLen).replace(/\|/g, '\\|');
+  return sanitizeMarkdownText(raw, maxLen)
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|');
 }
 
 function toSafeCanonicalRateUrl(rawUrl: unknown, slug: string): string {
