@@ -3,6 +3,8 @@ import {
   isCanonicalTrayCategorySlug,
   sanitizeTraySlug,
 } from '@/components/compare/compare-tray';
+import type { CanonicalCategorySlug } from '@/lib/canonical-category-slugs';
+import { isNonRetailCategoryOrEntity } from '@/lib/category-entity-slugs';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -284,7 +286,7 @@ export function extractAssistantPageContext(
     if (catParam && isCanonicalTrayCategorySlug(catParam.toLowerCase())) {
       category = catParam.toLowerCase();
     }
-  } else if (first === 'mcp') {
+  } else if (first === 'mcp' || first === 'developers') {
     pageType = 'mcp';
   } else if (first === 'businesses') {
     pageType = 'business';
@@ -718,12 +720,12 @@ export function parseVersusSlugLabels(
 }
 
 const PROMPT_CATEGORY_LABELS: Readonly<
-  Record<AssistantLocale, Readonly<Record<string, string>>>
+  Record<AssistantLocale, Readonly<Record<CanonicalCategorySlug, string>>>
 > = {
   vi: {
     smartphones: 'điện thoại',
-    laptops: 'laptop',
     tablets: 'máy tính bảng',
+    laptops: 'laptop',
     smartwatches: 'đồng hồ thông minh',
     earbuds: 'tai nghe',
     tvs: 'TV',
@@ -733,11 +735,37 @@ const PROMPT_CATEGORY_LABELS: Readonly<
     refrigerators: 'tủ lạnh',
     'washing-machines': 'máy giặt',
     'air-purifiers': 'máy lọc không khí',
+    'bank-savings': 'gói tiết kiệm ngân hàng',
+    'internet-telecom': 'gói internet và viễn thông',
+    supplements: 'thực phẩm chức năng',
+    cosmetics: 'mỹ phẩm',
+    'mother-baby': 'sản phẩm mẹ và bé',
+    restaurants: 'nhà hàng',
+    cafes: 'quán cà phê',
+    hotels: 'khách sạn',
+    homestays: 'homestay',
+    'dental-clinics': 'nha khoa',
+    'gyms-fitness': 'phòng gym',
+    'spas-aesthetics': 'spa và thẩm mỹ',
+    'english-centers': 'trung tâm tiếng Anh',
+    'credit-cards': 'thẻ tín dụng',
+    'vps-hosting': 'VPS và hosting',
+    'real-estate-projects': 'dự án bất động sản',
+    'real-estate-developers': 'chủ đầu tư bất động sản',
+    'real-estate-contractors': 'nhà thầu xây dựng',
+    'property-management': 'đơn vị quản lý vận hành',
+    chains: 'chuỗi thương hiệu',
+    banks: 'ngân hàng',
+    'bank-branches': 'chi nhánh ngân hàng',
+    'hosting-providers': 'nhà cung cấp hosting và cloud',
+    'telecom-providers': 'nhà mạng và viễn thông',
+    'hospitals-clinics': 'bệnh viện và phòng khám',
+    schools: 'trường học',
   },
   en: {
     smartphones: 'smartphones',
-    laptops: 'laptops',
     tablets: 'tablets',
+    laptops: 'laptops',
     smartwatches: 'smartwatches',
     earbuds: 'earbuds',
     tvs: 'TVs',
@@ -747,6 +775,32 @@ const PROMPT_CATEGORY_LABELS: Readonly<
     refrigerators: 'refrigerators',
     'washing-machines': 'washing machines',
     'air-purifiers': 'air purifiers',
+    'bank-savings': 'bank savings',
+    'internet-telecom': 'internet and telecom plans',
+    supplements: 'supplements',
+    cosmetics: 'cosmetics',
+    'mother-baby': 'mother and baby items',
+    restaurants: 'restaurants',
+    cafes: 'cafes',
+    hotels: 'hotels',
+    homestays: 'homestays',
+    'dental-clinics': 'dental clinics',
+    'gyms-fitness': 'gyms and fitness centers',
+    'spas-aesthetics': 'spas and aesthetic clinics',
+    'english-centers': 'English centers',
+    'credit-cards': 'credit cards',
+    'vps-hosting': 'VPS and hosting plans',
+    'real-estate-projects': 'real estate projects',
+    'real-estate-developers': 'real estate developers',
+    'real-estate-contractors': 'construction contractors',
+    'property-management': 'property management firms',
+    chains: 'brand chains',
+    banks: 'banks',
+    'bank-branches': 'bank branches',
+    'hosting-providers': 'hosting providers',
+    'telecom-providers': 'telecom providers',
+    'hospitals-clinics': 'hospitals and clinics',
+    schools: 'schools',
   },
 };
 
@@ -770,7 +824,9 @@ function resolvePromptCategoryLabel(
   const key = sanitizeInlineText(category, 48, false).toLowerCase();
   if (!key || UNSAFE_OBJECT_KEYS.has(key)) return undefined;
   const table = PROMPT_CATEGORY_LABELS[locale];
-  return Object.hasOwn(table, key) ? table[key] : sanitizePromptEntity(key);
+  return Object.hasOwn(table, key)
+    ? table[key as CanonicalCategorySlug]
+    : sanitizePromptEntity(key);
 }
 
 function resolvePromptCompareCount(ctx: AssistantPageContext): number | null {
@@ -803,6 +859,7 @@ export function getAssistantQuickPrompts(
   const base = QUICK_PROMPTS[ctx.locale][ctx.pageType];
   const entity = sanitizePromptEntity(ctx.title);
   const catLabel = resolvePromptCategoryLabel(ctx.category, ctx.locale);
+  const isNonRetail = isNonRetailCategoryOrEntity(ctx.category);
   const compareCount = resolvePromptCompareCount(ctx);
   const versusPair =
     ctx.pageType === 'compare' ? parseVersusSlugLabels(ctx.slug) : null;
@@ -810,6 +867,32 @@ export function getAssistantQuickPrompts(
   if (ctx.locale === 'en') {
     switch (ctx.pageType) {
       case 'pdv':
+        if (isNonRetail) {
+          if (entity) {
+            return [
+              boundQuickPrompt(
+                `Are the 5-star reviews for ${entity} authentic or seeded?`
+              ),
+              boundQuickPrompt(
+                `Summarize real customer pros and cons for ${entity}`
+              ),
+              boundQuickPrompt(
+                `Compare ${entity}'s trust and service quality against rivals`
+              ),
+            ];
+          }
+          return [
+            boundQuickPrompt(
+              'Are the 5-star reviews here authentic or seeded?'
+            ),
+            boundQuickPrompt(
+              'Summarize real customer pros and cons for this place or service'
+            ),
+            boundQuickPrompt(
+              'Compare trust and service quality against similar alternatives'
+            ),
+          ];
+        }
         if (entity) {
           return [
             boundQuickPrompt(
@@ -825,6 +908,44 @@ export function getAssistantQuickPrompts(
         }
         return base;
       case 'compare': {
+        if (isNonRetail) {
+          if (versusPair) {
+            const [labelA, labelB] = versusPair;
+            return [
+              boundQuickPrompt(
+                `Compare ${labelA} vs ${labelB}: which has better quality and trust?`
+              ),
+              boundQuickPrompt(
+                `Compare 5-star review authenticity: ${labelA} vs ${labelB}`
+              ),
+              boundQuickPrompt(
+                `Summarize pros and cons of ${labelA} vs ${labelB}`
+              ),
+            ];
+          }
+          const p0 =
+            compareCount !== null
+              ? boundQuickPrompt(
+                  `Which of these ${compareCount} options is most trustworthy?`
+                )
+              : boundQuickPrompt(
+                  'Which option here has the best quality and trust?'
+                );
+          const p2 = catLabel
+            ? boundQuickPrompt(
+                `Which ${catLabel} option has the strongest trust profile?`
+              )
+            : boundQuickPrompt(
+                'Compare trust and service quality against alternatives'
+              );
+          return [
+            p0,
+            boundQuickPrompt(
+              'Compare 5-star review authenticity and real pros and cons'
+            ),
+            p2,
+          ];
+        }
         if (versusPair) {
           const [labelA, labelB] = versusPair;
           return [
@@ -853,6 +974,20 @@ export function getAssistantQuickPrompts(
         return [p0, base[1], p2];
       }
       case 'category':
+        if (isNonRetail) {
+          const target = catLabel ?? 'options in this category';
+          return [
+            boundQuickPrompt(
+              `Which ${target} earn the most authentic 5-star reviews?`
+            ),
+            boundQuickPrompt(
+              `Summarize common pros and cons across top ${target}`
+            ),
+            boundQuickPrompt(
+              `Compare trust and quality among leading ${target}`
+            ),
+          ];
+        }
         if (catLabel) {
           return [
             boundQuickPrompt(`Recommend the top 3 ${catLabel} picks right now`),
@@ -866,6 +1001,20 @@ export function getAssistantQuickPrompts(
         }
         return base;
       case 'leaderboard':
+        if (isNonRetail) {
+          const target = catLabel ?? 'ranked options';
+          return [
+            boundQuickPrompt(
+              `Explain the quality pros and cons of the top ${target}`
+            ),
+            boundQuickPrompt(
+              `Which ${target} have the most authentic 5-star reviews?`
+            ),
+            boundQuickPrompt(
+              `Compare trust and consistency among the top ${target}`
+            ),
+          ];
+        }
         if (catLabel) {
           return [
             boundQuickPrompt(
@@ -946,6 +1095,32 @@ export function getAssistantQuickPrompts(
 
   switch (ctx.pageType) {
     case 'pdv':
+      if (isNonRetail) {
+        if (entity) {
+          return [
+            boundQuickPrompt(
+              `Đánh giá 5 sao của ${entity} có thật hay bị seeding?`
+            ),
+            boundQuickPrompt(
+              `Tóm tắt ưu nhược điểm thực tế của ${entity} từ khách hàng`
+            ),
+            boundQuickPrompt(
+              `So sánh độ uy tín và chất lượng của ${entity} với đối thủ`
+            ),
+          ];
+        }
+        return [
+          boundQuickPrompt(
+            'Đánh giá 5 sao ở đây có thật hay có dấu hiệu seeding?'
+          ),
+          boundQuickPrompt(
+            'Tóm tắt ưu nhược điểm thực tế từ khách hàng đã trải nghiệm'
+          ),
+          boundQuickPrompt(
+            'So sánh độ uy tín và chất lượng với lựa chọn tương tự'
+          ),
+        ];
+      }
       if (entity) {
         return [
           boundQuickPrompt(`Nên mua ${entity} ngay hay chờ giảm giá tiếp?`),
@@ -955,6 +1130,40 @@ export function getAssistantQuickPrompts(
       }
       return base;
     case 'compare': {
+      if (isNonRetail) {
+        if (versusPair) {
+          const [labelA, labelB] = versusPair;
+          return [
+            boundQuickPrompt(
+              `So sánh ${labelA} và ${labelB}: bên nào uy tín và chất lượng hơn?`
+            ),
+            boundQuickPrompt(
+              `So sánh độ thật của đánh giá 5 sao: ${labelA} vs ${labelB}`
+            ),
+            boundQuickPrompt(
+              `Tóm tắt ưu nhược điểm của ${labelA} và ${labelB}`
+            ),
+          ];
+        }
+        const p0 =
+          compareCount !== null
+            ? boundQuickPrompt(
+                `Trong ${compareCount} lựa chọn này, bên nào uy tín nhất?`
+              )
+            : boundQuickPrompt(
+                'Trong các lựa chọn này, bên nào uy tín và chất lượng nhất?'
+              );
+        const p2 = catLabel
+          ? boundQuickPrompt(`Lựa chọn ${catLabel} nào có độ tin cậy cao nhất?`)
+          : boundQuickPrompt('So sánh độ uy tín và chất lượng với đối thủ');
+        return [
+          p0,
+          boundQuickPrompt(
+            'So sánh độ thật của đánh giá 5 sao và ưu nhược điểm'
+          ),
+          p2,
+        ];
+      }
       if (versusPair) {
         const [labelA, labelB] = versusPair;
         return [
@@ -983,6 +1192,20 @@ export function getAssistantQuickPrompts(
       return [p0, base[1], p2];
     }
     case 'category':
+      if (isNonRetail) {
+        const target = catLabel ?? 'đơn vị trong danh mục này';
+        return [
+          boundQuickPrompt(
+            `Những ${target} nào có điểm 5 sao thật và uy tín nhất?`
+          ),
+          boundQuickPrompt(
+            `Tóm tắt ưu nhược điểm chung của các ${target} nổi bật`
+          ),
+          boundQuickPrompt(
+            `So sánh độ tin cậy và chất lượng giữa các ${target} hàng đầu`
+          ),
+        ];
+      }
       if (catLabel) {
         return [
           boundQuickPrompt(`Gợi ý top 3 ${catLabel} đáng mua nhất hiện tại`),
@@ -996,6 +1219,20 @@ export function getAssistantQuickPrompts(
       }
       return base;
     case 'leaderboard':
+      if (isNonRetail) {
+        const target = catLabel ?? 'trong bảng xếp hạng';
+        return [
+          boundQuickPrompt(
+            `Giải thích ưu nhược điểm của top đầu bảng xếp hạng ${target}`
+          ),
+          boundQuickPrompt(
+            `Lựa chọn ${target} nào có điểm 5 sao thật và ít seeding nhất?`
+          ),
+          boundQuickPrompt(
+            `So sánh độ uy tín và chất lượng giữa các ${target} top đầu`
+          ),
+        ];
+      }
       if (catLabel) {
         return [
           boundQuickPrompt(
