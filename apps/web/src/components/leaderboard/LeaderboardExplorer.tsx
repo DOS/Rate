@@ -1985,14 +1985,11 @@ export default function LeaderboardExplorer({
     Number.isFinite(hubTotalCount) &&
     hubTotalCount > (hubPreviews?.length ?? 0);
   const isHubQueryActive = normalizeCategorySearchText(hubQuery).length > 0;
+  const shouldLoadAllHub = showAllHub || isHubQueryActive;
   const isEnLocale = locale.toLowerCase().startsWith('en');
 
   useEffect(() => {
-    if (
-      viewMode !== 'hub' ||
-      !needsMoreHubPreviews ||
-      (!showAllHub && !isHubQueryActive)
-    ) {
+    if (viewMode !== 'hub' || !needsMoreHubPreviews || !shouldLoadAllHub) {
       return;
     }
     const controller = new AbortController();
@@ -2032,15 +2029,9 @@ export default function LeaderboardExplorer({
     return () => {
       cancelled = true;
       controller.abort();
+      setLoadingAllHub(false);
     };
-  }, [
-    viewMode,
-    needsMoreHubPreviews,
-    showAllHub,
-    isHubQueryActive,
-    locale,
-    hubRetryTick,
-  ]);
+  }, [viewMode, needsMoreHubPreviews, shouldLoadAllHub, locale, hubRetryTick]);
 
   const [activeCategory, setActiveCategory] =
     useState<CanonicalCategorySlug>(initialCategory);
@@ -3822,6 +3813,41 @@ export default function LeaderboardExplorer({
                   )}
                 </div>
               )}
+              {isHubFiltering && needsMoreHubPreviews && loadingAllHub && (
+                <div
+                  className="mt-[16px] text-center text-[13px] text-fg-secondary"
+                  role="status"
+                  data-testid="leaderboard-hub-loading-more"
+                >
+                  {t('categoryLoading')}
+                </div>
+              )}
+              {isHubFiltering &&
+                needsMoreHubPreviews &&
+                !loadingAllHub &&
+                hubLoadError && (
+                  <div
+                    className="mt-[16px] flex flex-col items-center gap-[8px] text-center text-[13px] text-fg-secondary"
+                    role="alert"
+                    data-testid="leaderboard-hub-load-error"
+                  >
+                    <span>
+                      {isEnLocale
+                        ? 'Showing partial results. Could not load all leaderboards.'
+                        : 'Đang hiển thị kết quả một phần. Chưa tải được toàn bộ bảng xếp hạng.'}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-h-[44px] sm:min-h-9"
+                      onClick={() => setHubRetryTick((n) => n + 1)}
+                      data-testid="leaderboard-hub-retry-btn"
+                    >
+                      {isEnLocale ? 'Retry' : 'Thử lại'}
+                    </Button>
+                  </div>
+                )}
             </>
           ) : needsMoreHubPreviews && loadingAllHub ? (
             <Card

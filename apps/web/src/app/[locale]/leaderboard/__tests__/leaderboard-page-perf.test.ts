@@ -806,12 +806,25 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
     }
   });
 
-  it('guards hub search loading, error retry, and expand toggle reset in both client shells (DOS/Rate#7082)', () => {
+  it('guards hub search loading, partial-match error retry, cancel reset, and single-flag effect deps in both client shells (DOS/Rate#7082)', () => {
     for (const relPath of [
       '../../../../components/leaderboard/LeaderboardHubShell.tsx',
       '../../../../components/leaderboard/LeaderboardExplorer.tsx',
     ] as const) {
       const src = readFileSync(join(here, relPath), 'utf8');
+      assert.match(
+        src,
+        /const shouldLoadAllHub = showAllHub \|\| isHubQueryActive;/
+      );
+      assert.match(src, /controller\.abort\(\);\s*setLoadingAllHub\(false\);/);
+      assert.match(
+        src,
+        /isHubFiltering\s*&&\s*needsMoreHubPreviews\s*&&\s*loadingAllHub/
+      );
+      assert.match(
+        src,
+        /isHubFiltering\s*&&\s*needsMoreHubPreviews\s*&&\s*!loadingAllHub\s*&&\s*hubLoadError/
+      );
       assert.match(src, /data-testid="leaderboard-hub-loading-more"/);
       assert.match(src, /data-testid="leaderboard-hub-load-error"/);
       assert.match(src, /data-testid="leaderboard-hub-retry-btn"/);
@@ -819,6 +832,11 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
       assert.match(
         src,
         /needsMoreHubPreviews\s*&&\s*loadingAllHub\s*\?[\s\S]*?needsMoreHubPreviews\s*&&\s*hubLoadError\s*\?[\s\S]*?hubEmptyFilter/
+      );
+      assert.doesNotMatch(
+        src,
+        /needsMoreHubPreviews,\s*showAllHub,\s*isHubQueryActive/,
+        'fetch effect must depend on derived shouldLoadAllHub to avoid double refetch when setShowAllHub(false) runs'
       );
     }
   });
