@@ -94,6 +94,9 @@ export const PRICE_HISTORY_COPIED_RESET_DELAY_MS = 2_500;
 export const PRICE_HISTORY_CLIPBOARD_WRITE_TIMEOUT_MS = 5_000;
 export const PRICE_HISTORY_OBJECT_URL_REVOKE_DELAY_MS = 1_000;
 export const MAX_PENDING_PRICE_HISTORY_OBJECT_URLS = 32;
+export const PRICE_HISTORY_DEFAULT_TOP_MERCHANTS = 5;
+export const PRICE_HISTORY_FILTER_ALL = 'ALL';
+export const PRICE_HISTORY_FILTER_TOP_5 = 'TOP_5';
 
 const UNSET = Symbol('unset');
 
@@ -1088,6 +1091,261 @@ export function hasNotableMerchantAuditVerdict(
   return analyses.some((oa) => isNotableMerchantVerdict(oa.verdict));
 }
 
+function isOfferIdInUnavailableSet(
+  id: string,
+  unavailableOfferIds: ReadonlySet<string>
+): boolean {
+  return (
+    unavailableOfferIds.has(id) ||
+    unavailableOfferIds.has(id.trim()) ||
+    unavailableOfferIds.has(normalizeOfferId(id))
+  );
+}
+
+/**
+ * Ranks merchant offer analyses deterministically for the price history chart:
+ * eligible in-stock offers before demoted/unavailable ones, offers with valid
+ * chart points before empty ones, lowest current price ascending, then point
+ * count descending, then original index for stability. Deduplicates repeated
+ * listings from the same platform+merchant so Top 5 counts distinct stores.
+ */
+export function rankPriceHistoryOfferAnalyses(params: {
+  offerAnalyses: readonly OfferDiscountAnalysis[];
+  pointCountByOfferId: ReadonlyMap<string, number>;
+  unavailableOfferIds: ReadonlySet<string>;
+  demotedOfferIds?: ReadonlySet<string>;
+}): OfferDiscountAnalysis[] {
+  const {
+    offerAnalyses,
+    pointCountByOfferId,
+    unavailableOfferIds,
+    demotedOfferIds,
+  } = params;
+  const sorted = offerAnalyses
+    .map((oa, idx) => {
+      const inStock = !isOfferIdInUnavailableSet(
+        oa.product_id,
+        unavailableOfferIds
+      );
+      const isDemoted =
+        demotedOfferIds != null &&
+        isOfferIdInUnavailableSet(oa.product_id, demotedOfferIds);
+      return {
+        oa,
+        idx,
+        inStock,
+        eligible: inStock && !isDemoted,
+        pointCount: pointCountByOfferId.get(oa.product_id) ?? 0,
+        price: normalizedFinitePositivePrice(oa.price_current),
+      };
+    })
+    .sort((a, b) => {
+      if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+      if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
+      const aHasPoints = a.pointCount > 0;
+      const bHasPoints = b.pointCount > 0;
+      if (aHasPoints !== bHasPoints) return aHasPoints ? -1 : 1;
+      if (a.price !== b.price) return a.price < b.price ? -1 : 1;
+      if (b.pointCount !== a.pointCount) return b.pointCount - a.pointCount;
+      return a.idx - b.idx;
+    });
+
+  const seenStores = new Set<string>();
+  const deduped: OfferDiscountAnalysis[] = [];
+  for (const entry of sorted) {
+    const storeKey = normalizedMerchantAuditStoreKey(entry.oa);
+    if (seenStores.has(storeKey)) continue;
+    seenStores.add(storeKey);
+    deduped.push(entry.oa);
+  }
+  return deduped;
+}
+
+export function buildPriceHistoryStoreMaps(params: {
+  offerAnalyses: readonly OfferDiscountAnalysis[];
+  rankedOfferAnalyses: readonly OfferDiscountAnalysis[];
+}): {
+  representativeIdByOfferId: Map<string, string>;
+  storeColorByOfferId: Map<string, string>;
+} {
+  const { offerAnalyses, rankedOfferAnalyses } = params;
+  const repByStoreKey = new Map<string, string>();
+  const colorByStoreKey = new Map<string, string>();
+  const representativeIdByOfferId = new Map<string, string>();
+  const storeColorByOfferId = new Map<string, string>();
+
+  rankedOfferAnalyses.forEach((oa, idx) => {
+    const storeKey = normalizedMerchantAuditStoreKey(oa);
+    const color =
+      SERIES_COLORS[idx % SERIES_COLORS.length] ?? SERIES_COLORS[0]!;
+    repByStoreKey.set(storeKey, oa.product_id);
+    colorByStoreKey.set(storeKey, color);
+    representativeIdByOfferId.set(oa.product_id, oa.product_id);
+    storeColorByOfferId.set(oa.product_id, color);
+  });
+
+  for (const oa of offerAnalyses) {
+    const storeKey = normalizedMerchantAuditStoreKey(oa);
+    const repId = repByStoreKey.get(storeKey);
+    const color = colorByStoreKey.get(storeKey);
+    if (repId && !representativeIdByOfferId.has(oa.product_id)) {
+      representativeIdByOfferId.set(oa.product_id, repId);
+    }
+    if (color && !storeColorByOfferId.has(oa.product_id)) {
+      storeColorByOfferId.set(oa.product_id, color);
+    }
+  }
+
+  return { representativeIdByOfferId, storeColorByOfferId };
+}
+
+export function isPriceHistoryMarketMode(selectedProductId: string): boolean {
+  return (
+    selectedProductId === PRICE_HISTORY_FILTER_ALL ||
+    selectedProductId === PRICE_HISTORY_FILTER_TOP_5
+  );
+}
+
+export function resolvePriceHistoryFilterState(params: {
+  rankedOfferAnalyses: readonly OfferDiscountAnalysis[];
+  selectedProductIdOverride: string | null;
+  showOriginalLinesOverride: boolean | null;
+  maxDefault?: number;
+}): {
+  hasMoreThanTopMerchants: boolean;
+  defaultSelectedProductId: string;
+  selectedProductId: string;
+  isMarketMode: boolean;
+  effectiveShowOriginalLines: boolean;
+  topMerchantIds: Set<string>;
+} {
+  const {
+    rankedOfferAnalyses,
+    selectedProductIdOverride,
+    showOriginalLinesOverride,
+    maxDefault = PRICE_HISTORY_DEFAULT_TOP_MERCHANTS,
+  } = params;
+  const hasMoreThanTopMerchants = rankedOfferAnalyses.length > maxDefault;
+  const defaultSelectedProductId = hasMoreThanTopMerchants
+    ? PRICE_HISTORY_FILTER_TOP_5
+    : PRICE_HISTORY_FILTER_ALL;
+  const topMerchantIds = new Set(
+    rankedOfferAnalyses.slice(0, maxDefault).map((oa) => oa.product_id)
+  );
+  const isValidOverride =
+    selectedProductIdOverride === PRICE_HISTORY_FILTER_ALL ||
+    (selectedProductIdOverride === PRICE_HISTORY_FILTER_TOP_5 &&
+      hasMoreThanTopMerchants) ||
+    (selectedProductIdOverride != null &&
+      rankedOfferAnalyses.some(
+        (oa) => oa.product_id === selectedProductIdOverride
+      ));
+  const selectedProductId = isValidOverride
+    ? selectedProductIdOverride!
+    : defaultSelectedProductId;
+  const isMarketMode = isPriceHistoryMarketMode(selectedProductId);
+  const effectiveShowOriginalLines =
+    showOriginalLinesOverride ??
+    (!isMarketMode || rankedOfferAnalyses.length === 1);
+  return {
+    hasMoreThanTopMerchants,
+    defaultSelectedProductId,
+    selectedProductId,
+    isMarketMode,
+    effectiveShowOriginalLines,
+    topMerchantIds,
+  };
+}
+
+export function getVisiblePriceHistoryMerchants(params: {
+  rankedOfferAnalyses: readonly OfferDiscountAnalysis[];
+  isExpanded: boolean;
+  maxDefault?: number;
+}): {
+  hasMore: boolean;
+  visibleMerchants: OfferDiscountAnalysis[];
+  remainingCount: number;
+} {
+  const {
+    rankedOfferAnalyses,
+    isExpanded,
+    maxDefault = PRICE_HISTORY_DEFAULT_TOP_MERCHANTS,
+  } = params;
+  const hasMore = rankedOfferAnalyses.length > maxDefault;
+  if (!hasMore || isExpanded) {
+    return {
+      hasMore,
+      visibleMerchants: [...rankedOfferAnalyses],
+      remainingCount: hasMore ? rankedOfferAnalyses.length - maxDefault : 0,
+    };
+  }
+  return {
+    hasMore: true,
+    visibleMerchants: rankedOfferAnalyses.slice(0, maxDefault),
+    remainingCount: rankedOfferAnalyses.length - maxDefault,
+  };
+}
+
+export function filterPriceHistoryPoints(params: {
+  points: readonly PriceHistoryPoint[];
+  selectedProductId: string;
+  topMerchantIds: ReadonlySet<string>;
+  timeRange: TimeRangeKey;
+  latestTimestampMs: number;
+  representativeIdByOfferId?: ReadonlyMap<string, string>;
+}): PriceHistoryPoint[] {
+  const {
+    points,
+    selectedProductId,
+    topMerchantIds,
+    timeRange,
+    latestTimestampMs,
+    representativeIdByOfferId,
+  } = params;
+  const resolveId = (productId: string) =>
+    representativeIdByOfferId?.get(productId) ?? productId;
+  let pts: PriceHistoryPoint[];
+  if (selectedProductId === PRICE_HISTORY_FILTER_TOP_5) {
+    pts = points.filter((p) => topMerchantIds.has(resolveId(p.product_id)));
+  } else if (selectedProductId !== PRICE_HISTORY_FILTER_ALL) {
+    pts = points.filter((p) => resolveId(p.product_id) === selectedProductId);
+  } else {
+    pts = [...points];
+  }
+  if (timeRange !== 'all' && latestTimestampMs > 0) {
+    const days = timeRange === '30d' ? 30 : 90;
+    const cutoff = latestTimestampMs - days * 24 * 60 * 60 * 1000;
+    const withinRange = pts.filter(
+      (p) => new Date(p.recorded_at).getTime() >= cutoff
+    );
+    if (withinRange.length > 0) {
+      pts = withinRange;
+    }
+  }
+  return pts;
+}
+
+export function computePriceHistoryChartAllValues(
+  points: readonly PriceHistoryPoint[],
+  includeOriginalLines: boolean
+): number[] {
+  const allValues: number[] = [];
+  for (const pt of points) {
+    if (pt.price > 0 && pt.price <= MAX_VALID_VND_PRICE) {
+      allValues.push(pt.price);
+    }
+    if (
+      includeOriginalLines &&
+      pt.price_original &&
+      pt.price_original > pt.price &&
+      pt.price_original <= MAX_VALID_VND_PRICE
+    ) {
+      allValues.push(pt.price_original);
+    }
+  }
+  return allValues;
+}
+
 export function formatMerchantHistoricalRange(params: {
   minPrice: unknown;
   maxPrice: unknown;
@@ -1496,9 +1754,26 @@ export default function PriceHistorySection({
     formatCompactPriceHistoryVnd(p, loc, sectionCurrency);
   const storeFilterLabelId = useId();
   const auditHeadingId = useId();
-  const [selectedProductId, setSelectedProductId] = useState<string>('ALL');
+  const [selectedProductIdOverride, setSelectedProductIdOverride] = useState<
+    string | null
+  >(null);
+  const [isMerchantBarExpanded, setIsMerchantBarExpanded] =
+    useState<boolean>(false);
+  const [showOriginalLinesOverride, setShowOriginalLinesOverride] = useState<
+    boolean | null
+  >(null);
   const [timeRange, setTimeRange] = useState<TimeRangeKey>('all');
   const [activePointIndex, setActivePointIndex] = useState<number | null>(null);
+  const [prevDatasetKey, setPrevDatasetKey] = useState<
+    MasterProductPriceHistorySummary['byOffer']
+  >(history.byOffer);
+  if (prevDatasetKey !== history.byOffer) {
+    setPrevDatasetKey(history.byOffer);
+    setSelectedProductIdOverride(null);
+    setIsMerchantBarExpanded(false);
+    setShowOriginalLinesOverride(null);
+    setActivePointIndex(null);
+  }
 
   const offerAnalyses = useMemo<OfferDiscountAnalysis[]>(
     () => Object.values(history.byOffer),
@@ -1561,254 +1836,13 @@ export default function PriceHistorySection({
     });
   }, [history.points]);
 
-  // Reference anchor timestamp = latest observation in dataset (deterministic for SSR/Client)
-  const latestTimestampMs = useMemo(() => {
-    if (validPoints.length === 0) return 0;
-    let maxMs = 0;
+  const pointCountByOfferId = useMemo<Map<string, number>>(() => {
+    const counts = new Map<string, number>();
     for (const pt of validPoints) {
-      const ms = new Date(pt.recorded_at).getTime();
-      if (ms > maxMs) maxMs = ms;
+      counts.set(pt.product_id, (counts.get(pt.product_id) ?? 0) + 1);
     }
-    return maxMs;
+    return counts;
   }, [validPoints]);
-
-  const filteredPoints = useMemo<PriceHistoryPoint[]>(() => {
-    let pts = validPoints;
-    if (selectedProductId !== 'ALL') {
-      pts = pts.filter((p) => p.product_id === selectedProductId);
-    }
-    if (timeRange !== 'all' && latestTimestampMs > 0) {
-      const days = timeRange === '30d' ? 30 : 90;
-      const cutoff = latestTimestampMs - days * 24 * 60 * 60 * 1000;
-      const withinRange = pts.filter(
-        (p) => new Date(p.recorded_at).getTime() >= cutoff
-      );
-      if (withinRange.length > 0) {
-        pts = withinRange;
-      }
-    }
-    return pts;
-  }, [validPoints, selectedProductId, timeRange, latestTimestampMs]);
-
-  // Axis labels are sized in viewBox units; scale them so they render at 13px
-  // (the text floor) whatever width the chart is drawn at.
-  // A callback ref re-attaches the observer whenever the SVG remounts (it is
-  // unmounted while the selected offer has no points).
-  const [labelUnits, setLabelUnits] = useState(
-    PRICE_HISTORY_DEFAULT_LABEL_UNITS
-  );
-  const labelUnitsRef = useRef<number>(PRICE_HISTORY_DEFAULT_LABEL_UNITS);
-  const chartMountedRef = useRef<boolean>(true);
-  const chartObserver = useRef<PriceHistoryResizeObserverLike | null>(null);
-  const chartObserverCleanupRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    return () => {
-      chartMountedRef.current = false;
-      const prevCleanup = chartObserverCleanupRef.current;
-      chartObserverCleanupRef.current = null;
-      if (prevCleanup) {
-        try {
-          prevCleanup();
-        } catch {
-          // Ignore observer cleanup errors
-        }
-      }
-      disconnectPriceHistoryChartObserver(chartObserver);
-    };
-  }, []);
-
-  const chartRef = useCallback((el: SVGSVGElement | null) => {
-    const prevCleanup = chartObserverCleanupRef.current;
-    chartObserverCleanupRef.current = null;
-    if (prevCleanup) {
-      try {
-        prevCleanup();
-      } catch {
-        // Ignore observer cleanup errors
-      }
-    }
-    disconnectPriceHistoryChartObserver(chartObserver);
-    if (!el) {
-      chartMountedRef.current = false;
-      return;
-    }
-    chartMountedRef.current = true;
-    chartObserverCleanupRef.current = attachPriceHistoryChartResizeObserver(
-      el,
-      {
-        observerRef: chartObserver,
-        mountedRef: chartMountedRef,
-        lastUnitsRef: labelUnitsRef,
-        setLabelUnits: (nextUnits) => {
-          setLabelUnits((prev) => (prev === nextUnits ? prev : nextUnits));
-        },
-      }
-    );
-  }, []);
-
-  // SVG Chart dimensions & coordinate mapping
-  const chartGeometry = useMemo(() => {
-    const width = 820;
-    const height = 280;
-    // Room for the y labels and x labels grows with their size
-    const padLeft = Math.round(30 + 3.3 * labelUnits);
-    const padRight = 28;
-    const padTop = 26;
-    const padBottom = Math.round(16 + 2 * labelUnits);
-    const plotW = width - padLeft - padRight;
-    const plotH = height - padTop - padBottom;
-
-    if (filteredPoints.length === 0) {
-      return null;
-    }
-
-    const allValues: number[] = [];
-    for (const pt of filteredPoints) {
-      if (pt.price > 0 && pt.price <= MAX_VALID_VND_PRICE) {
-        allValues.push(pt.price);
-      }
-      if (
-        pt.price_original &&
-        pt.price_original > pt.price &&
-        pt.price_original <= MAX_VALID_VND_PRICE
-      ) {
-        allValues.push(pt.price_original);
-      }
-    }
-
-    if (allValues.length === 0) {
-      return null;
-    }
-
-    const { minY, maxY, yRange } = computePriceHistoryChartYBounds(
-      allValues,
-      sectionCurrency
-    );
-
-    const times = filteredPoints.map((p) => new Date(p.recorded_at).getTime());
-    const minT = Math.min(...times);
-    const maxT = Math.max(...times);
-    const tRange = maxT - minT;
-    const isSingleMoment = tRange < 60_000;
-
-    const getX = (index: number, total: number, tMs: number) => {
-      if (total <= 1) return padLeft + plotW / 2;
-      if (isSingleMoment) {
-        const bandW = Math.min(plotW * 0.6, total * 90);
-        const startX = padLeft + (plotW - bandW) / 2;
-        return startX + (index / (total - 1)) * bandW;
-      }
-      return padLeft + ((tMs - minT) / tRange) * plotW;
-    };
-
-    const getY = (val: number) => {
-      return padTop + plotH - ((val - minY) / yRange) * plotH;
-    };
-
-    const mapped = filteredPoints.map((pt, idx) => {
-      const tMs = new Date(pt.recorded_at).getTime();
-      const x = getX(idx, filteredPoints.length, tMs);
-      const yPrice = getY(pt.price);
-      const yOriginal =
-        pt.price_original &&
-        pt.price_original > pt.price &&
-        pt.price_original <= MAX_VALID_VND_PRICE
-          ? getY(pt.price_original)
-          : null;
-      return {
-        pt,
-        idx,
-        x,
-        yPrice,
-        yOriginal,
-      };
-    });
-
-    // Group by product_id to draw separate lines per merchant offer
-    const seriesMap = new Map<
-      string,
-      {
-        productId: string;
-        merchantName: string;
-        color: string;
-        nodes: typeof mapped;
-      }
-    >();
-
-    offerAnalyses.forEach((oa, i) => {
-      seriesMap.set(oa.product_id, {
-        productId: oa.product_id,
-        merchantName: oa.merchant_name,
-        color: SERIES_COLORS[i % SERIES_COLORS.length] ?? SERIES_COLORS[0]!,
-        nodes: [],
-      });
-    });
-
-    for (const node of mapped) {
-      const existing = seriesMap.get(node.pt.product_id);
-      if (existing) {
-        existing.nodes.push(node);
-      } else {
-        seriesMap.set(node.pt.product_id, {
-          productId: node.pt.product_id,
-          merchantName: node.pt.merchant_name,
-          color: SERIES_COLORS[0]!,
-          nodes: [node],
-        });
-      }
-    }
-
-    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-      const rawValue = minY + ratio * yRange;
-      const value =
-        sectionCurrency === 'PCT' ? Math.round(rawValue * 100) / 100 : rawValue;
-      return {
-        value,
-        y: getY(rawValue),
-      };
-    });
-
-    const lowestEverY =
-      history.lowestEverPrice &&
-      history.lowestEverPrice >= minY &&
-      history.lowestEverPrice <= maxY
-        ? getY(history.lowestEverPrice)
-        : null;
-
-    return {
-      width,
-      height,
-      padLeft,
-      padRight,
-      padTop,
-      padBottom,
-      plotW,
-      plotH,
-      isSingleMoment,
-      mapped,
-      series: Array.from(seriesMap.values()).filter((s) => s.nodes.length > 0),
-      yTicks,
-      lowestEverY,
-    };
-  }, [
-    filteredPoints,
-    offerAnalyses,
-    history.lowestEverPrice,
-    labelUnits,
-    sectionCurrency,
-  ]);
-
-  const hasAuditEvidence = validPoints.length > 0 || offerAnalyses.length > 0;
-
-  const minValidPriceVnd = useMemo(
-    () =>
-      minimumListingPriceVnd([productName], {
-        categorySlug,
-        currency: sectionCurrency,
-      }),
-    [productName, categorySlug, sectionCurrency]
-  );
 
   const safeCurrentMinPrice = useMemo<number | null>(() => {
     const raw = Number(history.currentMinPrice);
@@ -1962,11 +1996,360 @@ export default function PriceHistorySection({
   }, [offerAnalyses, safeCurrentMinPrice, safeOffersInput, sectionCurrency]);
 
   const isUnavailId = useCallback(
-    (id: string) =>
-      unavailableOfferIds.has(id) ||
-      unavailableOfferIds.has(id.trim()) ||
-      unavailableOfferIds.has(normalizeOfferId(id)),
+    (id: string) => isOfferIdInUnavailableSet(id, unavailableOfferIds),
     [unavailableOfferIds]
+  );
+
+  // Demote offers explicitly marked implausiblyLow or priced strictly below
+  // the verified in-stock market minimum (even when availability is 'in_stock')
+  // so stale/used/bait listings cannot crowd out real Top 5 stores (#6973).
+  const demotedOfferIds = useMemo<Set<string>>(() => {
+    const ids = new Set<string>();
+    const addId = (rawId: string | null | undefined) => {
+      if (typeof rawId !== 'string') return;
+      const trimmed = rawId.trim();
+      if (!trimmed) return;
+      ids.add(rawId);
+      ids.add(trimmed);
+      const canon = normalizeOfferId(trimmed);
+      if (canon) ids.add(canon);
+    };
+    for (const off of safeOffersInput) {
+      const rawId =
+        typeof off.id === 'string' && off.id.trim()
+          ? off.id
+          : typeof off.product_id === 'string' && off.product_id.trim()
+            ? off.product_id
+            : null;
+      if (!rawId) continue;
+      if (off.implausiblyLow === true) {
+        addId(rawId);
+        continue;
+      }
+      const p = Number(off.price_current);
+      if (
+        safeCurrentMinPrice != null &&
+        Number.isFinite(p) &&
+        p > 0 &&
+        sanitizeCurrencyPriceValue(p, sectionCurrency) < safeCurrentMinPrice
+      ) {
+        addId(rawId);
+      }
+    }
+    for (const oa of offerAnalyses) {
+      const p = Number(oa.price_current);
+      if (
+        safeCurrentMinPrice != null &&
+        Number.isFinite(p) &&
+        p > 0 &&
+        sanitizeCurrencyPriceValue(p, sectionCurrency) < safeCurrentMinPrice
+      ) {
+        addId(oa.product_id);
+      }
+    }
+    return ids;
+  }, [offerAnalyses, safeCurrentMinPrice, safeOffersInput, sectionCurrency]);
+
+  const rankedOfferAnalyses = useMemo<OfferDiscountAnalysis[]>(
+    () =>
+      rankPriceHistoryOfferAnalyses({
+        offerAnalyses,
+        pointCountByOfferId,
+        unavailableOfferIds,
+        demotedOfferIds,
+      }),
+    [offerAnalyses, pointCountByOfferId, unavailableOfferIds, demotedOfferIds]
+  );
+
+  const { representativeIdByOfferId, storeColorByOfferId: merchantColorById } =
+    useMemo(
+      () =>
+        buildPriceHistoryStoreMaps({
+          offerAnalyses,
+          rankedOfferAnalyses,
+        }),
+      [offerAnalyses, rankedOfferAnalyses]
+    );
+
+  const {
+    hasMoreThanTopMerchants,
+    selectedProductId,
+    isMarketMode,
+    effectiveShowOriginalLines,
+    topMerchantIds,
+  } = useMemo(
+    () =>
+      resolvePriceHistoryFilterState({
+        rankedOfferAnalyses,
+        selectedProductIdOverride,
+        showOriginalLinesOverride,
+      }),
+    [rankedOfferAnalyses, selectedProductIdOverride, showOriginalLinesOverride]
+  );
+
+  const { visibleMerchants, remainingCount: remainingMerchantCount } = useMemo(
+    () =>
+      getVisiblePriceHistoryMerchants({
+        rankedOfferAnalyses,
+        isExpanded: isMerchantBarExpanded,
+      }),
+    [rankedOfferAnalyses, isMerchantBarExpanded]
+  );
+
+  const selectProductFilter = useCallback(
+    (nextId: string) => {
+      const nextIsMarketMode = isPriceHistoryMarketMode(nextId);
+      if (nextIsMarketMode !== isMarketMode) {
+        setShowOriginalLinesOverride(null);
+      }
+      setSelectedProductIdOverride(nextId);
+      setActivePointIndex(null);
+    },
+    [isMarketMode]
+  );
+
+  // Reference anchor timestamp = latest observation in dataset (deterministic for SSR/Client)
+  const latestTimestampMs = useMemo(() => {
+    if (validPoints.length === 0) return 0;
+    let maxMs = 0;
+    for (const pt of validPoints) {
+      const ms = new Date(pt.recorded_at).getTime();
+      if (ms > maxMs) maxMs = ms;
+    }
+    return maxMs;
+  }, [validPoints]);
+
+  const filteredPoints = useMemo<PriceHistoryPoint[]>(
+    () =>
+      filterPriceHistoryPoints({
+        points: validPoints,
+        selectedProductId,
+        topMerchantIds,
+        timeRange,
+        latestTimestampMs,
+        representativeIdByOfferId,
+      }),
+    [
+      validPoints,
+      selectedProductId,
+      topMerchantIds,
+      timeRange,
+      latestTimestampMs,
+      representativeIdByOfferId,
+    ]
+  );
+
+  // Axis labels are sized in viewBox units; scale them so they render at 13px
+  // (the text floor) whatever width the chart is drawn at.
+  // A callback ref re-attaches the observer whenever the SVG remounts (it is
+  // unmounted while the selected offer has no points).
+  const [labelUnits, setLabelUnits] = useState(
+    PRICE_HISTORY_DEFAULT_LABEL_UNITS
+  );
+  const labelUnitsRef = useRef<number>(PRICE_HISTORY_DEFAULT_LABEL_UNITS);
+  const chartMountedRef = useRef<boolean>(true);
+  const chartObserver = useRef<PriceHistoryResizeObserverLike | null>(null);
+  const chartObserverCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      chartMountedRef.current = false;
+      const prevCleanup = chartObserverCleanupRef.current;
+      chartObserverCleanupRef.current = null;
+      if (prevCleanup) {
+        try {
+          prevCleanup();
+        } catch {
+          // Ignore observer cleanup errors
+        }
+      }
+      disconnectPriceHistoryChartObserver(chartObserver);
+    };
+  }, []);
+
+  const chartRef = useCallback((el: SVGSVGElement | null) => {
+    const prevCleanup = chartObserverCleanupRef.current;
+    chartObserverCleanupRef.current = null;
+    if (prevCleanup) {
+      try {
+        prevCleanup();
+      } catch {
+        // Ignore observer cleanup errors
+      }
+    }
+    disconnectPriceHistoryChartObserver(chartObserver);
+    if (!el) {
+      chartMountedRef.current = false;
+      return;
+    }
+    chartMountedRef.current = true;
+    chartObserverCleanupRef.current = attachPriceHistoryChartResizeObserver(
+      el,
+      {
+        observerRef: chartObserver,
+        mountedRef: chartMountedRef,
+        lastUnitsRef: labelUnitsRef,
+        setLabelUnits: (nextUnits) => {
+          setLabelUnits((prev) => (prev === nextUnits ? prev : nextUnits));
+        },
+      }
+    );
+  }, []);
+
+  // SVG Chart dimensions & coordinate mapping
+  const chartGeometry = useMemo(() => {
+    const width = 820;
+    const height = 280;
+    // Room for the y labels and x labels grows with their size
+    const padLeft = Math.round(30 + 3.3 * labelUnits);
+    const padRight = 28;
+    const padTop = 26;
+    const padBottom = Math.round(16 + 2 * labelUnits);
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    if (filteredPoints.length === 0) {
+      return null;
+    }
+
+    const allValues = computePriceHistoryChartAllValues(
+      filteredPoints,
+      effectiveShowOriginalLines
+    );
+
+    if (allValues.length === 0) {
+      return null;
+    }
+
+    const { minY, maxY, yRange } = computePriceHistoryChartYBounds(
+      allValues,
+      sectionCurrency
+    );
+
+    const times = filteredPoints.map((p) => new Date(p.recorded_at).getTime());
+    const minT = Math.min(...times);
+    const maxT = Math.max(...times);
+    const tRange = maxT - minT;
+    const isSingleMoment = tRange < 60_000;
+
+    const getX = (index: number, total: number, tMs: number) => {
+      if (total <= 1) return padLeft + plotW / 2;
+      if (isSingleMoment) {
+        const bandW = Math.min(plotW * 0.6, total * 90);
+        const startX = padLeft + (plotW - bandW) / 2;
+        return startX + (index / (total - 1)) * bandW;
+      }
+      return padLeft + ((tMs - minT) / tRange) * plotW;
+    };
+
+    const getY = (val: number) => {
+      return padTop + plotH - ((val - minY) / yRange) * plotH;
+    };
+
+    const mapped = filteredPoints.map((pt, idx) => {
+      const tMs = new Date(pt.recorded_at).getTime();
+      const x = getX(idx, filteredPoints.length, tMs);
+      const yPrice = getY(pt.price);
+      const yOriginal =
+        pt.price_original &&
+        pt.price_original > pt.price &&
+        pt.price_original <= MAX_VALID_VND_PRICE
+          ? getY(pt.price_original)
+          : null;
+      return {
+        pt,
+        idx,
+        x,
+        yPrice,
+        yOriginal,
+      };
+    });
+
+    // Group by product_id to draw separate lines per merchant offer
+    const seriesMap = new Map<
+      string,
+      {
+        productId: string;
+        merchantName: string;
+        color: string;
+        nodes: typeof mapped;
+      }
+    >();
+
+    rankedOfferAnalyses.forEach((oa) => {
+      seriesMap.set(oa.product_id, {
+        productId: oa.product_id,
+        merchantName: oa.merchant_name,
+        color: merchantColorById.get(oa.product_id) ?? SERIES_COLORS[0]!,
+        nodes: [],
+      });
+    });
+
+    for (const node of mapped) {
+      const existing = seriesMap.get(node.pt.product_id);
+      if (existing) {
+        existing.nodes.push(node);
+      } else {
+        seriesMap.set(node.pt.product_id, {
+          productId: node.pt.product_id,
+          merchantName: node.pt.merchant_name,
+          color: merchantColorById.get(node.pt.product_id) ?? SERIES_COLORS[0]!,
+          nodes: [node],
+        });
+      }
+    }
+
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+      const rawValue = minY + ratio * yRange;
+      const value =
+        sectionCurrency === 'PCT' ? Math.round(rawValue * 100) / 100 : rawValue;
+      return {
+        value,
+        y: getY(rawValue),
+      };
+    });
+
+    const lowestEverY =
+      history.lowestEverPrice &&
+      history.lowestEverPrice >= minY &&
+      history.lowestEverPrice <= maxY
+        ? getY(history.lowestEverPrice)
+        : null;
+
+    return {
+      width,
+      height,
+      padLeft,
+      padRight,
+      padTop,
+      padBottom,
+      plotW,
+      plotH,
+      isSingleMoment,
+      mapped,
+      series: Array.from(seriesMap.values()).filter((s) => s.nodes.length > 0),
+      yTicks,
+      lowestEverY,
+    };
+  }, [
+    filteredPoints,
+    rankedOfferAnalyses,
+    merchantColorById,
+    history.lowestEverPrice,
+    labelUnits,
+    sectionCurrency,
+    effectiveShowOriginalLines,
+  ]);
+
+  const hasAuditEvidence = validPoints.length > 0 || offerAnalyses.length > 0;
+
+  const minValidPriceVnd = useMemo(
+    () =>
+      minimumListingPriceVnd([productName], {
+        categorySlug,
+        currency: sectionCurrency,
+      }),
+    [productName, categorySlug, sectionCurrency]
   );
 
   const effectiveReferenceOffers = useMemo<OmnibusReferenceOfferInput[]>(() => {
@@ -2165,7 +2548,7 @@ export default function PriceHistorySection({
   ]);
 
   const omnibusAudit = useMemo<OmnibusPriceAuditResult>(() => {
-    if (selectedProductId !== 'ALL') {
+    if (!isMarketMode) {
       const cached = omnibusByOffer.get(selectedProductId);
       if (cached) return cached;
       const selectedOa = offerAnalyses.find(
@@ -2183,6 +2566,7 @@ export default function PriceHistorySection({
     }
     return marketOmnibusAudit;
   }, [
+    isMarketMode,
     marketOmnibusAudit,
     offerAnalyses,
     omnibusByOffer,
@@ -2202,17 +2586,11 @@ export default function PriceHistorySection({
           sectionCurrency
         )
       : null;
-  const omnibusCopy =
-    selectedProductId === 'ALL'
-      ? marketOmnibusCopy
-      : validPoints.length > 0 && omnibusAudit.currentPriceVnd != null
-        ? formatOmnibusAuditCopy(
-            omnibusAudit,
-            tOmnibus,
-            locale,
-            sectionCurrency
-          )
-        : null;
+  const omnibusCopy = isMarketMode
+    ? marketOmnibusCopy
+    : validPoints.length > 0 && omnibusAudit.currentPriceVnd != null
+      ? formatOmnibusAuditCopy(omnibusAudit, tOmnibus, locale, sectionCurrency)
+      : null;
 
   const activeNode =
     chartGeometry && activePointIndex != null
@@ -2224,16 +2602,16 @@ export default function PriceHistorySection({
     : '';
   const lowestEverShortened = Boolean(
     history.lowestEverMerchant &&
-      lowestEverShortMerchant !==
-        normalizeMerchantNameForCompare(history.lowestEverMerchant)
+    lowestEverShortMerchant !==
+      normalizeMerchantNameForCompare(history.lowestEverMerchant)
   );
   const activePointShortMerchant = activeNode
     ? shortenPriceHistoryMerchantName(activeNode.pt.merchant_name)
     : '';
   const activePointShortened = Boolean(
     activeNode &&
-      activePointShortMerchant !==
-        normalizeMerchantNameForCompare(activeNode.pt.merchant_name)
+    activePointShortMerchant !==
+      normalizeMerchantNameForCompare(activeNode.pt.merchant_name)
   );
 
   return (
@@ -2515,8 +2893,8 @@ export default function PriceHistorySection({
         </details>
       )}
 
-      {/* Single-Row Horizontally Scrollable Merchant Filter (DOS/Rate#1069) */}
-      <div className="mb-[12px] flex items-center gap-[8px]">
+      {/* Wrapped Merchant Filter Bar (default Top 5 best prices when > 5 stores, #6973) */}
+      <div className="mb-[12px] flex flex-wrap items-center gap-[8px]">
         <span
           id={storeFilterLabelId}
           className="shrink-0 text-[13px] font-medium whitespace-nowrap text-fg-secondary"
@@ -2524,33 +2902,51 @@ export default function PriceHistorySection({
           {t('priceHistoryMerchantFilterLabel')}
         </span>
         <div
-          className={cn(
-            scrollStyles.scrollFadeX,
-            'flex min-w-0 flex-1 flex-nowrap items-center gap-[8px] overflow-x-auto px-[2px] py-[4px]'
-          )}
-          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable
-          tabIndex={0}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-[8px]"
           role="group"
           aria-labelledby={storeFilterLabelId}
         >
-          <Button
-            type="button"
-            variant={selectedProductId === 'ALL' ? 'secondary' : 'outline'}
-            size="sm"
-            className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
-            aria-pressed={selectedProductId === 'ALL'}
-            onClick={() => {
-              setSelectedProductId('ALL');
-              setActivePointIndex(null);
-            }}
-          >
-            {t('priceHistoryMerchantFilterAll', {
-              count: offerAnalyses.length,
-            })}
-          </Button>
-          {offerAnalyses.map((oa, idx) => {
+          {hasMoreThanTopMerchants && (
+            <Button
+              type="button"
+              data-testid="price-history-filter-top"
+              variant={
+                selectedProductId === PRICE_HISTORY_FILTER_TOP_5
+                  ? 'secondary'
+                  : 'outline'
+              }
+              size="sm"
+              className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+              aria-pressed={selectedProductId === PRICE_HISTORY_FILTER_TOP_5}
+              onClick={() => selectProductFilter(PRICE_HISTORY_FILTER_TOP_5)}
+            >
+              {t('priceHistoryMerchantFilterTop', {
+                count: PRICE_HISTORY_DEFAULT_TOP_MERCHANTS,
+              })}
+            </Button>
+          )}
+          {(!hasMoreThanTopMerchants || isMerchantBarExpanded) && (
+            <Button
+              type="button"
+              data-testid="price-history-filter-all"
+              variant={
+                selectedProductId === PRICE_HISTORY_FILTER_ALL
+                  ? 'secondary'
+                  : 'outline'
+              }
+              size="sm"
+              className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+              aria-pressed={selectedProductId === PRICE_HISTORY_FILTER_ALL}
+              onClick={() => selectProductFilter(PRICE_HISTORY_FILTER_ALL)}
+            >
+              {t('priceHistoryMerchantFilterAll', {
+                count: rankedOfferAnalyses.length,
+              })}
+            </Button>
+          )}
+          {visibleMerchants.map((oa) => {
             const color =
-              SERIES_COLORS[idx % SERIES_COLORS.length] ?? SERIES_COLORS[0]!;
+              merchantColorById.get(oa.product_id) ?? SERIES_COLORS[0]!;
             const isSelected = selectedProductId === oa.product_id;
             const shortName = shortenPriceHistoryMerchantName(oa.merchant_name);
             const isShortened =
@@ -2565,10 +2961,7 @@ export default function PriceHistorySection({
                 aria-pressed={isSelected}
                 title={isShortened ? oa.merchant_name : undefined}
                 aria-label={isShortened ? oa.merchant_name : undefined}
-                onClick={() => {
-                  setSelectedProductId(oa.product_id);
-                  setActivePointIndex(null);
-                }}
+                onClick={() => selectProductFilter(oa.product_id)}
               >
                 <span
                   className="inline-block h-[8px] w-[8px] shrink-0 rounded-[50%]"
@@ -2580,6 +2973,37 @@ export default function PriceHistorySection({
               </Button>
             );
           })}
+          {hasMoreThanTopMerchants && (
+            <Button
+              type="button"
+              data-testid="price-history-filter-toggle"
+              variant="outline"
+              size="sm"
+              className="min-h-[44px] shrink-0 whitespace-nowrap sm:min-h-9"
+              aria-expanded={isMerchantBarExpanded}
+              onClick={() => {
+                if (isMerchantBarExpanded) {
+                  setIsMerchantBarExpanded(false);
+                  if (
+                    selectedProductId === PRICE_HISTORY_FILTER_ALL ||
+                    (!isMarketMode && !topMerchantIds.has(selectedProductId))
+                  ) {
+                    setSelectedProductIdOverride(PRICE_HISTORY_FILTER_TOP_5);
+                    setShowOriginalLinesOverride(null);
+                    setActivePointIndex(null);
+                  }
+                } else {
+                  setIsMerchantBarExpanded(true);
+                }
+              }}
+            >
+              {isMerchantBarExpanded
+                ? t('priceHistoryMerchantFilterCollapse')
+                : t('priceHistoryMerchantFilterMore', {
+                    count: remainingMerchantCount,
+                  })}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -2592,10 +3016,28 @@ export default function PriceHistorySection({
                 <span className="inline-block h-[3px] w-[18px] bg-ink-danger" />
                 {t('priceHistoryLegendActual')}
               </span>
-              <span className="inline-flex items-center gap-[4px] text-fg-secondary">
-                <span className="inline-block h-0 w-[18px] border-t-2 border-dashed border-fg-muted" />
-                {t('priceHistoryLegendOriginal')}
-              </span>
+              <button
+                type="button"
+                data-testid="price-history-legend-original-toggle"
+                aria-pressed={effectiveShowOriginalLines}
+                onClick={() =>
+                  setShowOriginalLinesOverride(!effectiveShowOriginalLines)
+                }
+                className={cn(
+                  'inline-flex min-h-[44px] cursor-pointer items-center gap-[4px] rounded-[8px] border-[1px] border-solid px-[8px] py-[2px] text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9',
+                  effectiveShowOriginalLines
+                    ? 'border-border-strong bg-elevated font-medium text-fg-primary'
+                    : 'border-border-subtle bg-transparent text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+                )}
+              >
+                <span
+                  className={cn(
+                    'inline-block h-0 w-[18px] border-t-2 border-dashed border-fg-muted',
+                    !effectiveShowOriginalLines && 'opacity-50'
+                  )}
+                />
+                <span>{t('priceHistoryLegendOriginal')}</span>
+              </button>
               <span className="inline-flex items-center gap-[4px] text-ink-success">
                 <span className="inline-block h-0 w-[18px] border-t-2 border-dotted border-ink-success" />
                 {t('priceHistoryLegendLowest', {
@@ -2609,9 +3051,7 @@ export default function PriceHistorySection({
                 variant="default"
                 className="rate-tabular flex-wrap"
                 title={
-                  activePointShortened
-                    ? activeNode.pt.merchant_name
-                    : undefined
+                  activePointShortened ? activeNode.pt.merchant_name : undefined
                 }
               >
                 <ProductUiIcon name="calendar3" aria-hidden="true" />
@@ -2695,7 +3135,9 @@ export default function PriceHistorySection({
                 const actualPointsAttr = s.nodes
                   .map((n) => `${n.x.toFixed(1)},${n.yPrice.toFixed(1)}`)
                   .join(' ');
-                const origNodes = s.nodes.filter((n) => n.yOriginal != null);
+                const origNodes = effectiveShowOriginalLines
+                  ? s.nodes.filter((n) => n.yOriginal != null)
+                  : [];
                 const origPointsAttr = origNodes
                   .map(
                     (n) =>
@@ -2705,7 +3147,7 @@ export default function PriceHistorySection({
 
                 return (
                   <g key={s.productId}>
-                    {origNodes.length >= 2 && (
+                    {effectiveShowOriginalLines && origNodes.length >= 2 && (
                       <polyline
                         fill="none"
                         stroke="var(--rate-fg-muted)"
@@ -2735,27 +3177,28 @@ export default function PriceHistorySection({
                           onMouseEnter={() => setActivePointIndex(n.idx)}
                           onClick={() => setActivePointIndex(n.idx)}
                         >
-                          {n.yOriginal != null && (
-                            <>
-                              <line
-                                x1={n.x}
-                                y1={n.yOriginal}
-                                x2={n.x}
-                                y2={n.yPrice}
-                                stroke="var(--rate-border-strong)"
-                                strokeWidth="1"
-                                strokeDasharray="2 2"
-                              />
-                              <circle
-                                cx={n.x}
-                                cy={n.yOriginal}
-                                r={isHovered ? 5 : 3.5}
-                                fill="var(--rate-bg-surface)"
-                                stroke="var(--rate-fg-muted)"
-                                strokeWidth="2"
-                              />
-                            </>
-                          )}
+                          {effectiveShowOriginalLines &&
+                            n.yOriginal != null && (
+                              <>
+                                <line
+                                  x1={n.x}
+                                  y1={n.yOriginal}
+                                  x2={n.x}
+                                  y2={n.yPrice}
+                                  stroke="var(--rate-border-strong)"
+                                  strokeWidth="1"
+                                  strokeDasharray="2 2"
+                                />
+                                <circle
+                                  cx={n.x}
+                                  cy={n.yOriginal}
+                                  r={isHovered ? 5 : 3.5}
+                                  fill="var(--rate-bg-surface)"
+                                  stroke="var(--rate-fg-muted)"
+                                  strokeWidth="2"
+                                />
+                              </>
+                            )}
                           <circle
                             cx={n.x}
                             cy={n.yPrice}
