@@ -278,6 +278,16 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
     );
     assert.match(
       workspaceSrc,
+      /const nextCat = selection\.category \?\? initialCategoryRef\.current;/
+    );
+    const lazySrc = readFileSync(
+      join(webSrcDir, 'components/compare/LazyCompareHubWorkspace.tsx'),
+      'utf8'
+    );
+    assert.match(lazySrc, /CompareHubUrlParamsObserver/);
+    assert.match(lazySrc, /hasCompareHubUrlParams\(searchKey\)/);
+    assert.match(
+      workspaceSrc,
       /if \(layout !== 'compare' \|\| isUrlSelectionPending\) return;/
     );
     assert.match(

@@ -5695,8 +5695,17 @@ export default function CompareWorkspace({
 
           setUrlSelectionError(false);
           if (result.products.length === 0) {
+            const nextCat = selection.category ?? initialCategoryRef.current;
+            const nextWeights = parseUseCaseWeightsFromParams(nextCat, {
+              preset: pendingUrlWeightsRef.current.rawPreset ?? undefined,
+              weights: pendingUrlWeightsRef.current.rawWeights ?? undefined,
+            });
             clearReplaceModeRef.current();
+            prevSyncedCategoryRef.current = nextCat;
             setSpecsExpanded(false);
+            setActiveCategory(nextCat);
+            setWeightMode(nextWeights.mode);
+            setCategoryWeights(nextWeights.weights);
             setProducts([]);
             setIsUrlSelectionPending(false);
             return;
