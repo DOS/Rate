@@ -616,6 +616,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
 
   useEffect(() => {
     if (!needsMoreHubPreviews || !shouldLoadAllHub) {
+      setLoadingAllHub(false);
       return;
     }
     const controller = new AbortController();
@@ -656,7 +657,6 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
     return () => {
       cancelled = true;
       controller.abort();
-      setLoadingAllHub(false);
     };
   }, [needsMoreHubPreviews, shouldLoadAllHub, locale, hubRetryTick]);
 

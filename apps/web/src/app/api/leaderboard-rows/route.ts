@@ -267,10 +267,26 @@ export async function GET(req: NextRequest) {
     safeReadSearchParam(searchParams, 'view'),
     16
   );
-  const locale = normalizeRateLocale(
-    parseBoundedStringParam(safeReadSearchParam(searchParams, 'locale'), 8)
+  const rawLocale = parseBoundedStringParam(
+    safeReadSearchParam(searchParams, 'locale'),
+    8
   );
+  const locale = normalizeRateLocale(rawLocale);
   if (view === 'hub') {
+    const normalizedRawLocale = rawLocale?.trim().toLowerCase() ?? '';
+    if (
+      normalizedRawLocale !== '' &&
+      normalizedRawLocale !== 'vi' &&
+      normalizedRawLocale !== 'en' &&
+      normalizedRawLocale !== 'cs'
+    ) {
+      return jsonApiError(
+        400,
+        'Unsupported locale',
+        undefined,
+        PUBLIC_API_ERROR_HEADERS
+      );
+    }
     try {
       const [
         productsResultsByCategory,

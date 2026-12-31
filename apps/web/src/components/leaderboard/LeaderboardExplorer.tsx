@@ -1990,6 +1990,7 @@ export default function LeaderboardExplorer({
 
   useEffect(() => {
     if (viewMode !== 'hub' || !needsMoreHubPreviews || !shouldLoadAllHub) {
+      setLoadingAllHub(false);
       return;
     }
     const controller = new AbortController();
@@ -2029,7 +2030,6 @@ export default function LeaderboardExplorer({
     return () => {
       cancelled = true;
       controller.abort();
-      setLoadingAllHub(false);
     };
   }, [viewMode, needsMoreHubPreviews, shouldLoadAllHub, locale, hubRetryTick]);
 

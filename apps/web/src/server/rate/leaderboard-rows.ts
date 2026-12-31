@@ -541,12 +541,13 @@ export interface LeaderboardCategoryProductsResult {
   readonly degraded: boolean;
 }
 
-const leaderboardCategoryInFlight = new Map<
-  string,
-  Promise<LeaderboardCategoryProductsResult>
->();
-
-async function loadLeaderboardCategoryRowsUncached(
+/**
+ * Reads grouped top-100 rows for one category using slim cloning while keeping
+ * the underlying 3600s `getCachedMasterProducts` and `getCachedItemLinks`
+ * Data Caches active (no nested `unstable_cache`, no outer `React.cache` or
+ * shared in-flight map that could retain degraded or stale rows, #7082).
+ */
+async function loadLeaderboardCategoryRows(
   safeCategory: CanonicalCategorySlug
 ): Promise<LeaderboardCategoryProductsResult> {
   const readBatch = async (offset: number, limit: number) => {
@@ -579,31 +580,6 @@ async function loadLeaderboardCategoryRowsUncached(
 }
 
 /**
- * Reads grouped top-100 rows for one category without nesting an outer
- * `unstable_cache` (Next.js disables inner Data Caches when nested, so
- * `getCachedMasterProducts` and `getCachedItemLinks` stay warm at 3600s).
- * Coalesces concurrent in-flight requests per category slug; never retains
- * stale or degraded rows across settled calls (#7082).
- */
-const _getCachedLeaderboardCategoryRows = cache(
-  async (
-    categorySlug: CanonicalCategorySlug
-  ): Promise<LeaderboardCategoryProductsResult> => {
-    const existing = leaderboardCategoryInFlight.get(categorySlug);
-    if (existing) {
-      return existing;
-    }
-    const promise = loadLeaderboardCategoryRowsUncached(categorySlug).finally(
-      () => {
-        leaderboardCategoryInFlight.delete(categorySlug);
-      }
-    );
-    leaderboardCategoryInFlight.set(categorySlug, promise);
-    return promise;
-  }
-);
-
-/**
  * Status-bearing companion to `getLeaderboardCategoryProducts` that surfaces
  * whether the Item catalog grouping degraded due to a transient `items` DB
  * outage so CDN-facing routes can emit `Cache-Control: no-store`.
@@ -626,7 +602,7 @@ export async function getLeaderboardCategoryProductsWithStatus(
     readCachedMasterProducts !== getCachedMasterProducts;
 
   if (!hasCustomDeps) {
-    return _getCachedLeaderboardCategoryRows(normalizedCategory);
+    return loadLeaderboardCategoryRows(normalizedCategory);
   }
 
   const readBatch = async (offset: number, limit: number) => {

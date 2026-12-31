@@ -489,6 +489,15 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
         '../../../api/leaderboard-rows/route?test7082=1' as '../../../api/leaderboard-rows/route'
       );
 
+      // Reject unsupported locale strings on ?view=hub to avoid CDN cache busting.
+      const badLocaleRes = await routeMod.GET(
+        new NextRequest(
+          'https://rate.vn/api/leaderboard-rows?view=hub&locale=xx123'
+        )
+      );
+      assert.equal(badLocaleRes.status, 400);
+      assert.equal(badLocaleRes.headers.get('cache-control'), 'no-store');
+
       // Healthy
       const okRes = await routeMod.GET(
         new NextRequest(
@@ -760,16 +769,15 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
       assert.equal(degradedRes.rows.length, 1);
       assert.equal(fetchCalls, 1);
 
-      // 3. Subsequent concurrent healthy calls coalesce into ONE fetch and memoize slimmed rows.
+      // 3. Subsequent healthy call returns slimmed rows without caching stale/degraded state.
       isDegraded = false;
-      const [healthyResA, healthyResB] = await Promise.all([
-        freshRowsMod.getLeaderboardCategoryProductsWithStatus('smartphones'),
-        freshRowsMod.getLeaderboardCategoryProductsWithStatus('smartphones'),
-      ]);
-      assert.equal(healthyResA.degraded, false);
-      assert.equal(healthyResB.degraded, false);
+      const healthyRes =
+        await freshRowsMod.getLeaderboardCategoryProductsWithStatus(
+          'smartphones'
+        );
+      assert.equal(healthyRes.degraded, false);
       assert.equal(fetchCalls, 2);
-      const row = healthyResA.rows[0] as unknown as Record<string, unknown>;
+      const row = healthyRes.rows[0] as unknown as Record<string, unknown>;
       assert.equal(Object.hasOwn(row, 'description'), false);
       assert.equal(Object.hasOwn(row, 'expert_review_summary'), false);
       assert.equal(Object.hasOwn(row, 'spec_provenance'), false);
@@ -783,7 +791,7 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
       assert.equal((row.key_specs as Record<string, unknown>).ram, '12GB');
       assert.equal(row.updated_at, '2026-12-20T00:00:00.000Z');
 
-      // 4. Next settled call runs fresh (no stale module-level cache hiding outages or invalidations).
+      // 4. Next call runs fresh (no outer React.cache or shared in-flight map holding stale rows).
       isDegraded = true;
       const degradedAgain =
         await freshRowsMod.getLeaderboardCategoryProductsWithStatus(
@@ -807,7 +815,15 @@ describe('/leaderboard TTFB, ISR revalidate, RSC payload budget, and hero counte
         src,
         /const shouldLoadAllHub = showAllHub \|\| isHubQueryActive;/
       );
-      assert.match(src, /controller\.abort\(\);\s*setLoadingAllHub\(false\);/);
+      assert.match(
+        src,
+        /if\s*\([^)]*!needsMoreHubPreviews\s*\|\|\s*!shouldLoadAllHub\)\s*\{\s*setLoadingAllHub\(false\);\s*return;\s*\}/
+      );
+      assert.doesNotMatch(
+        src,
+        /controller\.abort\(\);\s*setLoadingAllHub\(false\);/,
+        'must not call setState inside effect cleanup on unmount'
+      );
       assert.match(
         src,
         /isHubFiltering\s*&&\s*needsMoreHubPreviews\s*&&\s*loadingAllHub/
