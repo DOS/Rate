@@ -187,7 +187,7 @@ describe('Wave C: PDP Sticky Jump Bar (DOS/Rate#4225)', () => {
     assert.match(html, /motion-reduce:transition-none/);
     assert.match(productScss, /@container\s+scroll-state\(stuck:\s*top\)/);
     assert.match(productScss, /top:\s*var\(--rate-pdv-jump-top,\s*74px\)/);
-    assert.match(productScss, /top:\s*var\(--rate-pdv-jump-top,\s*64px\)/);
+    assert.match(productScss, /top:\s*var\(--rate-pdv-jump-top,\s*68px\)/);
     assert.doesNotMatch(jumpTsx, /\b100vw\b/);
     assert.doesNotMatch(jumpTsx, /color-mix\(\s*in\s+oklch\b/i);
   });
@@ -579,7 +579,7 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
       'utf8'
     );
     assert.match(productScss, /:root:has\(\[data-slot='pdv-jump-shell'\]\)/);
-    assert.match(productScss, /--rate-pdv-jump-clearance:\s*3\.5rem;/);
+    assert.match(productScss, /--rate-pdv-jump-clearance:\s*3\.875rem;/);
     // Avoid doubling clearance by summing with html { scroll-padding-top } (#6949).
     assert.doesNotMatch(productScss, /scroll-margin-top:/);
     const customScss = readFileSync(
