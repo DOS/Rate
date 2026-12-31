@@ -856,6 +856,10 @@ export function HomeDealRadarBlock({
                     t.priceOriginal,
                     tCurrency
                   );
+                  const trapMedianPrice = sanitizeHomePriceVnd(
+                    t.marketMedianPrice,
+                    tCurrency
+                  );
                   const markupPct = sanitizePositiveRadarPct(t.fakeMarkupPct);
                   const trapTitle = localizedDealProductName(t, locale);
                   return (
@@ -895,6 +899,25 @@ export function HomeDealRadarBlock({
                                     )
                                   : formatPriceVnd(origPrice, locale)}
                               </s>
+                            </span>
+                          )}
+                          {trapMedianPrice != null && (
+                            <span className="truncate text-[12px] text-fg-muted">
+                              {tHasUnit
+                                ? tHome('medianPriceInlineCurrency', {
+                                    price: formatListingPrice(
+                                      trapMedianPrice,
+                                      tCurrency,
+                                      locale,
+                                      { categorySlug: tCategorySlug }
+                                    ),
+                                  })
+                                : tHome('medianPriceInline', {
+                                    price: formatNumber(
+                                      trapMedianPrice,
+                                      locale
+                                    ),
+                                  })}
                             </span>
                           )}
                         </div>

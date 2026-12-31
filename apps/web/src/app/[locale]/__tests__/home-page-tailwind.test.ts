@@ -339,6 +339,7 @@ function makeHomeFixtures() {
       merchantName: 'Trap Shop',
       priceCurrent: 29_000_000,
       priceOriginal: 39_000_000,
+      marketMedianPrice: 29_000_000,
       fakeMarkupPct: 34,
     })),
     priceSpreadLeaders: Array.from({ length: 3 }, (_, i) => ({
@@ -1319,6 +1320,39 @@ async function main() {
         html.includes('data-testid="homepage-deal-radar"'),
         `${locale}: deal radar block`
       );
+      // DOS/Rate#6961: price-signal badges must name the median base, and
+      // markup trap cards must display the market median beside the claimed list price.
+      assert.ok(
+        !html.includes('so trung bình') && !html.includes('Kê khống +'),
+        `${locale}: homepage deal radar must not use average/unanchored markup copy`
+      );
+      if (locale === 'vi') {
+        assert.ok(
+          html.includes('so trung vị'),
+          'vi: homepage deal radar badges must state "so trung vị"'
+        );
+        assert.ok(
+          html.includes('Giá gốc +34% so trung vị'),
+          'vi: homepage markup badge must name the median base'
+        );
+        assert.ok(
+          html.includes('Trung vị: 29.000.000 ₫'),
+          'vi: homepage markup card must display its market median base'
+        );
+      } else {
+        assert.ok(
+          html.includes('vs median'),
+          'en: homepage deal radar badges must state "vs median"'
+        );
+        assert.ok(
+          html.includes('List +34% vs median'),
+          'en: homepage markup badge must name the median base'
+        );
+        assert.ok(
+          html.includes('Median: 29,000,000 ₫'),
+          'en: homepage markup card must display its market median base'
+        );
+      }
       assert.ok(
         html.includes('data-testid="homepage-price-spread-leaders"'),
         `${locale}: spread leaders block`
