@@ -412,6 +412,19 @@ export type ReviewVerdict = 'authentic' | 'suspicious' | 'fake' | 'unanalyzed';
 export const BURST_AUDITOR_DETECTOR = 'review_burst_auditor';
 
 /**
+ * `review_flags.detector` written by the private cross-review seeding auditor.
+ * Its verdicts come from cross-listing duplicate and timing analysis, which a
+ * per-review analysis cannot see, so the analyzer must not overwrite them.
+ */
+export const CROSS_REVIEW_SEEDING_DETECTOR = 'cross_review_seeding_auditor';
+
+/**
+ * `review_flags.detector` written by the Layer 1 anti-spam gate for pure
+ * delivery-only, unexperienced praise, and coin-farming spam reviews.
+ */
+export const REVIEW_LAYER1_GATE_DETECTOR = 'review_layer1_gate';
+
+/**
  * `review_flags.detector` of community reviews written by
  * `rate.submit_community_review` (DOS-Me 20261018100000, and its predecessor
  * 20261014234500). Those verdicts are owned by the community moderation path:
@@ -427,6 +440,8 @@ export const COMMUNITY_REVIEW_DETECTORS: readonly string[] = [
 /** Detectors whose `review_flags` rows `persistAnalysisToSupabase` leaves untouched. */
 export const ANALYZER_PRESERVED_DETECTORS: readonly string[] = [
   BURST_AUDITOR_DETECTOR,
+  CROSS_REVIEW_SEEDING_DETECTOR,
+  REVIEW_LAYER1_GATE_DETECTOR,
   ...COMMUNITY_REVIEW_DETECTORS,
 ];
 
