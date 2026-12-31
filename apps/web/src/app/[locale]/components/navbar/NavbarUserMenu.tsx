@@ -303,6 +303,93 @@ export async function performNavbarSignOut(): Promise<{
   }
 }
 
+export interface GuardedSignOutCallbacks {
+  readonly setSigningOut: (pending: boolean) => void;
+  readonly setSignOutError: (hasError: boolean) => void;
+  readonly onSuccess: () => void;
+}
+
+/**
+ * Runs sign-out with a synchronous ref guard so duplicate clicks (including
+ * keyboard activation while `aria-disabled="true"` keeps focus on the button)
+ * are ignored while a request is in flight.
+ */
+export async function runGuardedSignOut(
+  inFlightRef: { current: boolean },
+  callbacks: GuardedSignOutCallbacks
+): Promise<boolean> {
+  if (inFlightRef.current) return false;
+  inFlightRef.current = true;
+  callbacks.setSigningOut(true);
+  callbacks.setSignOutError(false);
+  try {
+    const { ok } = await performNavbarSignOut();
+    if (!ok) {
+      callbacks.setSignOutError(true);
+      return false;
+    }
+    callbacks.onSuccess();
+    return true;
+  } finally {
+    inFlightRef.current = false;
+    callbacks.setSigningOut(false);
+  }
+}
+
+export interface NavbarLocaleSwitchOptions {
+  readonly nextLocale: string;
+  readonly currentLocale: string;
+  readonly pathname: string;
+  readonly rawSearch?: string;
+  readonly router: {
+    readonly replace: (href: string, options: { locale: string }) => void;
+    readonly refresh: () => void;
+  };
+  readonly schedule?: (fn: () => void) => void;
+}
+
+/**
+ * Persists NEXT_LOCALE cookie and navigates to the sanitized current route in
+ * the requested locale. Returns true when a switch was initiated.
+ */
+export function applyNavbarLocaleSwitch({
+  nextLocale,
+  currentLocale,
+  pathname,
+  rawSearch,
+  router,
+  schedule = (fn) => fn(),
+}: NavbarLocaleSwitchOptions): boolean {
+  const safeCurrent = sanitizeSwitcherLocale(currentLocale, 'vi');
+  const safeNextLocale = sanitizeSwitcherLocale(nextLocale, safeCurrent);
+  if (safeNextLocale === safeCurrent) return false;
+  try {
+    if (typeof document !== 'undefined') {
+      document.cookie = `NEXT_LOCALE=${safeNextLocale}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
+    }
+  } catch {
+    // Ignore blocked cookie writes in restricted contexts.
+  }
+  let search = rawSearch;
+  if (search === undefined) {
+    try {
+      search = typeof window !== 'undefined' ? window.location.search : '';
+    } catch {
+      search = '';
+    }
+  }
+  const safePath = sanitizeSwitcherPathname(pathname);
+  const queryParams = sanitizeSwitcherQueryString(search);
+  schedule(() => {
+    router.replace(
+      queryParams.length > 0 ? `${safePath}?${queryParams}` : safePath,
+      { locale: safeNextLocale }
+    );
+    router.refresh();
+  });
+  return true;
+}
+
 function useNavbarAuthUser() {
   return useSyncExternalStore(
     subscribeNavbarAuthUser,
@@ -367,6 +454,7 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const signingOutRef = useRef(false);
   const menuId = useId();
   const authGroupId = useId();
   const themeGroupId = useId();
@@ -443,23 +531,16 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
     onNavigate?.(event);
   };
 
-  const handleSignOut = async () => {
-    if (signingOut) return;
-    setSigningOut(true);
-    setSignOutError(false);
-    try {
-      const { ok } = await performNavbarSignOut();
-      if (!ok) {
-        setSignOutError(true);
-        return;
-      }
-      setOpen(false);
-      triggerRef.current?.focus();
-      router.refresh();
-    } finally {
-      setSigningOut(false);
-    }
-  };
+  const handleSignOut = () =>
+    void runGuardedSignOut(signingOutRef, {
+      setSigningOut,
+      setSignOutError,
+      onSuccess: () => {
+        setOpen(false);
+        triggerRef.current?.focus();
+        router.refresh();
+      },
+    });
 
   const handleThemeSelect = (next: ThemeChoice) => {
     const safe = sanitizeThemeChoice(next);
@@ -468,29 +549,12 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
 
   const handleLocaleSelect = (nextLocale: string) => {
     setOpen(false);
-    const safeNextLocale = sanitizeSwitcherLocale(nextLocale, currentLocale);
-    if (safeNextLocale === currentLocale) return;
-    try {
-      if (typeof document !== 'undefined') {
-        document.cookie = `NEXT_LOCALE=${safeNextLocale}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
-      }
-    } catch {
-      // Ignore blocked cookie writes in restricted contexts.
-    }
-    let rawSearch = '';
-    try {
-      rawSearch = typeof window !== 'undefined' ? window.location.search : '';
-    } catch {
-      rawSearch = '';
-    }
-    const safePath = sanitizeSwitcherPathname(pathname);
-    const queryParams = sanitizeSwitcherQueryString(rawSearch);
-    startTransition(() => {
-      router.replace(
-        queryParams.length > 0 ? `${safePath}?${queryParams}` : safePath,
-        { locale: safeNextLocale }
-      );
-      router.refresh();
+    applyNavbarLocaleSwitch({
+      nextLocale,
+      currentLocale,
+      pathname,
+      router,
+      schedule: startTransition,
     });
   };
 
@@ -584,9 +648,9 @@ export function NavbarUserMenu({ className, onNavigate }: NavbarUserMenuProps) {
                   type="button"
                   role="menuitem"
                   data-testid="user-menu-sign-out"
-                  disabled={signingOut}
+                  aria-disabled={signingOut}
                   onClick={handleSignOut}
-                  className="flex min-h-[36px] w-full cursor-pointer items-center justify-between rounded-[8px] border-0 bg-transparent px-[8px] py-[6px] text-left text-[13px] font-semibold text-ink-danger transition-colors hover:bg-[var(--rate-bg-elevated)] disabled:opacity-60"
+                  className="flex min-h-[36px] w-full cursor-pointer items-center justify-between rounded-[8px] border-0 bg-transparent px-[8px] py-[6px] text-left text-[13px] font-semibold text-ink-danger transition-colors hover:bg-[var(--rate-bg-elevated)] aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                 >
                   <span>{tNav('signOut')}</span>
                 </button>
@@ -769,22 +833,16 @@ export function NavbarMobileAuth({ onNavigate }: NavbarMobileAuthProps) {
   const user = useNavbarAuthUser();
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState(false);
+  const signingOutRef = useRef(false);
 
-  const handleSignOut = async () => {
-    if (signingOut) return;
-    setSigningOut(true);
-    setSignOutError(false);
-    try {
-      const { ok } = await performNavbarSignOut();
-      if (!ok) {
-        setSignOutError(true);
-        return;
-      }
-      router.refresh();
-    } finally {
-      setSigningOut(false);
-    }
-  };
+  const handleSignOut = () =>
+    void runGuardedSignOut(signingOutRef, {
+      setSigningOut,
+      setSignOutError,
+      onSuccess: () => {
+        router.refresh();
+      },
+    });
 
   if (user) {
     return (
@@ -804,9 +862,9 @@ export function NavbarMobileAuth({ onNavigate }: NavbarMobileAuthProps) {
           <button
             type="button"
             data-testid="mobile-auth-sign-out"
-            disabled={signingOut}
+            aria-disabled={signingOut}
             onClick={handleSignOut}
-            className="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[10px] text-[13px] font-semibold text-ink-danger disabled:opacity-60"
+            className="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[10px] text-[13px] font-semibold text-ink-danger aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
           >
             {tNav('signOut')}
           </button>
@@ -866,29 +924,12 @@ export function NavbarMobileLocale({ className }: NavbarMobileLocaleProps) {
   const [, startTransition] = useTransition();
 
   const handleSelect = (nextLocale: string) => {
-    const safeNextLocale = sanitizeSwitcherLocale(nextLocale, currentLocale);
-    if (safeNextLocale === currentLocale) return;
-    try {
-      if (typeof document !== 'undefined') {
-        document.cookie = `NEXT_LOCALE=${safeNextLocale}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`;
-      }
-    } catch {
-      // Ignore blocked cookie writes in restricted contexts.
-    }
-    let rawSearch = '';
-    try {
-      rawSearch = typeof window !== 'undefined' ? window.location.search : '';
-    } catch {
-      rawSearch = '';
-    }
-    const safePath = sanitizeSwitcherPathname(pathname);
-    const queryParams = sanitizeSwitcherQueryString(rawSearch);
-    startTransition(() => {
-      router.replace(
-        queryParams.length > 0 ? `${safePath}?${queryParams}` : safePath,
-        { locale: safeNextLocale }
-      );
-      router.refresh();
+    applyNavbarLocaleSwitch({
+      nextLocale,
+      currentLocale,
+      pathname,
+      router,
+      schedule: startTransition,
     });
   };
 
