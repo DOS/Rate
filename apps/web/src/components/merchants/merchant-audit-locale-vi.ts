@@ -23,7 +23,7 @@ export const merchantAuditMessages = {
   riskReviewLabel: 'Rủi ro đánh giá',
   reviewRiskNoDataShort: 'Chưa đủ dữ liệu',
   mdRadarLine:
-    '- **Tín hiệu giá:** 🟢 {genuine} tin bán dưới giá trung bình | 🚨 {traps} cảnh báo giá gốc bị nâng khống',
+    '- **Tín hiệu giá:** 🟢 {genuine} tin bán dưới giá trung vị | 🚨 {traps} cảnh báo giá gốc bị nâng khống',
   mdAuthenticLine:
     '- **Tỷ lệ đánh giá thật:** {pct}% ({auth}/{total} đánh giá thật, đã lọc {flagged} đánh giá ảo/spam)',
   mdAuthenticLineNoReviews: '- **Tỷ lệ đánh giá thật:** chưa có đánh giá',
