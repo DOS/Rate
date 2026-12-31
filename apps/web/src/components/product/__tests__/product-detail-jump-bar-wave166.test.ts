@@ -356,9 +356,156 @@ describe('ProductDetailJumpBar Wave 166 hardening (DOS/Rate#5610)', () => {
       },
     };
     const cleanup2 = setupStickyTopSync(shell, restrictedWin, doc);
-    assert.equal(props.get('--rate-pdv-jump-top'), '64px');
+    assert.equal(props.get('--rate-pdv-jump-top'), '68px');
     assert.doesNotThrow(() => cleanup2());
     assert.equal(badRemoveCalls, 0);
+  });
+
+  it('observes .header resize in setupStickyTopSync, updates --rate-pdv-jump-top, disconnects on cleanup, and aligns fallback constants (DOS/Rate#6996)', () => {
+    const props = new Map<string, string>();
+    const shell: JumpBarElementLike = {
+      style: {
+        setProperty(name, value) {
+          props.set(name, value);
+        },
+        removeProperty() {},
+      },
+    };
+    let headerHeight = 66;
+    const headerEl: JumpBarElementLike = {
+      getBoundingClientRect: () => ({ height: headerHeight }),
+    };
+    const doc: JumpBarDocumentLike = {
+      querySelector: (selector) => (selector === '.header' ? headerEl : null),
+    };
+    let removedResize = 0;
+    const win: JumpBarWindowLike = {
+      innerWidth: 1200,
+      addEventListener() {},
+      removeEventListener(type) {
+        if (type === 'resize') removedResize += 1;
+      },
+    };
+
+    const observedTargets: unknown[] = [];
+    let roCallback: (() => void) | null = null;
+    let disconnectCalls = 0;
+    const FakeRO: JumpBarResizeObserverConstructor = class {
+      constructor(cb: () => void) {
+        roCallback = cb;
+      }
+      observe(target: unknown) {
+        observedTargets.push(target);
+      }
+      disconnect() {
+        disconnectCalls += 1;
+      }
+    };
+
+    const cleanup = setupStickyTopSync(shell, win, doc, FakeRO);
+    assert.equal(props.get('--rate-pdv-jump-top'), '66px');
+    assert.deepEqual(observedTargets, [headerEl]);
+    assert.ok(roCallback);
+
+    // Header height changes after fonts/controls settle (e.g. auth menu or banner).
+    headerHeight = 72;
+    (roCallback as () => void)();
+    assert.equal(props.get('--rate-pdv-jump-top'), '72px');
+
+    // Cleanup disconnects ResizeObserver and prevents post-dispose writes.
+    cleanup();
+    assert.equal(disconnectCalls, 1);
+    assert.equal(removedResize, 1);
+    headerHeight = 84;
+    (roCallback as () => void)();
+    assert.equal(props.get('--rate-pdv-jump-top'), '72px');
+
+    // When ro.observe throws, newly created ResizeObserver is immediately disconnected.
+    let leakedDisconnects = 0;
+    const ThrowingObserveRO: JumpBarResizeObserverConstructor = class {
+      observe() {
+        throw new Error('observe boom');
+      }
+      disconnect() {
+        leakedDisconnects += 1;
+      }
+    };
+    const cleanupThrowObserve = setupStickyTopSync(
+      shell,
+      win,
+      doc,
+      ThrowingObserveRO
+    );
+    assert.equal(leakedDisconnects, 1);
+    assert.doesNotThrow(() => cleanupThrowObserve());
+
+    // When ro.disconnect throws, window resize listener is still removed.
+    let removedAfterThrow = 0;
+    const win2: JumpBarWindowLike = {
+      innerWidth: 1200,
+      addEventListener() {},
+      removeEventListener(type) {
+        if (type === 'resize') removedAfterThrow += 1;
+      },
+    };
+    const ThrowingDisconnectRO: JumpBarResizeObserverConstructor = class {
+      observe() {}
+      disconnect() {
+        throw new Error('disconnect boom');
+      }
+    };
+    const cleanupThrowDisconnect = setupStickyTopSync(
+      shell,
+      win2,
+      doc,
+      ThrowingDisconnectRO
+    );
+    assert.doesNotThrow(() => cleanupThrowDisconnect());
+    assert.equal(removedAfterThrow, 1);
+
+    // When ResizeObserver is unavailable (null/undefined), fallback still syncs cleanly.
+    headerHeight = 68;
+    const cleanupNoRO = setupStickyTopSync(shell, win, doc, null);
+    assert.equal(props.get('--rate-pdv-jump-top'), '68px');
+    assert.doesNotThrow(() => cleanupNoRO());
+
+    // Fallback clearance for executeJumpClick aligns with _product.scss (68px mobile + 46px nav + 16px breathing = 130px).
+    let scrolledToTop: number | null = null;
+    const targetEl = {
+      tabIndex: 0,
+      getAttribute: () => '0',
+      setAttribute: () => {},
+      focus: () => {},
+      getBoundingClientRect: () => ({ top: 400 }),
+    } as unknown as HTMLElement & JumpBarElementLike;
+    const handled = executeJumpClick({
+      event: {
+        defaultPrevented: false,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        button: 0,
+        preventDefault() {},
+      },
+      id: 'specs-section',
+      nav: null,
+      setActiveId() {},
+      doc: {
+        querySelector: () => null,
+        getElementById: (id) => (id === 'specs-section' ? targetEl : null),
+      },
+      win: {
+        innerWidth: 375,
+        scrollY: 100,
+        scrollTo(opts) {
+          scrolledToTop = opts.top ?? null;
+        },
+        dispatchEvent: () => true,
+      },
+    });
+    assert.equal(handled, true);
+    assert.equal(scrolledToTop, 370);
   });
 
   it('hardens setupStuckStateObserver against throwing CSS.supports, observe leaks, disconnect errors, and malformed entries', () => {
