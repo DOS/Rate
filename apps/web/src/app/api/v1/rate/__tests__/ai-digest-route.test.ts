@@ -362,6 +362,8 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         for (const acceptHeader of [
           'text/markdown',
           'text/markdown;q=0.9, application/json;q=0.5',
+          'text/markdown;q=0.1, application/json;q=0',
+          'text/markdown;q=0.2, application/json;q=0.5, text/markdown;q=0.8',
         ]) {
           const res = await route.GET(
             new NextRequest(`${BASE_URL}?locale=en`, {
@@ -396,6 +398,9 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         }
 
         for (const acceptHeader of [
+          'application/json, text/markdown;q=0.1',
+          'application/json, text/markdown',
+          'text/markdown;q=0.5, application/json;q=0.9',
           'text/markdown;q=0.5, text/html;q=0.9',
           'text/markdown;q=0',
           '*/*',
