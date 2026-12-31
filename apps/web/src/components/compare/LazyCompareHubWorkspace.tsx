@@ -12,6 +12,7 @@ import React, {
   type ComponentProps,
   type ReactNode,
 } from 'react';
+import { useSearchParams } from 'next/navigation';
 import type CompareWorkspace from './CompareWorkspace';
 
 const useIsomorphicLayoutEffect =
@@ -1609,6 +1610,28 @@ export type LazyCompareHubWorkspaceProps = ComponentProps<
  * (`slugs`, `cat`, `category`, `empty`, `preset`, `weights`), `popstate`,
  * `beforeprint`, or first visitor interaction with seamless pending replay.
  */
+/**
+ * Observes App Router query-string changes (including soft `IntentLink`
+ * pushes from `AssistantSidebar` / `AssistantActionCard` that do not fire
+ * `popstate`) so bare `/compare` immediately hydrates `CompareWorkspace` when
+ * `?slugs=`, `?cat=`, `?category=`, `?empty=`, `?preset=`, or `?weights=`
+ * appears in the URL (DOS/Rate#7080).
+ */
+export function CompareHubUrlParamsObserver({
+  onParamsDetected,
+}: {
+  readonly onParamsDetected: () => void;
+}) {
+  const searchParams = useSearchParams();
+  const searchKey = searchParams.toString();
+  useEffect(() => {
+    if (hasCompareHubUrlParams(searchKey)) {
+      onParamsDetected();
+    }
+  }, [searchKey, onParamsDetected]);
+  return null;
+}
+
 export function LazyCompareHubWorkspace({
   ssrFallback,
   children,
@@ -1746,6 +1769,11 @@ export function LazyCompareHubWorkspace({
       data-compare-hub-hydrated={hasCommitted ? 'true' : 'false'}
       className="min-w-0 max-w-full"
     >
+      {!shouldMount && (
+        <Suspense fallback={null}>
+          <CompareHubUrlParamsObserver onParamsDetected={requestMount} />
+        </Suspense>
+      )}
       {shouldMount ? (
         <CompareHubErrorBoundary fallback={resolvedFallback}>
           <Suspense fallback={resolvedFallback}>

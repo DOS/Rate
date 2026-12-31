@@ -10,7 +10,6 @@ const ROUTES = [
   '/compare',
   // Titles built from two product names (DOS/Rate#777).
   '/compare/iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb',
-  '/compare?slugs=iphone-16-pro-max-256gb,samsung-galaxy-s25-ultra-256gb',
   // Long store and product names (DOS/Rate#782).
   '/merchants/ffffffff-ffff-4fff-8fff-ffffffff0782',
   '/smartphones/e2e-long-name-phone',
@@ -80,8 +79,9 @@ for (const locale of ['vi', 'en']) {
         // en groups with commas (#2441); vi groups with dots.
         expect(title).toMatch(locale === 'en' ? /29,990,000/ : /29\.990\.000/);
       }
-      // Compare titles keep both product names (DOS/Rate#777).
-      if (route.startsWith('/compare/') || route.includes('slugs=')) {
+      // Canonical 1v1 versus titles keep both product names (DOS/Rate#777).
+      // /compare hub is canonical ISR without per-query metadata (DOS/Rate#7080).
+      if (route.startsWith('/compare/')) {
         expect(title).toContain('iPhone 16 Pro Max 256GB');
         expect(title).toContain('Galaxy S25 Ultra 256GB');
       }

@@ -1584,20 +1584,21 @@ async function main() {
     'Legacy tray holding two storage variants of one Item deduplicates to the first saved size'
   );
 
-  // Locale passed to fitTitle and fitDescription on /compare and /compare/[versus] (#1820).
+  // /compare is canonical ISR (no searchParams in generateMetadata, DOS/Rate#7080);
+  // /compare/[versus] keeps locale passed to fitTitle and fitDescription (#1820).
   const versusPageSrc1820 = readFileSync(
     new URL('../../app/[locale]/compare/[versus]/page.tsx', import.meta.url),
     'utf8'
   );
   assert.match(
     comparePageSrc,
-    /fitDescription\(\s*t\('compareMetaDescWithNames',\s*\{\s*names\s*\}\),\s*lang\s*\)/,
-    '/compare generateMetadata passes lang to fitDescription'
+    /export const revalidate\s*=\s*600;/,
+    '/compare exports ISR revalidate = 600'
   );
-  assert.match(
+  assert.doesNotMatch(
     comparePageSrc,
-    /fitTitle\(\s*\[[\s\S]*?\],\s*undefined,\s*lang\s*\)/,
-    '/compare generateMetadata passes lang to fitTitle'
+    /export const dynamic\s*=\s*'force-dynamic'/,
+    '/compare must not export force-dynamic'
   );
   assert.match(
     versusPageSrc1820,

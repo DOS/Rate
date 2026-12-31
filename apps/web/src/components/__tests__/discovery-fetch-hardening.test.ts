@@ -169,7 +169,7 @@ function makeMockResponse({
 describe('discovery fetch hardening source guards', () => {
   test('every fetch() across all 4 discovery components passes redirect: error', () => {
     const expectations: ReadonlyArray<readonly [string, number]> = [
-      [compareWorkspacePath, 2],
+      [compareWorkspacePath, 4],
       [chainBranchesPath, 1],
       [merchantDirectoryPath, 1],
       [comboOptimizerPath, 1],

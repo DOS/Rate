@@ -531,8 +531,8 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
     const lazyRuntimeImports = extractStaticRuntimeSpecifiers(lazySrc);
     assert.deepEqual(
       lazyRuntimeImports,
-      ['react'],
-      `LazyCompareHubWorkspace.tsx must statically import only 'react' at runtime (found: ${lazyRuntimeImports.join(', ')})`
+      ['react', 'next/navigation'],
+      `LazyCompareHubWorkspace.tsx must statically import only 'react' and 'next/navigation' at runtime (found: ${lazyRuntimeImports.join(', ')})`
     );
 
     const facadeRuntimeImports = extractStaticRuntimeSpecifiers(facadeSrc);

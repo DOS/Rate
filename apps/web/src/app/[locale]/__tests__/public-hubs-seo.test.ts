@@ -229,7 +229,7 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       hasExplicitEmpty: false,
       resolvedSelection: {},
     };
-    let mockRequestedComparison: { products: MasterProduct[] } = {
+    const mockRequestedComparison: { products: MasterProduct[] } = {
       products: [],
     };
     let mockItemSlugs: Record<string, string> | null = null;
@@ -547,11 +547,11 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       assert.equal(lbEmptyGraph[1]!['@type'], 'CollectionPage');
       assert.equal('mainEntity' in lbEmptyGraph[1]!, false);
 
-      // 2. /compare metadata (default hub + ?slugs= + edge query params) + JSON-LD
+      // 2. /compare canonical ISR hub metadata (DOS/Rate#7080) + JSON-LD
+      assert.equal(compareMod.revalidate, 600);
       for (const locale of LOCALES) {
         const defaultMeta = await compareMod.generateMetadata({
           params: Promise.resolve({ locale }),
-          searchParams: Promise.resolve({}),
         });
         const msgs = MESSAGES_BY_LOCALE[locale].compare as Record<
           string,
@@ -570,92 +570,6 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
           `/compare default (${locale})`
         );
       }
-
-      mockRequestedComparison = {
-        products: [
-          makeMasterProduct('iphone-16-pro', 'Apple iPhone 16 Pro'),
-          makeMasterProduct('galaxy-s25-ultra', 'Samsung Galaxy S25 Ultra'),
-        ],
-      };
-      const slugsMeta = await compareMod.generateMetadata({
-        params: Promise.resolve({ locale: 'en' }),
-        searchParams: Promise.resolve({
-          slugs: 'iphone-16-pro,galaxy-s25-ultra',
-        }),
-      });
-      const enCompareT = createTranslator({
-        locale: 'en',
-        messages: MESSAGES_BY_LOCALE.en as Parameters<
-          typeof createTranslator
-        >[0]['messages'],
-        namespace: 'compare',
-      });
-      const expectedNames = 'Apple iPhone 16 Pro vs Samsung Galaxy S25 Ultra';
-      const expectedFullTitle = enCompareT('compareMetaTitleWithNames', {
-        names: expectedNames,
-      });
-      const expectedShortTitle = enCompareT('compareMetaTitleWithNamesShort', {
-        names: expectedNames,
-      });
-      assert.equal(slugsMeta.alternates?.canonical, `${SITE_URL}/compare`);
-      assert.deepEqual(slugsMeta.robots, { index: false, follow: true });
-      assert.equal(slugsMeta.title, expectedShortTitle);
-      assert.equal(typeof slugsMeta.description, 'string');
-      assert.ok(String(slugsMeta.description).includes(expectedNames));
-      assertTwitterMatchesOpenGraph(
-        slugsMeta,
-        expectedFullTitle,
-        String(slugsMeta.description),
-        '/compare ?slugs='
-      );
-
-      // Single-slug, unresolvable ?slugs=, and non-slug query params fall back cleanly with noindex,follow
-      const enCompareMsgs = MESSAGES_BY_LOCALE.en.compare as Record<
-        string,
-        string
-      >;
-      const singleSlugMeta = await compareMod.generateMetadata({
-        params: Promise.resolve({ locale: 'en' }),
-        searchParams: Promise.resolve({ slugs: 'iphone-16-pro' }),
-      });
-      assert.deepEqual(singleSlugMeta.robots, { index: false, follow: true });
-      assertTwitterMatchesOpenGraph(
-        singleSlugMeta,
-        enCompareMsgs.compareMetaDefaultTitle!,
-        enCompareMsgs.compareMetaDefaultDesc!,
-        '/compare single ?slugs='
-      );
-
-      mockRequestedComparison = { products: [] };
-      const unresolvedSlugsMeta = await compareMod.generateMetadata({
-        params: Promise.resolve({ locale: 'en' }),
-        searchParams: Promise.resolve({ slugs: 'missing-a,missing-b' }),
-      });
-      assert.deepEqual(unresolvedSlugsMeta.robots, {
-        index: false,
-        follow: true,
-      });
-      assertTwitterMatchesOpenGraph(
-        unresolvedSlugsMeta,
-        enCompareMsgs.compareMetaDefaultTitle!,
-        enCompareMsgs.compareMetaDefaultDesc!,
-        '/compare unresolved ?slugs='
-      );
-
-      const categoryParamMeta = await compareMod.generateMetadata({
-        params: Promise.resolve({ locale: 'en' }),
-        searchParams: Promise.resolve({ category: 'laptops' }),
-      });
-      assert.deepEqual(categoryParamMeta.robots, {
-        index: false,
-        follow: true,
-      });
-      assertTwitterMatchesOpenGraph(
-        categoryParamMeta,
-        enCompareMsgs.compareMetaDefaultTitle!,
-        enCompareMsgs.compareMetaDefaultDesc!,
-        '/compare ?category=laptops'
-      );
 
       // Populated default hub with duplicate Item variants + hostile/invalid slugs & blank names filtered before ranking
       mockItemSlugs = {
@@ -701,7 +615,6 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       const cmpHtml = renderToStaticMarkup(
         await compareMod.default({
           params: Promise.resolve({ locale: 'vi' }),
-          searchParams: Promise.resolve({}),
         })
       );
       const cmpScripts = extractJsonLdScripts(cmpHtml);
@@ -820,7 +733,6 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       const cmpCappedHtml = renderToStaticMarkup(
         await compareMod.default({
           params: Promise.resolve({ locale: 'en' }),
-          searchParams: Promise.resolve({}),
         })
       );
       const cmpCappedGraph = assertCleanGraph(
@@ -855,7 +767,6 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
         const html = renderToStaticMarkup(
           await compareMod.default({
             params: Promise.resolve({ locale: 'en' }),
-            searchParams: Promise.resolve({}),
           })
         );
         const graph = assertCleanGraph(
@@ -882,7 +793,6 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       const cmpSingleItemHtml = renderToStaticMarkup(
         await compareMod.default({
           params: Promise.resolve({ locale: 'en' }),
-          searchParams: Promise.resolve({}),
         })
       );
       const cmpSingleGraph = assertCleanGraph(
@@ -892,21 +802,6 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       assert.equal(cmpSingleGraph.length, 2);
       assert.equal(cmpSingleGraph[1]!['@type'], 'CollectionPage');
       assert.equal('mainEntity' in cmpSingleGraph[1]!, false);
-
-      // Explicit ?slugs= omits default hub JSON-LD
-      mockCompareSelection = {
-        ...mockCompareSelection,
-        hasExplicitSlugs: true,
-      };
-      const cmpExplicitHtml = renderToStaticMarkup(
-        await compareMod.default({
-          params: Promise.resolve({ locale: 'en' }),
-          searchParams: Promise.resolve({
-            slugs: 'iphone-16-pro,galaxy-s25-ultra',
-          }),
-        })
-      );
-      assert.equal(extractJsonLdScripts(cmpExplicitHtml).length, 0);
 
       // 3. /merchants metadata + unified JSON-LD (populated + empty)
       for (const locale of LOCALES) {

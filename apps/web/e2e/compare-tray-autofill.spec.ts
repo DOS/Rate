@@ -87,15 +87,18 @@ test('removing a device on /compare still updates the tray', async ({
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   expect((await page.goto(SHARED))?.status()).toBe(200);
+  await expect(
+    page.locator('[data-compare-hub-hydrated="true"]')
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-testid="compare-url-selection-loading"]')
+  ).toHaveCount(0);
   const remove = page
     .getByRole('button', { name: /^(Xóa|Remove) .*Galaxy S25 Ultra/ })
     .first();
-  // A click that lands before hydration does nothing; retry until the
-  // device column is gone, then check the saved tray.
-  await expect(async () => {
-    if (await remove.count()) await remove.click({ timeout: 1000 });
-    await expect(remove).toHaveCount(0, { timeout: 1000 });
-  }).toPass({ timeout: 15000 });
+  await expect(remove).toBeVisible();
+  await remove.click();
+  await expect(remove).toHaveCount(0);
   await expect
     .poll(async () =>
       JSON.parse((await readTray(page)) ?? '[]').map(

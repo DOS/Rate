@@ -632,7 +632,9 @@
     "versusVerdictAutomatedBenchmarkSource": "The stars of {name} come from automated benchmark/criteria, not buyers.",
     "csvRowAutomatedBenchmarkScore": "Automated benchmark score (5-star scale)",
     "rowAutomatedBenchmarkRating": "Automated benchmark score",
-    "mdRowAutomatedBenchmarkRating": "Automated benchmark score"
+    "mdRowAutomatedBenchmarkRating": "Automated benchmark score",
+    "urlSelectionLoadError": "Could not load the comparison from this link. Please try again.",
+    "urlSelectionRetry": "Retry"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",

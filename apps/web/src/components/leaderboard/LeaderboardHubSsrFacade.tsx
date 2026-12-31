@@ -265,6 +265,8 @@ export interface LeaderboardHubSsrFacadeProps {
   readonly initialCategory?: CanonicalCategorySlug;
   readonly initialView?: 'hub' | 'category';
   readonly hubPreviews?: readonly LeaderboardHubCategoryPreview[];
+  readonly hubTotalCount?: number;
+  readonly hubViewCounts?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -283,6 +285,8 @@ export default function LeaderboardHubSsrFacade({
   initialCategory = 'smartphones',
   initialView = 'hub',
   hubPreviews,
+  hubTotalCount,
+  hubViewCounts,
 }: LeaderboardHubSsrFacadeProps) {
   const t = useTranslations('leaderboard');
   const intlLocale = useLocale();
@@ -337,7 +341,17 @@ export default function LeaderboardHubSsrFacade({
     hotCategories.length > 0 ? hotCategories : pickerOptions.slice(0, 4)
   ).slice(0, 3);
 
-  const hasViewStats = safePreviews.some((p) => (p.viewCount ?? 0) > 0);
+  const totalHubCount = Math.max(
+    safePreviews.length,
+    typeof hubTotalCount === 'number' && Number.isFinite(hubTotalCount)
+      ? Math.trunc(hubTotalCount)
+      : 0
+  );
+  const hasViewStats =
+    safePreviews.some((p) => (p.viewCount ?? 0) > 0) ||
+    Boolean(
+      hubViewCounts && Object.values(hubViewCounts).some((v) => Number(v) > 0)
+    );
   const rankHintText = hasViewStats
     ? t('pickerRankHintViews')
     : t('pickerRankHintActivity');
@@ -572,7 +586,7 @@ export default function LeaderboardHubSsrFacade({
                         !isLikelyLogoImageUrl(item.thumbnail);
                       return (
                         <div
-                          key={item.id}
+                          key={item.id ?? item.slug}
                           className={styles.hubRow}
                           data-testid="hub-item-row"
                         >
@@ -706,9 +720,9 @@ export default function LeaderboardHubSsrFacade({
               );
             })}
         </div>
-        {safePreviews.length > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT && (
+        {totalHubCount > LEADERBOARD_HUB_DEFAULT_VISIBLE_COUNT && (
           <div
-            className="mt-[20px] flex justify-center"
+            className="mt-[20px] flex flex-col items-center gap-[8px]"
             data-testid="leaderboard-hub-show-all-wrap"
           >
             <Button
@@ -719,11 +733,7 @@ export default function LeaderboardHubSsrFacade({
               aria-expanded={false}
               data-testid="leaderboard-hub-show-all-btn"
             >
-              {formatLeaderboardHubExpandLabel(
-                safePreviews.length,
-                false,
-                locale
-              )}
+              {formatLeaderboardHubExpandLabel(totalHubCount, false, locale)}
             </Button>
           </div>
         )}

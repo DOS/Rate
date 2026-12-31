@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   getCachedLiveCoupons,
+  getCachedLiveCouponsWithStatus,
   parseAccesstradeCouponsPayload,
 } from '../accesstrade-coupons';
 
@@ -198,6 +199,104 @@ async function runTests(): Promise<void> {
   });
   assert.equal(partialCoupons.length, 1);
   assert.equal(partialCoupons[0]?.code, 'SHOPEE30K');
+
+  // 5. getCachedLiveCouponsWithStatus distinguishes transient outages from empty lists (DOS/Rate#7081)
+  const unconfiguredStatus = await getCachedLiveCouponsWithStatus({
+    apiKey: '',
+  });
+  assert.deepEqual(unconfiguredStatus.coupons, []);
+  assert.equal(unconfiguredStatus.degraded, false);
+
+  const legitEmptyStatus = await getCachedLiveCouponsWithStatus({
+    apiKey: 'TestKey123',
+    fetchFn: async () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  assert.deepEqual(legitEmptyStatus.coupons, []);
+  assert.equal(legitEmptyStatus.degraded, false);
+  assert.equal(legitEmptyStatus.expiresAtMsById?.size, 0);
+
+  const totalOutageStatus = await getCachedLiveCouponsWithStatus({
+    apiKey: 'TestKey123',
+    fetchFn: async () => new Response('down', { status: 503 }),
+  });
+  assert.deepEqual(totalOutageStatus.coupons, []);
+  assert.equal(totalOutageStatus.degraded, true);
+
+  const timeoutStatus = await getCachedLiveCouponsWithStatus({
+    apiKey: 'TestKey123',
+    timeoutMs: 20,
+    fetchFn: async () =>
+      new Promise<Response>(() => {
+        // Intentionally hang past timeoutMs
+      }),
+  });
+  assert.deepEqual(timeoutStatus.coupons, []);
+  assert.equal(timeoutStatus.degraded, true);
+
+  const partialEmptyDegradedStatus = await getCachedLiveCouponsWithStatus({
+    apiKey: 'TestKey123',
+    fetchFn: async (input) => {
+      if (String(input).includes('domain=tiki.vn')) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('bad gateway', { status: 502 });
+    },
+  });
+  assert.deepEqual(partialEmptyDegradedStatus.coupons, []);
+  assert.equal(partialEmptyDegradedStatus.degraded, true);
+
+  const malformedJsonStatus = await getCachedLiveCouponsWithStatus({
+    apiKey: 'TestKey123',
+    fetchFn: async () =>
+      new Response('{not-json', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  assert.deepEqual(malformedJsonStatus.coupons, []);
+  assert.equal(malformedJsonStatus.degraded, true);
+
+  const partialHealthyStatus = await getCachedLiveCouponsWithStatus({
+    apiKey: 'TestKey123',
+    limit: 6,
+    affiliateEnv: AFF_ENV,
+    fetchFn: async (input) => {
+      if (String(input).includes('domain=tiki.vn')) {
+        return new Response('down', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'shopee-healthy-1',
+              domain: 'shopee.vn',
+              content: 'Giam 30K',
+              link: 'https://shopee.vn/sale',
+              end_time: '2099-12-31T10:15:00Z',
+              coupons: [{ coupon_code: 'SHOPEE30K', coupon_desc: 'Giam 30K' }],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    },
+  });
+  assert.equal(partialHealthyStatus.degraded, false);
+  assert.equal(partialHealthyStatus.coupons.length, 1);
+  assert.equal(partialHealthyStatus.coupons[0]?.code, 'SHOPEE30K');
+  assert.equal(
+    partialHealthyStatus.expiresAtMsById?.get(
+      partialHealthyStatus.coupons[0]!.id
+    ),
+    Date.parse('2099-12-31T10:15:00Z')
+  );
 
   console.log('✅ accesstrade-coupons unit tests passed');
 }

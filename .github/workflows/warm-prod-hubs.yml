@@ -1,0 +1,52 @@
+name: Warm Production Hubs
+
+# Automatically warms the 4 key hubs (/, /leaderboard, /deals, /merchants)
+# in both vi and en after a succeeded Production deploy (DOS/Rate#7032,
+# extracted from deploy-vercel-prebuilt.yml in DOS/Rate#7083 so a slow or
+# hanging warm run never blocks the next Production deploy or hotfix in
+# deploy-vercel-prebuilt.yml's non-cancellable main concurrency group).
+#
+# Runs with zero secrets and no environment scope; continue-on-error keeps
+# the workflow green if a warm request encounters a transient hiccup.
+# Note: workflow_run executes this workflow file from the default branch (dev)
+# and checks out dev for scripts/ops/warm-hubs.mjs.
+on:
+  workflow_run:
+    workflows: ["Deploy Vercel Prebuilt"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  warm-prod-hubs:
+    name: Warm Production hubs (vi + en)
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' }}
+    concurrency:
+      group: warm-prod-hubs
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    continue-on-error: true
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Warm key hubs in vi and en
+        env:
+          EXPECT_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          node scripts/ops/warm-hubs.mjs \
+            --base-url https://rate.vn \
+            --expect-commit "${EXPECT_COMMIT}" \
+            --wait-commit 120 \
+            --concurrency 2 \
+            --timeout 30

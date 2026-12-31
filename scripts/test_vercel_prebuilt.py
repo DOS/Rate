@@ -20,6 +20,7 @@ import vercel_prebuilt as prebuilt  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (REPO_ROOT / ".github/workflows/deploy-vercel-prebuilt.yml").read_text(encoding="utf-8")
+WARM_WORKFLOW = (REPO_ROOT / ".github/workflows/warm-prod-hubs.yml").read_text(encoding="utf-8")
 SHA = "a" * 40
 MAIN = "refs/heads/main"
 DEV = "refs/heads/dev"
@@ -468,14 +469,45 @@ class ArtifactTests(unittest.TestCase):
                 self.assertEqual(self.vercel_json_text, (self.root / "vercel.json").read_text())
 
 
+def assert_no_expression_in_run_blocks(test_case: unittest.TestCase, code: str) -> None:
+    lines = code.splitlines()
+    in_run = False
+    run_indent = 0
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if in_run and indent <= run_indent:
+            in_run = False
+        if re.match(r"^(?:-\s+)?run:\s*[|>][-+]?\s*$", stripped):
+            in_run = True
+            run_indent = line.index("run:")
+            continue
+        if re.match(r"^(?:-\s+)?run:\s*\S", stripped):
+            test_case.assertNotIn("${{", stripped)
+            continue
+        if in_run:
+            test_case.assertNotIn("${{", line)
+
+
+def assert_pinned_actions_and_no_persist_creds(test_case: unittest.TestCase, code: str) -> None:
+    uses = re.findall(r"uses: (\S+)", code)
+    test_case.assertTrue(uses)
+    for action in uses:
+        test_case.assertRegex(action, r"@[0-9a-f]{40}$")
+    checkouts = re.findall(r"uses: actions/checkout@", code)
+    persist_false = re.findall(r"persist-credentials: false", code)
+    test_case.assertEqual(len(checkouts), len(persist_false))
+
+
 class WorkflowTests(unittest.TestCase):
     """The security contract of the workflow, for a public repository."""
 
     def setUp(self):
         self.code = re.sub(r"(?m)^\s*#.*$", "", WORKFLOW)
         self.build_job, rest = self.code.split("\n  deploy-beta:\n")
-        self.deploy_beta_job, prod_and_warm = rest.split("\n  deploy-prod:\n")
-        self.deploy_prod_job, self.warm_prod_hubs_job = prod_and_warm.split("\n  warm-prod-hubs:\n")
+        self.deploy_beta_job, self.deploy_prod_job = rest.split("\n  deploy-prod:\n")
 
     def test_pull_requests_never_trigger_it(self):
         triggers = self.code.split("\npermissions:")[0].split("\non:\n")[1]
@@ -498,7 +530,6 @@ class WorkflowTests(unittest.TestCase):
         for name, job in (
             ("deploy-beta", self.deploy_beta_job),
             ("deploy-prod", self.deploy_prod_job),
-            ("warm-prod-hubs", self.warm_prod_hubs_job),
         ):
             with self.subTest(job=name):
                 self.assertNotIn("DOS_CI", job)
@@ -537,20 +568,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("VERCEL_PROJECT_ID: ${{ steps.validate.outputs.project_id }}", self.deploy_prod_job)
         self.assertEqual({"secrets.VERCEL_TOKEN"}, set(re.findall(r"secrets\.\w+", self.deploy_prod_job)))
 
-    def test_warm_prod_hubs_runs_after_deploy_without_secrets(self):
-        self.assertIn("needs: deploy-prod\n", self.warm_prod_hubs_job)
-        self.assertIn(
-            "if: ${{ !inputs.build_only && github.ref == 'refs/heads/main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' }}",
-            self.warm_prod_hubs_job,
-        )
-        self.assertIn("continue-on-error: true\n", self.warm_prod_hubs_job)
-        self.assertIn("timeout-minutes: 8\n", self.warm_prod_hubs_job)
-        self.assertNotRegex(self.warm_prod_hubs_job, r"\bsecrets\s*[.\[]|toJSON\(secrets")
-        self.assertNotIn("environment:", self.warm_prod_hubs_job)
-        self.assertNotIn("VERCEL_TOKEN", self.warm_prod_hubs_job)
-        self.assertIn("node scripts/ops/warm-hubs.mjs", self.warm_prod_hubs_job)
-        self.assertIn("--base-url https://rate.vn", self.warm_prod_hubs_job)
-        self.assertIn('EXPECT_COMMIT: ${{ github.sha }}', self.warm_prod_hubs_job)
+    def test_deploy_workflow_contains_only_build_and_deploy_jobs(self):
+        jobs_section = self.code.split("\njobs:\n", 1)[1]
+        job_names = re.findall(r"(?m)^  ([a-z0-9-]+):\s*$", jobs_section)
+        self.assertEqual(["build", "deploy-beta", "deploy-prod"], job_names)
+        self.assertNotIn("warm-prod-hubs", self.code)
+        self.assertNotIn("warm-hubs.mjs", self.code)
 
     def test_switched_off_pushes_neither_build_nor_cancel_manual_deploys(self):
         self.assertEqual(2, self.build_job.count("vars.VERCEL_PREBUILT_BETA_ENABLED == 'true'"))
@@ -563,36 +586,13 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_no_expression_interpolation_in_run_blocks(self):
-        lines = self.code.splitlines()
-        in_run = False
-        run_indent = 0
-        for line in lines:
-            stripped = line.strip()
-            if not stripped:
-                continue
-            indent = len(line) - len(line.lstrip(" "))
-            if in_run and indent <= run_indent:
-                in_run = False
-            if re.match(r"^(?:-\s+)?run:\s*[|>][-+]?\s*$", stripped):
-                in_run = True
-                run_indent = line.index("run:")
-                continue
-            if re.match(r"^(?:-\s+)?run:\s*\S", stripped):
-                self.assertNotIn("${{", stripped)
-                continue
-            if in_run:
-                self.assertNotIn("${{", line)
+        assert_no_expression_in_run_blocks(self, self.code)
 
     def test_every_action_is_pinned_and_checkouts_disable_credentials(self):
-        uses = re.findall(r"uses: (\S+)", self.code)
-        self.assertTrue(uses)
-        for action in uses:
-            self.assertRegex(action, r"@[0-9a-f]{40}$")
-        checkouts = re.findall(r"uses: actions/checkout@", self.code)
-        persist_false = re.findall(r"persist-credentials: false", self.code)
-        self.assertEqual(len(checkouts), len(persist_false))
+        assert_pinned_actions_and_no_persist_creds(self, self.code)
 
-    def test_zero_unicode_em_or_en_dashes(self):
+    def test_trailing_newline_and_zero_unicode_dashes(self):
+        self.assertTrue(WORKFLOW.endswith("\n"))
         self.assertNotRegex(WORKFLOW, r"[\u2013\u2014]|&(?:m|n)dash;")
 
     def test_project_settings_agree_with_vercel_json(self):
@@ -607,6 +607,58 @@ class WorkflowTests(unittest.TestCase):
         self.assertIs(False, config["git"]["deploymentEnabled"]["**"])
         self.assertIs(False, config["git"]["deploymentEnabled"]["dev"])
         self.assertIs(False, config["git"]["deploymentEnabled"]["main"])
+
+
+class WarmWorkflowTests(unittest.TestCase):
+    """Contract for the separate cancellable warm-prod-hubs workflow (DOS/Rate#7083)."""
+
+    def setUp(self):
+        self.code = re.sub(r"(?m)^\s*#.*$", "", WARM_WORKFLOW)
+
+    def test_triggers_only_on_completed_deploy_workflow_run_for_main(self):
+        triggers = self.code.split("\npermissions:")[0].split("\non:\n")[1]
+        self.assertEqual(["workflow_run"], re.findall(r"(?m)^  (\w+):", triggers))
+        self.assertIn('workflows: ["Deploy Vercel Prebuilt"]', triggers)
+        self.assertIn("types: [completed]", triggers)
+        self.assertIn("branches: [main]", triggers)
+        self.assertNotRegex(self.code, r"pull_request(?:_target)?")
+
+    def test_uses_cancellable_concurrency_group_and_read_only_permissions(self):
+        job_section = self.code.split("\njobs:\n", 1)[1]
+        self.assertIn("    concurrency:\n      group: warm-prod-hubs\n      cancel-in-progress: true\n", job_section)
+        self.assertNotIn("\nconcurrency:\n", self.code)
+        self.assertIn("permissions:\n  contents: read\n", self.code)
+        self.assertNotRegex(self.code, r":\s*write\b")
+
+    def test_runs_without_secrets_or_environment_scope(self):
+        self.assertIn(
+            "if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && vars.VERCEL_PREBUILT_PROD_ENABLED == 'true' }}",
+            self.code,
+        )
+        self.assertIn("runs-on: ubuntu-24.04\n", self.code)
+        self.assertNotIn("DOS_CI", self.code)
+        self.assertIn("timeout-minutes: 8\n", self.code)
+        self.assertIn("continue-on-error: true\n", self.code)
+        self.assertNotRegex(self.code, r"\bsecrets\s*[.\[]|toJSON\(secrets")
+        self.assertNotIn("environment:", self.code)
+        self.assertNotIn("VERCEL_TOKEN", self.code)
+
+    def test_passes_head_sha_via_env_and_invokes_warm_hubs(self):
+        self.assertIn("EXPECT_COMMIT: ${{ github.event.workflow_run.head_sha }}", self.code)
+        self.assertIn("node scripts/ops/warm-hubs.mjs", self.code)
+        self.assertIn("--base-url https://rate.vn", self.code)
+        self.assertIn('--expect-commit "${EXPECT_COMMIT}"', self.code)
+        self.assertIn("--wait-commit 120", self.code)
+        self.assertIn("--concurrency 2", self.code)
+        self.assertIn("--timeout 30", self.code)
+        assert_no_expression_in_run_blocks(self, self.code)
+
+    def test_every_action_is_pinned_and_checkouts_disable_credentials(self):
+        assert_pinned_actions_and_no_persist_creds(self, self.code)
+
+    def test_trailing_newline_and_zero_unicode_dashes(self):
+        self.assertTrue(WARM_WORKFLOW.endswith("\n"))
+        self.assertNotRegex(WARM_WORKFLOW, r"[\u2013\u2014]|&(?:m|n)dash;")
 
 
 if __name__ == "__main__":

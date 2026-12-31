@@ -727,16 +727,13 @@ const compareSrc = fs.readFileSync(
 );
 assert.match(
   compareSrc,
-  /catalogRobotsMetadata\(query,\s*\[\]\)/,
-  'compare/page.tsx must call catalogRobotsMetadata(query, [])'
+  /export const revalidate\s*=\s*600;/,
+  'compare/page.tsx must export revalidate = 600'
 );
-const compareRobotsMatches = compareSrc.match(
-  /\.\.\.\(robots\s*\?\s*\{\s*robots\s*\}\s*:\s*\{\s*\}\)/g
-);
-assert.equal(
-  compareRobotsMatches?.length,
-  2,
-  'compare/page.tsx must wire robots on both metadata return paths'
+assert.doesNotMatch(
+  compareSrc,
+  /export const dynamic\s*=\s*'force-dynamic';/,
+  'compare/page.tsx must not export force-dynamic'
 );
 
 void runCategoryGenerateMetadataSuite()

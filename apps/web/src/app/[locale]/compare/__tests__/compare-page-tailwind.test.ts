@@ -319,7 +319,6 @@ async function main() {
       const messages = messagesForLocale(locale);
       const el = await ComparePhonesPage({
         params: Promise.resolve({ locale }),
-        searchParams: Promise.resolve({}),
       });
       const html = renderToStaticMarkup(
         React.createElement(

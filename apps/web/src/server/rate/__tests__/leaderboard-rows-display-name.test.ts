@@ -20,12 +20,10 @@ const SSR_DISPLAY_NAME_FILES = [
 ] as const;
 
 const COMPARE_METADATA_FILES = new Set<string>([
-  'app/[locale]/compare/page.tsx',
   'app/[locale]/compare/[versus]/page.tsx',
 ]);
 
 const FORMAT_DISPLAY_TITLE_CALL_SITE_FILES = [
-  'app/[locale]/compare/page.tsx',
   'app/[locale]/compare/[versus]/page.tsx',
   'components/watchlist/WatchlistComboOptimizer.tsx',
   'components/watchlist/WatchlistWorkspace.tsx',

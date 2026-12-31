@@ -885,6 +885,11 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
     degraded: false,
   });
+  let liveCouponsWithStatusFn: () => Promise<{
+    coupons: unknown[];
+    degraded: boolean;
+    expiresAtMsById?: ReadonlyMap<string, number>;
+  }> = async () => ({ coupons: [], degraded: false });
   let pdpPeerGroupingDegraded = false;
   let pdpItemRelationsFn: () => Promise<unknown> = async () =>
     EMPTY_ITEM_RELATIONS;
@@ -984,6 +989,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       profile: EMPTY_PRODUCT_ORIGIN_PROFILE,
       degraded: false,
     });
+    liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: false });
     pdpPeerGroupingDegraded = false;
     pdpItemRelationsFn = async () => EMPTY_ITEM_RELATIONS;
     pdpChainBranchesFn = async () => EMPTY_CHAIN_BRANCHES_PAYLOAD;
@@ -1006,12 +1012,42 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       enabled: true,
       degraded: false,
     });
+    compareSelectionFn = async () => ({
+      catalogCandidates: [makeProduct()],
+      rawCandidateSlugs: [makeProduct().slug],
+      activeCategory: 'smartphones',
+      initialProducts: [makeProduct()],
+      hasExplicitCategory: false,
+      hasExplicitSlugs: false,
+      hasExplicitEmpty: false,
+      resolvedSelection: [],
+    });
   }
 
+  let compareSelectionFn: () => Promise<{
+    catalogCandidates: MasterProduct[];
+    rawCandidateSlugs: string[];
+    activeCategory: string;
+    initialProducts: MasterProduct[];
+    hasExplicitCategory: boolean;
+    hasExplicitSlugs: boolean;
+    hasExplicitEmpty: boolean;
+    resolvedSelection: readonly string[] | null | undefined;
+  }> = async () => ({
+    catalogCandidates: [makeProduct()],
+    rawCandidateSlugs: [makeProduct().slug],
+    activeCategory: 'smartphones',
+    initialProducts: [makeProduct()],
+    hasExplicitCategory: false,
+    hasExplicitSlugs: false,
+    hasExplicitEmpty: false,
+    resolvedSelection: [],
+  });
   let homeMasterProductsFn: () => Promise<MasterProduct[]> = async () => [
     makeProduct(),
   ];
   let HomeMod: typeof import('../page');
+  let CompareMod: typeof import('../compare/page');
   let DealsMod: typeof import('../deals/page');
   let MerchantMod: typeof import('../merchants/[id]/page');
   let MerchantsMod: typeof import('../merchants/page');
@@ -1052,7 +1088,8 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           req !== '@/components/merchants/merchant-review-filters' &&
           req !== '@/components/product/compact-client-props' &&
           req !== '@/components/home/compact-hero-products' &&
-          req !== '@/components/deals/deals-client-payload')
+          req !== '@/components/deals/deals-client-payload' &&
+          req !== '@/components/deals/deals-radar-hydrate')
       ) {
         return noopProxyModule;
       }
@@ -1101,6 +1138,12 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           getItemSlugsForResult: () => merchantItemSlugsResultFn(),
         };
       }
+      if (req === '@/server/rate/compare-selection') {
+        return {
+          getComparePageSelection: () => compareSelectionFn(),
+          getComparePageSelectionStrict: () => compareSelectionFn(),
+        };
+      }
       if (req === '@/server/rate/item-compare') {
         return {
           resolveVersusPlan: async () => null,
@@ -1125,7 +1168,9 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       }
       if (req === '@/server/rate/accesstrade-coupons') {
         return {
-          getCachedLiveCoupons: async () => [],
+          getCachedLiveCoupons: async () =>
+            (await liveCouponsWithStatusFn()).coupons,
+          getCachedLiveCouponsWithStatus: () => liveCouponsWithStatusFn(),
         };
       }
       if (req === '@/server/rate/place-photo-bridge-loader') {
@@ -1270,6 +1315,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
     const [
       homeMod,
+      compareMod,
       dealsMod,
       merchantMod,
       merchantsMod,
@@ -1282,6 +1328,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       rewardsMod,
     ] = await Promise.all([
       import('../page?test4909=1' as '../page'),
+      import('../compare/page?test4909=1' as '../compare/page'),
       import('../deals/page?test4909=1' as '../deals/page'),
       import('../merchants/[id]/page?test4909=1' as '../merchants/[id]/page'),
       import('../merchants/page?test4909=1' as '../merchants/page'),
@@ -1303,6 +1350,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     ]);
 
     HomeMod = homeMod;
+    CompareMod = compareMod;
     DealsMod = dealsMod;
     MerchantMod = merchantMod;
     MerchantsMod = merchantsMod;
@@ -1315,6 +1363,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     RewardsMod = rewardsMod;
 
     assert.equal(HomeMod.revalidate, 600);
+    assert.equal(CompareMod.revalidate, 600);
     assert.equal(DealsMod.revalidate, 600);
     assert.equal(MerchantMod.revalidate, 1800);
     assert.equal(MerchantsMod.revalidate, 600);
@@ -1861,6 +1910,115 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     }
   });
 
+  it('Compare hub: fails closed on runtime selection, item-slug, popular-pair, and populated-category outages, fails open on build/unconfigured/missing-schema (DOS/Rate#7080)', async () => {
+    const strictOutage = () =>
+      new RateDataUnavailableError(
+        'populated category slugs',
+        RUNTIME_TIMEOUT_ERR
+      );
+
+    await withEnv(RUNTIME_ENV, async () => {
+      // Healthy render succeeds
+      resetMockHandlers();
+      assert.ok(
+        React.isValidElement(
+          await CompareMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          })
+        )
+      );
+
+      // Selection / catalog outage -> fails closed
+      resetMockHandlers();
+      compareSelectionFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => CompareMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Item slug lookup degraded -> fails closed
+      resetMockHandlers();
+      merchantItemSlugsResultFn = async () => ({
+        slugs: null,
+        degraded: true,
+      });
+      await assert.rejects(
+        () => CompareMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Popular pairs remote fallback outage -> fails closed
+      resetMockHandlers();
+      compareSelectionFn = async () => ({
+        catalogCandidates: [],
+        rawCandidateSlugs: [],
+        activeCategory: 'smartphones',
+        initialProducts: [],
+        hasExplicitCategory: false,
+        hasExplicitSlugs: false,
+        hasExplicitEmpty: false,
+        resolvedSelection: [],
+      });
+      homeMasterProductsFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => CompareMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Populated category slugs strict outage -> fails closed
+      resetMockHandlers();
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
+      };
+      await assert.rejects(
+        () => CompareMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Missing schema / item model unavailable -> fails open cleanly
+      for (const missingErr of [
+        MISSING_PGRST205,
+        MISSING_42P01,
+        ITEM_MODEL_MISSING,
+      ]) {
+        resetMockHandlers();
+        compareSelectionFn = async () => {
+          throw missingErr;
+        };
+        assert.ok(
+          React.isValidElement(
+            await CompareMod.default({
+              params: Promise.resolve({ locale: 'vi' }),
+            })
+          )
+        );
+      }
+    });
+
+    // Build phase & unconfigured env fail open on degraded flags and transient throws
+    for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
+      await withEnv(env, async () => {
+        resetMockHandlers();
+        merchantItemSlugsResultFn = async () => ({
+          slugs: null,
+          degraded: true,
+        });
+        populatedCategorySlugsStrictFn = async () => [];
+        assert.ok(
+          React.isValidElement(
+            await CompareMod.default({
+              params: Promise.resolve({ locale: 'en' }),
+            })
+          )
+        );
+      });
+    }
+  });
+
   it('Deals: fails closed on runtime catalog, grouping, deal-radar, and populated-category outages, fails open on build/unconfigured/missing-schema (DOS/Rate#7075)', async () => {
     const strictOutage = () =>
       new RateDataUnavailableError(
@@ -1949,6 +2107,71 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         isRateUnavailable
       );
 
+      // Live coupons degraded -> survives without HTTP 500 and keeps last-good snapshot (DOS/Rate#7081)
+      resetMockHandlers();
+      const findSuspenseChild = (
+        node: React.ReactNode
+      ): React.ReactElement | null => {
+        if (!React.isValidElement(node)) return null;
+        if (node.type === React.Suspense) {
+          const child = (node.props as { children?: React.ReactNode }).children;
+          return React.isValidElement(child) ? child : null;
+        }
+        const children = (node.props as { children?: React.ReactNode })
+          .children;
+        for (const child of React.Children.toArray(children)) {
+          const found = findSuspenseChild(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const dealsTree = await DealsMod.default({
+        params: Promise.resolve({ locale: 'vi' }),
+      });
+      const couponsEl = findSuspenseChild(dealsTree);
+      assert.ok(couponsEl && typeof couponsEl.type === 'function');
+      const runCouponsSection =
+        couponsEl.type as () => Promise<React.ReactElement>;
+      // Healthy non-empty response seeds last-good snapshot
+      const sampleCoupon = {
+        id: 'c-1',
+        storeName: 'Shopee',
+        domain: 'shopee.vn',
+        code: 'TEST50K',
+        description: 'Giam 50K',
+        outboundUrl: 'https://shopee.vn',
+        expiresDateLabel: '31/12/2099',
+      };
+      const expiringSoonCoupon = {
+        id: 'c-expired',
+        storeName: 'Tiki',
+        domain: 'tiki.vn',
+        code: 'EXPIRED10K',
+        description: 'Expired during outage',
+        outboundUrl: 'https://tiki.vn',
+        expiresDateLabel: '31/12/2099',
+      };
+      liveCouponsWithStatusFn = async () => ({
+        coupons: [sampleCoupon, expiringSoonCoupon],
+        degraded: false,
+        expiresAtMsById: new Map([['c-expired', Date.now() - 1_000]]),
+      });
+      const healthyCouponsEl = await runCouponsSection();
+      assert.ok(React.isValidElement(healthyCouponsEl));
+      // Transient outage does NOT throw, preserves unexpired last-good coupons,
+      // and drops coupons whose end timestamp elapsed.
+      liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: true });
+      const degradedCouponsEl = await runCouponsSection();
+      assert.ok(React.isValidElement(degradedCouponsEl));
+      const degradedInner = React.Children.toArray(
+        (degradedCouponsEl.props as { children?: React.ReactNode }).children
+      ).find((child) => React.isValidElement(child)) as
+        React.ReactElement<{ coupons?: unknown[] }> | undefined;
+      assert.deepEqual(degradedInner?.props.coupons, [sampleCoupon]);
+      // Legitimate empty list clears last-good snapshot cleanly
+      liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: false });
+      assert.ok(React.isValidElement(await runCouponsSection()));
+
       // Missing schema / item model unavailable -> fails open cleanly
       for (const missingErr of [
         MISSING_PGRST205,
@@ -1988,11 +2211,39 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           degraded: true,
         });
         populatedCategorySlugsStrictFn = async () => [];
+        liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: true });
         assert.ok(
           React.isValidElement(
             await DealsMod.default({
               params: Promise.resolve({ locale: 'en' }),
             })
+          )
+        );
+        const buildTree = await DealsMod.default({
+          params: Promise.resolve({ locale: 'en' }),
+        });
+        const findSuspenseEl = (
+          node: React.ReactNode
+        ): React.ReactElement | null => {
+          if (!React.isValidElement(node)) return null;
+          if (node.type === React.Suspense) {
+            const child = (node.props as { children?: React.ReactNode })
+              .children;
+            return React.isValidElement(child) ? child : null;
+          }
+          const children = (node.props as { children?: React.ReactNode })
+            .children;
+          for (const child of React.Children.toArray(children)) {
+            const found = findSuspenseEl(child);
+            if (found) return found;
+          }
+          return null;
+        };
+        const buildCouponsEl = findSuspenseEl(buildTree);
+        assert.ok(buildCouponsEl && typeof buildCouponsEl.type === 'function');
+        assert.ok(
+          React.isValidElement(
+            await (buildCouponsEl.type as () => Promise<React.ReactElement>)()
           )
         );
       });
