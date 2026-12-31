@@ -362,7 +362,7 @@ async function main() {
     ['/compare/a-vs-b', true],
     ['/smartphones', false],
     ['/inspect', false],
-    ['/deals', false],
+    ['/deals', true],
     ['/compare', false],
     ['/login', false],
     ['/register', false],

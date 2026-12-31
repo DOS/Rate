@@ -218,6 +218,73 @@ function hasRenderableThumbUrl(value: unknown): boolean {
 }
 
 /**
+ * Merges category-scoped products fetched on demand for `?cat=` deep links
+ * into the canonical ISR global top-100 list without duplicating IDs or Items
+ * (DOS/Rate#7075).
+ */
+export function mergeUniqueDealProducts(
+  primary: readonly MasterProduct[],
+  extra: readonly MasterProduct[]
+): MasterProduct[] {
+  const seenIds = new Set<string>();
+  const seenItemSlugs = new Set<string>();
+  const merged: MasterProduct[] = [];
+  for (const row of [...primary, ...extra]) {
+    if (!isPlainRecord(row)) continue;
+    const rawId = readSafeOwnProp(row, 'id');
+    const id =
+      typeof rawId === 'string' || typeof rawId === 'number'
+        ? String(rawId)
+        : '';
+    const rawItemSlug = readSafeOwnProp(row, 'item_slug');
+    const itemSlug = typeof rawItemSlug === 'string' ? rawItemSlug : '';
+    if (id && seenIds.has(id)) continue;
+    if (itemSlug && seenItemSlugs.has(itemSlug)) continue;
+    if (id) seenIds.add(id);
+    if (itemSlug) seenItemSlugs.add(itemSlug);
+    merged.push(row);
+  }
+  return merged;
+}
+
+/**
+ * Merges a category-scoped Deal Radar payload into the canonical ISR radar
+ * response while deduplicating entries by `id` (DOS/Rate#7075).
+ */
+export function mergeDealRadarPayloads(
+  base: CrossPlatformDealRadarResponse | null,
+  extra: CrossPlatformDealRadarResponse | null
+): CrossPlatformDealRadarResponse | null {
+  if (!base) return extra;
+  if (!extra) return base;
+  const mergeById = <T extends { readonly id: string }>(
+    first: readonly T[] | undefined,
+    second: readonly T[] | undefined
+  ): T[] => {
+    const seen = new Set<string>();
+    const out: T[] = [];
+    for (const item of [...(first ?? []), ...(second ?? [])]) {
+      if (!isPlainRecord(item)) continue;
+      const rawId = readSafeOwnProp(item, 'id');
+      const id = typeof rawId === 'string' ? rawId : '';
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(item);
+    }
+    return out;
+  };
+  return {
+    ...base,
+    genuineDeals: mergeById(base.genuineDeals, extra.genuineDeals),
+    fakeSaleTraps: mergeById(base.fakeSaleTraps, extra.fakeSaleTraps),
+    priceSpreadLeaders: mergeById(
+      base.priceSpreadLeaders,
+      extra.priceSpreadLeaders
+    ),
+  };
+}
+
+/**
  * Computes the next `/deals` URL filter state when the empty-state reset CTA
  * is clicked: clears only the seasonal campaign filter when non-campaign deals
  * exist, or resets budget and catalog filters back to canonical defaults.
@@ -362,8 +429,98 @@ export default function DealFinderWorkspace({
   );
   const [selectedRadarStore, setSelectedRadarStore] = useState<string>('all');
   const [radarStoreOpen, setRadarStoreOpen] = useState<boolean>(false);
+  const [categoryDataCache, setCategoryDataCache] = useState<
+    ReadonlyMap<
+      string,
+      {
+        readonly products: MasterProduct[];
+        readonly dealRadar: CrossPlatformDealRadarResponse | null;
+      }
+    >
+  >(() => new Map());
   const radarStoreDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const radarStoreSummaryRef = useRef<HTMLElement | null>(null);
+
+  const categoryCacheKey =
+    categoryFilter === 'all' ? '' : `${locale}:${categoryFilter}`;
+  const cachedCategoryEntry = categoryCacheKey
+    ? categoryDataCache.get(categoryCacheKey)
+    : undefined;
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof fetch !== 'function' ||
+      categoryFilter === 'all' ||
+      !categoryCacheKey ||
+      cachedCategoryEntry !== undefined
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    const safeLocale = encodeURIComponent(locale);
+    const safeCat = encodeURIComponent(categoryFilter);
+    const fetchRows = fetch(
+      `/api/leaderboard-rows?category=${safeCat}&locale=${safeLocale}`,
+      { signal: controller.signal }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: unknown) => {
+        if (!isPlainRecord(body)) return [] as MasterProduct[];
+        const rows = readSafeOwnProp(body, 'rows');
+        return Array.isArray(rows) ? (rows as MasterProduct[]) : [];
+      })
+      .catch(() => [] as MasterProduct[]);
+    const fetchRadar = fetch(
+      `/api/v1/rate/deals?cat=${safeCat}&limit=50&locale=${safeLocale}`,
+      { signal: controller.signal }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: unknown) => {
+        if (!isPlainRecord(body) || readSafeOwnProp(body, 'ok') !== true) {
+          return null;
+        }
+        const data = readSafeOwnProp(body, 'data');
+        return isPlainRecord(data)
+          ? (data as unknown as CrossPlatformDealRadarResponse)
+          : null;
+      })
+      .catch(() => null);
+
+    void Promise.all([fetchRows, fetchRadar]).then(
+      ([extraProducts, extraRadar]) => {
+        if (controller.signal.aborted) return;
+        setCategoryDataCache((prev) => {
+          const next = new Map(prev);
+          next.set(categoryCacheKey, {
+            products: extraProducts,
+            dealRadar: extraRadar,
+          });
+          return next;
+        });
+      }
+    );
+
+    return () => {
+      controller.abort();
+    };
+  }, [categoryFilter, categoryCacheKey, cachedCategoryEntry, locale]);
+
+  const effectiveProducts = useMemo(
+    () =>
+      cachedCategoryEntry && cachedCategoryEntry.products.length > 0
+        ? mergeUniqueDealProducts(products, cachedCategoryEntry.products)
+        : products,
+    [products, cachedCategoryEntry]
+  );
+
+  const effectiveDealRadar = useMemo(
+    () =>
+      cachedCategoryEntry?.dealRadar
+        ? mergeDealRadarPayloads(dealRadar, cachedCategoryEntry.dealRadar)
+        : dealRadar,
+    [dealRadar, cachedCategoryEntry]
+  );
 
   useEffect(() => {
     if (!radarStoreOpen || typeof document === 'undefined') return;
@@ -383,15 +540,15 @@ export default function DealFinderWorkspace({
   }, [radarStoreOpen]);
 
   const safeDealRadar = useMemo(
-    () => sanitizeDealRadarPayload(dealRadar),
-    [dealRadar]
+    () => sanitizeDealRadarPayload(effectiveDealRadar),
+    [effectiveDealRadar]
   );
-  const radarIndex = useDealRadarIndex(dealRadar);
+  const radarIndex = useDealRadarIndex(effectiveDealRadar);
   // A persona whose criterion no product here has a score for is not
   // offered, and the ranking falls back to the default (DOS/Rate#1556).
   const availablePersonas = useMemo(
-    () => availableDealPersonas(products, categoryFilter),
-    [products, categoryFilter]
+    () => availableDealPersonas(effectiveProducts, categoryFilter),
+    [effectiveProducts, categoryFilter]
   );
   const persona: PersonaKey = availablePersonas.includes(chosenPersona)
     ? chosenPersona
@@ -602,7 +759,7 @@ export default function DealFinderWorkspace({
 
   const categoryProductCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    forEachOwnArrayEntry(products, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
+    forEachOwnArrayEntry(effectiveProducts, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
       if (!isPlainRecord(entry)) return;
       const slug = safeCategorySlugForProduct(entry);
       if (!slug) return;
@@ -612,7 +769,7 @@ export default function DealFinderWorkspace({
       counts.set(slug, (counts.get(slug) ?? 0) + 1);
     });
     return counts;
-  }, [products]);
+  }, [effectiveProducts]);
 
   const visibleCategoryOptions = useMemo(
     () =>
@@ -709,13 +866,13 @@ export default function DealFinderWorkspace({
 
   const baseRankedDeals = useMemo(
     () =>
-      rankProductsForDealFinder(products, {
+      rankProductsForDealFinder(effectiveProducts, {
         categoryFilter,
         persona,
         maxBudgetVnd,
         searchQuery,
       }),
-    [products, categoryFilter, persona, maxBudgetVnd, searchQuery]
+    [effectiveProducts, categoryFilter, persona, maxBudgetVnd, searchQuery]
   );
 
   const seasonalCampaignCounts = useMemo(
@@ -1033,9 +1190,9 @@ export default function DealFinderWorkspace({
   const draftAvailablePersonas = useMemo(
     () =>
       filterSheetOpen
-        ? availableDealPersonas(products, draftCategory)
+        ? availableDealPersonas(effectiveProducts, draftCategory)
         : availablePersonas,
-    [filterSheetOpen, products, draftCategory, availablePersonas]
+    [filterSheetOpen, effectiveProducts, draftCategory, availablePersonas]
   );
   const effectiveDraftPersona: PersonaKey = draftAvailablePersonas.includes(
     draftPersona
@@ -1055,7 +1212,7 @@ export default function DealFinderWorkspace({
 
   const draftBaseRankedDeals = useMemo(() => {
     if (!filterSheetOpen) return baseRankedDeals;
-    return rankProductsForDealFinder(products, {
+    return rankProductsForDealFinder(effectiveProducts, {
       categoryFilter: draftCategory,
       persona: effectiveDraftPersona,
       maxBudgetVnd: draftMaxBudget,
@@ -1064,7 +1221,7 @@ export default function DealFinderWorkspace({
   }, [
     filterSheetOpen,
     baseRankedDeals,
-    products,
+    effectiveProducts,
     draftCategory,
     effectiveDraftPersona,
     draftMaxBudget,

@@ -30,6 +30,8 @@ import {
   syncDealsHistory,
 } from '../../../lib/deals-url';
 import DealFinderWorkspace, {
+  mergeDealRadarPayloads,
+  mergeUniqueDealProducts,
   resolveDealsResetState,
 } from '../DealFinderWorkspace';
 
@@ -1001,12 +1003,108 @@ function testSourceContracts() {
   }
 }
 
+function testCategoryDeepLinkMerging() {
+  const globalSmartphones: MasterProduct[] = [
+    {
+      id: 'phone-1',
+      slug: 'iphone-16-pro',
+      item_slug: 'iphone-16-pro',
+      name: 'iPhone 16 Pro',
+      brand: 'Apple',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 25_000_000,
+      max_price: 27_000_000,
+      merchant_count: 5,
+    } as unknown as MasterProduct,
+  ];
+  // Simulate a category completely missing from the global top-100 ISR payload.
+  const fetchedAirPurifiers: MasterProduct[] = [
+    {
+      id: 'phone-1',
+      slug: 'iphone-16-pro',
+      item_slug: 'iphone-16-pro',
+      name: 'iPhone 16 Pro Duplicate',
+      brand: 'Apple',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 25_000_000,
+      max_price: 27_000_000,
+    } as unknown as MasterProduct,
+    {
+      id: 'air-1',
+      slug: 'xiaomi-air-purifier-4-compact',
+      item_slug: 'xiaomi-air-purifier-4-compact',
+      name: 'Xiaomi Smart Air Purifier 4 Compact',
+      brand: 'Xiaomi',
+      metadata: { category_slug: 'air-purifiers' },
+      min_price: 1_990_000,
+      max_price: 2_490_000,
+      merchant_count: 4,
+    } as unknown as MasterProduct,
+  ];
+
+  const mergedProducts = mergeUniqueDealProducts(
+    globalSmartphones,
+    fetchedAirPurifiers
+  );
+  assert.deepEqual(
+    mergedProducts.map((p) => p.id),
+    ['phone-1', 'air-1']
+  );
+
+  const baseRadar = {
+    generatedAt: '2026-12-31T00:00:00Z',
+    categoryFilter: 'all',
+    totalClustersAnalyzed: 1,
+    totalOffersAnalyzed: 4,
+    totalMerchantsAnalyzed: 2,
+    genuineDeals: [
+      { id: 'd-phone-1', categorySlug: 'smartphones', productName: 'Phone 1' },
+    ],
+    fakeSaleTraps: [],
+    priceSpreadLeaders: [],
+  } as unknown as CrossPlatformDealRadarResponse;
+  const catRadar = {
+    generatedAt: '2026-12-31T00:00:00Z',
+    categoryFilter: 'air-purifiers',
+    totalClustersAnalyzed: 1,
+    totalOffersAnalyzed: 3,
+    totalMerchantsAnalyzed: 2,
+    genuineDeals: [
+      { id: 'd-phone-1', categorySlug: 'smartphones', productName: 'Dup' },
+      { id: 'd-air-1', categorySlug: 'air-purifiers', productName: 'Purifier' },
+    ],
+    fakeSaleTraps: [],
+    priceSpreadLeaders: [],
+  } as unknown as CrossPlatformDealRadarResponse;
+
+  const mergedRadar = mergeDealRadarPayloads(baseRadar, catRadar);
+  assert.ok(mergedRadar);
+  assert.deepEqual(
+    mergedRadar.genuineDeals.map((d) => d.id),
+    ['d-phone-1', 'd-air-1']
+  );
+
+  const workspaceSrc = readFileSync(
+    path.join(webSrcDir, 'components/deals/DealFinderWorkspace.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    workspaceSrc.includes('/api/leaderboard-rows?category='),
+    'DealFinderWorkspace must fetch category products for ?cat= deep links'
+  );
+  assert.ok(
+    workspaceSrc.includes('/api/v1/rate/deals?cat='),
+    'DealFinderWorkspace must fetch category radar for ?cat= deep links'
+  );
+}
+
 function main() {
   console.warn(
     '🧪 Deals URL sync & Tailwind v4 migration suite (DOS/Rate#2318)'
   );
   testUrlParserAndSerializer();
   testSsrAcrossLocalesAndUrlInit();
+  testCategoryDeepLinkMerging();
   testSourceContracts();
   console.warn('✅ Deals URL sync & Tailwind v4 migration suite passed');
 }
