@@ -8565,7 +8565,7 @@ export default function CompareWorkspace({
         <div
           role="alert"
           data-testid="compare-url-selection-error"
-          className="mb-[16px] flex flex-wrap items-center justify-between gap-[12px] rounded-[12px] border border-danger/40 bg-danger/10 px-[16px] py-[12px] text-[14px] text-fg-primary"
+          className="mb-[16px] flex flex-wrap items-center justify-between gap-[12px] rounded-[12px] border border-border-subtle bg-elevated px-[16px] py-[12px] text-[14px] text-fg-primary"
         >
           <span>{t('urlSelectionLoadError')}</span>
           <Button
