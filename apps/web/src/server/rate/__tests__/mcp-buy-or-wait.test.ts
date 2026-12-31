@@ -12,6 +12,9 @@ import {
 } from '@/lib/rate-api';
 import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 import {
+  MCP_PROMPT_DEFINITIONS,
+  MCP_RESOURCE_DEFINITIONS,
+  MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_TOOL_DEFINITIONS,
   buildRateLlmsFullTxt,
   buildRateLlmsTxt,
@@ -681,6 +684,62 @@ describe('DOS/Rate#5963 advise_buy_or_wait MCP tool & A2A skill sync', () => {
       assert.equal(TEN_SCALE_FORBIDDEN_RE.test(doc), false);
       assert.equal(TYPOGRAPHIC_DASH_RE.test(doc), false);
     }
+  });
+
+  it('advertises buy-or-wait markdown negotiation in llms.txt and llms-full.txt within byte cap (DOS/Rate#7055)', () => {
+    const llmsTxt = buildRateLlmsTxt();
+    const llmsFullTxt = buildRateLlmsFullTxt();
+
+    const llmsBytes = Buffer.byteLength(llmsTxt, 'utf8');
+    assert.ok(
+      llmsBytes < 20 * 1024,
+      `llms.txt must stay strictly under 20 KB (20480 bytes), got ${llmsBytes}`
+    );
+
+    const llmsEntryMatch = llmsTxt.match(
+      /`GET \/api\/v1\/rate\/buy-or-wait` \([^)]+\)/
+    );
+    assert.ok(
+      llmsEntryMatch?.[0],
+      'llms.txt must document GET /api/v1/rate/buy-or-wait with parenthetical params'
+    );
+    const llmsFullEntryMatch = llmsFullTxt.match(
+      /`\/api\/v1\/rate\/buy-or-wait` \([^)]+\)/
+    );
+    assert.ok(
+      llmsFullEntryMatch?.[0],
+      'llms-full.txt must document /api/v1/rate/buy-or-wait with parenthetical params'
+    );
+
+    for (const [label, entry] of [
+      ['llms.txt', llmsEntryMatch[0]],
+      ['llms-full.txt', llmsFullEntryMatch[0]],
+    ] as const) {
+      assert.ok(
+        entry.includes('?slug=<slug>&locale=vi|en&format=json|markdown'),
+        `${label} buy-or-wait entry must advertise ?slug=<slug>&locale=vi|en&format=json|markdown`
+      );
+      assert.ok(
+        entry.includes('Accept: text/markdown'),
+        `${label} buy-or-wait entry must advertise Accept: text/markdown`
+      );
+      assert.ok(
+        entry.includes('Vary: Accept'),
+        `${label} buy-or-wait entry must advertise Vary: Accept`
+      );
+      assert.equal(TYPOGRAPHIC_DASH_RE.test(entry), false);
+    }
+
+    assert.equal(TYPOGRAPHIC_DASH_RE.test(llmsTxt), false);
+    assert.equal(TYPOGRAPHIC_DASH_RE.test(llmsFullTxt), false);
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(llmsTxt), false);
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(llmsFullTxt), false);
+
+    // MCP surface counts remain frozen at 21/4/9/6.
+    assert.equal(MCP_TOOL_DEFINITIONS.length, 21);
+    assert.equal(MCP_RESOURCE_DEFINITIONS.length, 4);
+    assert.equal(MCP_RESOURCE_TEMPLATE_DEFINITIONS.length, 9);
+    assert.equal(MCP_PROMPT_DEFINITIONS.length, 6);
   });
 
   it('truncates astral emoji and flag sequences without lone surrogates at maxLen and markdown caps (DOS/Rate#6157)', () => {
