@@ -52,15 +52,20 @@ const LONE_SURROGATE_GLOBAL_RE =
 const MAX_IMAGE_URL_LEN = 2_048;
 const MAX_SRCSET_LEN = 8_192;
 export const MAX_FAILED_PRODUCT_IMAGE_URLS = 200;
+export const FAILED_PRODUCT_IMAGE_TTL_MS = 5 * 60 * 1000;
 const SRCSET_SPLIT_RE = /,(?=\s+\S|\s*(?:[a-z][a-z0-9+.-]*:|\/))/i;
 const SRCSET_DESCRIPTOR_RE = /^(?:\d+(?:\.\d+)?x|[1-9]\d*w)$/;
 const NUMERIC_DIM_STRING_RE = /^[+-]?(?:\d+(?:\.\d+)?|Infinity|NaN)$/i;
 
-const failedImageUrlCache = new Set<string>();
+const failedImageUrlCache = new Map<string, number>();
 const failedImageCacheListeners = new Set<() => void>();
 
 function isBrowserEnv(): boolean {
   return typeof window !== 'undefined' && typeof document !== 'undefined';
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 function subscribeFailedImageCache(listener: () => void): () => void {
@@ -76,36 +81,60 @@ function notifyFailedImageCacheListeners(): void {
   }
 }
 
+function isFailedEntryFresh(url: string, now: number): boolean {
+  const failedAt = failedImageUrlCache.get(url);
+  return failedAt !== undefined && now - failedAt < FAILED_PRODUCT_IMAGE_TTL_MS;
+}
+
 /**
- * Returns whether a URL is currently memoized in the bounded client-only
- * failed-image cache. Always returns false on the server.
+ * Returns whether a URL is currently memoized (and unexpired) in the bounded
+ * client-only failed-image cache. Always returns false on the server.
  */
-export function hasFailedProductImageUrl(url: unknown): boolean {
+export function hasFailedProductImageUrl(
+  url: unknown,
+  now = Date.now()
+): boolean {
   if (!isBrowserEnv()) return false;
   const safeUrl = sanitizeImageUrl(url);
-  return safeUrl !== null && failedImageUrlCache.has(safeUrl);
+  if (safeUrl === null) return false;
+  const failedAt = failedImageUrlCache.get(safeUrl);
+  if (failedAt === undefined) return false;
+  if (now - failedAt >= FAILED_PRODUCT_IMAGE_TTL_MS) {
+    failedImageUrlCache.delete(safeUrl);
+    return false;
+  }
+  return true;
 }
 
 /**
  * Records a broken image URL in the bounded client-only cache (LRU-ordered,
- * capped at `MAX_FAILED_PRODUCT_IMAGE_URLS`) and notifies mounted listeners so
- * sibling instances skip straight to their next fallback. No-op on the server.
+ * capped at `MAX_FAILED_PRODUCT_IMAGE_URLS`, expiring after
+ * `FAILED_PRODUCT_IMAGE_TTL_MS`) and notifies mounted listeners so sibling
+ * instances skip straight to their next fallback. No-op on the server or
+ * while offline.
  */
-export function rememberFailedProductImageUrl(url: unknown): void {
-  if (!isBrowserEnv()) return;
+export function rememberFailedProductImageUrl(
+  url: unknown,
+  now = Date.now()
+): void {
+  if (!isBrowserEnv() || isBrowserOffline()) return;
   const safeUrl = sanitizeImageUrl(url);
   if (safeUrl === null) return;
   if (failedImageUrlCache.has(safeUrl)) {
+    const prev = failedImageUrlCache.get(safeUrl)!;
     failedImageUrlCache.delete(safeUrl);
-    failedImageUrlCache.add(safeUrl);
+    failedImageUrlCache.set(safeUrl, now);
+    if (now - prev >= FAILED_PRODUCT_IMAGE_TTL_MS) {
+      notifyFailedImageCacheListeners();
+    }
     return;
   }
   while (failedImageUrlCache.size >= MAX_FAILED_PRODUCT_IMAGE_URLS) {
-    const oldest = failedImageUrlCache.values().next().value;
+    const oldest = failedImageUrlCache.keys().next().value;
     if (oldest === undefined) break;
     failedImageUrlCache.delete(oldest);
   }
-  failedImageUrlCache.add(safeUrl);
+  failedImageUrlCache.set(safeUrl, now);
   notifyFailedImageCacheListeners();
 }
 
@@ -117,18 +146,20 @@ export function clearFailedProductImageUrls(): void {
 }
 
 /**
- * Picks the first candidate not rejected locally or by the client-only
- * failed-URL cache. Falls back to `nextUnfailedImage` outside a browser env.
+ * Picks the first candidate not rejected locally or by a fresh entry in the
+ * client-only failed-URL cache. Falls back to `nextUnfailedImage` outside a
+ * browser env.
  */
 export function pickClientProductImageCandidate(
   candidates: readonly string[],
-  failed: readonly string[]
+  failed: readonly string[],
+  now = Date.now()
 ): string | null {
   if (!isBrowserEnv()) {
     return nextUnfailedImage(candidates, failed);
   }
   for (const candidate of candidates) {
-    if (!failed.includes(candidate) && !failedImageUrlCache.has(candidate)) {
+    if (!failed.includes(candidate) && !isFailedEntryFresh(candidate, now)) {
       return candidate;
     }
   }

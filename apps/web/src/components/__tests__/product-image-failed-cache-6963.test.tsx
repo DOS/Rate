@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ProductImage, {
   clearFailedProductImageUrls,
+  FAILED_PRODUCT_IMAGE_TTL_MS,
   hasFailedProductImageUrl,
   MAX_FAILED_PRODUCT_IMAGE_URLS,
   pickClientProductImageCandidate,
@@ -168,6 +169,50 @@ test('failed-URL cache ignores unsafe URLs and tracks resized URLs independently
       pickClientProductImageCandidate(resolved.candidates, []),
       backup
     );
+  });
+});
+
+test('failed-URL cache expires entries after TTL and skips recording while offline', () => {
+  withSimulatedBrowser(() => {
+    const deadUrl = 'https://cdn.example.com/transient-5xx.jpg';
+    const backupUrl = 'https://cdn.example.com/transient-backup.jpg';
+    const t0 = 1_700_000_000_000;
+
+    rememberFailedProductImageUrl(deadUrl, t0);
+    assert.equal(hasFailedProductImageUrl(deadUrl, t0 + 1_000), true);
+    assert.equal(
+      pickClientProductImageCandidate([deadUrl, backupUrl], [], t0 + 1_000),
+      backupUrl
+    );
+
+    // After TTL elapses, the entry expires and becomes eligible for retry.
+    const expiredAt = t0 + FAILED_PRODUCT_IMAGE_TTL_MS;
+    assert.equal(
+      pickClientProductImageCandidate([deadUrl, backupUrl], [], expiredAt),
+      deadUrl
+    );
+    assert.equal(hasFailedProductImageUrl(deadUrl, expiredAt), false);
+
+    // Offline errors are not cached.
+    const prevNavigator = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'navigator'
+    );
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: false },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      rememberFailedProductImageUrl(deadUrl, expiredAt);
+      assert.equal(hasFailedProductImageUrl(deadUrl, expiredAt), false);
+    } finally {
+      if (prevNavigator) {
+        Object.defineProperty(globalThis, 'navigator', prevNavigator);
+      } else {
+        Reflect.deleteProperty(globalThis, 'navigator');
+      }
+    }
   });
 });
 
