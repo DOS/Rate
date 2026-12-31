@@ -80,6 +80,7 @@ export interface WatchlistAiAdvisorCopy {
   readonly errorUnavailable: string;
   readonly errorNotFound: string;
   readonly retryBtn: string;
+  readonly retryFailedBtn: (count: number) => string;
   readonly emptyBucketText: string;
   readonly cachedBadge: string;
   readonly loadingChunkText: string;
@@ -187,6 +188,7 @@ const VI_COPY: WatchlistAiAdvisorCopy = {
   errorUnavailable: 'Dịch vụ phân tích tạm thời gián đoạn.',
   errorNotFound: 'Không tìm thấy sản phẩm trên hệ thống.',
   retryBtn: 'Thử lại',
+  retryFailedBtn: (count) => `Thử lại mục lỗi (${count})`,
   emptyBucketText: 'Không có sản phẩm nào trong nhóm khuyến nghị này.',
   cachedBadge: 'Bộ nhớ đệm',
   loadingChunkText: 'Đang tải cố vấn thời điểm AI...',
@@ -295,6 +297,7 @@ const EN_COPY: WatchlistAiAdvisorCopy = {
   errorUnavailable: 'Timing advisor is temporarily unavailable.',
   errorNotFound: 'Product was not found.',
   retryBtn: 'Retry',
+  retryFailedBtn: (count) => `Retry failed (${count})`,
   emptyBucketText: 'No watched items matched this verdict bucket.',
   cachedBadge: 'Cached',
   loadingChunkText: 'Loading AI Timing Advisor...',

@@ -140,6 +140,42 @@ export interface AdvisorVerdictSummary {
   readonly total: number;
 }
 
+export type AdvisorFilterBucket =
+  'all' | BuyOrWaitVerdict | 'insufficient_data';
+
+export function getFailedEligibleAdvisorItems(
+  eligible: readonly WatchlistAiAdvisorItem[],
+  errors: Readonly<Record<string, string>>
+): WatchlistAiAdvisorItem[] {
+  return eligible.filter((entry) => Object.hasOwn(errors, entry.item.slug));
+}
+
+export function filterAdvisorEntries(params: {
+  readonly eligible: readonly WatchlistAiAdvisorItem[];
+  readonly results: Readonly<Record<string, BuyOrWaitResult>>;
+  readonly errors: Readonly<Record<string, string>>;
+  readonly activeBucket: AdvisorFilterBucket;
+  readonly status: 'idle' | 'running' | 'done';
+}): WatchlistAiAdvisorItem[] {
+  const { eligible, results, errors, activeBucket, status } = params;
+  return eligible.filter((entry) => {
+    const slug = entry.item.slug;
+    const advice = Object.hasOwn(results, slug) ? results[slug] : undefined;
+    const hasError = Object.hasOwn(errors, slug);
+    if (activeBucket === 'all') {
+      return Boolean(advice) || hasError || status === 'running';
+    }
+    if (activeBucket === 'insufficient_data') {
+      return Boolean(advice?.insufficientData);
+    }
+    return (
+      Boolean(advice) &&
+      !advice?.insufficientData &&
+      advice?.verdict === activeBucket
+    );
+  });
+}
+
 export interface AdvisorBatchResult {
   readonly results: Record<string, BuyOrWaitResult>;
   readonly errors: Record<string, string>;
@@ -1147,9 +1183,7 @@ export default function WatchlistAiAdvisor({
     done: 0,
     total: 0,
   });
-  const [activeBucket, setActiveBucket] = useState<'all' | BuyOrWaitVerdict>(
-    'all'
-  );
+  const [activeBucket, setActiveBucket] = useState<AdvisorFilterBucket>('all');
   const [syncedSlugs, setSyncedSlugs] = useState<Record<string, boolean>>(() =>
     Object.create(null)
   );
@@ -1191,8 +1225,8 @@ export default function WatchlistAiAdvisor({
   const cacheRef = useRef<Map<string, BuyOrWaitResult>>(new Map());
   const inFlightRef = useRef<Map<string, Promise<FetchOutcome>>>(new Map());
   const abortControllerRef = useRef<AbortController | null>(null);
-  const autoStartedRef = useRef(false);
-  const autoStartCompletedRef = useRef(false);
+  const autoStartedRef = useRef<WatchlistAiAdvisorLocale | null>(null);
+  const autoStartCompletedRef = useRef<WatchlistAiAdvisorLocale | null>(null);
   const isMountedRef = useRef(true);
   const eligibleRef = useRef(eligible);
   eligibleRef.current = eligible;
@@ -1249,15 +1283,6 @@ export default function WatchlistAiAdvisor({
         setCachedSlugs(Object.create(null));
         setRuntimeSkippedPct(0);
         setSyncedSlugs(Object.create(null));
-      } else {
-        setErrors((prev) => {
-          const next = copyRecordWithoutProto(prev);
-          for (let i = 0; i < targetItems.length; i += 1) {
-            const slug = targetItems[i]?.item.slug;
-            if (slug) delete next[slug];
-          }
-          return next;
-        });
       }
 
       const batch = await runBoundedBuyOrWaitBatch({
@@ -1277,12 +1302,24 @@ export default function WatchlistAiAdvisor({
               next[slug] = outcome.data;
               return next;
             });
+            setErrors((prev) => {
+              if (!Object.hasOwn(prev, slug)) return prev;
+              const next = copyRecordWithoutProto(prev);
+              delete next[slug];
+              return next;
+            });
             setCachedSlugs((prev) => {
               const next = copyRecordWithoutProto(prev);
               next[slug] = fromCache;
               return next;
             });
           } else if (outcome.kind === 'skip_pct') {
+            setErrors((prev) => {
+              if (!Object.hasOwn(prev, slug)) return prev;
+              const next = copyRecordWithoutProto(prev);
+              delete next[slug];
+              return next;
+            });
             setRuntimeSkippedPct((count) => count + 1);
           } else if (outcome.kind === 'error') {
             setErrors((prev) => {
@@ -1311,24 +1348,32 @@ export default function WatchlistAiAdvisor({
   );
 
   useEffect(() => {
-    if (!autoStart || autoStartCompletedRef.current || autoStartedRef.current) {
+    if (
+      !autoStart ||
+      autoStartCompletedRef.current === advisorLocale ||
+      autoStartedRef.current === advisorLocale
+    ) {
       return;
     }
-    autoStartedRef.current = true;
+    const targetLocale = advisorLocale;
+    autoStartCompletedRef.current = null;
+    autoStartedRef.current = targetLocale;
     let cancelled = false;
     void runAnalysis(eligibleRef.current).then((completed) => {
       if (!cancelled && completed) {
-        autoStartCompletedRef.current = true;
+        autoStartCompletedRef.current = targetLocale;
       }
     });
     return () => {
       cancelled = true;
-      if (!autoStartCompletedRef.current) {
-        autoStartedRef.current = false;
+      if (autoStartCompletedRef.current !== targetLocale) {
+        if (autoStartedRef.current === targetLocale) {
+          autoStartedRef.current = null;
+        }
         stopActiveScan();
       }
     };
-  }, [autoStart, runAnalysis, stopActiveScan]);
+  }, [advisorLocale, autoStart, runAnalysis, stopActiveScan]);
 
   const orderedResults = useMemo(() => {
     const list: BuyOrWaitResult[] = [];
@@ -1373,7 +1418,11 @@ export default function WatchlistAiAdvisor({
     return count;
   }, [eligible, results]);
 
-  const errorCount = useMemo(() => Object.keys(errors).length, [errors]);
+  const failedEligible = useMemo(
+    () => getFailedEligibleAdvisorItems(eligible, errors),
+    [eligible, errors]
+  );
+  const errorCount = failedEligible.length;
   const totalSkippedPct = skippedPct + runtimeSkippedPct;
   const assistantEnabled = isRateAssistantEnabled();
   const prioritizePrompt = useMemo(
@@ -1393,21 +1442,22 @@ export default function WatchlistAiAdvisor({
     openAssistantWithPrompt(prioritizePrompt);
   }, [assistantEnabled, prioritizePrompt]);
 
-  const visibleEntries = useMemo(() => {
-    return eligible.filter((entry) => {
-      const slug = entry.item.slug;
-      const advice = Object.hasOwn(results, slug) ? results[slug] : undefined;
-      const hasError = Object.hasOwn(errors, slug);
-      if (activeBucket === 'all') {
-        return Boolean(advice) || hasError || status === 'running';
-      }
-      return (
-        Boolean(advice) &&
-        !advice?.insufficientData &&
-        advice?.verdict === activeBucket
-      );
-    });
-  }, [activeBucket, eligible, errors, results, status]);
+  const effectiveActiveBucket: AdvisorFilterBucket =
+    activeBucket === 'insufficient_data' && insufficientDataCount === 0
+      ? 'all'
+      : activeBucket;
+
+  const visibleEntries = useMemo(
+    () =>
+      filterAdvisorEntries({
+        eligible,
+        results,
+        errors,
+        activeBucket: effectiveActiveBucket,
+        status,
+      }),
+    [effectiveActiveBucket, eligible, errors, results, status]
+  );
 
   const handleBulkSyncTargets = useCallback(async () => {
     if (isCloudSyncing) return;
@@ -1493,10 +1543,10 @@ export default function WatchlistAiAdvisor({
   }, [eligible, isCloudSyncing, onItemsSynced, results, totalSkippedPct]);
 
   const handleCancelScan = useCallback(() => {
-    autoStartCompletedRef.current = true;
+    autoStartCompletedRef.current = advisorLocale;
     stopActiveScan();
     setStatus('done');
-  }, [stopActiveScan]);
+  }, [advisorLocale, stopActiveScan]);
 
   const progressPct =
     progress.total > 0
@@ -1710,14 +1760,34 @@ export default function WatchlistAiAdvisor({
         <div
           role="status"
           data-testid="ai-advisor-error-summary"
-          className="mt-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[12px] py-[10px] text-[13px] font-medium text-status-warn-fg"
+          className="mt-[12px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[12px] py-[10px] text-[13px] font-medium text-status-warn-fg"
         >
-          <CatalogUiIcon
-            name="exclamationTriangle"
-            aria-hidden="true"
-            className="shrink-0"
-          />
-          <span>{copy.partialErrorNotice(errorCount)}</span>
+          <div className="flex min-w-0 flex-1 items-center gap-[8px]">
+            <CatalogUiIcon
+              name="exclamationTriangle"
+              aria-hidden="true"
+              className="shrink-0"
+            />
+            <span>{copy.partialErrorNotice(errorCount)}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            wrap
+            aria-disabled={status === 'running'}
+            onClick={() => {
+              if (status === 'running' || failedEligible.length === 0) return;
+              void runAnalysis(failedEligible, {
+                forceRefresh: true,
+                append: true,
+              });
+            }}
+            data-testid="ai-advisor-retry-failed-btn"
+            className="min-h-11 shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 motion-reduce:transition-none sm:min-h-9"
+          >
+            {copy.retryFailedBtn(errorCount)}
+          </Button>
         </div>
       )}
 
@@ -1746,7 +1816,7 @@ export default function WatchlistAiAdvisor({
         >
           {ADVISOR_VERDICT_ORDER.map((verdict) => {
             const count = summary[verdict];
-            const isSelected = activeBucket === verdict;
+            const isSelected = effectiveActiveBucket === verdict;
             const accentClass =
               verdict === 'buy_now'
                 ? 'text-ink-success'
@@ -1791,17 +1861,18 @@ export default function WatchlistAiAdvisor({
       )}
 
       {/* Bucket filter pills */}
-      {summary.total > 0 && (
+      {(summary.total > 0 || orderedResults.length > 0) && (
         <div
           role="group"
           aria-label={copy.filterGroupLabel}
+          data-testid="ai-advisor-filters"
           className="mt-[12px] flex flex-wrap items-center gap-[8px]"
         >
           <Button
             type="button"
-            variant={activeBucket === 'all' ? 'primary' : 'outline'}
+            variant={effectiveActiveBucket === 'all' ? 'primary' : 'outline'}
             size="sm"
-            aria-pressed={activeBucket === 'all'}
+            aria-pressed={effectiveActiveBucket === 'all'}
             onClick={() => setActiveBucket('all')}
             data-testid="ai-advisor-filter-all"
             className="min-h-[44px] motion-reduce:transition-none"
@@ -1814,9 +1885,11 @@ export default function WatchlistAiAdvisor({
             <Button
               key={verdict}
               type="button"
-              variant={activeBucket === verdict ? 'primary' : 'outline'}
+              variant={
+                effectiveActiveBucket === verdict ? 'primary' : 'outline'
+              }
               size="sm"
-              aria-pressed={activeBucket === verdict}
+              aria-pressed={effectiveActiveBucket === verdict}
               onClick={() => setActiveBucket(verdict)}
               data-testid={`ai-advisor-filter-${verdict}`}
               className="min-h-[44px] motion-reduce:transition-none"
@@ -1824,6 +1897,23 @@ export default function WatchlistAiAdvisor({
               {copy.verdictLabels[verdict]} ({summary[verdict]})
             </Button>
           ))}
+          {insufficientDataCount > 0 && (
+            <Button
+              type="button"
+              variant={
+                effectiveActiveBucket === 'insufficient_data'
+                  ? 'primary'
+                  : 'outline'
+              }
+              size="sm"
+              aria-pressed={effectiveActiveBucket === 'insufficient_data'}
+              onClick={() => setActiveBucket('insufficient_data')}
+              data-testid="ai-advisor-filter-insufficient_data"
+              className="min-h-[44px] tabular-nums motion-reduce:transition-none"
+            >
+              {copy.insufficientDataBadge} ({insufficientDataCount})
+            </Button>
+          )}
         </div>
       )}
 
