@@ -2490,25 +2490,47 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
           html.includes('lg:min-h-[410px]'),
         'ShoppingIntentPanel must reserve responsive height aligned with watchlist SSR facade'
       );
-      // DOS/Rate#6988: single clean header row (no eyebrow pill, no subtitle paragraph, sr-only input label)
+      // DOS/Rate#6988, #6995: single clean header row (no eyebrow pill, no subtitle paragraph, sr-only input label)
       const wlCatalog = localeCatalogs[locale].watchlist as Record<
         string,
         string
       >;
+      const removedIntentCopy =
+        locale === 'vi'
+          ? {
+              eyebrow: 'Theo dõi nhu cầu mua sắm · đối chiếu trực tiếp',
+              subtitle:
+                'Nhập mục tiêu mua sắm theo ngân sách, cấu hình, gian hàng uy tín và giá giảm thật để đối chiếu trực tiếp với danh mục 22 sàn.',
+            }
+          : {
+              eyebrow: 'Shopping intent watch · Live catalog match',
+              subtitle:
+                'Describe your budget, hardware specs, merchant trust, and genuine-deal requirements to match live offers across 22 stores.',
+            };
+      assert.equal(
+        'intentEyebrow' in wlCatalog,
+        false,
+        `${locale}: watchlist catalog must not reintroduce unused intentEyebrow key`
+      );
+      assert.equal(
+        'intentSubtitle' in wlCatalog,
+        false,
+        `${locale}: watchlist catalog must not reintroduce unused intentSubtitle key`
+      );
       assert.equal(
         html.includes('rate-eyebrow'),
         false,
         `${locale}: ShoppingIntentPanel must not render a redundant eyebrow pill`
       );
       assert.equal(
-        html.includes(wlCatalog.intentEyebrow!),
+        html.includes(removedIntentCopy.eyebrow),
         false,
-        `${locale}: ShoppingIntentPanel must not render intentEyebrow text`
+        `${locale}: ShoppingIntentPanel must not render removed intentEyebrow text`
       );
       assert.equal(
-        html.includes(wlCatalog.intentSubtitle!),
+        html.includes(removedIntentCopy.subtitle),
         false,
-        `${locale}: ShoppingIntentPanel must not render intentSubtitle text`
+        `${locale}: ShoppingIntentPanel must not render removed intentSubtitle text`
       );
       assert.ok(
         html.includes(wlCatalog.intentTitle!),
