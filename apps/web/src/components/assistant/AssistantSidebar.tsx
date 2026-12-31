@@ -5086,6 +5086,11 @@ export default function AssistantSidebar({
       return;
     }
     void sendMessage(draft);
+    try {
+      inputRef.current?.focus({ preventScroll: true });
+    } catch {
+      // Ignore focus errors in headless environments.
+    }
   };
 
   const handleComposerKeyDown = (
@@ -6598,13 +6603,16 @@ export default function AssistantSidebar({
             ref={inputRef}
             rows={1}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              if (!streaming) setDraft(e.target.value);
+            }}
             onKeyDown={handleComposerKeyDown}
             placeholder={t('placeholder')}
             aria-label={t('placeholder')}
             maxLength={MAX_USER_MESSAGE_LEN}
-            disabled={streaming}
-            className={styles.textarea}
+            readOnly={streaming}
+            aria-disabled={streaming}
+            className={`${styles.textarea} aria-disabled:cursor-not-allowed aria-disabled:opacity-60`}
           />
           {streaming ? (
             <button

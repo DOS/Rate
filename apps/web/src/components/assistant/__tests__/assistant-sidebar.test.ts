@@ -3125,19 +3125,33 @@ function testRetryButtonOnTransientNotices7007(): void {
   }
 
   // Guard verification: click handler checks streaming, abortRef.current, and non-empty draft,
-  // and calls sendMessage(draft) synchronously without any auto-retry loop.
+  // calls sendMessage(draft) synchronously without any auto-retry loop, and restores composer
+  // focus with preventScroll so focus is not lost when the notice unmounts.
   const sidebarSrc = readFileSync(
     join(assistantDir, 'AssistantSidebar.tsx'),
     'utf8'
   );
   assert.match(
     sidebarSrc,
-    /const handleRetryNotice = \(\) => \{\s*if \(streaming \|\| abortRef\.current !== null \|\| draft\.trim\(\)\.length === 0\) \{\s*return;\s*\}\s*void sendMessage\(draft\);\s*\};/
+    /const handleRetryNotice = \(\) => \{\s*if \(streaming \|\| abortRef\.current !== null \|\| draft\.trim\(\)\.length === 0\) \{\s*return;\s*\}\s*void sendMessage\(draft\);\s*try \{\s*inputRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*\} catch \{\s*\/\/ Ignore focus errors in headless environments\.\s*\}\s*\};/
   );
   assert.match(
     sidebarSrc,
     /data-testid="assistant-retry-btn"[\s\S]*?aria-disabled=\{streaming\}[\s\S]*?onClick=\{handleRetryNotice\}/
   );
+  // Composer textarea must use readOnly + aria-disabled (never native disabled) while streaming
+  // so focus restored by handleRetryNotice survives React's batched setStreaming(true) commit.
+  const composerTextareaMatch = sidebarSrc.match(
+    /<textarea[\s\S]*?ref=\{inputRef\}[\s\S]*?\/>/
+  );
+  assert.ok(
+    composerTextareaMatch,
+    'Expected composer textarea with ref={inputRef}'
+  );
+  const composerTextareaTag = composerTextareaMatch[0];
+  assert.match(composerTextareaTag, /\breadOnly=\{streaming\}/);
+  assert.match(composerTextareaTag, /\baria-disabled=\{streaming\}/);
+  assert.doesNotMatch(composerTextareaTag, /(?<!-)disabled=\{streaming\}/);
 }
 
 void main().catch((err) => {
