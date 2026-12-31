@@ -736,6 +736,9 @@ describe('buy-or-wait pure engine (DOS/Rate#5953)', () => {
       reasons: ['Line 1 \u2014 dash \u2013 en\nInjected heading # bad'],
       signals: {
         ...enResult.signals,
+        inStockOfferCount: 12,
+        trustedOfferCount: 10,
+        outOfStockOfferCount: 3,
         windowTruncated: true,
         isOmnibusCertified: true,
       },
@@ -743,6 +746,11 @@ describe('buy-or-wait pure engine (DOS/Rate#5953)', () => {
     assert.ok(
       adversarialMd.includes(
         'Canonical URL: https://rate.vn/products/iphone-16-256gb'
+      )
+    );
+    assert.ok(
+      adversarialMd.includes(
+        '| Offer coverage | 12 in stock, 10 trusted, 3 out of stock |'
       )
     );
     assert.ok(adversarialMd.includes('| Omnibus certified | no |'));

@@ -1645,10 +1645,10 @@ export function formatBuyOrWaitMarkdown(result: BuyOrWaitResult): string {
         : '-',
     ],
     [
+      isEn ? 'Offer coverage' : 'Độ phủ nơi bán',
       isEn
-        ? 'In-stock / trusted / out-of-stock'
-        : 'Còn hàng / tin cậy / hết hàng',
-      `${Math.max(0, Math.round(inStockCount))} / ${Math.max(0, Math.round(trustedCount))} / ${Math.max(0, Math.round(outOfStockCount))}`,
+        ? `${Math.max(0, Math.round(inStockCount))} in stock, ${Math.max(0, Math.round(trustedCount))} trusted, ${Math.max(0, Math.round(outOfStockCount))} out of stock`
+        : `${Math.max(0, Math.round(inStockCount))} còn hàng, ${Math.max(0, Math.round(trustedCount))} tin cậy, ${Math.max(0, Math.round(outOfStockCount))} hết hàng`,
     ],
     [
       isEn ? 'Review trust' : 'Độ tin cậy đánh giá',

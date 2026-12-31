@@ -3803,9 +3803,11 @@ async function main() {
     'ai-digest Access-Control-Expose-Headers must document emission on both JSON and Markdown 200 responses'
   );
 
-  // DOS/Rate#6596: GET /buy-or-wait 200 documents runtime Access-Control-Expose-Headers parity.
-  const { PUBLIC_API_BASE_EXPOSE_HEADERS } =
-    await import('@/server/rate/api-handler');
+  // DOS/Rate#6596, #7039: GET /buy-or-wait 200 documents runtime Markdown Access-Control-Expose-Headers parity.
+  const {
+    PUBLIC_API_BASE_EXPOSE_HEADERS,
+    PUBLIC_API_MARKDOWN_EXPOSE_HEADERS: buyOrWaitMarkdownExposeHeaders,
+  } = await import('@/server/rate/api-handler');
   const buyOrWaitExposeHeader =
     spec.paths['/api/v1/rate/buy-or-wait']?.get?.responses['200']?.headers?.[
       'Access-Control-Expose-Headers'
@@ -3817,7 +3819,7 @@ async function main() {
   assert.equal(buyOrWaitExposeHeader.schema?.type, 'string');
   assert.equal(
     buyOrWaitExposeHeader.schema?.example,
-    PUBLIC_API_BASE_EXPOSE_HEADERS
+    buyOrWaitMarkdownExposeHeaders
   );
   assert.doesNotMatch(
     String(buyOrWaitExposeHeader.description ?? ''),
