@@ -315,7 +315,7 @@ describe('ai-digest OpenAPI, llms.txt, and content-negotiation parity (DOS/Rate#
       `llms.txt must link ${CANONICAL_RATE_ORIGIN}${AI_DIGEST_PATH}`
     );
     const llmsQueryMatch = llmsDigestLine.match(
-      /\/api\/v1\/rate\/ai-digest\)\s+\(`(\?[^`]+)`\)/
+      /\/api\/v1\/rate\/ai-digest\)\s+\(`(\?[^`]+)`/
     );
     assert.ok(
       llmsQueryMatch?.[1],
@@ -345,7 +345,7 @@ describe('ai-digest OpenAPI, llms.txt, and content-negotiation parity (DOS/Rate#
       `llms-full.txt Section 6 must list ${AI_DIGEST_PATH}`
     );
     const fullQueryMatch = fullDigestLine.match(
-      /\/api\/v1\/rate\/ai-digest`\s+\(`(\?[^`]+)`\)/
+      /\/api\/v1\/rate\/ai-digest`\s+\(`(\?[^`]+)`/
     );
     assert.ok(
       fullQueryMatch?.[1],
