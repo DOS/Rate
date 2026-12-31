@@ -75,7 +75,7 @@ export function getCategoryMacroGroup(
 }
 
 export interface LeaderboardHubPreviewItem {
-  readonly id: string;
+  readonly id?: string;
   readonly slug: string;
   readonly itemSlug?: string | null;
   readonly variantKey?: string | null;
@@ -172,4 +172,135 @@ export function normalizeCategorySearchText(value: string): string {
     .replace(/Đ/g, 'd')
     .toLowerCase()
     .trim();
+}
+
+/**
+ * Strips client-redundant fields from a hub preview category before RSC or API
+ * serialization (DOS/Rate#7082):
+ * - Drops `id` when no `defaultVariantId` compare pin exists (unique `slug`
+ *   serves as the React key).
+ * - Drops `expertScoreOrigin` unless `'automated_benchmark'` (the only value
+ *   read by Hub UI components).
+ * - Drops `brand` when empty or already contained in `name` (search matches
+ *   against `${name} ${brand ?? ''}`).
+ */
+export function trimHubPreviewForClient(
+  preview: LeaderboardHubCategoryPreview
+): LeaderboardHubCategoryPreview {
+  const trimmedItems: LeaderboardHubPreviewItem[] = preview.items.map(
+    (item) => {
+      const normalizedName = normalizeCategorySearchText(item.name);
+      const rawBrand = typeof item.brand === 'string' ? item.brand.trim() : '';
+      const keepBrand =
+        Boolean(rawBrand) &&
+        !normalizedName.includes(normalizeCategorySearchText(rawBrand));
+      const keepId = Boolean(item.defaultVariantId && item.id);
+      const keepOrigin = item.expertScoreOrigin === 'automated_benchmark';
+      const out: {
+        -readonly [
+          K in keyof LeaderboardHubPreviewItem
+        ]: LeaderboardHubPreviewItem[K];
+      } = {
+        ...(keepId ? { id: item.id } : {}),
+        slug: item.slug,
+        ...(item.itemSlug ? { itemSlug: item.itemSlug } : {}),
+        ...(item.variantKey ? { variantKey: item.variantKey } : {}),
+        ...(item.variantCount !== undefined && item.variantCount !== null
+          ? { variantCount: item.variantCount }
+          : {}),
+        ...(item.defaultVariantId
+          ? { defaultVariantId: item.defaultVariantId }
+          : {}),
+        name: item.name,
+        ...(keepBrand ? { brand: rawBrand } : {}),
+        ...(item.productHref ? { productHref: item.productHref } : {}),
+        ...(item.thumbnail ? { thumbnail: item.thumbnail } : {}),
+        ...(item.isLogoThumbnail ? { isLogoThumbnail: true } : {}),
+        ...(item.userScore5 !== undefined
+          ? { userScore5: item.userScore5 }
+          : {}),
+        ...(item.expertScore10 !== undefined && item.expertScore10 !== null
+          ? { expertScore10: item.expertScore10 }
+          : {}),
+        ...(item.expertReviewCount !== undefined &&
+        item.expertReviewCount !== null &&
+        item.expertReviewCount > 0
+          ? { expertReviewCount: item.expertReviewCount }
+          : {}),
+        ...(keepOrigin ? { expertScoreOrigin: 'automated_benchmark' } : {}),
+        ...(item.authenticCount !== undefined && item.authenticCount > 0
+          ? { authenticCount: item.authenticCount }
+          : {}),
+        ...(item.priceText ? { priceText: item.priceText } : {}),
+      };
+      return out;
+    }
+  );
+  return {
+    slug: preview.slug,
+    totalCount: preview.totalCount,
+    ...(preview.viewCount && preview.viewCount > 0
+      ? { viewCount: preview.viewCount }
+      : {}),
+    items: trimmedItems,
+  };
+}
+
+/** Max concurrent category reads on cold /leaderboard hub render. */
+export const LEADERBOARD_HUB_FETCH_CONCURRENCY = 8;
+
+/**
+ * Runs an async mapper with bounded concurrency while preserving exact input
+ * index ordering and propagating the first rejection cleanly.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const concurrency = Math.max(
+    1,
+    Math.min(items.length, Math.trunc(Number.isFinite(limit) ? limit : 1))
+  );
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let aborted = false;
+  let firstError: unknown;
+  const worker = async () => {
+    while (!aborted) {
+      const idx = nextIndex;
+      if (idx >= items.length) return;
+      nextIndex += 1;
+      try {
+        results[idx] = await fn(items[idx]!, idx);
+      } catch (err) {
+        if (!aborted) {
+          aborted = true;
+          firstError = err;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  if (aborted) throw firstError;
+  return results;
+}
+
+/**
+ * Extracts only non-zero category view counts so the category picker stays
+ * accurate when off-screen boards load on demand (DOS/Rate#7082).
+ */
+export function compactHubViewCounts(
+  previews: readonly LeaderboardHubCategoryPreview[]
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const preview of previews) {
+    const views = preview.viewCount ?? 0;
+    if (Number.isFinite(views) && views > 0) {
+      out[preview.slug] = Math.trunc(views);
+    }
+  }
+  return out;
 }

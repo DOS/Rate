@@ -328,9 +328,16 @@ function shadowPollutedProductKeys(record: Record<string, unknown>): void {
   }
 }
 
+const SKIPPED_LEADERBOARD_SOURCE_KEYS: ReadonlySet<string> = new Set([
+  'description',
+  'expert_review_summary',
+  'spec_provenance',
+]);
+
 function cloneSafeProductRecord(
   raw: unknown,
-  requireId: boolean
+  requireId: boolean,
+  slim = false
 ): MasterProduct | null {
   if (!isPlainRecord(raw)) return null;
   const hasOwnId = safeHasOwn(raw, 'id');
@@ -353,8 +360,31 @@ function cloneSafeProductRecord(
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     if (isUnsafeObjectKey(key)) continue;
+    if (slim && SKIPPED_LEADERBOARD_SOURCE_KEYS.has(key)) continue;
     if (key === 'id') {
       if (id) setOwnProperty(out, 'id', id);
+      continue;
+    }
+    if (slim && key === 'key_specs') {
+      const rawKeySpecs = safeGetOwn(raw, 'key_specs');
+      if (isPlainRecord(rawKeySpecs)) {
+        const cleanKeySpecs: Record<string, unknown> = {};
+        const ksKeys = safeOwnKeys(rawKeySpecs);
+        for (let j = 0; j < ksKeys.length; j += 1) {
+          const ksKey = ksKeys[j]!;
+          if (isUnsafeObjectKey(ksKey) || ksKey === 'price_spread_audit') {
+            continue;
+          }
+          setOwnProperty(
+            cleanKeySpecs,
+            ksKey,
+            cloneSafeValue(safeGetOwn(rawKeySpecs, ksKey), 1)
+          );
+        }
+        setOwnProperty(out, 'key_specs', cleanKeySpecs);
+      } else if (rawKeySpecs === null) {
+        setOwnProperty(out, 'key_specs', null);
+      }
       continue;
     }
     if (key === 'item_variants') {
@@ -407,12 +437,13 @@ function cloneSafeProductRecord(
 
 function sanitizeMasterProductRows(
   value: unknown,
-  requireId: boolean
+  requireId: boolean,
+  slim = false
 ): MasterProduct[] {
   const out: MasterProduct[] = [];
   const elements = denseArrayElements(value);
   for (let i = 0; i < elements.length; i += 1) {
-    const safeRow = cloneSafeProductRecord(elements[i], requireId);
+    const safeRow = cloneSafeProductRecord(elements[i], requireId, slim);
     if (safeRow) appendItem(out, safeRow);
   }
   return out;
@@ -511,6 +542,44 @@ export interface LeaderboardCategoryProductsResult {
 }
 
 /**
+ * Reads grouped top-100 rows for one category using slim cloning while keeping
+ * the underlying 3600s `getCachedMasterProducts` and `getCachedItemLinks`
+ * Data Caches active (no nested `unstable_cache`, no outer `React.cache` or
+ * shared in-flight map that could retain degraded or stale rows, #7082).
+ */
+async function loadLeaderboardCategoryRows(
+  safeCategory: CanonicalCategorySlug
+): Promise<LeaderboardCategoryProductsResult> {
+  const readBatch = async (offset: number, limit: number) => {
+    const batch = await getCachedMasterProducts({
+      categorySlug: safeCategory,
+      limit,
+      offset,
+      sort: 'rating_desc',
+    });
+    return sanitizeMasterProductRows(batch, true, true);
+  };
+  const pageResult = await getItemCatalogPageWithStatus(
+    readBatch,
+    0,
+    100,
+    'rating_desc'
+  );
+  const rawItems =
+    pageResult.rows !== null && pageResult.rows !== undefined
+      ? pageResult.rows
+      : await getCachedMasterProducts({
+          categorySlug: safeCategory,
+          limit: 100,
+          sort: 'rating_desc',
+        });
+  return {
+    rows: sanitizeMasterProductRows(rawItems, true, true),
+    degraded: pageResult.degraded,
+  };
+}
+
+/**
  * Status-bearing companion to `getLeaderboardCategoryProducts` that surfaces
  * whether the Item catalog grouping degraded due to a transient `items` DB
  * outage so CDN-facing routes can emit `Cache-Control: no-store`.
@@ -527,6 +596,15 @@ export async function getLeaderboardCategoryProductsWithStatus(
     customCatalogPageWithStatus,
     readCachedMasterProducts,
   } = resolveLeaderboardDeps(deps);
+  const hasCustomDeps =
+    customCatalogPage !== null ||
+    customCatalogPageWithStatus !== null ||
+    readCachedMasterProducts !== getCachedMasterProducts;
+
+  if (!hasCustomDeps) {
+    return loadLeaderboardCategoryRows(normalizedCategory);
+  }
+
   const readBatch = async (offset: number, limit: number) => {
     const batch = await readCachedMasterProducts({
       categorySlug: normalizedCategory,
@@ -1498,8 +1576,8 @@ export function buildLeaderboardHubPreviews(
                 ...(entry.expertReviewCount && entry.expertReviewCount > 0
                   ? { expertReviewCount: entry.expertReviewCount }
                   : {}),
-                ...(entry.expertScoreOrigin
-                  ? { expertScoreOrigin: entry.expertScoreOrigin }
+                ...(entry.expertScoreOrigin === 'automated_benchmark'
+                  ? { expertScoreOrigin: 'automated_benchmark' }
                   : {}),
               }
             : {}),
