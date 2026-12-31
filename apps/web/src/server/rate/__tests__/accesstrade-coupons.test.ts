@@ -204,7 +204,8 @@ async function runTests(): Promise<void> {
   const unconfiguredStatus = await getCachedLiveCouponsWithStatus({
     apiKey: '',
   });
-  assert.deepEqual(unconfiguredStatus, { coupons: [], degraded: false });
+  assert.deepEqual(unconfiguredStatus.coupons, []);
+  assert.equal(unconfiguredStatus.degraded, false);
 
   const legitEmptyStatus = await getCachedLiveCouponsWithStatus({
     apiKey: 'TestKey123',
@@ -214,13 +215,16 @@ async function runTests(): Promise<void> {
         headers: { 'content-type': 'application/json' },
       }),
   });
-  assert.deepEqual(legitEmptyStatus, { coupons: [], degraded: false });
+  assert.deepEqual(legitEmptyStatus.coupons, []);
+  assert.equal(legitEmptyStatus.degraded, false);
+  assert.equal(legitEmptyStatus.expiresAtMsById?.size, 0);
 
   const totalOutageStatus = await getCachedLiveCouponsWithStatus({
     apiKey: 'TestKey123',
     fetchFn: async () => new Response('down', { status: 503 }),
   });
-  assert.deepEqual(totalOutageStatus, { coupons: [], degraded: true });
+  assert.deepEqual(totalOutageStatus.coupons, []);
+  assert.equal(totalOutageStatus.degraded, true);
 
   const timeoutStatus = await getCachedLiveCouponsWithStatus({
     apiKey: 'TestKey123',
@@ -230,7 +234,8 @@ async function runTests(): Promise<void> {
         // Intentionally hang past timeoutMs
       }),
   });
-  assert.deepEqual(timeoutStatus, { coupons: [], degraded: true });
+  assert.deepEqual(timeoutStatus.coupons, []);
+  assert.equal(timeoutStatus.degraded, true);
 
   const partialEmptyDegradedStatus = await getCachedLiveCouponsWithStatus({
     apiKey: 'TestKey123',
@@ -244,7 +249,8 @@ async function runTests(): Promise<void> {
       return new Response('bad gateway', { status: 502 });
     },
   });
-  assert.deepEqual(partialEmptyDegradedStatus, { coupons: [], degraded: true });
+  assert.deepEqual(partialEmptyDegradedStatus.coupons, []);
+  assert.equal(partialEmptyDegradedStatus.degraded, true);
 
   const malformedJsonStatus = await getCachedLiveCouponsWithStatus({
     apiKey: 'TestKey123',
@@ -254,7 +260,8 @@ async function runTests(): Promise<void> {
         headers: { 'content-type': 'application/json' },
       }),
   });
-  assert.deepEqual(malformedJsonStatus, { coupons: [], degraded: true });
+  assert.deepEqual(malformedJsonStatus.coupons, []);
+  assert.equal(malformedJsonStatus.degraded, true);
 
   const partialHealthyStatus = await getCachedLiveCouponsWithStatus({
     apiKey: 'TestKey123',
@@ -272,7 +279,7 @@ async function runTests(): Promise<void> {
               domain: 'shopee.vn',
               content: 'Giam 30K',
               link: 'https://shopee.vn/sale',
-              end_time: '2099-12-31',
+              end_time: '2099-12-31T10:15:00Z',
               coupons: [{ coupon_code: 'SHOPEE30K', coupon_desc: 'Giam 30K' }],
             },
           ],
@@ -284,6 +291,12 @@ async function runTests(): Promise<void> {
   assert.equal(partialHealthyStatus.degraded, false);
   assert.equal(partialHealthyStatus.coupons.length, 1);
   assert.equal(partialHealthyStatus.coupons[0]?.code, 'SHOPEE30K');
+  assert.equal(
+    partialHealthyStatus.expiresAtMsById?.get(
+      partialHealthyStatus.coupons[0]!.id
+    ),
+    Date.parse('2099-12-31T10:15:00Z')
+  );
 
   console.log('✅ accesstrade-coupons unit tests passed');
 }

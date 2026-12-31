@@ -318,6 +318,25 @@ export interface CategoryFetchStateUpdate {
 }
 
 /**
+ * Decides whether `/deals` keeps the category loading skeleton visible.
+ * Unfiltered views render category rows immediately as soon as rows settle,
+ * while campaign-filtered views (`genuine_sale_drops` /
+ * `inflated_presale_warnings`) wait for the radar request too so users never
+ * see a false empty state while radar signals are still loading
+ * (DOS/Rate#7081).
+ */
+export function shouldShowCategoryLoadingSkeleton(state: {
+  readonly isRowsPending: boolean;
+  readonly isRadarPending: boolean;
+  readonly isRowsFailed: boolean;
+  readonly campaignFilter: SeasonalSaleFilterMode;
+}): boolean {
+  if (state.isRowsPending) return true;
+  if (state.isRowsFailed) return false;
+  return state.campaignFilter !== 'all' && state.isRadarPending;
+}
+
+/**
  * Updates cached category rows and Deal Radar independently so a radar 503
  * never discards valid category products, degraded `no-store` radar payloads
  * stay transient (never pinned long-term), and failed row fetches surface a
@@ -524,6 +543,9 @@ export default function DealFinderWorkspace({
   const [categoryFetchPendingKey, setCategoryFetchPendingKey] = useState<
     string | null
   >(null);
+  const [categoryRadarPendingKey, setCategoryRadarPendingKey] = useState<
+    string | null
+  >(null);
   const [categoryRetryNonce, setCategoryRetryNonce] = useState<number>(0);
   const radarStoreDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const radarStoreSummaryRef = useRef<HTMLElement | null>(null);
@@ -544,6 +566,8 @@ export default function DealFinderWorkspace({
     categoryCacheKey !== '' && categoryRowsFailedKey === categoryCacheKey;
   const isCategoryFetchPending =
     categoryCacheKey !== '' && categoryFetchPendingKey === categoryCacheKey;
+  const isCategoryRadarPending =
+    categoryCacheKey !== '' && categoryRadarPendingKey === categoryCacheKey;
 
   // Independent rows fetch so a slow radar (up to 10s) never delays rendering
   // already-loaded category products, and a partial failure never triggers a
@@ -641,10 +665,14 @@ export default function DealFinderWorkspace({
       return;
     }
     const controller = new AbortController();
+    setCategoryRadarPendingKey(categoryCacheKey);
     void fetchDealRadarForCategory(categoryFilter, locale, {
       signal: controller.signal,
     }).then((radarRes) => {
       if (controller.signal.aborted) return;
+      setCategoryRadarPendingKey((prev) =>
+        prev === categoryCacheKey ? null : prev
+      );
       const preview = resolveCategoryFetchState(
         categoryCacheKey,
         new Map(),
@@ -673,6 +701,9 @@ export default function DealFinderWorkspace({
 
     return () => {
       controller.abort();
+      setCategoryRadarPendingKey((prev) =>
+        prev === categoryCacheKey ? null : prev
+      );
     };
   }, [
     categoryFilter,
@@ -2184,7 +2215,12 @@ export default function DealFinderWorkspace({
 
       {/* Ranked Deals Grid */}
       {rankedDeals.length === 0 ? (
-        isCategoryFetchPending ? (
+        shouldShowCategoryLoadingSkeleton({
+          isRowsPending: isCategoryFetchPending,
+          isRadarPending: isCategoryRadarPending,
+          isRowsFailed: isCategoryRowsFailed,
+          campaignFilter,
+        }) ? (
           <Card
             className="rate-card p-[24px] sm:p-[32px]"
             aria-busy="true"

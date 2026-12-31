@@ -21,6 +21,7 @@ import {
   hydrateDealsRadarFromProducts,
 } from '../deals-radar-hydrate';
 import { sanitizeDealRadarPayload } from '../deals-scoring';
+import { shouldShowCategoryLoadingSkeleton } from '../DealFinderWorkspace';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webSrcDir = path.resolve(here, '..', '..', '..');
@@ -335,6 +336,65 @@ describe('/deals RSC radar deduplication & hydration (DOS/Rate#7081)', () => {
     );
     assert.ok(radarEffectMatch, 'Radar fetch useEffect must exist');
     assert.doesNotMatch(radarEffectMatch[1]!, /cachedCategoryRows/);
+    assert.match(radarEffectMatch[0]!, /setCategoryRadarPendingKey/);
+    assert.match(workspaceSrc, /shouldShowCategoryLoadingSkeleton\(/);
+
+    // Behavioral checks: unfiltered rows render immediately once settled,
+    // while campaign-filtered views keep loading skeleton until radar settles.
+    assert.equal(
+      shouldShowCategoryLoadingSkeleton({
+        isRowsPending: true,
+        isRadarPending: false,
+        isRowsFailed: false,
+        campaignFilter: 'all',
+      }),
+      true
+    );
+    assert.equal(
+      shouldShowCategoryLoadingSkeleton({
+        isRowsPending: false,
+        isRadarPending: true,
+        isRowsFailed: false,
+        campaignFilter: 'all',
+      }),
+      false
+    );
+    assert.equal(
+      shouldShowCategoryLoadingSkeleton({
+        isRowsPending: false,
+        isRadarPending: true,
+        isRowsFailed: false,
+        campaignFilter: 'genuine_sale_drops',
+      }),
+      true
+    );
+    assert.equal(
+      shouldShowCategoryLoadingSkeleton({
+        isRowsPending: false,
+        isRadarPending: true,
+        isRowsFailed: false,
+        campaignFilter: 'inflated_presale_warnings',
+      }),
+      true
+    );
+    assert.equal(
+      shouldShowCategoryLoadingSkeleton({
+        isRowsPending: false,
+        isRadarPending: true,
+        isRowsFailed: true,
+        campaignFilter: 'genuine_sale_drops',
+      }),
+      false
+    );
+    assert.equal(
+      shouldShowCategoryLoadingSkeleton({
+        isRowsPending: false,
+        isRadarPending: false,
+        isRowsFailed: false,
+        campaignFilter: 'genuine_sale_drops',
+      }),
+      false
+    );
 
     assert.match(workspaceSrc, /hydrateDealsRadarFromProducts\(/);
     assert.doesNotMatch(

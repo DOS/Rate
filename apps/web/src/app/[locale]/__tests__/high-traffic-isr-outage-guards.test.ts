@@ -888,6 +888,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
   let liveCouponsWithStatusFn: () => Promise<{
     coupons: unknown[];
     degraded: boolean;
+    expiresAtMsById?: ReadonlyMap<string, number>;
   }> = async () => ({ coupons: [], degraded: false });
   let pdpPeerGroupingDegraded = false;
   let pdpItemRelationsFn: () => Promise<unknown> = async () =>
@@ -1992,13 +1993,24 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
         outboundUrl: 'https://shopee.vn',
         expiresDateLabel: '31/12/2099',
       };
+      const expiringSoonCoupon = {
+        id: 'c-expired',
+        storeName: 'Tiki',
+        domain: 'tiki.vn',
+        code: 'EXPIRED10K',
+        description: 'Expired during outage',
+        outboundUrl: 'https://tiki.vn',
+        expiresDateLabel: '31/12/2099',
+      };
       liveCouponsWithStatusFn = async () => ({
-        coupons: [sampleCoupon],
+        coupons: [sampleCoupon, expiringSoonCoupon],
         degraded: false,
+        expiresAtMsById: new Map([['c-expired', Date.now() - 1_000]]),
       });
       const healthyCouponsEl = await runCouponsSection();
       assert.ok(React.isValidElement(healthyCouponsEl));
-      // Transient outage does NOT throw and preserves last-good coupons
+      // Transient outage does NOT throw, preserves unexpired last-good coupons,
+      // and drops coupons whose end timestamp elapsed.
       liveCouponsWithStatusFn = async () => ({ coupons: [], degraded: true });
       const degradedCouponsEl = await runCouponsSection();
       assert.ok(React.isValidElement(degradedCouponsEl));

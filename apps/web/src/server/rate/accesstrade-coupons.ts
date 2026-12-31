@@ -443,29 +443,41 @@ function resolveCouponOutboundUrl(
   return safeAffLink ?? safeLink;
 }
 
-export function parseAccesstradeCouponsPayload(
+function parseAccesstradeCouponsWithExpiry(
   payload: unknown,
   options: {
     now?: Date;
     limit?: number;
     affiliateEnv?: AffiliateEnvConfig;
   } = {}
-): LiveCouponItem[] {
-  if (!isStrictPlainRecord(payload)) return [];
+): {
+  readonly coupons: LiveCouponItem[];
+  readonly expiresAtMsById: Map<string, number>;
+} {
+  const emptyExpiry = new Map<string, number>();
+  if (!isStrictPlainRecord(payload)) {
+    return { coupons: [], expiresAtMsById: emptyExpiry };
+  }
 
   let now = new Date();
   let limit = DEFAULT_COUPON_LIMIT;
   let affiliateEnv: AffiliateEnvConfig | undefined;
 
   if (options !== undefined) {
-    if (!isStrictPlainRecord(options)) return [];
+    if (!isStrictPlainRecord(options)) {
+      return { coupons: [], expiresAtMsById: emptyExpiry };
+    }
     const nowProp = readStrictOwnProperty(options, 'now');
     const limitProp = readStrictOwnProperty(options, 'limit');
     const envProp = readStrictOwnProperty(options, 'affiliateEnv');
-    if (!nowProp.ok || !limitProp.ok || !envProp.ok) return [];
+    if (!nowProp.ok || !limitProp.ok || !envProp.ok) {
+      return { coupons: [], expiresAtMsById: emptyExpiry };
+    }
 
     if (nowProp.present && nowProp.value !== undefined) {
-      if (!isValidDateInstance(nowProp.value)) return [];
+      if (!isValidDateInstance(nowProp.value)) {
+        return { coupons: [], expiresAtMsById: emptyExpiry };
+      }
       now = nowProp.value;
     }
     if (limitProp.present && limitProp.value !== undefined) {
@@ -473,23 +485,32 @@ export function parseAccesstradeCouponsPayload(
     }
     if (envProp.present && envProp.value !== undefined) {
       const sanitizedEnv = sanitizeAffiliateEnv(envProp.value);
-      if (!sanitizedEnv.ok) return [];
+      if (!sanitizedEnv.ok) {
+        return { coupons: [], expiresAtMsById: emptyExpiry };
+      }
       affiliateEnv = sanitizedEnv.value;
     }
   }
 
   const dataProp = readStrictOwnProperty(payload, 'data');
-  if (!dataProp.ok || !dataProp.present) return [];
+  if (!dataProp.ok || !dataProp.present) {
+    return { coupons: [], expiresAtMsById: emptyExpiry };
+  }
   const rawList = dataProp.value;
-  if (!isStrictPlainArray(rawList)) return [];
+  if (!isStrictPlainArray(rawList)) {
+    return { coupons: [], expiresAtMsById: emptyExpiry };
+  }
 
   const dataLen = readSafeArrayLength(rawList);
-  if (dataLen === null || dataLen === 0) return [];
+  if (dataLen === null || dataLen === 0) {
+    return { coupons: [], expiresAtMsById: emptyExpiry };
+  }
   const offerScanLimit = Math.min(dataLen, MAX_ACCESSTRADE_OFFER_ENTRIES);
 
   const nowMs = now.getTime();
   const seen = new Set<string>();
   const results: LiveCouponItem[] = [];
+  const expiresAtMsById = new Map<string, number>();
 
   for (let i = 0; i < offerScanLimit; i += 1) {
     if (results.length >= limit) break;
@@ -604,8 +625,9 @@ export function parseAccesstradeCouponsPayload(
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
 
+      const couponId = `${offerId || domain}-${code}`;
       appendItem(results, {
-        id: `${offerId || domain}-${code}`,
+        id: couponId,
         domain,
         storeName: resolveStoreName(domain),
         code,
@@ -613,10 +635,24 @@ export function parseAccesstradeCouponsPayload(
         outboundUrl,
         expiresDateLabel: endDate ? formatDateDdMmYyyy(endDate) : null,
       });
+      if (endDate) {
+        expiresAtMsById.set(couponId, endDate.getTime());
+      }
     }
   }
 
-  return results;
+  return { coupons: results, expiresAtMsById };
+}
+
+export function parseAccesstradeCouponsPayload(
+  payload: unknown,
+  options: {
+    now?: Date;
+    limit?: number;
+    affiliateEnv?: AffiliateEnvConfig;
+  } = {}
+): LiveCouponItem[] {
+  return parseAccesstradeCouponsWithExpiry(payload, options).coupons;
 }
 
 function mergeInterleavedCoupons(
@@ -791,6 +827,7 @@ function isAllowedJsonContentType(headers: unknown): boolean {
 export interface LiveCouponsResult {
   readonly coupons: LiveCouponItem[];
   readonly degraded: boolean;
+  readonly expiresAtMsById?: ReadonlyMap<string, number>;
 }
 
 async function fetchSingleOffersUrl(
@@ -899,12 +936,14 @@ async function fetchSingleOffersUrl(
     if (!bodyRead.ok) {
       return { coupons: [], degraded: true };
     }
+    const parsed = parseAccesstradeCouponsWithExpiry(bodyRead.value, {
+      limit: config.limit,
+      affiliateEnv: config.affiliateEnv,
+    });
     return {
-      coupons: parseAccesstradeCouponsPayload(bodyRead.value, {
-        limit: config.limit,
-        affiliateEnv: config.affiliateEnv,
-      }),
+      coupons: parsed.coupons,
       degraded: false,
+      expiresAtMsById: parsed.expiresAtMsById,
     };
   } catch {
     if (response !== null && !handedToBodyReader) {
@@ -1016,6 +1055,7 @@ export async function getCachedLiveCouponsWithStatus(
     let anyDegraded = false;
     let anyHealthy = false;
     const buckets: LiveCouponItem[][] = [];
+    const mergedExpiry = new Map<string, number>();
     for (const res of settled) {
       if (res.status === 'rejected') {
         anyDegraded = true;
@@ -1028,13 +1068,27 @@ export async function getCachedLiveCouponsWithStatus(
       }
       if (res.value.coupons.length > 0) {
         buckets.push(res.value.coupons);
+        if (res.value.expiresAtMsById) {
+          for (const [id, ms] of res.value.expiresAtMsById) {
+            if (!mergedExpiry.has(id)) {
+              mergedExpiry.set(id, ms);
+            }
+          }
+        }
       }
     }
 
     const coupons = mergeInterleavedCoupons(buckets, limit);
+    const expiresAtMsById = new Map<string, number>();
+    for (const coupon of coupons) {
+      const ms = mergedExpiry.get(coupon.id);
+      if (ms !== undefined) {
+        expiresAtMsById.set(coupon.id, ms);
+      }
+    }
     const degraded =
       (!anyHealthy && anyDegraded) || (anyDegraded && coupons.length === 0);
-    return { coupons, degraded };
+    return { coupons, degraded, expiresAtMsById };
   } catch {
     return { coupons: [], degraded: true };
   }
