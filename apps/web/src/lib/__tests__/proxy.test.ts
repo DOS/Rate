@@ -363,7 +363,7 @@ async function main() {
     ['/smartphones', false],
     ['/inspect', false],
     ['/deals', true],
-    ['/compare', false],
+    ['/compare', true],
     ['/login', false],
     ['/register', false],
     ['/forgot-password', false],

@@ -10,6 +10,7 @@ import {
   getRateClient,
   RateDataUnavailableError,
 } from '@/lib/rate-api';
+import { isBuildOrUnconfiguredRateEnv } from '@/lib/isr-guards';
 import {
   getCachedCompareMasterProducts,
   getCachedMasterProducts,
@@ -19,7 +20,11 @@ import {
 } from './index';
 import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
 import { resolveCompareTargets } from './item-compare';
-import { groupCatalogRowsByItem, whenItemModel } from './item-directory';
+import {
+  groupCatalogRowsByItem,
+  groupCatalogRowsByItemWithStatus,
+  whenItemModel,
+} from './item-directory';
 import { ITEM_VARIANT_SLUG_SUFFIX } from './item-model';
 import {
   HAS_CONTROL_CHAR_RE,
@@ -1161,8 +1166,10 @@ export async function getRequestedComparison(
   return { products, resolvedSelection: null };
 }
 
-/** Initial columns and picker candidates for a visit to the compare page. */
-export async function getComparePageSelection(params: CompareSearchParams) {
+async function readComparePageSelection(
+  params: CompareSearchParams,
+  strictItemGrouping: boolean
+) {
   const paramsMap = readParamsMap(params);
   const tokens = parseCompareSlugs(
     paramsMap.get('slugs') as string | string[] | undefined
@@ -1178,10 +1185,24 @@ export async function getComparePageSelection(params: CompareSearchParams) {
   // RATE_ITEM_MODEL on: collapse multiple storage variants of one Item in the
   // picker and tokenless defaults while keeping each standing variant's own
   // row fields for the 10-group matrix (#1820).
-  const rawGrouped: unknown =
-    resolvedSelection === null
-      ? rawCatalogCandidates
-      : await groupCatalogRowsByItem(rawCatalogCandidates);
+  let rawGrouped: unknown;
+  if (resolvedSelection === null) {
+    rawGrouped = rawCatalogCandidates;
+  } else if (
+    strictItemGrouping &&
+    typeof groupCatalogRowsByItemWithStatus === 'function'
+  ) {
+    const groupedResult =
+      await groupCatalogRowsByItemWithStatus(rawCatalogCandidates);
+    if (groupedResult.degraded && !isBuildOrUnconfiguredRateEnv()) {
+      throw new RateDataUnavailableError('compare item catalog grouping', {
+        message: 'item link lookup degraded during ISR revalidation',
+      });
+    }
+    rawGrouped = groupedResult.rows;
+  } else {
+    rawGrouped = await groupCatalogRowsByItem(rawCatalogCandidates);
+  }
   const groupedCandidates: ItemCatalogRow[] =
     rawGrouped === rawCatalogCandidates
       ? rawCatalogCandidates
@@ -1273,4 +1294,21 @@ export async function getComparePageSelection(params: CompareSearchParams) {
     hasExplicitEmpty,
     resolvedSelection,
   };
+}
+
+/** Initial columns and picker candidates for a visit to the compare page. */
+export async function getComparePageSelection(params: CompareSearchParams) {
+  return readComparePageSelection(params, false);
+}
+
+/**
+ * Strict ISR companion to `getComparePageSelection` that fails closed with
+ * `RateDataUnavailableError` when item grouping degrades at runtime so cached
+ * `/compare` never persists ungrouped variant duplicates during an outage
+ * (DOS/Rate#7080).
+ */
+export async function getComparePageSelectionStrict(
+  params: CompareSearchParams
+) {
+  return readComparePageSelection(params, true);
 }

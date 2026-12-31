@@ -1006,12 +1006,42 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       enabled: true,
       degraded: false,
     });
+    compareSelectionFn = async () => ({
+      catalogCandidates: [makeProduct()],
+      rawCandidateSlugs: [makeProduct().slug],
+      activeCategory: 'smartphones',
+      initialProducts: [makeProduct()],
+      hasExplicitCategory: false,
+      hasExplicitSlugs: false,
+      hasExplicitEmpty: false,
+      resolvedSelection: [],
+    });
   }
 
+  let compareSelectionFn: () => Promise<{
+    catalogCandidates: MasterProduct[];
+    rawCandidateSlugs: string[];
+    activeCategory: string;
+    initialProducts: MasterProduct[];
+    hasExplicitCategory: boolean;
+    hasExplicitSlugs: boolean;
+    hasExplicitEmpty: boolean;
+    resolvedSelection: readonly string[] | null | undefined;
+  }> = async () => ({
+    catalogCandidates: [makeProduct()],
+    rawCandidateSlugs: [makeProduct().slug],
+    activeCategory: 'smartphones',
+    initialProducts: [makeProduct()],
+    hasExplicitCategory: false,
+    hasExplicitSlugs: false,
+    hasExplicitEmpty: false,
+    resolvedSelection: [],
+  });
   let homeMasterProductsFn: () => Promise<MasterProduct[]> = async () => [
     makeProduct(),
   ];
   let HomeMod: typeof import('../page');
+  let CompareMod: typeof import('../compare/page');
   let DealsMod: typeof import('../deals/page');
   let MerchantMod: typeof import('../merchants/[id]/page');
   let MerchantsMod: typeof import('../merchants/page');
@@ -1099,6 +1129,12 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
           getItemSlugsFor: async () =>
             (await merchantItemSlugsResultFn()).slugs,
           getItemSlugsForResult: () => merchantItemSlugsResultFn(),
+        };
+      }
+      if (req === '@/server/rate/compare-selection') {
+        return {
+          getComparePageSelection: () => compareSelectionFn(),
+          getComparePageSelectionStrict: () => compareSelectionFn(),
         };
       }
       if (req === '@/server/rate/item-compare') {
@@ -1270,6 +1306,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
 
     const [
       homeMod,
+      compareMod,
       dealsMod,
       merchantMod,
       merchantsMod,
@@ -1282,6 +1319,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
       rewardsMod,
     ] = await Promise.all([
       import('../page?test4909=1' as '../page'),
+      import('../compare/page?test4909=1' as '../compare/page'),
       import('../deals/page?test4909=1' as '../deals/page'),
       import('../merchants/[id]/page?test4909=1' as '../merchants/[id]/page'),
       import('../merchants/page?test4909=1' as '../merchants/page'),
@@ -1303,6 +1341,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     ]);
 
     HomeMod = homeMod;
+    CompareMod = compareMod;
     DealsMod = dealsMod;
     MerchantMod = merchantMod;
     MerchantsMod = merchantsMod;
@@ -1315,6 +1354,7 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
     RewardsMod = rewardsMod;
 
     assert.equal(HomeMod.revalidate, 600);
+    assert.equal(CompareMod.revalidate, 600);
     assert.equal(DealsMod.revalidate, 600);
     assert.equal(MerchantMod.revalidate, 1800);
     assert.equal(MerchantsMod.revalidate, 600);
@@ -1854,6 +1894,115 @@ describe('High-traffic ISR pages outage guards (DOS/Rate#4909)', () => {
                 slug: placeProduct.slug,
               }),
               categoryBasePath: '/cafes',
+            })
+          )
+        );
+      });
+    }
+  });
+
+  it('Compare hub: fails closed on runtime selection, item-slug, popular-pair, and populated-category outages, fails open on build/unconfigured/missing-schema (DOS/Rate#7080)', async () => {
+    const strictOutage = () =>
+      new RateDataUnavailableError(
+        'populated category slugs',
+        RUNTIME_TIMEOUT_ERR
+      );
+
+    await withEnv(RUNTIME_ENV, async () => {
+      // Healthy render succeeds
+      resetMockHandlers();
+      assert.ok(
+        React.isValidElement(
+          await CompareMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+          })
+        )
+      );
+
+      // Selection / catalog outage -> fails closed
+      resetMockHandlers();
+      compareSelectionFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => CompareMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Item slug lookup degraded -> fails closed
+      resetMockHandlers();
+      merchantItemSlugsResultFn = async () => ({
+        slugs: null,
+        degraded: true,
+      });
+      await assert.rejects(
+        () => CompareMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Popular pairs remote fallback outage -> fails closed
+      resetMockHandlers();
+      compareSelectionFn = async () => ({
+        catalogCandidates: [],
+        rawCandidateSlugs: [],
+        activeCategory: 'smartphones',
+        initialProducts: [],
+        hasExplicitCategory: false,
+        hasExplicitSlugs: false,
+        hasExplicitEmpty: false,
+        resolvedSelection: [],
+      });
+      homeMasterProductsFn = async () => {
+        throw RUNTIME_TIMEOUT_ERR;
+      };
+      await assert.rejects(
+        () => CompareMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Populated category slugs strict outage -> fails closed
+      resetMockHandlers();
+      populatedCategorySlugsStrictFn = async () => {
+        throw strictOutage();
+      };
+      await assert.rejects(
+        () => CompareMod.default({ params: Promise.resolve({ locale: 'vi' }) }),
+        isRateUnavailable
+      );
+
+      // Missing schema / item model unavailable -> fails open cleanly
+      for (const missingErr of [
+        MISSING_PGRST205,
+        MISSING_42P01,
+        ITEM_MODEL_MISSING,
+      ]) {
+        resetMockHandlers();
+        compareSelectionFn = async () => {
+          throw missingErr;
+        };
+        assert.ok(
+          React.isValidElement(
+            await CompareMod.default({
+              params: Promise.resolve({ locale: 'vi' }),
+            })
+          )
+        );
+      }
+    });
+
+    // Build phase & unconfigured env fail open on degraded flags and transient throws
+    for (const env of [BUILD_ENV, UNCONFIGURED_ENV]) {
+      await withEnv(env, async () => {
+        resetMockHandlers();
+        merchantItemSlugsResultFn = async () => ({
+          slugs: null,
+          degraded: true,
+        });
+        populatedCategorySlugsStrictFn = async () => [];
+        assert.ok(
+          React.isValidElement(
+            await CompareMod.default({
+              params: Promise.resolve({ locale: 'en' }),
             })
           )
         );

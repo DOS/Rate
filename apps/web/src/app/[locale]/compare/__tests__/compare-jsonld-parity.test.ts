@@ -404,7 +404,6 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           const msgs = messagesForLocale(locale).compare;
           const compareEl = await ComparePhonesPage({
             params: Promise.resolve({ locale }),
-            searchParams: Promise.resolve({}),
           });
           const compareHtml = renderToStaticMarkup(
             React.createElement(
@@ -517,18 +516,14 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
         }
       }
 
-      // 4. Explicit ?cat=smartphones / ?category=laptops points breadcrumb step 2 to that category.
+      // 4. Canonical ISR /compare hub keeps breadcrumb step 2 at /categories (DOS/Rate#7080).
       catalogCandidatesMock = [prodA, prodB];
-      for (const [paramKey, category] of [
-        ['cat', 'smartphones'],
-        ['category', 'laptops'],
-      ] as const) {
-        activeCategoryMock = category;
-        activeLocale = 'en';
+      activeCategoryMock = 'smartphones';
+      activeLocale = 'en';
+      {
         const msgs = messagesForLocale('en').compare;
         const compareEl = await ComparePhonesPage({
           params: Promise.resolve({ locale: 'en' }),
-          searchParams: Promise.resolve({ [paramKey]: category }),
         });
         const compareHtml = renderToStaticMarkup(
           React.createElement(
@@ -538,9 +533,9 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
           )
         );
         assert.ok(
-          compareHtml.includes(`href="/${category}"`) ||
-            compareHtml.includes(`href="/en/${category}"`),
-          `explicit ?${paramKey}=${category}: visible breadcrumb links to /${category}`
+          compareHtml.includes('href="/categories"') ||
+            compareHtml.includes('href="/en/categories"'),
+          'canonical ISR /compare: visible breadcrumb links to /categories'
         );
         const scripts = extractJsonLdScripts(compareHtml);
         assert.equal(scripts.length, 1);
@@ -561,7 +556,7 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
             '@type': 'ListItem',
             position: 2,
             name: msgs.breadcrumbCatalog,
-            item: `${SITE_URL}/${category}`,
+            item: `${SITE_URL}/categories`,
           },
           {
             '@type': 'ListItem',
@@ -582,7 +577,6 @@ describe('Compare and Compare Versus JSON-LD @graph & #breadcrumb parity (DOS/Ra
       activeLocale = 'en';
       const emptyCompareEl = await ComparePhonesPage({
         params: Promise.resolve({ locale: 'en' }),
-        searchParams: Promise.resolve({}),
       });
       const emptyCompareHtml = renderToStaticMarkup(
         React.createElement(
