@@ -17295,7 +17295,7 @@ export function buildRateLlmsTxt(): string {
             .map((slug) => `[\`${slug}\`](https://rate.vn/${slug})`)
             .join(', ')}`
       ),
-      '- **Spec Schema (`specifications`)**: `availability`, `design`, `display`, `hardware`, `battery`, `camera`, `connectivity`, `cellular`, `multimedia`, `regulatory` on core tech; `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools (slugs: Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, and `schools`).',
+      '- **Spec Schema (`specifications`)**: `availability`, `design`, `display`, `hardware`, `battery`, `camera`, `connectivity`, `cellular`, `multimedia`, `regulatory` on core tech; `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, chains, banks, bank branches, hosting providers, telecom providers, hospitals/clinics, and schools (slugs: `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, and `schools`).',
       `- **Price Truth & 6-Axis Review Trust Model v2**: Audits live prices vs historical medians (excluding sold-out/bait listings); filters fake/seeding reviews (\`weight = 0\`) before Bayesian smoothing (\`k = ${BAYESIAN_PRIOR_K}\`, prior \`★ ${BAYESIAN_PRIOR_MEAN.toFixed(1)}/5\`) + DOSafe risk.`,
       '',
       '## REST API v1 & Developer Documentation',
@@ -17307,7 +17307,7 @@ export function buildRateLlmsTxt(): string {
       '- [Categories Directory](https://rate.vn/categories) | [Brand Chains Hub](https://rate.vn/chains) | [Verified Businesses](https://rate.vn/businesses) (`/api/v1/rate/businesses`) | [Deal Hub](https://rate.vn/deals) | [URL & Origin Inspector](https://rate.vn/inspect) | [Leaderboard](https://rate.vn/leaderboard)',
       `- [Chain Branches API](${CANONICAL_API_ORIGIN}/v1/chains/highlands-coffee/branches): Paginated \`GET ${CANONICAL_API_ORIGIN}/v1/chains/{slug}/branches\` (\`?locale=vi|en\` adds \`display_name\` on \`chain\` and \`data.branches[]\`).`,
       `- **Combo Cart Optimizer API** (\`GET ${CANONICAL_API_ORIGIN}/v1/combo-cart\`) | [Truth Card OG Image API](${CANONICAL_API_ORIGIN}/v1/og?type=deals) (\`type=product\`, \`type=versus\`, \`type=deals\`, \`type=combo\`, \`type=business\`, \`?locale=vi|en\`)`,
-      `- AI & Watchlist APIs: [AI Deal Digest](${CANONICAL_RATE_ORIGIN}/api/v1/rate/ai-digest) (\`?format=json|markdown&category=<slug>&locale=vi|en&officialOnly=true|false&platform=<slug|all>&minTrust=0..100\`), \`GET /api/v1/rate/buy-or-wait?slug=<slug>&locale=vi|en\`, \`POST /api/v1/rate/watchlist/intent-parse\`, \`POST /api/v1/rate/watchlist/intent-match\`, \`POST /api/v1/rate/watchlist/intent-check\`.`,
+      `- AI & Watchlist APIs: [AI Deal Digest](${CANONICAL_RATE_ORIGIN}/api/v1/rate/ai-digest) (\`?format=json|markdown&category=<slug>&locale=vi|en&officialOnly=true|false&platform=<slug|all>&minTrust=0..100\`, \`Accept: text/markdown\`, \`Vary: Accept\`), \`GET /api/v1/rate/buy-or-wait?slug=<slug>&locale=vi|en\`, \`POST /api/v1/rate/watchlist/intent-parse\`, \`POST /api/v1/rate/watchlist/intent-match\`, \`POST /api/v1/rate/watchlist/intent-check\`.`,
       '- [Open-Core Repository](https://github.com/DOS/Rate)',
       '',
       '## AI Discovery & Markdown Content Negotiation',
