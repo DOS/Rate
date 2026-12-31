@@ -29,7 +29,12 @@ import {
   sanitizeDealsBudget,
   syncDealsHistory,
 } from '../../../lib/deals-url';
+import { withDealRow } from '../../../lib/hero-products';
+import { slimDealsProductForClient } from '../deals-client-payload';
 import DealFinderWorkspace, {
+  mergeDealRadarPayloads,
+  mergeUniqueDealProducts,
+  resolveCategoryFetchState,
   resolveDealsResetState,
 } from '../DealFinderWorkspace';
 
@@ -911,12 +916,10 @@ function testSourceContracts() {
     );
   }
 
-  // SSR searchParams wiring on deals/page.tsx
+  // Canonical ISR wiring on deals/page.tsx (DOS/Rate#7075)
   for (const token of [
-    "export const dynamic = 'force-dynamic';",
+    'export const revalidate = 600;',
     "const canonicalUrl = 'https://rate.vn/deals';",
-    'parseDealsUrlParams',
-    'initialUrlState={initialUrlState}',
     'mainClassName="bg-canvas"',
     'min-h-[44px] sm:min-h-9',
     'text-fg-primary!',
@@ -1003,12 +1006,218 @@ function testSourceContracts() {
   }
 }
 
+function testCategoryDeepLinkMerging() {
+  // Build primary rows with the exact SSR slimming pipeline so `id` is stripped
+  // and `item_slug === slug` is omitted, matching production Flight data.
+  const globalSmartphones: MasterProduct[] = [
+    slimDealsProductForClient(
+      withDealRow({
+        id: 'phone-1',
+        slug: 'iphone-16-pro',
+        item_slug: 'iphone-16-pro',
+        name: 'iPhone 16 Pro',
+        brand: 'Apple',
+        model_key: 'apple:iphone-16-pro',
+        metadata: { category_slug: 'smartphones' },
+        min_price: 25_000_000,
+        max_price: 27_000_000,
+        merchant_count: 5,
+      } as unknown as MasterProduct)
+    ) as unknown as MasterProduct,
+    slimDealsProductForClient(
+      withDealRow({
+        id: 'phone-2',
+        slug: 'galaxy-s25-128gb',
+        item_slug: 'galaxy-s25',
+        name: 'Galaxy S25 128GB',
+        brand: 'Samsung',
+        model_key: 'samsung:galaxy-s25:128gb',
+        metadata: { category_slug: 'smartphones' },
+        min_price: 18_000_000,
+        max_price: 19_000_000,
+        merchant_count: 4,
+      } as unknown as MasterProduct)
+    ) as unknown as MasterProduct,
+  ];
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(globalSmartphones[0]!, 'id'),
+    false,
+    'slimmed primary fixture must omit id'
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(globalSmartphones[0]!, 'item_slug'),
+    false,
+    'slimmed primary fixture must omit item_slug when it equals slug'
+  );
+
+  // Simulate fetched rows containing: exact slug dup (with id), another variant
+  // sharing item_slug, and a category completely absent from the global top-100.
+  const fetchedRows: MasterProduct[] = [
+    {
+      id: 'phone-1',
+      slug: 'iphone-16-pro',
+      name: 'iPhone 16 Pro Duplicate',
+      brand: 'Apple',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 25_000_000,
+      max_price: 27_000_000,
+    } as unknown as MasterProduct,
+    {
+      id: 'phone-2-256gb',
+      slug: 'galaxy-s25-256gb',
+      item_slug: 'galaxy-s25',
+      name: 'Galaxy S25 256GB Same Item',
+      brand: 'Samsung',
+      metadata: { category_slug: 'smartphones' },
+      min_price: 21_000_000,
+      max_price: 22_000_000,
+    } as unknown as MasterProduct,
+    slimDealsProductForClient(
+      withDealRow({
+        id: 'air-1',
+        slug: 'xiaomi-air-purifier-4-compact',
+        item_slug: 'xiaomi-air-purifier-4-compact',
+        name: 'Xiaomi Smart Air Purifier 4 Compact',
+        brand: 'Xiaomi',
+        model_key: 'xiaomi:air-purifier-4-compact',
+        metadata: { category_slug: 'air-purifiers' },
+        min_price: 1_990_000,
+        max_price: 2_490_000,
+        merchant_count: 4,
+      } as unknown as MasterProduct)
+    ) as unknown as MasterProduct,
+  ];
+
+  const mergedProducts = mergeUniqueDealProducts(
+    globalSmartphones,
+    fetchedRows
+  );
+  assert.deepEqual(
+    mergedProducts.map((p) => p.slug),
+    ['iphone-16-pro', 'galaxy-s25-128gb', 'xiaomi-air-purifier-4-compact']
+  );
+
+  const baseRadar = {
+    generatedAt: '2026-12-31T00:00:00Z',
+    categoryFilter: 'all',
+    totalClustersAnalyzed: 1,
+    totalOffersAnalyzed: 4,
+    totalMerchantsAnalyzed: 2,
+    genuineDeals: [
+      { id: 'd-phone-1', categorySlug: 'smartphones', productName: 'Phone 1' },
+    ],
+    fakeSaleTraps: [],
+    priceSpreadLeaders: [],
+  } as unknown as CrossPlatformDealRadarResponse;
+  const catRadar = {
+    generatedAt: '2026-12-31T00:00:00Z',
+    categoryFilter: 'air-purifiers',
+    totalClustersAnalyzed: 1,
+    totalOffersAnalyzed: 3,
+    totalMerchantsAnalyzed: 2,
+    genuineDeals: [
+      { id: 'd-phone-1', categorySlug: 'smartphones', productName: 'Dup' },
+      { id: 'd-air-1', categorySlug: 'air-purifiers', productName: 'Purifier' },
+    ],
+    fakeSaleTraps: [],
+    priceSpreadLeaders: [],
+  } as unknown as CrossPlatformDealRadarResponse;
+
+  const mergedRadar = mergeDealRadarPayloads(baseRadar, catRadar);
+  assert.ok(mergedRadar);
+  assert.deepEqual(
+    mergedRadar.genuineDeals.map((d) => d.id),
+    ['d-phone-1', 'd-air-1']
+  );
+
+  // Behavioral tests for independent rows vs radar state updates (DOS/Rate#7075).
+  const emptyRowsCache = new Map<string, MasterProduct[]>();
+  const emptyRadarCache = new Map<
+    string,
+    CrossPlatformDealRadarResponse | null
+  >();
+  const key = 'vi:air-purifiers';
+
+  // Case 1: rows OK + radar 503 -> rows cached, radar untouched, no rows error.
+  const rowsOkRadarFail = resolveCategoryFetchState(
+    key,
+    emptyRowsCache,
+    emptyRadarCache,
+    { ok: true, rows: [fetchedRows[2]!] },
+    { ok: false, radar: null, cacheable: false }
+  );
+  assert.equal(rowsOkRadarFail.rowsFailed, false);
+  assert.equal(rowsOkRadarFail.rowsCache.get(key)?.length, 1);
+  assert.equal(rowsOkRadarFail.radarCache.has(key), false);
+  assert.equal(rowsOkRadarFail.transientRadar, null);
+
+  // Case 2: rows 503 + radar OK -> radar cached, rows NOT cached, rowsFailed=true.
+  const rowsFailRadarOk = resolveCategoryFetchState(
+    key,
+    emptyRowsCache,
+    emptyRadarCache,
+    { ok: false, rows: [] },
+    { ok: true, radar: catRadar, cacheable: true }
+  );
+  assert.equal(rowsFailRadarOk.rowsFailed, true);
+  assert.equal(rowsFailRadarOk.rowsCache.has(key), false);
+  assert.equal(rowsFailRadarOk.radarCache.get(key), catRadar);
+
+  // Case 3: rows OK + radar 200 degraded (no-store) -> radar applied transiently, not cached.
+  const degradedRadarState = resolveCategoryFetchState(
+    key,
+    emptyRowsCache,
+    emptyRadarCache,
+    { ok: true, rows: [fetchedRows[2]!] },
+    { ok: true, radar: catRadar, cacheable: false }
+  );
+  assert.equal(degradedRadarState.rowsFailed, false);
+  assert.equal(degradedRadarState.rowsCache.get(key)?.length, 1);
+  assert.equal(degradedRadarState.radarCache.has(key), false);
+  assert.equal(degradedRadarState.transientRadar, catRadar);
+
+  // Case 4: rows OK + radar 200 cacheable -> both cached.
+  const bothOk = resolveCategoryFetchState(
+    key,
+    emptyRowsCache,
+    emptyRadarCache,
+    { ok: true, rows: [fetchedRows[2]!] },
+    { ok: true, radar: catRadar, cacheable: true }
+  );
+  assert.equal(bothOk.rowsFailed, false);
+  assert.equal(bothOk.rowsCache.get(key)?.length, 1);
+  assert.equal(bothOk.radarCache.get(key), catRadar);
+  assert.equal(bothOk.transientRadar, null);
+
+  const workspaceSrc = readFileSync(
+    path.join(webSrcDir, 'components/deals/DealFinderWorkspace.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    workspaceSrc.includes('/api/deals-rows?category='),
+    'DealFinderWorkspace must fetch category products from /api/deals-rows'
+  );
+  assert.ok(
+    workspaceSrc.includes('fetchDealRadarForCategory('),
+    'DealFinderWorkspace must fetch category radar via shared fetchDealRadarForCategory'
+  );
+  assert.ok(
+    workspaceSrc.includes('data-testid="deals-category-loading"'),
+    'DealFinderWorkspace must render a loading state while fetching ?cat= data'
+  );
+  assert.ok(
+    workspaceSrc.includes('data-testid="deals-category-error"'),
+    'DealFinderWorkspace must render a retryable error state when category rows fail'
+  );
+}
+
 function main() {
   console.warn(
     '🧪 Deals URL sync & Tailwind v4 migration suite (DOS/Rate#2318)'
   );
   testUrlParserAndSerializer();
   testSsrAcrossLocalesAndUrlInit();
+  testCategoryDeepLinkMerging();
   testSourceContracts();
   console.warn('✅ Deals URL sync & Tailwind v4 migration suite passed');
 }
