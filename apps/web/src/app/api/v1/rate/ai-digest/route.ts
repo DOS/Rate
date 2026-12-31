@@ -565,6 +565,8 @@ async function handleAiDigestGet(
 
     const headers: Record<string, string> = {
       ...PUBLIC_API_NOSNIFF_HEADERS,
+      'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
+      'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
       ...(radarDegraded
         ? withActiveRateLimitHeaders(rateLimitCheck)
         : buildPublicPolicyRateLimitHeaders(
@@ -582,10 +584,9 @@ async function handleAiDigestGet(
         status: 200,
         headers: {
           ...headers,
-          'Access-Control-Expose-Headers': PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
           'Content-Type': 'text/markdown; charset=utf-8',
-          'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
           'X-Markdown-Tokens': String(tokenEstimate),
+          'X-Robots-Tag': 'noindex',
         },
       });
     }

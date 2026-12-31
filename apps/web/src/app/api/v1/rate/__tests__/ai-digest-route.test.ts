@@ -226,8 +226,13 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         assert.equal(res.headers.get('access-control-allow-origin'), '*');
         assert.equal(
           res.headers.get('access-control-expose-headers'),
-          'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness'
+          PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
         );
+        assert.equal(
+          res.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
+        );
+        assert.equal(res.headers.get('x-robots-tag'), null);
         assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
         assert.equal(
           res.headers.get('cache-control'),
@@ -330,6 +335,7 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
           res.headers.get('access-control-expose-headers'),
           'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness, Content-Signal, X-Markdown-Tokens'
         );
+        assert.equal(res.headers.get('x-robots-tag'), 'noindex');
         assert.ok(res.headers.get('x-rate-data-freshness'));
 
         const md = await res.text();
@@ -362,6 +368,14 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
         assert.equal(res.status, 200);
         assert.equal(res.headers.get('cache-control'), 'no-store');
         assert.equal(res.headers.get('ratelimit-remaining'), '59');
+        assert.equal(
+          res.headers.get('access-control-expose-headers'),
+          PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
+        );
+        assert.equal(
+          res.headers.get('content-signal'),
+          'ai-train=yes, search=yes, ai-input=yes'
+        );
       }
     );
   });
