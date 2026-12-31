@@ -175,11 +175,85 @@ export interface ShoppingIntentPanelProps {
     readonly checked: number;
     readonly paused: number;
   } | null;
+  readonly initialErrorKind?: IntentErrorKind;
+  readonly initialLastFailedAction?: ShoppingIntentRetryAction | null;
   readonly handoffIntent?: AssistantIntentWatchHandoffParams | null;
   readonly onHandoffConsumed?: () => void;
 }
 
 export type IntentErrorKind = 'none' | 'invalid' | 'rate_limit' | 'generic';
+
+export type ShoppingIntentRetryAction =
+  'parse_and_match' | 'match_criteria' | 'check_all';
+
+type ShoppingIntentRetryPayload =
+  | {
+      readonly kind: 'parse_and_match';
+      readonly query: string;
+      readonly handoffOverrides?: AssistantIntentWatchHandoffParams | null;
+    }
+  | {
+      readonly kind: 'match_criteria';
+      readonly criteria: ShoppingIntentCriteria;
+      readonly fromSaved?: boolean;
+      readonly savedIntent?: SavedShoppingIntent;
+      readonly criteriaModified?: boolean;
+    }
+  | {
+      readonly kind: 'check_all';
+    };
+
+export function isRetryableIntentError(
+  errorKind: IntentErrorKind,
+  lastFailedAction: ShoppingIntentRetryAction | null | undefined
+): lastFailedAction is ShoppingIntentRetryAction {
+  const isValidAction =
+    lastFailedAction === 'parse_and_match' ||
+    lastFailedAction === 'match_criteria' ||
+    lastFailedAction === 'check_all';
+  if (!isValidAction) {
+    return false;
+  }
+  return errorKind === 'generic' || errorKind === 'rate_limit';
+}
+
+export function resolveNextRetryActionForError(
+  errorKind: IntentErrorKind,
+  action: ShoppingIntentRetryAction
+): ShoppingIntentRetryAction | null {
+  return isRetryableIntentError(errorKind, action) ? action : null;
+}
+
+export function dispatchShoppingIntentRetryAction(input: {
+  readonly errorKind: IntentErrorKind;
+  readonly lastFailedAction: ShoppingIntentRetryAction | null | undefined;
+  readonly isBusy: boolean;
+  readonly handlers: {
+    readonly onParseAndMatch: () => void;
+    readonly onMatchCriteria: () => void;
+    readonly onCheckAll: () => void;
+  };
+}): boolean {
+  if (input.isBusy) {
+    return false;
+  }
+  if (!isRetryableIntentError(input.errorKind, input.lastFailedAction)) {
+    return false;
+  }
+  switch (input.lastFailedAction) {
+    case 'parse_and_match':
+      input.handlers.onParseAndMatch();
+      return true;
+    case 'match_criteria':
+      input.handlers.onMatchCriteria();
+      return true;
+    case 'check_all':
+      input.handlers.onCheckAll();
+      return true;
+    default:
+      return false;
+  }
+}
 
 const PANEL_UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -2467,6 +2541,8 @@ export default function ShoppingIntentPanel({
   initialDrawerSortById,
   initialDrawerCompareFeedback = null,
   initialBatchSkippedPausedSummary = null,
+  initialErrorKind = 'none',
+  initialLastFailedAction = null,
   handoffIntent = null,
   onHandoffConsumed,
 }: ShoppingIntentPanelProps) {
@@ -2599,7 +2675,9 @@ export default function ShoppingIntentPanel({
     useState<boolean>(false);
   const [editErrorKind, setEditErrorKind] = useState<IntentErrorKind>('none');
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
-  const [errorKind, setErrorKind] = useState<IntentErrorKind>('none');
+  const [errorKind, setErrorKind] = useState<IntentErrorKind>(initialErrorKind);
+  const [lastFailedAction, setLastFailedAction] =
+    useState<ShoppingIntentRetryAction | null>(initialLastFailedAction);
   const [savedFeedback, setSavedFeedback] = useState<boolean>(false);
   const [handoffNotice, setHandoffNotice] = useState<boolean>(
     Boolean(handoffIntent)
@@ -2637,6 +2715,9 @@ export default function ShoppingIntentPanel({
   activeSavedIntentIdRef.current = activeSavedIntentId;
   const isMatchingRef = useRef<boolean>(false);
   isMatchingRef.current = isMatching;
+  const lastFailedRetryPayloadRef = useRef<ShoppingIntentRetryPayload | null>(
+    null
+  );
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const compareFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -2724,6 +2805,8 @@ export default function ShoppingIntentPanel({
       });
       if (options?.manual) {
         setErrorKind('none');
+        setLastFailedAction(null);
+        lastFailedRetryPayloadRef.current = null;
         setBatchSkippedPausedSummary(null);
       }
 
@@ -2833,7 +2916,16 @@ export default function ShoppingIntentPanel({
           }
           if (!outcome.ok && !outcome.aborted && options?.manual) {
             setErrorKind(outcome.errorKind);
+            const nextAction = resolveNextRetryActionForError(
+              outcome.errorKind,
+              'check_all'
+            );
+            setLastFailedAction(nextAction);
+            lastFailedRetryPayloadRef.current =
+              nextAction === 'check_all' ? { kind: 'check_all' } : null;
           } else if (outcome.ok && options?.manual) {
+            setLastFailedAction(null);
+            lastFailedRetryPayloadRef.current = null;
             const totalPausedSkipped =
               (options.pausedCount ?? 0) + outcome.skippedPausedCount;
             if (totalPausedSkipped > 0) {
@@ -2941,16 +3033,29 @@ export default function ShoppingIntentPanel({
     async (
       criteriaToMatch: ShoppingIntentCriteria,
       controller: AbortController,
-      savedIntent?: SavedShoppingIntent
+      savedIntent?: SavedShoppingIntent,
+      retryPayload?: ShoppingIntentRetryPayload
     ) => {
       const outcome = await fetchShoppingIntentMatch({
         criteria: criteriaToMatch,
         locale: resolvedLocale,
         signal: controller.signal,
       });
+      if (abortRef.current !== controller || controller.signal.aborted) {
+        return;
+      }
       if (!outcome.ok) {
         if (!outcome.aborted) {
           setErrorKind(outcome.errorKind);
+          const nextAction = retryPayload
+            ? resolveNextRetryActionForError(
+                outcome.errorKind,
+                retryPayload.kind
+              )
+            : null;
+          setLastFailedAction(nextAction);
+          lastFailedRetryPayloadRef.current =
+            nextAction && retryPayload ? retryPayload : null;
         }
         return;
       }
@@ -2968,6 +3073,8 @@ export default function ShoppingIntentPanel({
         setSummaryChips(outcome.data.summaryChips);
         setMatchResult(outcome.data);
         setErrorKind('none');
+        setLastFailedAction(null);
+        lastFailedRetryPayloadRef.current = null;
         savedIntentsRef.current = reconciled.updatedSavedIntents;
         setSavedIntents(reconciled.updatedSavedIntents);
         batchResultsByIdRef.current = omitSafeRecordKey(
@@ -3000,6 +3107,8 @@ export default function ShoppingIntentPanel({
       setSummaryChips(outcome.data.summaryChips);
       setMatchResult(outcome.data);
       setErrorKind('none');
+      setLastFailedAction(null);
+      lastFailedRetryPayloadRef.current = null;
     },
     [resolvedLocale]
   );
@@ -3024,35 +3133,58 @@ export default function ShoppingIntentPanel({
       setActiveSavedIntentId(targetSavedIntent?.id ?? null);
 
       if (!hasActiveShoppingIntentCriteria(nextCriteria)) {
+        isMatchingRef.current = false;
         setActiveCriteria(null);
         setSummaryChips([]);
         setMatchResult(null);
         setMatchedQuery('');
         setIsMatching(false);
         setErrorKind('none');
+        setLastFailedAction(null);
+        lastFailedRetryPayloadRef.current = null;
         return;
       }
 
       const controller = new AbortController();
       abortRef.current = controller;
+      isMatchingRef.current = true;
       setActiveCriteria(nextCriteria);
       setSummaryChips(buildShoppingIntentSummary(nextCriteria, resolvedLocale));
       setMatchResult(null);
       setIsMatching(true);
       setErrorKind('none');
+      setLastFailedAction(null);
+      lastFailedRetryPayloadRef.current = null;
+
+      const retryPayload: ShoppingIntentRetryPayload = {
+        kind: 'match_criteria',
+        criteria: nextCriteria,
+        fromSaved: options?.fromSaved,
+        savedIntent: options?.savedIntent,
+        criteriaModified: options?.criteriaModified,
+      };
 
       try {
-        await executeMatchRequest(nextCriteria, controller, targetSavedIntent);
+        await executeMatchRequest(
+          nextCriteria,
+          controller,
+          targetSavedIntent,
+          retryPayload
+        );
       } catch (err) {
         if (
+          abortRef.current !== controller ||
           controller.signal.aborted ||
           (err instanceof Error && err.name === 'AbortError')
         ) {
           return;
         }
         setErrorKind('generic');
+        setLastFailedAction('match_criteria');
+        lastFailedRetryPayloadRef.current = retryPayload;
       } finally {
         if (abortRef.current === controller) {
+          isMatchingRef.current = false;
           setIsMatching(false);
         }
       }
@@ -3071,12 +3203,15 @@ export default function ShoppingIntentPanel({
         .slice(0, MAX_SHOPPING_INTENT_QUERY_LENGTH);
       if (!trimmed) {
         setErrorKind('invalid');
+        setLastFailedAction(null);
+        lastFailedRetryPayloadRef.current = null;
         return;
       }
 
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      isMatchingRef.current = true;
       setSavedFeedback(false);
       setCriteriaModifiedFromQuery(false);
       setActiveSavedIntentId(null);
@@ -3084,6 +3219,15 @@ export default function ShoppingIntentPanel({
       setMatchResult(null);
       setIsMatching(true);
       setErrorKind('none');
+      setLastFailedAction(null);
+      lastFailedRetryPayloadRef.current = null;
+
+      const parseRetryPayload: ShoppingIntentRetryPayload = {
+        kind: 'parse_and_match',
+        query: trimmed,
+        handoffOverrides,
+      };
+      let activeRetryPayload: ShoppingIntentRetryPayload = parseRetryPayload;
 
       try {
         const parseOutcome = await fetchShoppingIntentParse({
@@ -3091,9 +3235,20 @@ export default function ShoppingIntentPanel({
           locale: resolvedLocale,
           signal: controller.signal,
         });
+        if (abortRef.current !== controller || controller.signal.aborted) {
+          return;
+        }
         if (!parseOutcome.ok) {
           if (!parseOutcome.aborted) {
             setErrorKind(parseOutcome.errorKind);
+            const nextAction = resolveNextRetryActionForError(
+              parseOutcome.errorKind,
+              'parse_and_match'
+            );
+            setLastFailedAction(nextAction);
+            lastFailedRetryPayloadRef.current = nextAction
+              ? parseRetryPayload
+              : null;
           }
           return;
         }
@@ -3109,6 +3264,8 @@ export default function ShoppingIntentPanel({
           setMatchResult(null);
           setMatchedQuery('');
           setErrorKind('invalid');
+          setLastFailedAction(null);
+          lastFailedRetryPayloadRef.current = null;
           return;
         }
 
@@ -3123,17 +3280,31 @@ export default function ShoppingIntentPanel({
           setSummaryChips(parseOutcome.data.summaryChips);
         }
 
-        await executeMatchRequest(nextCriteria, controller);
+        activeRetryPayload = {
+          kind: 'match_criteria',
+          criteria: nextCriteria,
+          criteriaModified: overridden.modified,
+        };
+        await executeMatchRequest(
+          nextCriteria,
+          controller,
+          undefined,
+          activeRetryPayload
+        );
       } catch (err) {
         if (
+          abortRef.current !== controller ||
           controller.signal.aborted ||
           (err instanceof Error && err.name === 'AbortError')
         ) {
           return;
         }
         setErrorKind('generic');
+        setLastFailedAction(activeRetryPayload.kind);
+        lastFailedRetryPayloadRef.current = activeRetryPayload;
       } finally {
         if (abortRef.current === controller) {
+          isMatchingRef.current = false;
           setIsMatching(false);
         }
       }
@@ -3197,6 +3368,7 @@ export default function ShoppingIntentPanel({
 
   const handleClearAll = () => {
     abortRef.current?.abort();
+    isMatchingRef.current = false;
     setQuery('');
     setMatchedQuery('');
     setActiveCriteria(null);
@@ -3205,6 +3377,8 @@ export default function ShoppingIntentPanel({
     setMatchResult(null);
     setIsMatching(false);
     setErrorKind('none');
+    setLastFailedAction(null);
+    lastFailedRetryPayloadRef.current = null;
     setSavedFeedback(false);
     setHandoffNotice(false);
     setCriteriaModifiedFromQuery(false);
@@ -3248,6 +3422,8 @@ export default function ShoppingIntentPanel({
     if (!writeResult.persisted) {
       setSavedFeedback(false);
       setErrorKind('generic');
+      setLastFailedAction(null);
+      lastFailedRetryPayloadRef.current = null;
       return;
     }
     const savedId = writeResult.items[0]?.id ?? null;
@@ -3268,6 +3444,8 @@ export default function ShoppingIntentPanel({
     }
 
     setErrorKind('none');
+    setLastFailedAction(null);
+    lastFailedRetryPayloadRef.current = null;
     setHandoffNotice(false);
     setSavedFeedback(true);
     if (feedbackTimerRef.current !== null) {
@@ -3298,6 +3476,39 @@ export default function ShoppingIntentPanel({
     setBatchCheckProgress(null);
   };
 
+  const handleRetryFailedAction = () => {
+    const isBusy =
+      isMatchingRef.current ||
+      isBatchCheckingRef.current ||
+      isMatching ||
+      isBatchChecking;
+    const payload = lastFailedRetryPayloadRef.current;
+    dispatchShoppingIntentRetryAction({
+      errorKind,
+      lastFailedAction,
+      isBusy,
+      handlers: {
+        onParseAndMatch: () => {
+          if (payload?.kind === 'parse_and_match') {
+            void runParseAndMatch(payload.query, payload.handoffOverrides);
+          }
+        },
+        onMatchCriteria: () => {
+          if (payload?.kind === 'match_criteria') {
+            void runMatchForCriteria(payload.criteria, {
+              fromSaved: payload.fromSaved,
+              savedIntent: payload.savedIntent,
+              criteriaModified: payload.criteriaModified,
+            });
+          }
+        },
+        onCheckAll: () => {
+          handleCheckAllSaved();
+        },
+      },
+    });
+  };
+
   const handleToggleSavedAlerts = (item: SavedShoppingIntent) => {
     const nextEnabled = item.alertsEnabled === false;
     const writeResult = setShoppingIntentAlertsEnabled(item.id, nextEnabled);
@@ -3305,6 +3516,8 @@ export default function ShoppingIntentPanel({
     setSavedIntents(writeResult.items);
     if (!writeResult.persisted) {
       setErrorKind('generic');
+      setLastFailedAction(null);
+      lastFailedRetryPayloadRef.current = null;
     }
   };
 
@@ -3313,6 +3526,8 @@ export default function ShoppingIntentPanel({
     const writeResult = setShoppingIntentPaused(item.id, nextPaused);
     if (!writeResult.persisted) {
       setErrorKind('generic');
+      setLastFailedAction(null);
+      lastFailedRetryPayloadRef.current = null;
       return;
     }
     savedIntentsRef.current = writeResult.items;
@@ -3396,6 +3611,8 @@ export default function ShoppingIntentPanel({
             setSummaryChips(outcome.data.summaryChips);
             setMatchResult(outcome.data);
             setErrorKind('none');
+            setLastFailedAction(null);
+            lastFailedRetryPayloadRef.current = null;
           }
         } else {
           setSavedMatchesById((prev) => omitSafeRecordKey(prev, savedItem.id));
@@ -3581,6 +3798,10 @@ export default function ShoppingIntentPanel({
         setSummaryChips(nextActivePanel.summaryChips);
         setMatchResult(nextActivePanel.matchResult);
         setErrorKind(nextActivePanel.errorKind);
+        if (nextActivePanel.errorKind === 'none') {
+          setLastFailedAction(null);
+          lastFailedRetryPayloadRef.current = null;
+        }
       }
 
       setEditingSavedIntentId(null);
@@ -3630,8 +3851,11 @@ export default function ShoppingIntentPanel({
           freshness: cached.freshness,
         });
         setIsMatching(false);
+        isMatchingRef.current = false;
         setCriteriaModifiedFromQuery(false);
         setErrorKind('none');
+        setLastFailedAction(null);
+        lastFailedRetryPayloadRef.current = null;
         return;
       }
     }
@@ -3674,6 +3898,8 @@ export default function ShoppingIntentPanel({
     setBatchSkippedPausedSummary(null);
     if (!writeResult.persisted) {
       setErrorKind('generic');
+      setLastFailedAction(null);
+      lastFailedRetryPayloadRef.current = null;
     }
   };
 
@@ -3693,6 +3919,8 @@ export default function ShoppingIntentPanel({
         if (controller.signal.aborted) return;
         if (!res.promoted && !res.alreadyWatched) {
           setErrorKind('generic');
+          setLastFailedAction(null);
+          lastFailedRetryPayloadRef.current = null;
         }
       })
       .finally(() => {
@@ -3750,6 +3978,10 @@ export default function ShoppingIntentPanel({
     errorKind,
     matchResult,
   });
+  const canRetryFailedAction = isRetryableIntentError(
+    errorKind,
+    lastFailedAction
+  );
   const pausedSavedCount = useMemo(
     () => countPausedShoppingIntents(savedIntents),
     [savedIntents]
@@ -5055,21 +5287,37 @@ export default function ShoppingIntentPanel({
       {errorKind !== 'none' && (
         <div
           role="alert"
-          className="mb-[16px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/25 bg-status-bad-bg p-[12px] text-[13px] font-medium text-status-bad-fg"
+          className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/25 bg-status-bad-bg p-[12px] text-[13px] font-medium text-status-bad-fg"
           data-testid="shopping-intent-error"
         >
-          <CatalogUiIcon
-            name="exclamationTriangle"
-            aria-hidden="true"
-            className="shrink-0"
-          />
-          <span>
-            {errorKind === 'rate_limit'
-              ? t('intentErrorRateLimit')
-              : errorKind === 'invalid'
-                ? t('intentErrorInvalid')
-                : t('intentErrorGeneric')}
-          </span>
+          <div className="flex min-w-0 items-center gap-[8px]">
+            <CatalogUiIcon
+              name="exclamationTriangle"
+              aria-hidden="true"
+              className="shrink-0"
+            />
+            <span>
+              {errorKind === 'rate_limit'
+                ? t('intentErrorRateLimit')
+                : errorKind === 'invalid'
+                  ? t('intentErrorInvalid')
+                  : t('intentErrorGeneric')}
+            </span>
+          </div>
+          {canRetryFailedAction && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              wrap
+              aria-disabled={isMatching || isBatchChecking}
+              onClick={handleRetryFailedAction}
+              data-testid="shopping-intent-error-retry-btn"
+              className="min-h-11 shrink-0 motion-reduce:transition-none sm:min-h-9"
+            >
+              {t('intentDrawerRetryBtn')}
+            </Button>
+          )}
         </div>
       )}
 
