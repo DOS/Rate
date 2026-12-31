@@ -1981,9 +1981,9 @@ export async function ProductDetailView({
   const defaultVariantKey =
     renderedSize?.variant.variant_key ??
     (itemRoute?.kind === 'render' ? itemRoute.variantKey : '');
-  // An Item with many sizes (above 4, or about 150 KB of other sizes' data)
-  // renders only its default size here; the others load when picked, from a
-  // cached route, so the payload does not grow with every size (#1285).
+  // Multi-size Items (above 1 size, DOS/Rate#7074) render only the active size
+  // here; off-screen sizes load when picked from a cached route so the RSC
+  // payload does not grow with every size (#1285).
   const defaultSize = itemVariants.find(
     (v) => v.variant.variant_key === defaultVariantKey
   );

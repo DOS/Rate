@@ -48,8 +48,8 @@ export interface ItemSizeStripContext {
   keySpecLine: string;
 }
 
-/** More sizes than this load on demand. */
-const LAZY_ITEM_SIZES_ABOVE = 4;
+/** More sizes than this load on demand (every multi-size Item lazy-loads off-screen sizes, DOS/Rate#7074). */
+const LAZY_ITEM_SIZES_ABOVE = 1;
 /** Or when the other sizes' panel data would add about this many bytes. */
 const LAZY_ITEM_PANEL_BYTES = 150_000;
 
@@ -59,8 +59,9 @@ function safeFiniteNumber(value: unknown): number | null {
 }
 
 /**
- * Whether an Item page loads its other sizes on demand: above 4 sizes, or
- * when the other sizes' offers and history would add about 150 KB.
+ * Whether an Item page loads its other sizes on demand: above 1 size (any
+ * multi-size Item), or when the other sizes' offers and history would add
+ * about 150 KB.
  */
 export function shouldLazyLoadSizes(
   sizeCount: number,

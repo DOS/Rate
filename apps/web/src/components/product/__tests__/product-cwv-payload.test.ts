@@ -2011,6 +2011,68 @@ async function run() {
   assert.equal(compactExplorerOffers[1]!.merchant.bait_price_warning, true);
   assert.equal(compactExplorerOffers[3]!.currency, 'PCT');
 
+  // DOS/Rate#7074: pricing_risk omitted when it has no reason_codes or ratio fields
+  // (resolveMerchantPricingRisk reconstructs bare score), kept when details exist.
+  const pricingRiskOffers = compactOffersForOffersExplorer([
+    {
+      id: 'pr-bare',
+      platform: 'shopee',
+      title: 'Bare Pricing Risk',
+      url: 'https://shopee.vn/pr-bare',
+      price_current: 1_000_000,
+      price_original: null,
+      currency: 'VND',
+      availability: 'in_stock',
+      observed_at: freshObservedAt(2),
+      merchant: {
+        id: 'm-pr-bare',
+        name: 'Bare Shop',
+        is_official: false,
+        pricing_risk_score: 25,
+        pricing_risk: {
+          score: 25,
+          reason_codes: [],
+          fake_sale_ratio_pct: null,
+          bait_price_ratio_pct: null,
+          seo_bait_oos_ratio_pct: null,
+        },
+      },
+    } as unknown as MerchantOffer,
+    {
+      id: 'pr-detail',
+      platform: 'shopee',
+      title: 'Detailed Pricing Risk',
+      url: 'https://shopee.vn/pr-detail',
+      price_current: 1_000_000,
+      price_original: null,
+      currency: 'VND',
+      availability: 'in_stock',
+      observed_at: freshObservedAt(2),
+      merchant: {
+        id: 'm-pr-detail',
+        name: 'Detail Shop',
+        is_official: false,
+        pricing_risk_score: 48,
+        pricing_risk: {
+          score: 48,
+          reason_codes: ['ELEVATED_FAKE_SALE_RATIO'],
+          fake_sale_ratio_pct: 53.3,
+          bait_price_ratio_pct: null,
+          seo_bait_oos_ratio_pct: null,
+        },
+      },
+    } as unknown as MerchantOffer,
+  ]);
+  assert.equal(pricingRiskOffers[0]!.merchant.pricing_risk_score, 25);
+  assert.equal(
+    Object.hasOwn(pricingRiskOffers[0]!.merchant, 'pricing_risk'),
+    false
+  );
+  assert.equal(pricingRiskOffers[1]!.merchant.pricing_risk_score, 48);
+  assert.deepEqual(pricingRiskOffers[1]!.merchant.pricing_risk?.reason_codes, [
+    'ELEVATED_FAKE_SALE_RATIO',
+  ]);
+
   const rawSpreadAudit = computeOffersPriceSpreadAudit(rawExplorerOffers);
   const compactSpreadAudit = computeOffersPriceSpreadAudit(
     compactExplorerOffers
@@ -2265,12 +2327,21 @@ async function run() {
   assert.equal(compactHistory.points.length, 3);
   assert.equal(Object.hasOwn(compactHistory.points[0]!, 'id'), false);
   assert.equal(Object.hasOwn(compactHistory.points[0]!, 'is_official'), false);
+  assert.equal(
+    Object.hasOwn(compactHistory.points[0]!, 'source'),
+    false,
+    'non-live_listing point source is unused on the client (DOS/Rate#7074)'
+  );
+  assert.equal(
+    Object.hasOwn(compactHistory.points[0]!, 'currency'),
+    false,
+    'default VND point currency is omitted (DOS/Rate#7074)'
+  );
   assert.equal(Object.hasOwn(compactHistory.points[1]!, 'source'), false);
   assert.equal(
     Object.hasOwn(compactHistory.points[1]!, 'price_original'),
     false
   );
-  assert.equal(compactHistory.points[0]!.source, 'crawl_v3_shopee');
 
   for (const id of Object.keys(rawPriceHistory.byOffer)) {
     const entry = compactHistory.byOffer[id] as unknown as Record<
@@ -2444,6 +2515,25 @@ async function run() {
   assert.equal(cleanedHist.points.length, 1);
   assert.equal(Object.is(cleanedHist.points[0]!.price, -0), false);
   assert.equal(cleanedHist.points[0]!.source, 'live_listing');
+  const pctHistory = compactPriceHistoryForClient({
+    ...emptyHistoryExpected,
+    points: [
+      {
+        id: 1,
+        product_id: 'pct-off',
+        merchant_name: 'Bank',
+        platform: 'shopee',
+        price: 6.5,
+        price_original: null,
+        currency: 'PCT',
+        recorded_at: '2026-12-10T00:00:00Z',
+        is_official: true,
+        source: 'crawl_v3',
+      },
+    ],
+  });
+  assert.equal(pctHistory.points[0]!.currency, 'PCT');
+  assert.equal(Object.hasOwn(pctHistory.points[0]!, 'source'), false);
   assert.equal(Object.is(cleanedHist.lowestEverPrice, -0), false);
   assert.equal(Object.hasOwn(cleanedHist.byOffer, '__proto__'), false);
   assert.equal(Object.hasOwn(cleanedHist.byOffer, 'constructor'), false);

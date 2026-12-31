@@ -182,10 +182,11 @@ describe('formatters, item-size, and watchlist guards (DOS/Rate#3177)', () => {
       assert.equal(segs[3]?.text, '512GB');
       assert.equal(segs[3]?.spec, true);
 
-      // item-size-panel
+      // item-size-panel (LAZY_ITEM_SIZES_ABOVE = 1, DOS/Rate#7074)
+      assert.equal(shouldLazyLoadSizes(1, 500_000), false);
+      assert.equal(shouldLazyLoadSizes(2, 0), true);
       assert.equal(shouldLazyLoadSizes(5, 0), true);
       assert.equal(shouldLazyLoadSizes(2, 150_000), true);
-      assert.equal(shouldLazyLoadSizes(2, 149_999), false);
       assert.equal(
         itemSizePanelPath('iphone-16-256gb', 'en'),
         '/api/v1/rate/item-size/iphone-16-256gb?locale=en'
@@ -310,7 +311,7 @@ describe('formatters, item-size, and watchlist guards (DOS/Rate#3177)', () => {
     );
     assert.equal(
       shouldLazyLoadSizes(2, revokedObj.proxy as unknown as number),
-      false
+      true
     );
     assert.equal(
       itemSizePanelPath(
@@ -487,9 +488,9 @@ describe('formatters, item-size, and watchlist guards (DOS/Rate#3177)', () => {
     assert.equal(shouldLazyLoadSizes(Number.NaN, 500_000), false);
     assert.equal(shouldLazyLoadSizes(Number.POSITIVE_INFINITY, 0), false);
     assert.equal(shouldLazyLoadSizes(Number.NEGATIVE_INFINITY, 0), false);
-    assert.equal(shouldLazyLoadSizes(2, Number.POSITIVE_INFINITY), false);
-    assert.equal(shouldLazyLoadSizes(2, Number.NaN), false);
-    assert.equal(shouldLazyLoadSizes(2, -0), false);
+    assert.equal(shouldLazyLoadSizes(2, Number.POSITIVE_INFINITY), true);
+    assert.equal(shouldLazyLoadSizes(2, Number.NaN), true);
+    assert.equal(shouldLazyLoadSizes(2, -0), true);
     assert.equal(shouldLazyLoadSizes(5, Number.NaN), true);
     assert.equal(shouldLazyLoadSizes('5' as unknown as number, 0), false);
 

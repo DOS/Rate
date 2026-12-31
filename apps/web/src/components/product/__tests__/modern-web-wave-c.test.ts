@@ -290,7 +290,7 @@ describe('Wave C: Mobile Thumb-Zone Quick Dock (DOS/Rate#4225)', () => {
       assert.ok(askAiBtnMatch, 'mobile-dock-ask-ai button must render');
       assert.ok(
         askAiBtnMatch[0].includes(
-          'href="/img/icons.svg?v=4#rate-icon-starFill"'
+          'href="/img/icons.svg?v=5#rate-icon-starFill"'
         ),
         'mobile-dock-ask-ai must use unboxed starFill sprite symbol'
       );
