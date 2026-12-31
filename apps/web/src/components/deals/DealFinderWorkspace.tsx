@@ -292,6 +292,73 @@ export function mergeDealRadarPayloads(
   };
 }
 
+export interface CategoryRowsFetchResult {
+  readonly ok: boolean;
+  readonly rows: MasterProduct[];
+}
+
+export interface CategoryRadarFetchResult {
+  readonly ok: boolean;
+  readonly radar: CrossPlatformDealRadarResponse | null;
+  readonly cacheable: boolean;
+}
+
+export interface CategoryFetchStateUpdate {
+  readonly rowsCache: ReadonlyMap<string, MasterProduct[]>;
+  readonly radarCache: ReadonlyMap<
+    string,
+    CrossPlatformDealRadarResponse | null
+  >;
+  readonly transientRadar: CrossPlatformDealRadarResponse | null;
+  readonly rowsFailed: boolean;
+}
+
+/**
+ * Updates cached category rows and Deal Radar independently so a radar 503
+ * never discards valid category products, degraded `no-store` radar payloads
+ * stay transient (never pinned long-term), and failed row fetches surface a
+ * retryable error state instead of false empty results (DOS/Rate#7075).
+ */
+export function resolveCategoryFetchState(
+  key: string,
+  prevRowsCache: ReadonlyMap<string, MasterProduct[]>,
+  prevRadarCache: ReadonlyMap<string, CrossPlatformDealRadarResponse | null>,
+  rowsRes: CategoryRowsFetchResult | null,
+  radarRes: CategoryRadarFetchResult | null
+): CategoryFetchStateUpdate {
+  let rowsCache = prevRowsCache;
+  let radarCache = prevRadarCache;
+  let transientRadar: CrossPlatformDealRadarResponse | null = null;
+  let rowsFailed = false;
+
+  if (rowsRes !== null) {
+    if (rowsRes.ok) {
+      const next = new Map(prevRowsCache);
+      next.set(key, rowsRes.rows);
+      rowsCache = next;
+    } else {
+      rowsFailed = true;
+    }
+  }
+
+  if (radarRes !== null && radarRes.ok && radarRes.radar !== null) {
+    if (radarRes.cacheable) {
+      const next = new Map(prevRadarCache);
+      next.set(key, radarRes.radar);
+      radarCache = next;
+    } else {
+      transientRadar = radarRes.radar;
+    }
+  }
+
+  return {
+    rowsCache,
+    radarCache,
+    transientRadar,
+    rowsFailed,
+  };
+}
+
 /**
  * Computes the next `/deals` URL filter state when the empty-state reset CTA
  * is clicked: clears only the seasonal campaign filter when non-campaign deals
@@ -437,115 +504,166 @@ export default function DealFinderWorkspace({
   );
   const [selectedRadarStore, setSelectedRadarStore] = useState<string>('all');
   const [radarStoreOpen, setRadarStoreOpen] = useState<boolean>(false);
-  const [categoryDataCache, setCategoryDataCache] = useState<
-    ReadonlyMap<
-      string,
-      {
-        readonly products: MasterProduct[];
-        readonly dealRadar: CrossPlatformDealRadarResponse | null;
-      }
-    >
+  const [categoryRowsCache, setCategoryRowsCache] = useState<
+    ReadonlyMap<string, MasterProduct[]>
   >(() => new Map());
+  const [categoryRadarCache, setCategoryRadarCache] = useState<
+    ReadonlyMap<string, CrossPlatformDealRadarResponse | null>
+  >(() => new Map());
+  const [transientCategoryRadar, setTransientCategoryRadar] = useState<{
+    readonly key: string;
+    readonly radar: CrossPlatformDealRadarResponse;
+  } | null>(null);
+  const [categoryRowsFailedKey, setCategoryRowsFailedKey] = useState<
+    string | null
+  >(null);
   const [categoryFetchPendingKey, setCategoryFetchPendingKey] = useState<
     string | null
   >(null);
+  const [categoryRetryNonce, setCategoryRetryNonce] = useState<number>(0);
   const radarStoreDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const radarStoreSummaryRef = useRef<HTMLElement | null>(null);
 
   const categoryCacheKey =
     categoryFilter === 'all' ? '' : `${locale}:${categoryFilter}`;
-  const cachedCategoryEntry = categoryCacheKey
-    ? categoryDataCache.get(categoryCacheKey)
+  const cachedCategoryRows = categoryCacheKey
+    ? categoryRowsCache.get(categoryCacheKey)
     : undefined;
+  const cachedCategoryRadar = categoryCacheKey
+    ? categoryRadarCache.get(categoryCacheKey)
+    : undefined;
+  const activeTransientRadar =
+    categoryCacheKey && transientCategoryRadar?.key === categoryCacheKey
+      ? transientCategoryRadar.radar
+      : null;
+  const isCategoryRowsFailed =
+    categoryCacheKey !== '' && categoryRowsFailedKey === categoryCacheKey;
   const isCategoryFetchPending =
     categoryCacheKey !== '' && categoryFetchPendingKey === categoryCacheKey;
 
   useEffect(() => {
+    const needRows = cachedCategoryRows === undefined;
+    const needRadar =
+      cachedCategoryRadar === undefined && activeTransientRadar === null;
     if (
       typeof window === 'undefined' ||
       typeof fetch !== 'function' ||
       categoryFilter === 'all' ||
       !categoryCacheKey ||
-      cachedCategoryEntry !== undefined
+      (!needRows && !needRadar)
     ) {
       return;
     }
     const controller = new AbortController();
     setCategoryFetchPendingKey(categoryCacheKey);
+    if (needRows) {
+      setCategoryRowsFailedKey((prev) =>
+        prev === categoryCacheKey ? null : prev
+      );
+    }
     const safeLocale = encodeURIComponent(locale);
     const safeCat = encodeURIComponent(categoryFilter);
-    const fetchRows = fetch(
-      `/api/deals-rows?category=${safeCat}&locale=${safeLocale}`,
-      { signal: controller.signal }
-    )
-      .then(async (res) => {
-        if (!res.ok) {
-          return { ok: false, rows: [] as MasterProduct[] };
-        }
-        const body: unknown = await res.json();
-        if (!isPlainRecord(body)) {
-          return { ok: false, rows: [] as MasterProduct[] };
-        }
-        const rows = readSafeOwnProp(body, 'rows');
-        if (!Array.isArray(rows)) {
-          return { ok: false, rows: [] as MasterProduct[] };
-        }
-        return { ok: true, rows: rows as MasterProduct[] };
-      })
-      .catch(() => ({ ok: false, rows: [] as MasterProduct[] }));
-    const fetchRadar = fetch(
-      `/api/v1/rate/deals?cat=${safeCat}&limit=50&locale=${safeLocale}`,
-      { signal: controller.signal }
-    )
-      .then(async (res) => {
-        if (!res.ok) {
-          return {
-            ok: false,
-            radar: null as CrossPlatformDealRadarResponse | null,
-          };
-        }
-        const body: unknown = await res.json();
-        if (!isPlainRecord(body) || readSafeOwnProp(body, 'ok') !== true) {
-          return {
-            ok: false,
-            radar: null as CrossPlatformDealRadarResponse | null,
-          };
-        }
-        const data = readSafeOwnProp(body, 'data');
-        if (!isPlainRecord(data)) {
-          return {
-            ok: false,
-            radar: null as CrossPlatformDealRadarResponse | null,
-          };
-        }
-        return {
-          ok: true,
-          radar: data as unknown as CrossPlatformDealRadarResponse,
-        };
-      })
-      .catch(() => ({
-        ok: false,
-        radar: null as CrossPlatformDealRadarResponse | null,
-      }));
+    const fetchRows: Promise<CategoryRowsFetchResult | null> = needRows
+      ? fetch(`/api/deals-rows?category=${safeCat}&locale=${safeLocale}`, {
+          signal: controller.signal,
+        })
+          .then(async (res) => {
+            if (!res.ok) {
+              return { ok: false, rows: [] as MasterProduct[] };
+            }
+            const body: unknown = await res.json();
+            if (!isPlainRecord(body)) {
+              return { ok: false, rows: [] as MasterProduct[] };
+            }
+            const rows = readSafeOwnProp(body, 'rows');
+            if (!Array.isArray(rows)) {
+              return { ok: false, rows: [] as MasterProduct[] };
+            }
+            return { ok: true, rows: rows as MasterProduct[] };
+          })
+          .catch(() => ({ ok: false, rows: [] as MasterProduct[] }))
+      : Promise.resolve(null);
+    const fetchRadar: Promise<CategoryRadarFetchResult | null> = needRadar
+      ? fetch(
+          `/api/v1/rate/deals?cat=${safeCat}&limit=50&locale=${safeLocale}`,
+          { signal: controller.signal }
+        )
+          .then(async (res) => {
+            if (!res.ok) {
+              return { ok: false, radar: null, cacheable: false };
+            }
+            const cacheControl =
+              typeof res.headers?.get === 'function'
+                ? (res.headers.get('cache-control') ?? '')
+                : '';
+            const cacheable = !cacheControl.toLowerCase().includes('no-store');
+            const body: unknown = await res.json();
+            if (!isPlainRecord(body) || readSafeOwnProp(body, 'ok') !== true) {
+              return { ok: false, radar: null, cacheable: false };
+            }
+            const data = readSafeOwnProp(body, 'data');
+            if (!isPlainRecord(data)) {
+              return { ok: false, radar: null, cacheable: false };
+            }
+            return {
+              ok: true,
+              radar: data as unknown as CrossPlatformDealRadarResponse,
+              cacheable,
+            };
+          })
+          .catch(() => ({ ok: false, radar: null, cacheable: false }))
+      : Promise.resolve(null);
 
     void Promise.all([fetchRows, fetchRadar]).then(([rowsRes, radarRes]) => {
       if (controller.signal.aborted) return;
       setCategoryFetchPendingKey((prev) =>
         prev === categoryCacheKey ? null : prev
       );
-      // Cache only when both category requests succeed so transient errors
-      // never pin an empty category snapshot until remount (DOS/Rate#7075).
-      if (!rowsRes.ok || !radarRes.ok) {
-        return;
+      if (rowsRes !== null) {
+        if (rowsRes.ok) {
+          setCategoryRowsCache(
+            (prev) =>
+              resolveCategoryFetchState(
+                categoryCacheKey,
+                prev,
+                new Map(),
+                rowsRes,
+                null
+              ).rowsCache
+          );
+          setCategoryRowsFailedKey((prev) =>
+            prev === categoryCacheKey ? null : prev
+          );
+        } else {
+          setCategoryRowsFailedKey(categoryCacheKey);
+        }
       }
-      setCategoryDataCache((prev) => {
-        const next = new Map(prev);
-        next.set(categoryCacheKey, {
-          products: rowsRes.rows,
-          dealRadar: radarRes.radar,
-        });
-        return next;
-      });
+      if (radarRes !== null) {
+        const preview = resolveCategoryFetchState(
+          categoryCacheKey,
+          new Map(),
+          new Map(),
+          null,
+          radarRes
+        );
+        if (radarRes.ok && radarRes.radar !== null && radarRes.cacheable) {
+          setCategoryRadarCache(
+            (prev) =>
+              resolveCategoryFetchState(
+                categoryCacheKey,
+                new Map(),
+                prev,
+                null,
+                radarRes
+              ).radarCache
+          );
+        } else if (preview.transientRadar !== null) {
+          setTransientCategoryRadar({
+            key: categoryCacheKey,
+            radar: preview.transientRadar,
+          });
+        }
+      }
     });
 
     return () => {
@@ -554,22 +672,31 @@ export default function DealFinderWorkspace({
         prev === categoryCacheKey ? null : prev
       );
     };
-  }, [categoryFilter, categoryCacheKey, cachedCategoryEntry, locale]);
+  }, [
+    categoryFilter,
+    categoryCacheKey,
+    cachedCategoryRows,
+    cachedCategoryRadar,
+    activeTransientRadar,
+    categoryRetryNonce,
+    locale,
+  ]);
 
   const effectiveProducts = useMemo(
     () =>
-      cachedCategoryEntry && cachedCategoryEntry.products.length > 0
-        ? mergeUniqueDealProducts(products, cachedCategoryEntry.products)
+      cachedCategoryRows && cachedCategoryRows.length > 0
+        ? mergeUniqueDealProducts(products, cachedCategoryRows)
         : products,
-    [products, cachedCategoryEntry]
+    [products, cachedCategoryRows]
   );
 
+  const resolvedCategoryRadar = cachedCategoryRadar ?? activeTransientRadar;
   const effectiveDealRadar = useMemo(
     () =>
-      cachedCategoryEntry?.dealRadar
-        ? mergeDealRadarPayloads(dealRadar, cachedCategoryEntry.dealRadar)
+      resolvedCategoryRadar
+        ? mergeDealRadarPayloads(dealRadar, resolvedCategoryRadar)
         : dealRadar,
-    [dealRadar, cachedCategoryEntry]
+    [dealRadar, resolvedCategoryRadar]
   );
 
   useEffect(() => {
@@ -2065,6 +2192,30 @@ export default function DealFinderWorkspace({
                 />
               ))}
             </div>
+          </Card>
+        ) : isCategoryRowsFailed ? (
+          <Card
+            className="rate-card p-[32px] text-center sm:p-[48px]"
+            data-testid="deals-category-error"
+          >
+            <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+              {locale === 'vi'
+                ? 'Không thể tải dữ liệu danh mục này lúc này. Vui lòng thử lại.'
+                : 'Could not load deals for this category right now. Please try again.'}
+            </p>
+            <Button
+              type="button"
+              variant="outline-primary"
+              size="sm"
+              wrap
+              className="min-h-[44px] sm:min-h-9"
+              onClick={() => {
+                setCategoryRowsFailedKey(null);
+                setCategoryRetryNonce((n) => n + 1);
+              }}
+            >
+              {locale === 'vi' ? 'Thử lại' : 'Retry'}
+            </Button>
           </Card>
         ) : (
           <Card className="rate-card p-[32px] text-center sm:p-[48px]">

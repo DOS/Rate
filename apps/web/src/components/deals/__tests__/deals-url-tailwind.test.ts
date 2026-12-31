@@ -34,6 +34,7 @@ import { slimDealsProductForClient } from '../deals-client-payload';
 import DealFinderWorkspace, {
   mergeDealRadarPayloads,
   mergeUniqueDealProducts,
+  resolveCategoryFetchState,
   resolveDealsResetState,
 } from '../DealFinderWorkspace';
 
@@ -1129,6 +1130,65 @@ function testCategoryDeepLinkMerging() {
     ['d-phone-1', 'd-air-1']
   );
 
+  // Behavioral tests for independent rows vs radar state updates (DOS/Rate#7075).
+  const emptyRowsCache = new Map<string, MasterProduct[]>();
+  const emptyRadarCache = new Map<
+    string,
+    CrossPlatformDealRadarResponse | null
+  >();
+  const key = 'vi:air-purifiers';
+
+  // Case 1: rows OK + radar 503 -> rows cached, radar untouched, no rows error.
+  const rowsOkRadarFail = resolveCategoryFetchState(
+    key,
+    emptyRowsCache,
+    emptyRadarCache,
+    { ok: true, rows: [fetchedRows[2]!] },
+    { ok: false, radar: null, cacheable: false }
+  );
+  assert.equal(rowsOkRadarFail.rowsFailed, false);
+  assert.equal(rowsOkRadarFail.rowsCache.get(key)?.length, 1);
+  assert.equal(rowsOkRadarFail.radarCache.has(key), false);
+  assert.equal(rowsOkRadarFail.transientRadar, null);
+
+  // Case 2: rows 503 + radar OK -> radar cached, rows NOT cached, rowsFailed=true.
+  const rowsFailRadarOk = resolveCategoryFetchState(
+    key,
+    emptyRowsCache,
+    emptyRadarCache,
+    { ok: false, rows: [] },
+    { ok: true, radar: catRadar, cacheable: true }
+  );
+  assert.equal(rowsFailRadarOk.rowsFailed, true);
+  assert.equal(rowsFailRadarOk.rowsCache.has(key), false);
+  assert.equal(rowsFailRadarOk.radarCache.get(key), catRadar);
+
+  // Case 3: rows OK + radar 200 degraded (no-store) -> radar applied transiently, not cached.
+  const degradedRadarState = resolveCategoryFetchState(
+    key,
+    emptyRowsCache,
+    emptyRadarCache,
+    { ok: true, rows: [fetchedRows[2]!] },
+    { ok: true, radar: catRadar, cacheable: false }
+  );
+  assert.equal(degradedRadarState.rowsFailed, false);
+  assert.equal(degradedRadarState.rowsCache.get(key)?.length, 1);
+  assert.equal(degradedRadarState.radarCache.has(key), false);
+  assert.equal(degradedRadarState.transientRadar, catRadar);
+
+  // Case 4: rows OK + radar 200 cacheable -> both cached.
+  const bothOk = resolveCategoryFetchState(
+    key,
+    emptyRowsCache,
+    emptyRadarCache,
+    { ok: true, rows: [fetchedRows[2]!] },
+    { ok: true, radar: catRadar, cacheable: true }
+  );
+  assert.equal(bothOk.rowsFailed, false);
+  assert.equal(bothOk.rowsCache.get(key)?.length, 1);
+  assert.equal(bothOk.radarCache.get(key), catRadar);
+  assert.equal(bothOk.transientRadar, null);
+
   const workspaceSrc = readFileSync(
     path.join(webSrcDir, 'components/deals/DealFinderWorkspace.tsx'),
     'utf8'
@@ -1142,12 +1202,12 @@ function testCategoryDeepLinkMerging() {
     'DealFinderWorkspace must fetch category radar for ?cat= deep links'
   );
   assert.ok(
-    workspaceSrc.includes('if (!rowsRes.ok || !radarRes.ok)'),
-    'DealFinderWorkspace must only cache successful category fetches'
-  );
-  assert.ok(
     workspaceSrc.includes('data-testid="deals-category-loading"'),
     'DealFinderWorkspace must render a loading state while fetching ?cat= data'
+  );
+  assert.ok(
+    workspaceSrc.includes('data-testid="deals-category-error"'),
+    'DealFinderWorkspace must render a retryable error state when category rows fail'
   );
 }
 
