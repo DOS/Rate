@@ -4799,6 +4799,7 @@ export default function CompareWorkspace({
       copiedLinkSeqRef.current += 1;
       urlSelectionControllerRef.current?.abort();
       urlSelectionControllerRef.current = null;
+      lastHandledUrlSelectionKeyRef.current = null;
       clearCompareToastTimer(copiedLinkTimerRef);
       clearCompareToastTimer(watchedAllToastTimerRef);
     };
@@ -5405,6 +5406,8 @@ export default function CompareWorkspace({
     showDiffOnly,
     weightMode,
     showWeightSliders,
+    isUrlSelectionPending,
+    urlSelectionError,
   ]);
 
   useEffect(() => {
@@ -5626,10 +5629,7 @@ export default function CompareWorkspace({
           setCategoryWeights(parsedWeights.weights);
           setShowWeightSliders(false);
           setProducts(dedupedDefaults);
-        } else if (
-          selection.rawPreset !== null ||
-          selection.rawWeights !== null
-        ) {
+        } else {
           const parsedWeights = parseUseCaseWeightsFromParams(
             activeCategoryRef.current,
             {

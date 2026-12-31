@@ -270,6 +270,14 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
     assert.match(workspaceSrc, /hadNonEmptySelection/);
     assert.match(
       workspaceSrc,
+      /lastHandledUrlSelectionKeyRef\.current = null;/
+    );
+    assert.match(
+      workspaceSrc,
+      /showWeightSliders,\s*isUrlSelectionPending,\s*urlSelectionError,\s*\]\);/
+    );
+    assert.match(
+      workspaceSrc,
       /if \(layout !== 'compare' \|\| isUrlSelectionPending\) return;/
     );
     assert.match(
