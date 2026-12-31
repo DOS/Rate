@@ -300,6 +300,7 @@ function makeDealRadar() {
         productHref: '/smartphones/iphone-16-case',
         priceCurrent: 590_000,
         priceOriginal: 1_200_000,
+        marketMedianPrice: 828_000,
         fakeMarkupPct: 45,
         offerUrl: 'https://shopee.vn/trap-1',
       },
@@ -659,6 +660,13 @@ async function main() {
           `${locale}: migrated merchant SSR HTML must include ${hook}`
         );
       }
+      // DOS/Rate#6985: fake-markup trap card must display sanitized marketMedianPrice inline.
+      assert.ok(
+        richHtml.includes(
+          locale === 'vi' ? 'Trung vị: 828.000 ₫' : 'Median: 828,000 ₫'
+        ),
+        `${locale}: merchant trap card must display its market median base inline`
+      );
       for (const removedHook of [
         'data-testid="merchant-export-csv-btn"',
         'data-testid="merchant-export-json-btn"',

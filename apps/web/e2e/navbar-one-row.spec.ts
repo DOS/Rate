@@ -138,4 +138,10 @@ test('phone menu lists core catalogues and /categories link', async ({
       menu.locator(`ul.nav-menu a[href$="${path}"]`).first()
     ).toBeVisible();
   }
+  const localeSwitcher = menu.getByTestId('mobile-locale-switcher');
+  await expect(localeSwitcher).toBeVisible();
+  const localeBox = await localeSwitcher.boundingBox();
+  expect(localeBox).not.toBeNull();
+  expect(localeBox!.x).toBeGreaterThanOrEqual(0);
+  expect(localeBox!.x + localeBox!.width).toBeLessThanOrEqual(390);
 });

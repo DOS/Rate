@@ -291,6 +291,18 @@ async function runBoundaries() {
         tokenSrc.includes("await import('@/lib/supabase/browser')"),
       'access-token.ts must load the browser Supabase client lazily (#756)'
     );
+    const userMenuSrc = fs.readFileSync(
+      path.join(
+        repoRoot,
+        'apps/web/src/app/[locale]/components/navbar/NavbarUserMenu.tsx'
+      ),
+      'utf8'
+    );
+    assert.ok(
+      !/^import[^;]*'@\/lib\/supabase\/browser'/m.test(userMenuSrc) &&
+        userMenuSrc.includes("await import('@/lib/supabase/browser')"),
+      'NavbarUserMenu.tsx must load the browser Supabase client lazily (#756, #6987)'
+    );
   }
 
   console.log(

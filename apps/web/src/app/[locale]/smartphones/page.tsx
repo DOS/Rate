@@ -800,6 +800,7 @@ export async function CategoryCatalogContent({
     pageRows,
     categoryDealRadar,
     t,
+    tHome,
     tNav,
     tDetail,
     tCategories,
@@ -835,6 +836,7 @@ export async function CategoryCatalogContent({
           limit: 50,
         }),
     getTranslations({ locale, namespace: 'catalog' }),
+    getTranslations({ locale, namespace: 'homePage' }),
     getTranslations({ locale, namespace: 'rate.nav' }),
     getTranslations({ locale, namespace: 'productDetail' }),
     getTranslations({ locale, namespace: 'categoriesPage' }),
@@ -2250,6 +2252,20 @@ export async function CategoryCatalogContent({
                           </h3>
                           <ul className="rate-radar-list rate-cv-auto rate-cv-auto-sm">
                             {validFakeSaleTraps.slice(0, 2).map((trap) => {
+                              const trapCurrency =
+                                trap.currency ??
+                                resolveListingPriceCurrency({
+                                  categorySlug: trap.categorySlug,
+                                });
+                              const trapMedianPrice =
+                                sanitizeCatalogRadarPriceVnd(
+                                  trap.marketMedianPrice,
+                                  trapCurrency
+                                );
+                              const trapHasUnit = hasListingUnitSuffix(
+                                trapCurrency,
+                                trap.categorySlug
+                              );
                               const trapTitle = localizedDealProductName(
                                 trap,
                                 locale
@@ -2278,6 +2294,28 @@ export async function CategoryCatalogContent({
                                         size="xs"
                                       />
                                     </div>
+                                    {trapMedianPrice != null && (
+                                      <span className="block truncate text-[12px] text-fg-muted rate-wrap-phone">
+                                        {trapHasUnit
+                                          ? tHome('medianPriceInlineCurrency', {
+                                              price: formatListingPrice(
+                                                trapMedianPrice,
+                                                trapCurrency,
+                                                locale,
+                                                {
+                                                  categorySlug:
+                                                    trap.categorySlug,
+                                                }
+                                              ),
+                                            })
+                                          : tHome('medianPriceInline', {
+                                              price: formatNumber(
+                                                trapMedianPrice,
+                                                locale
+                                              ),
+                                            })}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="rate-radar-item-side shrink-0">
                                     <span className="rate-radar-price">

@@ -2490,6 +2490,39 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
           html.includes('lg:min-h-[410px]'),
         'ShoppingIntentPanel must reserve responsive height aligned with watchlist SSR facade'
       );
+      // DOS/Rate#6988: single clean header row (no eyebrow pill, no subtitle paragraph, sr-only input label)
+      const wlCatalog = localeCatalogs[locale].watchlist as Record<
+        string,
+        string
+      >;
+      assert.equal(
+        html.includes('rate-eyebrow'),
+        false,
+        `${locale}: ShoppingIntentPanel must not render a redundant eyebrow pill`
+      );
+      assert.equal(
+        html.includes(wlCatalog.intentEyebrow!),
+        false,
+        `${locale}: ShoppingIntentPanel must not render intentEyebrow text`
+      );
+      assert.equal(
+        html.includes(wlCatalog.intentSubtitle!),
+        false,
+        `${locale}: ShoppingIntentPanel must not render intentSubtitle text`
+      );
+      assert.ok(
+        html.includes(wlCatalog.intentTitle!),
+        `${locale}: ShoppingIntentPanel must keep the single intentTitle heading`
+      );
+      assert.match(
+        html,
+        /<label[^>]*for="[^"]*-goal-input"[^>]*class="sr-only"[^>]*>/,
+        `${locale}: ShoppingIntentPanel goal input label must be sr-only and wired via htmlFor`
+      );
+      assert.ok(
+        html.includes(wlCatalog.intentInputLabel!),
+        `${locale}: ShoppingIntentPanel must preserve accessible sr-only label text`
+      );
       assert.ok(html.includes('data-testid="shopping-intent-presets"'));
       assert.ok(html.includes('data-testid="shopping-intent-criteria-bar"'));
       assert.ok(html.includes('data-testid="shopping-intent-saved-list"'));

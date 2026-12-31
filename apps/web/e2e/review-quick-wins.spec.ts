@@ -240,6 +240,11 @@ for (const colorScheme of ['light', 'dark'] as const) {
       voteType: 'report',
       reportReason: 'offensive',
     });
-    await expect(page.getByText(/Đăng nhập/).first()).toBeVisible();
+    await expect(
+      page
+        .locator('main')
+        .getByText(/Đăng nhập/)
+        .first()
+    ).toBeVisible();
   });
 }

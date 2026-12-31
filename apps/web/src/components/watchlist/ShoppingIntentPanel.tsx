@@ -3765,50 +3765,42 @@ export default function ShoppingIntentPanel({
       className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[540px] p-[16px] sm:min-h-[450px] md:p-[24px] lg:min-h-[410px]"
     >
       {/* Header */}
-      <div className="mb-[16px] flex flex-col items-start justify-between gap-[16px] lg:flex-row lg:items-center">
-        <div>
-          <span className="rate-eyebrow mb-[8px]">{t('intentEyebrow')}</span>
-          <h2
-            id={`${sectionId}-title`}
-            className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.3]! font-bold! text-fg-primary!"
-          >
-            {t('intentTitle')}
-          </h2>
-          <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-            {t('intentSubtitle')}
-          </p>
-        </div>
+      <div className="mb-[12px] flex flex-col items-start justify-between gap-[12px] lg:flex-row lg:items-center">
+        <h2
+          id={`${sectionId}-title`}
+          className="mt-[0px]! mb-[0px]! text-[22px]! leading-[1.3]! font-bold! text-fg-primary!"
+        >
+          {t('intentTitle')}
+        </h2>
 
-        <div className="flex shrink-0 flex-wrap gap-[8px]">
-          {hasActiveFilters && (
-            <>
-              <Button
-                type="button"
-                variant="outline-primary"
-                size="sm"
-                wrap
-                disabled={!canSaveActiveIntent}
-                onClick={handleSaveIntent}
-                data-testid="shopping-intent-save-btn"
-                className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-              >
-                <CatalogUiIcon name="bell" aria-hidden="true" />
-                {t('intentSaveBtn')}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                wrap
-                onClick={handleClearAll}
-                data-testid="shopping-intent-clear-btn"
-                className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-              >
-                {t('intentClearBtn')}
-              </Button>
-            </>
-          )}
-        </div>
+        {hasActiveFilters && (
+          <div className="flex shrink-0 flex-wrap gap-[8px]">
+            <Button
+              type="button"
+              variant="outline-primary"
+              size="sm"
+              wrap
+              disabled={!canSaveActiveIntent}
+              onClick={handleSaveIntent}
+              data-testid="shopping-intent-save-btn"
+              className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+            >
+              <CatalogUiIcon name="bell" aria-hidden="true" />
+              {t('intentSaveBtn')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              wrap
+              onClick={handleClearAll}
+              data-testid="shopping-intent-clear-btn"
+              className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+            >
+              {t('intentClearBtn')}
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Natural-Language Goal Form + Presets */}
@@ -3818,10 +3810,7 @@ export default function ShoppingIntentPanel({
           className="flex flex-col gap-[8px] sm:flex-row sm:items-end"
         >
           <div className="min-w-0 flex-1">
-            <label
-              htmlFor={`${sectionId}-goal-input`}
-              className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
-            >
+            <label htmlFor={`${sectionId}-goal-input`} className="sr-only">
               {t('intentInputLabel')}
             </label>
             <Input

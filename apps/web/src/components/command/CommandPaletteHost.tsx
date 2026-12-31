@@ -153,7 +153,7 @@ export interface CommandPaletteTriggerProps {
 /**
  * Lightweight header trigger for the Top-Layer Cmd+K Command Palette (DOS/Rate#4213).
  * Intentionally omits `aria-expanded` and `aria-haspopup` so header disclosure and
- * popup selectors (`button[aria-expanded]`, `!navHtml.includes('aria-haspopup=')`)
+ * menu popup selectors (`button[aria-expanded]`, disclosure toggle checks)
  * stay conflict-free, while keeping visible text as an exact prefix of `aria-label` (WCAG 2.5.3).
  */
 export function CommandPaletteTrigger({

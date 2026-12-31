@@ -159,12 +159,24 @@ test('the theme toggle works on an Item page and is kept on the next one', async
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(ITEM);
-  const cycle = page.getByTestId('theme-cycle');
-  // The cycle button: one click from system on a light system picks dark. Clicked
-  // once only, as a second click would cycle on.
-  await expect(cycle).toHaveAttribute('data-theme-choice', 'system');
-  await cycle.click();
-  await expect(cycle).toHaveAttribute('data-theme-choice', 'dark');
+  const trigger = page.getByTestId('navbar-user-menu-trigger');
+  await expect(async () => {
+    if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
+      await trigger.click();
+    }
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true', {
+      timeout: 500,
+    });
+  }).toPass();
+  await expect(page.getByTestId('user-menu-theme-system')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await page.getByTestId('user-menu-theme-dark').click();
+  await expect(page.getByTestId('user-menu-theme-dark')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
   await expect(page.locator('html')).toHaveAttribute('data-bs-theme', 'dark');
 
   // Kept on the next Item page, before the body is parsed.
@@ -190,9 +202,23 @@ test('the theme toggle works on an Item page and is kept on the next one', async
   ).toBe('dark');
 
   // Dark back to the system choice: light again.
-  const next = page.getByTestId('theme-cycle');
-  await expect(next).toHaveAttribute('data-theme-choice', 'dark');
-  await next.click();
-  await expect(next).toHaveAttribute('data-theme-choice', 'system');
+  const nextTrigger = page.getByTestId('navbar-user-menu-trigger');
+  await expect(async () => {
+    if ((await nextTrigger.getAttribute('aria-expanded')) !== 'true') {
+      await nextTrigger.click();
+    }
+    await expect(nextTrigger).toHaveAttribute('aria-expanded', 'true', {
+      timeout: 500,
+    });
+  }).toPass();
+  await expect(page.getByTestId('user-menu-theme-dark')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
+  await page.getByTestId('user-menu-theme-system').click();
+  await expect(page.getByTestId('user-menu-theme-system')).toHaveAttribute(
+    'aria-checked',
+    'true'
+  );
   await expect(page.locator('html')).toHaveAttribute('data-bs-theme', 'light');
 });

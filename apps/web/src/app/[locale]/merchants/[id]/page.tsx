@@ -120,6 +120,7 @@ import {
   formatPercent,
   formatPlainPercent,
   formatPriceVnd,
+  hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
   toFormatLocale,
 } from '@/lib/locale-format';
@@ -792,8 +793,9 @@ export default async function MerchantProfilePage({
 }) {
   const { locale, id } = await params;
   setRequestLocale(locale);
-  const [t, tVerdict, tAnalyzer, tBait] = await Promise.all([
+  const [t, tHome, tVerdict, tAnalyzer, tBait] = await Promise.all([
     getTranslations({ locale, namespace: 'merchants' }),
+    getTranslations({ locale, namespace: 'homePage' }),
     getTranslations({ locale, namespace: 'priceVerdict' }),
     getTranslations({ locale, namespace: 'analyzerCopy' }),
     getTranslations({ locale, namespace: 'baitReport' }),
@@ -1939,8 +1941,22 @@ export default async function MerchantProfilePage({
                         );
                       })}
                       {merchantFakeTraps.slice(0, 4).map((tItem) => {
+                        const trapCurrency =
+                          tItem.currency ??
+                          resolveListingPriceCurrency({
+                            categorySlug: tItem.categorySlug,
+                          });
                         const trapOrigPrice = sanitizeMerchantPagePriceVnd(
-                          tItem.priceOriginal
+                          tItem.priceOriginal,
+                          trapCurrency
+                        );
+                        const trapMedianPrice = sanitizeMerchantPagePriceVnd(
+                          tItem.marketMedianPrice,
+                          trapCurrency
+                        );
+                        const trapHasUnit = hasListingUnitSuffix(
+                          trapCurrency,
+                          tItem.categorySlug
                         );
                         const trapProductHref = resolveSafeMerchantInternalHref(
                           resolveRadarProductHref(tItem)
@@ -1967,6 +1983,25 @@ export default async function MerchantProfilePage({
                                   {t('inflatedOriginalPrice', {
                                     price: formatNumber(trapOrigPrice, locale),
                                   })}
+                                </div>
+                              )}
+                              {trapMedianPrice != null && (
+                                <div>
+                                  {trapHasUnit
+                                    ? tHome('medianPriceInlineCurrency', {
+                                        price: formatListingPrice(
+                                          trapMedianPrice,
+                                          trapCurrency,
+                                          locale,
+                                          { categorySlug: tItem.categorySlug }
+                                        ),
+                                      })
+                                    : tHome('medianPriceInline', {
+                                        price: formatNumber(
+                                          trapMedianPrice,
+                                          locale
+                                        ),
+                                      })}
                                 </div>
                               )}
                             </div>

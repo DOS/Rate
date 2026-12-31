@@ -172,8 +172,19 @@ test('Tab after a click on a blank spot stays in the phone menu', async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await openMenu(page);
-  // The bottom of the drawer, below its last item.
-  const spot = { x: 160, y: 835 };
+  // Scroll to the bottom of the drawer and pick a blank spot inside its bottom padding.
+  const spot = await page.evaluate(() => {
+    const el = document.getElementById('rate-nav-menu')!;
+    el.scrollTop = el.scrollHeight;
+    const rect = el.getBoundingClientRect();
+    const x = Math.round(rect.left + rect.width / 2);
+    for (let y = Math.round(rect.bottom - 8); y >= rect.top + 8; y -= 8) {
+      if (document.elementFromPoint(x, y)?.id === 'rate-nav-menu') {
+        return { x, y };
+      }
+    }
+    return { x, y: Math.round(rect.bottom - 8) };
+  });
   expect(
     await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, spot)
   ).toBe('rate-nav-menu');
