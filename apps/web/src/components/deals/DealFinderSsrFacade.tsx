@@ -822,6 +822,10 @@ export default function DealFinderSsrFacade({
                         trap.priceCurrent,
                         tCurrency
                       );
+                      const trapMedianPrice = sanitizeDealRadarPriceVnd(
+                        trap.marketMedianPrice,
+                        tCurrency
+                      );
                       const trapTitle = localizedDealProductName(trap, locale);
                       return (
                         <li
@@ -872,6 +876,28 @@ export default function DealFinderSsrFacade({
                                         )
                                       : formatPriceVnd(claimedOrig, locale)}
                                   </s>
+                                </span>
+                              )}
+                              {trapMedianPrice != null && (
+                                <span className="max-w-full truncate text-[12px] text-fg-muted">
+                                  {hasListingUnitSuffix(
+                                    tCurrency,
+                                    trap.categorySlug
+                                  )
+                                    ? t('medianPriceLabelCurrency', {
+                                        price: formatListingPrice(
+                                          trapMedianPrice,
+                                          tCurrency,
+                                          locale,
+                                          { categorySlug: trap.categorySlug }
+                                        ),
+                                      })
+                                    : t('medianPriceLabel', {
+                                        price: formatNumber(
+                                          trapMedianPrice,
+                                          locale
+                                        ),
+                                      })}
                                 </span>
                               )}
                             </div>
@@ -1121,6 +1147,12 @@ export default function DealFinderSsrFacade({
                     dealSignal.fakeSaleTrap.currency ?? dealCurrency
                   )
                 : null;
+              const trapMedian = dealSignal.fakeSaleTrap
+                ? sanitizeDealRadarPriceVnd(
+                    dealSignal.fakeSaleTrap.marketMedianPrice,
+                    dealSignal.fakeSaleTrap.currency ?? dealCurrency
+                  )
+                : null;
               const genuineSavingsVnd = dealSignal.genuineDeal
                 ? sanitizeDealRadarPriceVnd(
                     dealSignal.genuineDeal.savingsVsMedianVnd,
@@ -1255,6 +1287,27 @@ export default function DealFinderSsrFacade({
                                 locale
                               ),
                             })}
+                            {trapMedian != null && (
+                              <span className="mt-[4px] block text-[12px] font-medium">
+                                {hasListingUnitSuffix(
+                                  dealSignal.fakeSaleTrap.currency ??
+                                    dealCurrency,
+                                  deal.categorySlug
+                                )
+                                  ? t('medianPriceLabelCurrency', {
+                                      price: formatListingPrice(
+                                        trapMedian,
+                                        dealSignal.fakeSaleTrap.currency ??
+                                          dealCurrency,
+                                        locale,
+                                        { categorySlug: deal.categorySlug }
+                                      ),
+                                    })
+                                  : t('medianPriceLabel', {
+                                      price: formatNumber(trapMedian, locale),
+                                    })}
+                              </span>
+                            )}
                           </div>
                         )}
 
