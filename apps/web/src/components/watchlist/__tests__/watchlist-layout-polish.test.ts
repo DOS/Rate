@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
@@ -270,4 +273,101 @@ test('WatchlistComboOptimizer renders consistent disabled share variant, flex in
     disabledHtml,
     /aria-pressed="false"[^>]*class="[^"]*shrink-0 whitespace-nowrap[^"]*"|class="[^"]*shrink-0 whitespace-nowrap[^"]*"[^>]*aria-pressed="false"/
   );
+});
+
+test('watchlist hero and combo optimizer tighten spacing and omit redundant eyebrows (DOS/Rate#7103)', () => {
+  const testDir = dirname(fileURLToPath(import.meta.url));
+  const watchlistDir = join(testDir, '..');
+  const pageSrc = readFileSync(
+    join(watchlistDir, '..', '..', 'app', '[locale]', 'watchlist', 'page.tsx'),
+    'utf8'
+  );
+  const workspaceSrc = readFileSync(
+    join(watchlistDir, 'WatchlistWorkspace.tsx'),
+    'utf8'
+  );
+  const lazyWorkspaceSrc = readFileSync(
+    join(watchlistDir, 'LazyWatchlistWorkspace.tsx'),
+    'utf8'
+  );
+  const comboSrc = readFileSync(
+    join(watchlistDir, 'WatchlistComboOptimizer.tsx'),
+    'utf8'
+  );
+
+  // Outer container and dark command header parity across SSR facade, fallback, and hydrated view
+  for (const [label, src] of [
+    ['watchlist/page.tsx', pageSrc],
+    ['WatchlistWorkspace.tsx', workspaceSrc],
+    ['LazyWatchlistWorkspace.tsx', lazyWorkspaceSrc],
+  ] as const) {
+    assert.ok(
+      src.includes('py-[20px] sm:px-[16px] md:py-[28px]'),
+      `${label} must use tightened container vertical padding (py-[20px] md:py-[28px])`
+    );
+    assert.ok(
+      !src.includes('py-[48px]'),
+      `${label} must not retain legacy py-[48px] container padding`
+    );
+  }
+
+  for (const [label, src] of [
+    ['watchlist/page.tsx', pageSrc],
+    ['WatchlistWorkspace.tsx', workspaceSrc],
+  ] as const) {
+    assert.ok(
+      src.includes(
+        'rate-scoreboard-dark rate-surface-dark mb-[24px] p-[16px] md:p-[24px]'
+      ),
+      `${label} must use tightened dark command header padding (p-[16px] md:p-[24px])`
+    );
+    assert.ok(
+      !src.includes(
+        'rate-scoreboard-dark rate-surface-dark mb-[24px] p-[24px] md:p-[48px]'
+      ),
+      `${label} must not retain legacy p-[24px] md:p-[48px] header padding`
+    );
+    assert.ok(
+      !src.includes('heroBadge'),
+      `${label} must not render redundant heroBadge eyebrow`
+    );
+    assert.ok(
+      !src.includes('rate-eyebrow'),
+      `${label} must not render redundant rate-eyebrow chrome`
+    );
+  }
+
+  assert.ok(
+    !comboSrc.includes('comboEyebrow'),
+    'WatchlistComboOptimizer.tsx must not render redundant comboEyebrow'
+  );
+  assert.ok(
+    !comboSrc.includes('rate-eyebrow'),
+    'WatchlistComboOptimizer.tsx must not render redundant rate-eyebrow chrome'
+  );
+
+  // Rendered workspace and combo optimizer omit rate-eyebrow and use ASCII hyphens only
+  const catalog: MasterProduct[] = [
+    makeCatalogProduct('1', 'phone-1', 'Phone 1', 'smartphones', 15_000_000),
+  ];
+  const workspaceHtml = renderWithProviders(
+    React.createElement(WatchlistWorkspace, {
+      catalogProducts: catalog,
+      locale: 'vi',
+      initialItems: [],
+    })
+  );
+  assert.doesNotMatch(workspaceHtml, /rate-eyebrow/);
+  assert.doesNotMatch(workspaceHtml, /[\u2013\u2014]/);
+
+  const comboHtml = renderWithProviders(
+    React.createElement(WatchlistComboOptimizer, {
+      watchedItems: [],
+      catalogProducts: catalog,
+      locale: 'vi',
+      initialSelectedSlugs: [],
+    })
+  );
+  assert.doesNotMatch(comboHtml, /rate-eyebrow/);
+  assert.doesNotMatch(comboHtml, /[\u2013\u2014]/);
 });
