@@ -61,6 +61,7 @@ const ALLOWED_FILTER_KEYS: ReadonlySet<string> = new Set([
   'cat',
   'category',
   'brand',
+  'brands',
   'sort',
   'preset',
   'verdict',
@@ -564,6 +565,8 @@ const PROMPT_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
 const SAFE_VERSUS_SIDE_RE = /^[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?$/i;
 const VERSUS_SPLIT_RE = /-vs-/i;
 const FILTER_SLUG_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
+const FILTER_URL_OR_DOMAIN_RE =
+  /(?:^[a-z][a-z0-9+.-]*:\/\/|^www\.|\b(?:[a-z0-9-]+\.)+(?:vn|com|net|org|io|co|shop|store|edu|gov|app|dev|me|xyz|info)\b)/i;
 const FILTER_VND_COMPACT_RE =
   /^(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(m|tr|trieu|triệu|k|nghin|nghìn)?$/i;
 
@@ -596,6 +599,8 @@ const PROMPT_SORT_LABELS: Readonly<
     rating_desc: 'điểm 5 sao cao nhất',
     spread_desc: 'chênh giá lớn nhất',
     most_reviewed: 'nhiều đánh giá nhất',
+    merchants_desc: 'nhiều gian hàng nhất',
+    newest: 'mới nhất',
   },
   en: {
     best_value: 'best value',
@@ -604,12 +609,15 @@ const PROMPT_SORT_LABELS: Readonly<
     rating_desc: 'highest 5-star rating',
     spread_desc: 'biggest price spread',
     most_reviewed: 'most reviewed',
+    merchants_desc: 'most stores',
+    newest: 'newest',
   },
 };
 
 const NON_RETAIL_SAFE_SORT_KEYS: ReadonlySet<string> = new Set([
   'rating_desc',
   'most_reviewed',
+  'newest',
 ]);
 
 const PROMPT_PRESET_LABELS: Readonly<
@@ -993,6 +1001,10 @@ function readSafeFilter(
   }
 }
 
+function isUrlOrDomainTerm(value: string): boolean {
+  return FILTER_URL_OR_DOMAIN_RE.test(value);
+}
+
 function truncatePromptFilter(cleaned: string): string {
   if (cleaned.length <= MAX_PROMPT_FILTER_LEN) return cleaned;
   return `${sliceUtf16Safe(cleaned, MAX_PROMPT_FILTER_LEN - 3).trimEnd()}...`;
@@ -1007,7 +1019,11 @@ function formatFilterEntityLabel(
     MAX_FILTER_VALUE_LEN,
     true
   );
-  if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase())) {
+  if (
+    !cleaned ||
+    UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase()) ||
+    isUrlOrDomainTerm(cleaned)
+  ) {
     return undefined;
   }
   if (FILTER_SLUG_RE.test(cleaned)) {
@@ -1033,10 +1049,35 @@ function formatFilterQueryTerm(raw: string | undefined): string | undefined {
     MAX_FILTER_VALUE_LEN,
     true
   );
-  if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase())) {
+  if (
+    !cleaned ||
+    UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase()) ||
+    isUrlOrDomainTerm(cleaned)
+  ) {
     return undefined;
   }
   return truncatePromptFilter(cleaned);
+}
+
+function formatBrandsFilter(
+  filters: Readonly<Record<string, string>>
+): string | undefined {
+  const rawList =
+    readSafeFilter(filters, 'brands') ?? readSafeFilter(filters, 'brand');
+  if (!rawList) return undefined;
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const part of rawList.split(',')) {
+    const label = formatFilterEntityLabel(part);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(label);
+    if (labels.length >= 2) break;
+  }
+  if (labels.length === 0) return undefined;
+  return truncatePromptFilter(labels.join(', '));
 }
 
 function parseFilterVndAmount(raw: string | undefined): number | null {
@@ -1151,7 +1192,7 @@ function resolvePromptFilters(
   if (!filters || typeof filters !== 'object') {
     return {};
   }
-  const brand = formatFilterEntityLabel(readSafeFilter(filters, 'brand'));
+  const brand = formatBrandsFilter(filters);
   const budget = formatBudgetPhrase(
     readSafeFilter(filters, 'minprice'),
     readSafeFilter(filters, 'maxprice'),

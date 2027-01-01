@@ -401,4 +401,143 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     });
     assertPromptHygiene(longRetailPrompts, 'en/deals/long-retail');
   });
+
+  it('reads comma-joined brands= before legacy brand= and deduplicates safely', () => {
+    const single = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: '?brands=Apple',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(single, 'en/category/brands-single');
+    assert.match(single[0], /Apple smartphones/i);
+
+    const multi = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/smartphones',
+        search: '?brands=apple,samsung,apple&brand=LegacyBrand',
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(multi, 'vi/category/brands-multi');
+    assert.match(multi[0], /Apple, Samsung/);
+    assert.doesNotMatch(multi[0], /LegacyBrand/);
+
+    const fallbackUnsafe = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: '?brands=__proto__,Samsung',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(fallbackUnsafe, 'en/category/brands-unsafe');
+    assert.match(fallbackUnsafe[0], /Samsung smartphones/i);
+    assert.doesNotMatch(fallbackUnsafe[0], /__proto__/);
+  });
+
+  it('never truncates URLs or leaks domains like rate.vn in /inspect or category q filters', () => {
+    const baseEnInspect = getAssistantQuickPrompts({
+      pageType: 'inspect',
+      locale: 'en',
+      pathname: '/inspect',
+    });
+    const baseViInspect = getAssistantQuickPrompts({
+      pageType: 'inspect',
+      locale: 'vi',
+      pathname: '/inspect',
+    });
+
+    for (const url of [
+      'https://shopee.vn/product/88201679/27110898667',
+      'https://rate.vn/smartphones/iphone-16',
+      'shopee.vn/product/123',
+      'www.lazada.vn/products/test',
+    ]) {
+      assert.deepEqual(
+        getAssistantQuickPrompts(
+          extractAssistantPageContext({
+            pathname: '/en/inspect',
+            search: `?q=${encodeURIComponent(url)}`,
+            locale: 'en',
+          })
+        ),
+        baseEnInspect,
+        `expected base inspect prompts for ${url}`
+      );
+      assert.deepEqual(
+        getAssistantQuickPrompts(
+          extractAssistantPageContext({
+            pathname: '/vi/inspect',
+            search: `?q=${encodeURIComponent(url)}`,
+            locale: 'vi',
+          })
+        ),
+        baseViInspect,
+        `expected base vi inspect prompts for ${url}`
+      );
+    }
+
+    const catWithRateDomain = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: '?q=https%3A%2F%2Frate.vn%2Fsmartphones',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(catWithRateDomain, 'en/category/rate-domain-q');
+
+    // Non-domain dots in product names stay intact.
+    const dotVersion = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/inspect',
+        search: '?q=Model+v2.0',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(dotVersion, 'en/inspect/dot-version');
+    assert.match(dotVersion[0], /Model v2\.0/);
+  });
+
+  it('supports merchants_desc (retail only) and newest (retail and non-retail) sorts', () => {
+    const retailMerchants = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: '?sort=merchants_desc',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(retailMerchants, 'en/category/merchants_desc');
+    assert.match(retailMerchants[0], /most stores/);
+
+    const nonRetailMerchants = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/dental-clinics',
+        search: '?sort=merchants_desc',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(nonRetailMerchants, 'en/non-retail/merchants_desc');
+    assert.doesNotMatch(nonRetailMerchants.join(' '), /stores/i);
+
+    const viNewestRetail = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/smartphones',
+        search: '?sort=newest',
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(viNewestRetail, 'vi/category/newest');
+    assert.match(viNewestRetail[0], /mới nhất/);
+
+    const enNewestNonRetail = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/restaurants',
+        search: '?sort=newest',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(enNewestNonRetail, 'en/non-retail/newest');
+    assert.match(enNewestNonRetail[2], /newest/);
+  });
 });
