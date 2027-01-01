@@ -98,8 +98,9 @@ const MAX_TITLE_LEN = 140;
 const MAX_FILTER_ENTRIES = 8;
 const MAX_FILTER_VALUE_LEN = 80;
 const MAX_BRANDS_FILTER_VALUE_LEN = 320;
-const MAX_FILTER_SEARCH_LEN = 768;
 const MAX_TRAY_SLUGS = 4;
+const MAX_COMPARE_FILTER_LIST_LEN = MAX_TRAY_SLUGS * 160 + (MAX_TRAY_SLUGS - 1);
+const MAX_FILTER_SEARCH_LEN = 768;
 
 function normalizeAssistantLocale(raw: unknown): AssistantLocale {
   if (typeof raw === 'string') {
@@ -171,7 +172,7 @@ function sanitizeFilters(
       lowerKey === 'brands'
         ? MAX_BRANDS_FILTER_VALUE_LEN
         : lowerKey === 'ids' || lowerKey === 'slugs'
-          ? MAX_VERSUS_SLUG_LEN
+          ? MAX_COMPARE_FILTER_LIST_LEN
           : MAX_FILTER_VALUE_LEN;
     const val = sanitizeInlineText(rawVal, maxLen, true);
     if (!val) continue;
@@ -1174,7 +1175,7 @@ function readSafeFilter(
       lowerKey === 'brands'
         ? MAX_BRANDS_FILTER_VALUE_LEN
         : lowerKey === 'ids' || lowerKey === 'slugs'
-          ? MAX_VERSUS_SLUG_LEN
+          ? MAX_COMPARE_FILTER_LIST_LEN
           : MAX_FILTER_VALUE_LEN;
     const cleaned = sanitizeInlineText(
       raw.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
@@ -1880,26 +1881,7 @@ function normalizeCompareCueText(raw: string): string {
   return collapsed.slice(start, end);
 }
 
-function hasNonRetailCompareCue(
-  ctx: AssistantPageContext,
-  effectiveCategory: string | undefined,
-  extraSlugCandidates: readonly string[] = []
-): boolean {
-  if (
-    (ctx.pageType !== 'compare' && ctx.pageType !== 'home') ||
-    ctx.category ||
-    effectiveCategory
-  ) {
-    return false;
-  }
-  const candidates: string[] = [];
-  if (ctx.pageType === 'compare') {
-    if (ctx.slug) candidates.push(ctx.slug);
-    if (ctx.title) candidates.push(ctx.title);
-  }
-  for (const slug of extraSlugCandidates) {
-    candidates.push(slug);
-  }
+function hasNonRetailTextCue(candidates: readonly string[]): boolean {
   for (const raw of candidates) {
     const normalized = normalizeCompareCueText(raw);
     if (!normalized) continue;
@@ -1965,6 +1947,23 @@ function hasNonRetailCompareCue(
   return false;
 }
 
+function hasNonRetailCompareCue(
+  ctx: AssistantPageContext,
+  effectiveCategory: string | undefined,
+  extraSlugCandidates: readonly string[] = []
+): boolean {
+  if (ctx.pageType !== 'compare' || ctx.category || effectiveCategory) {
+    return false;
+  }
+  const candidates: string[] = [];
+  if (ctx.slug) candidates.push(ctx.slug);
+  if (ctx.title) candidates.push(ctx.title);
+  for (const slug of extraSlugCandidates) {
+    candidates.push(slug);
+  }
+  return hasNonRetailTextCue(candidates);
+}
+
 export function getAssistantQuickPrompts(
   ctx: AssistantPageContext
 ): readonly [string, string, string] {
@@ -1996,12 +1995,19 @@ export function getAssistantQuickPrompts(
       ? (parseVersusSlugLabels(ctx.slug) ?? derivedPair)
       : null;
   const homeTrayPair = ctx.pageType === 'home' ? derivedPair : null;
+  const homeTrayIsNonRetail =
+    ctx.pageType === 'home' && compareSourceSlugs.length >= 2
+      ? hasNonRetailTextCue(compareSourceSlugs)
+      : false;
   const isNonRetail =
     isNonRetailAssistantCategory(effectiveCategory) ||
     hasNonRetailCompareCue(ctx, effectiveCategory, compareSourceSlugs);
   const pf = resolvePromptFilters(ctx, effectiveCategory, isNonRetail);
   const hasScopedFilters = Boolean(
     pf.brand || pf.budget || pf.location || pf.q || pf.verdict || pf.sort || pf.preset
+  );
+  const hasHomeFilterState = Boolean(
+    catLabel || pf.brand || pf.budget || pf.location || pf.q || pf.preset
   );
 
   if (ctx.locale === 'en') {
@@ -2357,20 +2363,28 @@ export function getAssistantQuickPrompts(
         }
         return base;
       case 'home': {
-        if (isNonRetail) {
-          const target =
-            catLabel || hasScopedFilters
-              ? `${formatFilterSubject('en', catLabel, pf.brand, 'options')}${buildFilterScopeSuffix('en', pf, true)}`
-              : 'options on Rate';
-          const p2 = homeTrayPair
+        const hasActiveHomeTray = homeTrayPair !== null || compareCount !== null;
+        const p2 = homeTrayPair
+          ? homeTrayIsNonRetail
             ? boundQuickPrompt(
                 `Compare ${homeTrayPair[0]} vs ${homeTrayPair[1]}: which has better quality and trust?`
               )
-            : compareCount !== null
+            : boundQuickPrompt(
+                `Compare ${homeTrayPair[0]} vs ${homeTrayPair[1]}: which gives better value?`
+              )
+          : compareCount !== null
+            ? homeTrayIsNonRetail
               ? boundQuickPrompt(
                   `Compare the ${compareCount} items in your tray for quality and trust`
                 )
-              : boundQuickPrompt(`Compare trust and quality among top ${target}`);
+              : boundQuickPrompt(
+                  `Compare the ${compareCount} items in your tray for best value`
+                )
+            : null;
+        if (isNonRetail || (!hasHomeFilterState && homeTrayIsNonRetail)) {
+          const target = hasHomeFilterState
+            ? `${formatFilterSubject('en', catLabel, pf.brand, 'options')}${buildFilterScopeSuffix('en', pf, true)}`
+            : 'options on Rate';
           return [
             boundQuickPrompt(
               `Which ${target} earn the most authentic 5-star reviews?`
@@ -2378,10 +2392,10 @@ export function getAssistantQuickPrompts(
             boundQuickPrompt(
               `Summarize real pros and cons across top ${target}`
             ),
-            p2,
+            p2 ??
+              boundQuickPrompt(`Compare trust and quality among top ${target}`),
           ];
         }
-        const hasHomeFilterState = Boolean(catLabel || hasScopedFilters);
         const subject = hasHomeFilterState
           ? formatFilterSubject('en', catLabel, pf.brand, 'picks')
           : '';
@@ -2394,20 +2408,14 @@ export function getAssistantQuickPrompts(
         const p1 = hasHomeFilterState
           ? boundQuickPrompt(`Top genuine deals for ${subject}${scope} on Rate`)
           : base[1];
-        const p2 = homeTrayPair
-          ? boundQuickPrompt(
-              `Compare ${homeTrayPair[0]} vs ${homeTrayPair[1]}: which gives better value?`
-            )
-          : compareCount !== null
+        const resolvedP2 =
+          p2 ??
+          (!hasActiveHomeTray && hasHomeFilterState
             ? boundQuickPrompt(
-                `Compare the ${compareCount} items in your tray for best value`
+                `Compare top ${subject}${scope} by 5-star ratings`
               )
-            : hasHomeFilterState
-              ? boundQuickPrompt(
-                  `Compare top ${subject}${scope} by 5-star ratings`
-                )
-              : base[2];
-        return [p0, p1, p2];
+            : base[2]);
+        return [p0, p1, resolvedP2];
       }
       default:
         return base;
@@ -2747,22 +2755,28 @@ export function getAssistantQuickPrompts(
       }
       return base;
     case 'home': {
-      if (isNonRetail) {
-        const target =
-          catLabel || hasScopedFilters
-            ? `${formatFilterSubject('vi', catLabel, pf.brand, 'đơn vị')}${buildFilterScopeSuffix('vi', pf, true)}`
-            : 'đơn vị trên Rate';
-        const p2 = homeTrayPair
+      const hasActiveHomeTray = homeTrayPair !== null || compareCount !== null;
+      const p2 = homeTrayPair
+        ? homeTrayIsNonRetail
           ? boundQuickPrompt(
               `So sánh ${homeTrayPair[0]} và ${homeTrayPair[1]}: bên nào uy tín và chất lượng hơn?`
             )
-          : compareCount !== null
+          : boundQuickPrompt(
+              `So sánh ${homeTrayPair[0]} và ${homeTrayPair[1]}: lựa chọn nào đáng tiền hơn?`
+            )
+        : compareCount !== null
+          ? homeTrayIsNonRetail
             ? boundQuickPrompt(
                 `So sánh ${compareCount} lựa chọn trong khay về độ uy tín và chất lượng`
               )
             : boundQuickPrompt(
-                `So sánh độ uy tín và chất lượng giữa ${target}`
-              );
+                `So sánh ${compareCount} lựa chọn trong khay để chọn mẫu đáng tiền nhất`
+              )
+          : null;
+      if (isNonRetail || (!hasHomeFilterState && homeTrayIsNonRetail)) {
+        const target = hasHomeFilterState
+          ? `${formatFilterSubject('vi', catLabel, pf.brand, 'đơn vị')}${buildFilterScopeSuffix('vi', pf, true)}`
+          : 'đơn vị trên Rate';
         return [
           boundQuickPrompt(
             `Những ${target} nào có đánh giá 5 sao thật và uy tín nhất?`
@@ -2770,10 +2784,10 @@ export function getAssistantQuickPrompts(
           boundQuickPrompt(
             `Tóm tắt ưu nhược điểm thực tế của ${target} nổi bật`
           ),
-          p2,
+          p2 ??
+            boundQuickPrompt(`So sánh độ uy tín và chất lượng giữa ${target}`),
         ];
       }
-      const hasHomeFilterState = Boolean(catLabel || hasScopedFilters);
       const subject = hasHomeFilterState
         ? formatFilterSubject('vi', catLabel, pf.brand, 'sản phẩm')
         : '';
@@ -2786,18 +2800,12 @@ export function getAssistantQuickPrompts(
       const p1 = hasHomeFilterState
         ? boundQuickPrompt(`Tìm deal thật ${subject}${scope} trên Rate hôm nay`)
         : base[1];
-      const p2 = homeTrayPair
-        ? boundQuickPrompt(
-            `So sánh ${homeTrayPair[0]} và ${homeTrayPair[1]}: lựa chọn nào đáng tiền hơn?`
-          )
-        : compareCount !== null
-          ? boundQuickPrompt(
-              `So sánh ${compareCount} lựa chọn trong khay để chọn mẫu đáng tiền nhất`
-            )
-          : hasHomeFilterState
-            ? boundQuickPrompt(`So sánh top ${subject}${scope} theo điểm 5 sao`)
-            : base[2];
-      return [p0, p1, p2];
+      const resolvedP2 =
+        p2 ??
+        (!hasActiveHomeTray && hasHomeFilterState
+          ? boundQuickPrompt(`So sánh top ${subject}${scope} theo điểm 5 sao`)
+          : base[2]);
+      return [p0, p1, resolvedP2];
     }
     default:
       return base;

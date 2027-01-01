@@ -321,6 +321,72 @@ describe('Wave 278: State-aware Ask Rate AI quick prompts for home and compare',
     });
     assertPromptHygiene(lookAlike, 'en/home/retail-lookalike');
     assert.match(lookAlike[2], /better value/i);
+
+    // Mixed home filter category + tray category keep independent retail/non-retail tones.
+    const retailFilterNonRetailTray = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en',
+        search: '?cat=laptops',
+        traySlugs: ['nha-khoa-kim', 'nha-khoa-paris'],
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(
+      retailFilterNonRetailTray,
+      'en/home/retail-filter-non-retail-tray'
+    );
+    assert.match(retailFilterNonRetailTray[0], /laptops/i);
+    assert.match(retailFilterNonRetailTray[1], /genuine deals/i);
+    assert.match(retailFilterNonRetailTray[2], /quality and trust/i);
+    assert.doesNotMatch(retailFilterNonRetailTray[2], /better value/i);
+
+    const nonRetailFilterRetailTray = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en',
+        search: '?cat=dental-clinics',
+        traySlugs: ['iphone-16', 'galaxy-s25'],
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(
+      nonRetailFilterRetailTray,
+      'en/home/non-retail-filter-retail-tray'
+    );
+    assert.match(nonRetailFilterRetailTray[0], /dental clinics/i);
+    assert.match(nonRetailFilterRetailTray[0], /5-star/);
+    assert.match(nonRetailFilterRetailTray[2], /iPhone 16/);
+    assert.match(nonRetailFilterRetailTray[2], /better value/i);
+    assert.doesNotMatch(nonRetailFilterRetailTray[2], /quality and trust/i);
+
+    // Sort-only or verdict-only filters on home preserve base prompts instead of
+    // degrading into vague "Best picks right now?".
+    for (const locale of ['en', 'vi'] as const) {
+      const base = getAssistantQuickPrompts({
+        pageType: 'home',
+        locale,
+        pathname: '/',
+      });
+      assert.deepEqual(
+        getAssistantQuickPrompts(
+          extractAssistantPageContext({
+            pathname: `/${locale}`,
+            search: '?sort=price_asc',
+            locale,
+          })
+        ),
+        base
+      );
+      assert.deepEqual(
+        getAssistantQuickPrompts(
+          extractAssistantPageContext({
+            pathname: `/${locale}`,
+            search: '?verdict=buy_now',
+            locale,
+          })
+        ),
+        base
+      );
+    }
   });
 
   it('derives pair labels on compare when versusPair is null from traySlugs, ids, or slugs', () => {
@@ -570,5 +636,23 @@ describe('Wave 278: State-aware Ask Rate AI quick prompts for home and compare',
         assert.ok(items.includes(token), `mid-slug truncation in ${key}: ${token}`);
       }
     }
+
+    // 4 long slugs totaling > 200 chars must still count as 4 locally on /compare.
+    const fourLong = [
+      `product-alpha-${'a'.repeat(55)}`,
+      `product-beta-${'b'.repeat(55)}`,
+      `product-gamma-${'c'.repeat(55)}`,
+      `product-delta-${'d'.repeat(55)}`,
+    ].join(',');
+    assert.ok(fourLong.length > 200);
+    const fourLongPrompts = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/compare',
+        search: `?ids=${fourLong}`,
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(fourLongPrompts, 'en/compare/4-long-ids');
+    assert.match(fourLongPrompts[0], /\bthese 4 options\b/);
   });
 });
