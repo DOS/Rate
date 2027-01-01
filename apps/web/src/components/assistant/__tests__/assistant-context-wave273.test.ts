@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  MAX_ASSISTANT_API_FILTER_VALUE_LEN,
   areAssistantContextsEqual,
   extractAssistantPageContext,
   getAssistantQuickPrompts,
   subscribeAssistantLocationChange,
+  toAssistantRequestPageContext,
   type AssistantPageContext,
 } from '../assistant-context';
 
@@ -901,5 +903,94 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
         Reflect.deleteProperty(globalThis, 'window');
       }
     }
+  });
+
+  it('caps API pageContext filter values at 120 chars while keeping local +N brand counts intact', () => {
+    assert.equal(MAX_ASSISTANT_API_FILTER_VALUE_LEN, 120);
+
+    // Fast path: returns exact same reference when all filter values are <= 120 chars.
+    const smallCtx = extractAssistantPageContext({
+      pathname: '/en/smartphones',
+      search: '?brands=Apple,Samsung&maxprice=15000000',
+      locale: 'en',
+    });
+    assert.equal(toAssistantRequestPageContext(smallCtx), smallCtx);
+
+    // 20+ brands (> 120 chars): local prompts retain full +N count; API copy trims at comma boundary.
+    const twentyTwoBrands = [
+      'Apple',
+      'Samsung',
+      'Xiaomi',
+      'OnePlus',
+      'Google Pixel',
+      'Motorola',
+      'Nothing',
+      'Realme',
+      'Honor',
+      'Huawei',
+      'Sony Xperia',
+      'Oppo',
+      'Vivo',
+      'Asus ROG',
+      'Lenovo',
+      'Nokia',
+      'Meizu',
+      'Nubia',
+      'Sharp',
+      'BlackBerry',
+      'Tecno',
+      'Infinix',
+    ];
+    const joined = twentyTwoBrands.join(',');
+    assert.ok(joined.length > 120);
+
+    const rawCtx = extractAssistantPageContext({
+      pathname: '/en/smartphones',
+      search: `?brands=${encodeURIComponent(joined)}&maxprice=25000000`,
+      locale: 'en',
+    });
+    const rawBrandsLen = rawCtx.filters?.brands?.length ?? 0;
+    assert.ok(rawBrandsLen > 120, `expected >120 chars, got ${rawBrandsLen}`);
+    assert.match(getAssistantQuickPrompts(rawCtx)[0], /Apple, Samsung \+18|Apple, Samsung \+20/);
+
+    const reqCtx = toAssistantRequestPageContext(rawCtx);
+    const reqBrands = reqCtx.filters?.brands ?? '';
+    assert.ok(reqBrands.length > 0 && reqBrands.length <= 120);
+    // Every kept item must be a complete brand name (no mid-brand truncation).
+    for (const kept of reqBrands.split(',')) {
+      assert.ok(
+        twentyTwoBrands.includes(kept),
+        `unexpected truncated brand token: ${kept}`
+      );
+    }
+    assert.equal(reqCtx.filters?.maxprice, '25000000');
+
+    // Single >120-char brand falls back to UTF-16 safe slice <= 120 chars.
+    const giantBrand = 'A'.repeat(160);
+    const singleLongCtx: AssistantPageContext = {
+      pageType: 'category',
+      locale: 'en',
+      pathname: '/smartphones',
+      category: 'smartphones',
+      filters: {
+        brands: giantBrand,
+        q: `query ${'B'.repeat(140)}`,
+      },
+    };
+    const cappedSingle = toAssistantRequestPageContext(singleLongCtx);
+    assert.equal(cappedSingle.filters?.brands?.length, 120);
+    assert.equal(cappedSingle.filters?.q?.length, 120);
+
+    // Unsafe own keys are stripped, and empty filters key is omitted cleanly.
+    const unsafeOnly = JSON.parse(
+      '{"__proto__":"evil","constructor":"bad"}'
+    ) as Record<string, string>;
+    const strippedCtx = toAssistantRequestPageContext({
+      pageType: 'category',
+      locale: 'en',
+      pathname: '/smartphones',
+      filters: unsafeOnly,
+    });
+    assert.equal(Object.hasOwn(strippedCtx, 'filters'), false);
   });
 });

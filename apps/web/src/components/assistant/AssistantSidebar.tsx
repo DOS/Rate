@@ -126,6 +126,7 @@ import {
   getAssistantContextLabel,
   getAssistantQuickPrompts,
   subscribeAssistantLocationChange,
+  toAssistantRequestPageContext,
   type AssistantPageContext,
 } from './assistant-context';
 import {
@@ -3836,7 +3837,9 @@ export async function sendAssistantChatMessage(
             credentials: 'same-origin',
             redirect: 'error',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pageContext: freshContext }),
+            body: JSON.stringify({
+              pageContext: toAssistantRequestPageContext(freshContext),
+            }),
             signal: sessionTimeout.signal,
           }),
         sessionTimeout.signal
@@ -3942,7 +3945,7 @@ export async function sendAssistantChatMessage(
       body: JSON.stringify({
         sessionId: targetSid,
         message: cleaned,
-        pageContext: freshContext,
+        pageContext: toAssistantRequestPageContext(freshContext),
       }),
       signal,
     });
