@@ -3085,10 +3085,12 @@ export default function ShoppingIntentPanel({
         typeof document !== 'undefined' &&
         document.visibilityState === 'visible'
       ) {
+        setHydratedNowMs(Date.now());
         controller.maybeTrigger('visibility');
       }
     };
     const handleWindowFocus = () => {
+      setHydratedNowMs(Date.now());
       controller.maybeTrigger('focus');
     };
 
@@ -4199,7 +4201,7 @@ export default function ShoppingIntentPanel({
             {t('intentExamplesLabel')}
           </div>
           <div
-            className="flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+            className="flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
             data-testid="shopping-intent-presets"
           >
             {examplePresets.map((preset, index) => (
@@ -4232,7 +4234,7 @@ export default function ShoppingIntentPanel({
 
           {summaryChips.length > 0 && (
             <div
-              className="mb-[12px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+              className="mb-[12px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
               data-testid="shopping-intent-chips"
             >
               {summaryChips.map((chip) => (
@@ -4266,7 +4268,7 @@ export default function ShoppingIntentPanel({
 
           {/* Quick Adjustment Toggles */}
           <div
-            className="flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+            className="flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
             data-testid="shopping-intent-toggles"
           >
             {activeCriteria.maxPriceVnd !== null ? (
@@ -4816,7 +4818,7 @@ export default function ShoppingIntentPanel({
                       )}
 
                       <div
-                        className="mb-[10px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                        className="mb-[10px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                         data-testid="shopping-intent-edit-toggles"
                       >
                         {editCriteria.maxPriceVnd !== null ? (

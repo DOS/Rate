@@ -879,3 +879,171 @@ test('--min-scripts validates bounds, reports in --dry-run, and enforces minimum
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('--min-scripts cross-check against explicit --limit fails fast with exit code 2 before fetch', async () => {
+  const rejectedArgs = parseCliArgs(['--limit', '3', '--min-scripts', '5']);
+  assert.equal(rejectedArgs.ok, false);
+  assert.match(
+    rejectedArgs.error,
+    /--min-scripts \(5\) must not exceed --limit \(3\)/
+  );
+
+  const equalArgs = parseCliArgs(['--limit', '3', '--min-scripts', '3']);
+  assert.equal(equalArgs.ok, true);
+  assert.equal(equalArgs.options.limit, 3);
+  assert.equal(equalArgs.options.minScripts, 3);
+
+  const lowerArgs = parseCliArgs(['--limit', '3', '--min-scripts', '1']);
+  assert.equal(lowerArgs.ok, true);
+  assert.equal(lowerArgs.options.limit, 3);
+  assert.equal(lowerArgs.options.minScripts, 1);
+
+  // Direct runDailyShorts call also fails fast with exit code 2 without invoking fetch
+  let fetched = false;
+  const rejectedRun = await runDailyShorts(
+    {
+      baseUrl: 'https://rate.vn',
+      locale: 'vi',
+      limit: 3,
+      minScripts: 5,
+      outFormat: 'json',
+      timeoutS: 10,
+    },
+    {
+      fetchImpl: async () => {
+        fetched = true;
+        throw new Error('fetch must not be called');
+      },
+    }
+  );
+  assert.equal(fetched, false);
+  assert.equal(rejectedRun.exitCode, 2);
+  assert.match(
+    rejectedRun.error,
+    /--min-scripts \(5\) must not exceed --limit \(3\)/
+  );
+
+  // String limit passed directly also fails fast with exit code 2 without invoking fetch
+  let fetchedStringLimit = false;
+  const rejectedStringLimit = await runDailyShorts(
+    {
+      baseUrl: 'https://rate.vn',
+      locale: 'vi',
+      limit: '3',
+      minScripts: 5,
+      outFormat: 'json',
+      timeoutS: 10,
+    },
+    {
+      fetchImpl: async () => {
+        fetchedStringLimit = true;
+        throw new Error('fetch must not be called');
+      },
+    }
+  );
+  assert.equal(fetchedStringLimit, false);
+  assert.equal(rejectedStringLimit.exitCode, 2);
+  assert.match(
+    rejectedStringLimit.error,
+    /--min-scripts \(5\) must not exceed --limit \(3\)/
+  );
+
+  // Equal --limit and --min-scripts succeeds when payload meets the count
+  const threeScripts = [1, 2, 3].map((n) => ({
+    ...makeValidPack().scripts[0],
+    id: `short:real_deal:prod-${n}`,
+    productSlug: `tai-nghe-test-pro-${n}`,
+    canonicalUrl: `https://rate.vn/earbuds/tai-nghe-test-pro-${n}`,
+  }));
+  const equalRun = await runDailyShorts(
+    {
+      baseUrl: 'https://rate.vn',
+      locale: 'vi',
+      limit: 3,
+      minScripts: 3,
+      outFormat: 'json',
+      timeoutS: 10,
+    },
+    {
+      fetchImpl: async () => makeJsonResponse(makeValidPack({ scripts: threeScripts })),
+    }
+  );
+  assert.equal(equalRun.exitCode, 0);
+  assert.equal(JSON.parse(equalRun.output).scripts.length, 3);
+
+  // CLI end-to-end: --limit 3 --min-scripts 5 exits 2 without hitting server
+  let serverHits = 0;
+  const server = createServer((_req, res) => {
+    serverHits += 1;
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(makeValidPack({ scripts: threeScripts })));
+  });
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  try {
+    const addr = server.address();
+    const failCli = await new Promise((resolveChild, rejectChild) => {
+      const proc = spawn(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--base-url',
+          `http://127.0.0.1:${addr.port}`,
+          '--limit',
+          '3',
+          '--min-scripts',
+          '5',
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      let stderr = '';
+      proc.stderr.setEncoding('utf8');
+      proc.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      proc.on('error', rejectChild);
+      proc.on('close', (status) => resolveChild({ status, stderr }));
+    });
+    assert.equal(failCli.status, 2);
+    assert.equal(serverHits, 0);
+    assert.match(
+      failCli.stderr,
+      /--min-scripts \(5\) must not exceed --limit \(3\)/
+    );
+
+    const passCli = await new Promise((resolveChild, rejectChild) => {
+      const proc = spawn(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--base-url',
+          `http://127.0.0.1:${addr.port}`,
+          '--limit',
+          '3',
+          '--min-scripts',
+          '3',
+          '--out-format',
+          'json',
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      let stdout = '';
+      let stderr = '';
+      proc.stdout.setEncoding('utf8');
+      proc.stderr.setEncoding('utf8');
+      proc.stdout.on('data', (chunk) => {
+        stdout += chunk;
+      });
+      proc.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      proc.on('error', rejectChild);
+      proc.on('close', (status) => resolveChild({ status, stdout, stderr }));
+    });
+    assert.equal(passCli.status, 0);
+    assert.equal(serverHits, 1);
+    assert.equal(JSON.parse(passCli.stdout).scripts.length, 3);
+    assert.equal(passCli.stderr, '');
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+});

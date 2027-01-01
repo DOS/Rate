@@ -486,4 +486,91 @@ describe('ShoppingIntentPanel Wave 276 (DOS/Rate#7171)', () => {
       assert.equal(pickedEn.watchlist.intentStaleBadge, 'Due for refresh');
     });
   });
+
+  describe('Wave 277 focus/visibility refresh and hidden mobile chip scrollbars (DOS/Rate#7178)', () => {
+    it('refreshes hydratedNowMs inside handleVisibilityChange (visible branch) and handleWindowFocus without polling', () => {
+      const source = readFileSync(panelPath, 'utf8');
+      assert.doesNotMatch(source, /setInterval\s*\(/);
+      assert.match(
+        source,
+        /const handleVisibilityChange = \(\) => \{\s*if \(\s*typeof document !== 'undefined' &&\s*document\.visibilityState === 'visible'\s*\) \{\s*setHydratedNowMs\(Date\.now\(\)\);\s*controller\.maybeTrigger\('visibility'\);\s*\}\s*\};/
+      );
+      assert.match(
+        source,
+        /const handleWindowFocus = \(\) => \{\s*setHydratedNowMs\(Date\.now\(\)\);\s*controller\.maybeTrigger\('focus'\);\s*\};/
+      );
+    });
+
+    it('hides native horizontal scrollbars on the 4 mobile chip rows while keeping scroll-snap and keyboard/touch scrolling intact', () => {
+      const saved = makeSavedIntent({
+        id: 'intent-edit-scrollbar',
+        query: 'OLED laptop under 25M',
+      });
+      const wsMessages = pickClientMessages(localeCatalogs.en, 'watchlist');
+      const html = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: mockRouter },
+          React.createElement(
+            IntlProvider,
+            {
+              locale: 'en',
+              timeZone: 'Asia/Ho_Chi_Minh',
+              messages: wsMessages,
+            },
+            React.createElement(ShoppingIntentPanel, {
+              locale: 'en',
+              initialQuery: 'OLED laptop under 25M',
+              initialCriteria: makeCriteria(),
+              initialSummaryChips: [
+                {
+                  key: 'maxPriceVnd',
+                  kind: 'budget',
+                  label: '<= 25M VND',
+                },
+              ],
+              initialSavedIntents: [saved],
+              initialEditingSavedIntentId: saved.id,
+            })
+          )
+        )
+      );
+
+      for (const testId of [
+        'shopping-intent-presets',
+        'shopping-intent-chips',
+        'shopping-intent-toggles',
+        'shopping-intent-edit-toggles',
+      ]) {
+        const tagMatch = html.match(
+          new RegExp(`<div\\b[^>]*data-testid="${testId}"[^>]*>`)
+        );
+        assert.ok(tagMatch, `Expected rendered div for ${testId}`);
+        const classMatch = tagMatch[0].match(/class="([^"]*)"/);
+        assert.ok(classMatch, `Expected class attribute on ${testId}`);
+        const classValue = classMatch[1] ?? '';
+        assert.ok(
+          classValue.includes('overflow-x-auto'),
+          `${testId} must keep overflow-x-auto for horizontal scrolling`
+        );
+        assert.ok(
+          classValue.includes('snap-x snap-proximity'),
+          `${testId} must keep snap-x snap-proximity`
+        );
+        assert.ok(
+          classValue.includes('[scrollbar-width:none]'),
+          `${testId} must declare [scrollbar-width:none]`
+        );
+        assert.ok(
+          classValue.includes('[&amp;::-webkit-scrollbar]:hidden') ||
+            classValue.includes('[&::-webkit-scrollbar]:hidden'),
+          `${testId} must declare [&::-webkit-scrollbar]:hidden`
+        );
+        assert.ok(
+          !classValue.includes('[scrollbar-width:thin]'),
+          `${testId} must not declare [scrollbar-width:thin]`
+        );
+      }
+    });
+  });
 });
