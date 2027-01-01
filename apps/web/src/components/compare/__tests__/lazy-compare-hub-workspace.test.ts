@@ -13,6 +13,7 @@ import CompareHubSsrFacade, {
   safeCompareMediaUrl,
 } from '../CompareHubSsrFacade';
 import LazyCompareHubWorkspace, {
+  type CompareHubFacadeControlDescriptor,
   CompareHubErrorBoundary,
   canRestoreCompareHubTray,
   clearPendingCompareHubInteraction,
@@ -1678,5 +1679,182 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
       /canRestoreCompareHubTray\(\s*\{ hasExplicitSlugs, hasExplicitEmpty \},\s*search\s*\)/
     );
     assert.match(lazySrc, /suppressReplayRef/);
+    assert.match(lazySrc, /preservePostUrlInputs:\s*true/);
+  });
+
+  it('URL mount preserves post-request typing/toggles/search focus while dropping product-bound clicks (DOS/Rate#7101)', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    const liveContainer = createMockElement('div');
+    const liveSearch = appendChild(
+      liveContainer,
+      createMockElement('input', {
+        id: 'compare-autocomplete-input',
+        type: 'text',
+      })
+    );
+    const liveDiff = appendChild(
+      liveContainer,
+      createMockElement('input', { id: 'toggle-diff-only', type: 'checkbox' })
+    );
+    const liveWinners = appendChild(
+      liveContainer,
+      createMockElement('input', {
+        id: 'toggle-highlight-winners',
+        type: 'checkbox',
+      })
+    );
+    liveWinners.checked = true;
+
+    const liveThead = appendChild(
+      appendChild(liveContainer, createMockElement('table')),
+      createMockElement('thead')
+    );
+    const liveRemoveBtn = appendChild(
+      liveThead,
+      createMockElement('button', { 'aria-label': 'Remove iPhone 16' })
+    );
+    const liveReplaceBtn = appendChild(
+      liveThead,
+      createMockElement('button', {
+        'data-compare-slot-trigger': 'replace',
+        'aria-label': 'Replace slot 1',
+      })
+    );
+    const liveQuickAddBtn = appendChild(
+      liveContainer,
+      createMockElement('button', {}, 'Quick Add Pixel 9')
+    );
+    const liveClearAllBtn = appendChild(
+      liveContainer,
+      createMockElement('button', { 'data-testid': 'compare-clear-all-btn' })
+    );
+    const liveWatchAllBtn = appendChild(
+      liveContainer,
+      createMockElement('button', {}, 'Watch all (3)')
+    );
+    const battleCard = appendChild(liveContainer, createMockElement('div'));
+    appendChild(
+      battleCard,
+      createMockElement('a', { 'data-testid': 'popular-battle-1v1-link' })
+    );
+    const liveBattleBtn = appendChild(battleCard, createMockElement('button'));
+
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      body: createMockElement('body'),
+      documentElement: createMockElement('html'),
+    };
+    try {
+      // Simulate URL mount request clearing pre-mount state, then user typing
+      // and flipping toggles before the lazy chunk commits.
+      const postUrlTyping = createEmptyPendingCompareHubInteraction();
+      postUrlTyping.searchQuery = 'stale pre-url';
+      postUrlTyping.clickedControl = {
+        kind: 'remove-product',
+        ariaLabel: 'Remove iPhone 16',
+        surface: 'desktop',
+      };
+      clearPendingCompareHubInteraction(postUrlTyping);
+
+      postUrlTyping.searchQuery = 'galaxy s25';
+      postUrlTyping.selectionStart = 4;
+      postUrlTyping.selectionEnd = 10;
+      postUrlTyping.diffOnlyChecked = true;
+      postUrlTyping.highlightWinnersChecked = false;
+      postUrlTyping.focusControl = { kind: 'search' };
+
+      const cancelTyping = commitCompareHubPendingInteraction(
+        liveContainer as unknown as HTMLElement,
+        postUrlTyping,
+        { suppressReplay: true, preservePostUrlInputs: true }
+      );
+      t.mock.timers.tick(0);
+      t.mock.timers.tick(0);
+      cancelTyping();
+
+      assert.equal(liveSearch.value, 'galaxy s25');
+      assert.equal(liveSearch.focused, 1);
+      assert.equal(liveSearch.selectionStart, 4);
+      assert.equal(liveSearch.selectionEnd, 10);
+      assert.equal(liveDiff.clicked, 1);
+      assert.equal(liveWinners.clicked, 1);
+
+      // Reset DOM counters and verify all 4 index/product-bound facade click
+      // kinds are dropped on URL-triggered mounts while safe search input stays.
+      liveSearch.value = '';
+      liveSearch.focused = 0;
+      liveDiff.clicked = 0;
+      liveWinners.clicked = 0;
+
+      const suppressedClicks: CompareHubFacadeControlDescriptor[] = [
+        {
+          kind: 'remove-product',
+          ariaLabel: 'Remove iPhone 16',
+          surface: 'desktop',
+        },
+        {
+          kind: 'replace-slot',
+          index: 0,
+          ariaLabel: 'Replace slot 1',
+          surface: 'desktop',
+        },
+        {
+          kind: 'quick-add',
+          labelText: 'Quick Add Pixel 9',
+        },
+        {
+          kind: 'load-battle',
+          index: 0,
+        },
+        {
+          kind: 'clear-all',
+        },
+        {
+          kind: 'toolbar-action',
+          action: 'watch-all',
+          labelText: 'Watch all (3)',
+        },
+      ];
+
+      for (const blockedClick of suppressedClicks) {
+        const pending = createEmptyPendingCompareHubInteraction();
+        pending.searchQuery = 'pixel 9';
+        pending.clickedControl = blockedClick;
+        pending.focusControl = blockedClick;
+
+        const cancel = commitCompareHubPendingInteraction(
+          liveContainer as unknown as HTMLElement,
+          pending,
+          { suppressReplay: true, preservePostUrlInputs: true }
+        );
+        t.mock.timers.tick(0);
+        t.mock.timers.tick(0);
+        cancel();
+
+        assert.equal(liveSearch.value, 'pixel 9');
+        assert.equal(liveSearch.focused, 0);
+        assert.equal(liveRemoveBtn.clicked, 0);
+        assert.equal(liveReplaceBtn.clicked, 0);
+        assert.equal(liveQuickAddBtn.clicked, 0);
+        assert.equal(liveClearAllBtn.clicked, 0);
+        assert.equal(liveWatchAllBtn.clicked, 0);
+        assert.equal(liveBattleBtn.clicked, 0);
+        assert.equal(liveRemoveBtn.focused, 0);
+        assert.equal(liveReplaceBtn.focused, 0);
+        assert.equal(liveQuickAddBtn.focused, 0);
+        assert.equal(liveClearAllBtn.focused, 0);
+        assert.equal(liveWatchAllBtn.focused, 0);
+        assert.equal(liveBattleBtn.focused, 0);
+        liveSearch.value = '';
+      }
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+    }
   });
 });

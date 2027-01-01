@@ -1616,16 +1616,53 @@ export function clearPendingCompareHubInteraction(
   Object.assign(pending, createEmptyPendingCompareHubInteraction());
 }
 
+const URL_SUPPRESSED_CLICK_KINDS: ReadonlySet<
+  CompareHubFacadeControlDescriptor['kind']
+> = new Set([
+  'remove-product',
+  'replace-slot',
+  'quick-add',
+  'load-battle',
+  'clear-all',
+]);
+
+function isUrlSuppressedClick(
+  control: CompareHubFacadeControlDescriptor
+): boolean {
+  if (URL_SUPPRESSED_CLICK_KINDS.has(control.kind)) {
+    return true;
+  }
+  return control.kind === 'toolbar-action' && control.action === 'watch-all';
+}
+
 /**
  * Commits captured facade interactions onto the live `CompareWorkspace` DOM,
  * or clears them without replay when mount was triggered by URL navigation.
+ * When `preservePostUrlInputs` is true, pre-URL state has already been cleared
+ * at request time so post-request search/toggle inputs and search focus still
+ * replay while index/product-bound facade clicks are dropped.
  */
 export function commitCompareHubPendingInteraction(
   container: HTMLElement | null,
   pending: PendingCompareHubInteraction,
-  options?: { readonly suppressReplay?: boolean }
+  options?: {
+    readonly suppressReplay?: boolean;
+    readonly preservePostUrlInputs?: boolean;
+  }
 ): () => void {
   if (options?.suppressReplay) {
+    if (options.preservePostUrlInputs) {
+      if (
+        pending.clickedControl &&
+        isUrlSuppressedClick(pending.clickedControl)
+      ) {
+        pending.clickedControl = null;
+      }
+      if (pending.focusControl && pending.focusControl.kind !== 'search') {
+        pending.focusControl = null;
+      }
+      return replayPendingCompareHubInteraction(container, pending);
+    }
     clearPendingCompareHubInteraction(pending);
     return () => {};
   }
@@ -1654,7 +1691,10 @@ function CompareHubMountCommitEffect({
     const cancelDeferred = commitCompareHubPendingInteraction(
       containerRef.current,
       pendingRef.current,
-      { suppressReplay: suppressReplayRef.current }
+      {
+        suppressReplay: suppressReplayRef.current,
+        preservePostUrlInputs: true,
+      }
     );
     const prevCleanup = replayCleanupRef.current;
     replayCleanupRef.current = cancelDeferred;

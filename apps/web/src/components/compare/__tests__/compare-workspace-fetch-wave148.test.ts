@@ -858,6 +858,117 @@ describe('CompareWorkspace Wave 148 fetch hardening (DOS/Rate#5375)', () => {
     assert.equal(parsedAutocomplete.length, 1);
     assert.equal(parsedAutocomplete[0]?.slug, SAMPLE_PHONE.slug);
     assert.equal(parsedAutocomplete[0]?.name, 'iPhone 16 Pro 256GB');
+
+    // Validated top-level json.category matching activeCategory keeps rows that
+    // omit metadata.category_slug and specifications.category_slug without
+    // overriding explicit conflicting canonical row categories (DOS/Rate#7101).
+    const envelopeFallbackRows = parseCompareAutocompleteAnswer(
+      {
+        ok: true,
+        category: 'smartphones',
+        data: [
+          {
+            slug: 'alpha-x1-128gb',
+            name: 'Alpha X1 128GB',
+          },
+          {
+            slug: 'gigabyte-gs25f14',
+            name: 'Gigabyte GS25F14',
+          },
+          {
+            slug: 'explicit-monitor-row',
+            name: 'Explicit Monitor Row',
+            metadata: { category_slug: 'monitors' },
+          },
+          {
+            slug: 'explicit-spec-laptop',
+            name: 'Explicit Spec Laptop',
+            specifications: { category_slug: 'laptops' },
+          },
+          {
+            slug: 'meta-preserved-phone',
+            name: 'Meta Preserved Phone',
+            metadata: { brand: 'Acme' },
+          },
+        ],
+      },
+      'smartphones',
+      'en'
+    );
+    assert.ok(Array.isArray(envelopeFallbackRows));
+    assert.deepEqual(
+      envelopeFallbackRows.map((row) => row.slug),
+      ['alpha-x1-128gb', 'gigabyte-gs25f14', 'meta-preserved-phone']
+    );
+    for (const row of envelopeFallbackRows) {
+      assert.equal(
+        (row.metadata as Record<string, unknown> | undefined)?.category_slug,
+        'smartphones'
+      );
+    }
+    assert.equal(
+      (envelopeFallbackRows[2]?.metadata as Record<string, unknown> | undefined)
+        ?.brand,
+      'Acme'
+    );
+
+    // Mismatched or non-canonical top-level category must not bypass matching.
+    const mismatchedEnvelope = parseCompareAutocompleteAnswer(
+      {
+        ok: true,
+        category: 'laptops',
+        data: [
+          {
+            slug: 'ambiguous-monitor-row',
+            name: 'Gigabyte GS25F14',
+          },
+        ],
+      },
+      'monitors',
+      'en'
+    );
+    assert.deepEqual(mismatchedEnvelope, []);
+
+    // Hostile throwing category getter fails closed with null.
+    const throwingCategoryEnvelope = {
+      ok: true,
+      data: [SAMPLE_PHONE],
+      get category(): string {
+        throw new Error('throwing category getter');
+      },
+    };
+    assert.equal(
+      parseCompareAutocompleteAnswer(
+        throwingCategoryEnvelope,
+        'smartphones',
+        'en'
+      ),
+      null
+    );
+
+    // Hostile nested metadata.category_slug getter skips only that entry.
+    const throwingRowCat = {
+      slug: 'throwing-row-cat',
+      name: 'Throwing Row Cat',
+      metadata: {
+        get category_slug(): string {
+          throw new Error('throwing row category_slug getter');
+        },
+      },
+    };
+    const skippedThrowingRowCat = parseCompareAutocompleteAnswer(
+      {
+        ok: true,
+        category: 'smartphones',
+        data: [throwingRowCat, { slug: 'ok-phone', name: 'OK Phone' }],
+      },
+      'smartphones',
+      'en'
+    );
+    assert.deepEqual(
+      skippedThrowingRowCat?.map((row) => row.slug),
+      ['ok-phone']
+    );
   });
 
   test('startCompareItemLookup and fetchCompareFullProductRow enforce 204/205, opaque, redirected, content-type, and byte caps', async () => {
