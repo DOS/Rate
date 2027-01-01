@@ -1148,22 +1148,42 @@ function formatBrandsFilter(
     readSafeFilter(filters, 'brands') ?? readSafeFilter(filters, 'brand');
   if (!rawList) return undefined;
   const seen = new Set<string>();
-  const labels: string[] = [];
+  const topLabels: string[] = [];
   for (const part of rawList.split(',')) {
     const label = formatFilterEntityLabel(part);
     if (!label) continue;
     const key = label.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    labels.push(label);
-    if (labels.length >= 20) break;
+    if (topLabels.length < 2) {
+      topLabels.push(label);
+    }
   }
-  if (labels.length === 0) return undefined;
-  if (labels.length <= 2) {
-    return truncatePromptFilter(labels.join(', '));
+  if (seen.size === 0) return undefined;
+  if (seen.size <= 2) {
+    return truncatePromptFilter(topLabels.join(', '));
   }
-  const extraCount = labels.length - 2;
-  return truncatePromptFilter(`${labels[0]}, ${labels[1]} +${extraCount}`);
+  const extraCount = seen.size - 2;
+  const suffix = ` +${extraCount}`;
+  const joined = topLabels.join(', ');
+  const maxPrefixLen = MAX_PROMPT_FILTER_LEN - suffix.length;
+  if (maxPrefixLen <= 0) {
+    return suffix.trim();
+  }
+  if (joined.length <= maxPrefixLen) {
+    return `${joined}${suffix}`;
+  }
+  if (maxPrefixLen <= 3) {
+    return `${sliceUtf16Safe(joined, maxPrefixLen).trimEnd()}${suffix}`;
+  }
+  const trimmed = sliceUtf16Safe(joined, maxPrefixLen - 3).replace(
+    /[,\s]+$/,
+    ''
+  );
+  const prefix = trimmed
+    ? `${trimmed}...`
+    : sliceUtf16Safe(joined, maxPrefixLen).trimEnd();
+  return `${prefix}${suffix}`;
 }
 
 function parseFilterVndAmount(raw: string | undefined): number | null {

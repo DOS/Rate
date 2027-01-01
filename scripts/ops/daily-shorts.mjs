@@ -67,7 +67,7 @@ const ALLOWED_OUT_FORMAT_SET = new Set(ALLOWED_OUT_FORMATS);
 const ALLOWED_VERDICT_TYPE_SET = new Set(ALLOWED_VERDICT_TYPES);
 const CATEGORY_SLUG_RE = /^[a-z0-9-]+$/;
 const LABELED_RATING_OUT_OF_10_RE =
-  /(?<![\p{L}\p{N}_])(?:rating|score|rated|diem|\u0111i\u1ec3m)(?:\s*[:=-]\s*|\s+)(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0+)?(?![\w/])/iu;
+  /(?<![\p{L}\p{N}_])(?:rating|score|rated|diem|\u0111i\u1ec3m)(?:\s+(?:is|was|are|la|l\u00e0))?(?:\s*[:=-]\s*|\s+)(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0+)?(?![\w/])/iu;
 const UNLABELED_RATING_OUT_OF_10_RE =
   /(?<![\w/.,-])(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0+)?(?![\w/])/u;
 const THANG_TEN_RE = /\bthang\s+(?:(?:\u0111i\u1ec3m|diem)\s+)?10\b/i;
@@ -209,12 +209,15 @@ function checkNoEmEnDash(text, fieldPath, errors) {
   }
 }
 
-function checkProseRules(text, fieldPath, errors) {
-  if (
-    LABELED_RATING_OUT_OF_10_RE.test(text) ||
-    UNLABELED_RATING_OUT_OF_10_RE.test(text)
-  ) {
+function checkProseRules(text, fieldPath, errors, unlabeledSlash10Fields) {
+  if (LABELED_RATING_OUT_OF_10_RE.test(text)) {
     errors.push(`${fieldPath} must not contain /10 rating scale text`);
+  } else if (UNLABELED_RATING_OUT_OF_10_RE.test(text)) {
+    if (Array.isArray(unlabeledSlash10Fields)) {
+      unlabeledSlash10Fields.push(fieldPath);
+    } else {
+      errors.push(`${fieldPath} must not contain /10 rating scale text`);
+    }
   }
   if (THANG_TEN_RE.test(text)) {
     errors.push(`${fieldPath} must not contain "thang 10" rating scale text`);
@@ -522,6 +525,7 @@ export function validateDailyShortsPack(payload, options = {}) {
   }
 
   const normalizedScripts = [];
+  const warnings = [];
   for (let i = 0; i < payload.scripts.length; i += 1) {
     const prefix = `scripts[${i}]`;
     const script = payload.scripts[i];
@@ -530,11 +534,14 @@ export function validateDailyShortsPack(payload, options = {}) {
       continue;
     }
 
+    const scriptErrors = [];
+    const unlabeledSlash10Fields = [];
+
     if (script.id !== undefined) {
       if (!isNonEmptyCleanString(script.id)) {
-        errors.push(`${prefix}.id must be a non-empty string when present`);
+        scriptErrors.push(`${prefix}.id must be a non-empty string when present`);
       } else {
-        checkNoEmEnDash(script.id, `${prefix}.id`, errors);
+        checkNoEmEnDash(script.id, `${prefix}.id`, scriptErrors);
       }
     }
 
@@ -542,7 +549,7 @@ export function validateDailyShortsPack(payload, options = {}) {
       typeof script.verdictType !== 'string' ||
       !ALLOWED_VERDICT_TYPE_SET.has(script.verdictType)
     ) {
-      errors.push(
+      scriptErrors.push(
         `${prefix}.verdictType must be one of ${ALLOWED_VERDICT_TYPES.join(', ')}`
       );
     }
@@ -554,23 +561,28 @@ export function validateDailyShortsPack(payload, options = {}) {
       script.durationSec < MIN_DURATION_SEC ||
       script.durationSec > MAX_DURATION_SEC
     ) {
-      errors.push(
+      scriptErrors.push(
         `${prefix}.durationSec must be an integer between ${MIN_DURATION_SEC} and ${MAX_DURATION_SEC}`
       );
     }
 
     for (const field of ['title', 'hook', 'cta', 'productSlug']) {
       if (!isNonEmptyCleanString(script[field])) {
-        errors.push(`${prefix}.${field} must be a non-empty string`);
+        scriptErrors.push(`${prefix}.${field} must be a non-empty string`);
       } else if (field === 'productSlug') {
-        checkNoEmEnDash(script[field], `${prefix}.${field}`, errors);
+        checkNoEmEnDash(script[field], `${prefix}.${field}`, scriptErrors);
       } else {
-        checkProseRules(script[field], `${prefix}.${field}`, errors);
+        checkProseRules(
+          script[field],
+          `${prefix}.${field}`,
+          scriptErrors,
+          unlabeledSlash10Fields
+        );
       }
     }
 
     if (!isSafeCanonicalUrl(script.canonicalUrl, rawAllowedOrigin)) {
-      errors.push(
+      scriptErrors.push(
         `${prefix}.canonicalUrl must be a valid https://rate.vn URL`
       );
     }
@@ -580,31 +592,36 @@ export function validateDailyShortsPack(payload, options = {}) {
       script.observedAt !== null &&
       !isValidIsoDate(script.observedAt)
     ) {
-      errors.push(
+      scriptErrors.push(
         `${prefix}.observedAt must be null or a valid ISO timestamp string`
       );
     }
 
     const normalizedBeats = [];
     if (!Array.isArray(script.beats) || script.beats.length === 0) {
-      errors.push(`${prefix}.beats must be a non-empty array`);
+      scriptErrors.push(`${prefix}.beats must be a non-empty array`);
     } else {
       for (let j = 0; j < script.beats.length; j += 1) {
         const beatPrefix = `${prefix}.beats[${j}]`;
         const beat = script.beats[j];
         if (!isPlainObject(beat)) {
-          errors.push(`${beatPrefix} must be a plain object`);
+          scriptErrors.push(`${beatPrefix} must be a plain object`);
           continue;
         }
         if (!isNonEmptyCleanString(beat.timeRange)) {
-          errors.push(`${beatPrefix}.timeRange must be a non-empty string`);
+          scriptErrors.push(`${beatPrefix}.timeRange must be a non-empty string`);
         } else {
-          checkNoEmEnDash(beat.timeRange, `${beatPrefix}.timeRange`, errors);
+          checkNoEmEnDash(beat.timeRange, `${beatPrefix}.timeRange`, scriptErrors);
         }
         if (!isNonEmptyCleanString(beat.text)) {
-          errors.push(`${beatPrefix}.text must be a non-empty string`);
+          scriptErrors.push(`${beatPrefix}.text must be a non-empty string`);
         } else {
-          checkProseRules(beat.text, `${beatPrefix}.text`, errors);
+          checkProseRules(
+            beat.text,
+            `${beatPrefix}.text`,
+            scriptErrors,
+            unlabeledSlash10Fields
+          );
         }
         if (
           isNonEmptyCleanString(beat.timeRange) &&
@@ -620,17 +637,31 @@ export function validateDailyShortsPack(payload, options = {}) {
 
     const normalizedHashtags = [];
     if (!Array.isArray(script.hashtags)) {
-      errors.push(`${prefix}.hashtags must be an array of strings`);
+      scriptErrors.push(`${prefix}.hashtags must be an array of strings`);
     } else {
       for (let j = 0; j < script.hashtags.length; j += 1) {
         const tag = script.hashtags[j];
         if (!isNonEmptyCleanString(tag)) {
-          errors.push(`${prefix}.hashtags[${j}] must be a non-empty string`);
+          scriptErrors.push(`${prefix}.hashtags[${j}] must be a non-empty string`);
         } else {
-          checkNoEmEnDash(tag, `${prefix}.hashtags[${j}]`, errors);
+          checkNoEmEnDash(tag, `${prefix}.hashtags[${j}]`, scriptErrors);
           normalizedHashtags.push(tag.trim());
         }
       }
+    }
+
+    if (scriptErrors.length > 0) {
+      errors.push(...scriptErrors);
+      continue;
+    }
+
+    if (unlabeledSlash10Fields.length > 0) {
+      const safeId =
+        typeof script.id === 'string' ? sanitizeText(script.id.trim(), 80) : '';
+      warnings.push(
+        `Skipped ${prefix}${safeId ? ` (${safeId})` : ''}: ${unlabeledSlash10Fields.join(', ')} contains standalone /10 text`
+      );
+      continue;
     }
 
     normalizedScripts.push({
@@ -654,6 +685,16 @@ export function validateDailyShortsPack(payload, options = {}) {
     return { ok: false, errors };
   }
 
+  if (payload.scripts.length > 0 && normalizedScripts.length === 0) {
+    return {
+      ok: false,
+      errors:
+        warnings.length > 0
+          ? warnings
+          : ['all scripts in pack were skipped'],
+    };
+  }
+
   const normalizedPack = {
     schemaVersion:
       typeof payload.schemaVersion === 'string'
@@ -674,7 +715,7 @@ export function validateDailyShortsPack(payload, options = {}) {
     scripts: normalizedScripts,
   };
 
-  return { ok: true, pack: normalizedPack };
+  return { ok: true, pack: normalizedPack, warnings };
 }
 
 /**
@@ -1048,6 +1089,9 @@ export async function runDailyShorts(options, deps = {}) {
     url,
     pack: validation.pack,
     output,
+    ...(validation.warnings.length > 0
+      ? { warnings: validation.warnings }
+      : {}),
     ...(outPath ? { outPath } : {}),
   };
 }
@@ -1103,6 +1147,12 @@ async function main() {
     console.error(result.error);
     process.exitCode = result.exitCode;
     return;
+  }
+
+  if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+    for (const warning of result.warnings) {
+      console.error(warning);
+    }
   }
 
   if (result.outPath) {

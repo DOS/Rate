@@ -951,7 +951,7 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     });
     const rawBrandsLen = rawCtx.filters?.brands?.length ?? 0;
     assert.ok(rawBrandsLen > 120, `expected >120 chars, got ${rawBrandsLen}`);
-    assert.match(getAssistantQuickPrompts(rawCtx)[0], /Apple, Samsung \+18|Apple, Samsung \+20/);
+    assert.match(getAssistantQuickPrompts(rawCtx)[0], /Apple, Samsung \+20\b/);
 
     const reqCtx = toAssistantRequestPageContext(rawCtx);
     const reqBrands = reqCtx.filters?.brands ?? '';
@@ -992,5 +992,59 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
       filters: unsafeOnly,
     });
     assert.equal(Object.hasOwn(strippedCtx, 'filters'), false);
+  });
+
+  it('preserves the +N suffix when truncating long brand names', () => {
+    const longFirstTwo = [
+      'Google Pixel',
+      'Sony Xperia',
+      'Apple',
+      'Samsung',
+      'Xiaomi',
+      'OnePlus',
+      'Motorola',
+      'Nothing',
+      'Realme',
+      'Honor',
+      'Huawei',
+      'Oppo',
+    ].join(',');
+    const prompts = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: `?brands=${encodeURIComponent(longFirstTwo)}`,
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(prompts, 'en/category/long-brand-names-plus-10');
+    assert.match(prompts[0], /Google Pixel, Sony.*\+10\b/);
+
+    const veryLongFirstTwo = [
+      'International Brand One',
+      'Global Manufacturer Two',
+      'Apple',
+      'Samsung',
+      'Xiaomi',
+      'OnePlus',
+      'Motorola',
+      'Nothing',
+      'Realme',
+      'Honor',
+      'Huawei',
+      'Oppo',
+    ].join(',');
+    const veryLongPrompts = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: `?brands=${encodeURIComponent(veryLongFirstTwo)}`,
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(
+      veryLongPrompts,
+      'en/category/very-long-brand-names-plus-10'
+    );
+    assert.match(veryLongPrompts[0], /\.\.\. \+10\b/);
+    assert.doesNotMatch(veryLongPrompts[0], /,\.\.\./);
   });
 });
