@@ -355,6 +355,82 @@ describe('GET /api/v1/rate/ai-digest route + proxy + OpenAPI parity (DOS/Rate#59
     );
   });
 
+  it('answers 200 JSON shorts pack when format=shorts in vi and en (DOS/Rate#7121)', async () => {
+    await withStubbedRoute(
+      async () => HEALTHY_RESULT,
+      async (route) => {
+        for (const locale of ['vi', 'en'] as const) {
+          const res = await route.GET(
+            new NextRequest(`${BASE_URL}?format=shorts&locale=${locale}`, {
+              headers: {
+                accept: 'text/markdown',
+                'x-forwarded-for': '203.0.113.80',
+              },
+            })
+          );
+          assert.equal(res.status, 200);
+          assert.match(
+            res.headers.get('content-type') ?? '',
+            /^application\/json;\s*charset=utf-8$/i
+          );
+          assert.equal(
+            res.headers.get('cache-control'),
+            'public, s-maxage=300, stale-while-revalidate=600'
+          );
+          assert.equal(res.headers.get('vary'), 'Accept');
+          assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+          assert.equal(res.headers.get('access-control-allow-origin'), '*');
+          assert.equal(res.headers.get('ratelimit-limit'), '60');
+          assert.equal(res.headers.get('ratelimit-remaining'), '60');
+          assert.equal(res.headers.get('x-markdown-tokens'), null);
+          assert.ok(res.headers.get('x-rate-data-freshness'));
+
+          const text = await res.text();
+          assert.equal(EM_EN_DASH_RE.test(text), false);
+          assert.equal(TEN_POINT_RE.test(text), false);
+
+          const body = JSON.parse(text) as {
+            schemaVersion: string;
+            format: string;
+            locale: string;
+            generatedAt: string | null;
+            ratingScale: string;
+            scripts: Array<{
+              id: string;
+              verdictType: string;
+              durationSec: number;
+              title: string;
+              hook: string;
+              beats: Array<{ timeRange: string; text: string }>;
+              cta: string;
+              hashtags: string[];
+              productSlug: string;
+              canonicalUrl: string;
+              observedAt: string | null;
+            }>;
+          };
+          assert.equal(body.schemaVersion, '1.0');
+          assert.equal(body.format, 'shorts');
+          assert.equal(body.locale, locale);
+          assert.equal(body.generatedAt, '2026-12-28T02:00:00.000Z');
+          assert.equal(body.ratingScale, '5-star');
+          assert.equal(body.scripts.length, 3);
+          assert.deepEqual(
+            body.scripts.map((s) => s.verdictType),
+            ['fake_sale_alert', 'real_deal', 'price_check']
+          );
+          for (const script of body.scripts) {
+            assert.ok(script.durationSec >= 30 && script.durationSec <= 45);
+            assert.ok(script.beats.length >= 3 && script.beats.length <= 4);
+            assert.ok(script.canonicalUrl.startsWith('https://rate.vn/'));
+            assert.equal(/rate\.vn/i.test(script.hook), false);
+            assert.equal(/rate\.vn/i.test(script.cta), false);
+          }
+        }
+      }
+    );
+  });
+
   it('negotiates 200 Markdown via Accept: text/markdown when format query param is omitted (DOS/Rate#7005)', async () => {
     await withStubbedRoute(
       async () => HEALTHY_RESULT,

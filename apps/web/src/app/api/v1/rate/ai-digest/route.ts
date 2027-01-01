@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { buildAiDailyShortsPack } from '@/lib/ai-daily-shorts';
 import {
   buildAiDigestPayload,
   formatAiDigestMarkdown,
@@ -444,7 +445,7 @@ export async function OPTIONS() {
 }
 
 /**
- * GET /api/v1/rate/ai-digest?format=json|markdown&locale=vi|en&category=<slug>&limit=1..20&officialOnly=true|false&platform=<slug|all>&minTrust=0..100
+ * GET /api/v1/rate/ai-digest?format=json|markdown|shorts&locale=vi|en&category=<slug>&limit=1..20&officialOnly=true|false&platform=<slug|all>&minTrust=0..100
  * Lightweight, cacheable, machine-readable digest of verified genuine deals,
  * fake-sale traps, cross-platform price spreads, and category counts for RAG
  * pipelines and AI agents.
@@ -496,7 +497,7 @@ async function handleAiDigestGet(
     if (!format) {
       return buildErrorResponse(
         400,
-        'Invalid format parameter. Expected json or markdown.',
+        'Invalid format parameter. Expected json, markdown, or shorts.',
         'INVALID_FORMAT',
         rateLimitCheck
       );
@@ -679,6 +680,17 @@ async function handleAiDigestGet(
           'Content-Type': 'text/markdown; charset=utf-8',
           'X-Markdown-Tokens': String(tokenEstimate),
           'X-Robots-Tag': 'noindex',
+        },
+      });
+    }
+
+    if (format === 'shorts') {
+      const shortsPack = buildAiDailyShortsPack(digest);
+      return NextResponse.json(shortsPack, {
+        status: 200,
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json; charset=utf-8',
         },
       });
     }

@@ -191,7 +191,7 @@
   .mca,
   .mca:hover {
     border-color: var(--rate-brand);
-    background: var(--rate-brand-bg);
+    background: var(--rate-brand);
     color: var(--rate-brand-fg);
   }
 
