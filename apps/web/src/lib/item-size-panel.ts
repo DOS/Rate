@@ -49,7 +49,7 @@ export interface ItemSizeStripContext {
 }
 
 /** More sizes than this load on demand (every multi-size Item lazy-loads off-screen sizes, DOS/Rate#7074). */
-const LAZY_ITEM_SIZES_ABOVE = 1;
+export const LAZY_ITEM_SIZES_ABOVE = 1;
 /** Or when the other sizes' panel data would add about this many bytes. */
 const LAZY_ITEM_PANEL_BYTES = 150_000;
 

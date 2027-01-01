@@ -1844,6 +1844,7 @@ export default async function Home({
                 {quickCompareSlugs.length >= 2 && (
                   <IntentLink
                     href={`/compare?cat=smartphones&slugs=${quickCompareSlugs.join(',')}`}
+                    rel="nofollow"
                     data-slot="link"
                   >
                     <HomeIcon name="arrowLeftRight" />

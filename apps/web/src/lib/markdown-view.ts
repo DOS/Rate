@@ -5072,6 +5072,9 @@ export function renderChainsDirectoryMarkdown(
       '| --- | --- | --- | --- |'
     );
     for (const sector of cleanSectors) {
+      // Intentionally preserved (DOS/Rate#7093): no non-query sector route
+      // exists (/chains/[slug] is for brand profiles), Canonical URL is already
+      // /chains, and markdown-view.test.ts mandates ?sector=fnb.
       const filterUrl = `${CANONICAL_RATE_ORIGIN}/chains?sector=${encodeURIComponent(sector.sectorSlug)}`;
       lines.push(
         `| ${sector.sectorName} | ${formatRatingCount(sector.chainCount, locale)} | ${formatRatingCount(sector.branchCount, locale)} | ${filterUrl} |`

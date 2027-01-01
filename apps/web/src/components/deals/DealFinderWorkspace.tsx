@@ -315,6 +315,39 @@ export interface CategoryFetchStateUpdate {
   >;
   readonly transientRadar: CrossPlatformDealRadarResponse | null;
   readonly rowsFailed: boolean;
+  readonly radarFailed: boolean;
+}
+
+export type CategoryRadarFailedKeyEvent =
+  | { readonly type: 'category_change' }
+  | { readonly type: 'retry' }
+  | { readonly type: 'fetch_start' }
+  | { readonly type: 'fetch_success' }
+  | { readonly type: 'fetch_failure' };
+
+/**
+ * Transitions `categoryRadarFailedKey` independently of product rows: sets on
+ * radar failure for the active category key, clears on category change, retry,
+ * fetch start, or success, and avoids clearing a different category's key
+ * during async races (DOS/Rate#7091).
+ */
+export function resolveCategoryRadarFailedKey(
+  prevFailedKey: string | null,
+  activeCategoryKey: string,
+  event: CategoryRadarFailedKeyEvent
+): string | null {
+  switch (event.type) {
+    case 'category_change':
+      return prevFailedKey !== null && prevFailedKey !== activeCategoryKey
+        ? null
+        : prevFailedKey;
+    case 'retry':
+    case 'fetch_start':
+    case 'fetch_success':
+      return prevFailedKey === activeCategoryKey ? null : prevFailedKey;
+    case 'fetch_failure':
+      return activeCategoryKey !== '' ? activeCategoryKey : null;
+  }
 }
 
 /**
@@ -337,10 +370,34 @@ export function shouldShowCategoryLoadingSkeleton(state: {
 }
 
 /**
+ * Decides whether `/deals` replaces the empty ranked-grid slot with the
+ * radar-unavailable card instead of a false campaign-empty message, avoiding
+ * duplicate retry cards with the top radar banner (DOS/Rate#7091).
+ */
+export function shouldShowCategoryRadarUnavailable(state: {
+  readonly isRankedEmpty: boolean;
+  readonly isLoadingSkeleton: boolean;
+  readonly isRowsFailed: boolean;
+  readonly isRadarFailed: boolean;
+  readonly campaignFilter: SeasonalSaleFilterMode;
+  readonly hasBaseDeals: boolean;
+}): boolean {
+  return (
+    state.isRankedEmpty &&
+    !state.isLoadingSkeleton &&
+    !state.isRowsFailed &&
+    state.isRadarFailed &&
+    state.campaignFilter !== 'all' &&
+    state.hasBaseDeals
+  );
+}
+
+/**
  * Updates cached category rows and Deal Radar independently so a radar 503
  * never discards valid category products, degraded `no-store` radar payloads
- * stay transient (never pinned long-term), and failed row fetches surface a
- * retryable error state instead of false empty results (DOS/Rate#7075).
+ * stay transient (never pinned long-term), and failed row or radar fetches
+ * surface retryable error states instead of false empty results
+ * (DOS/Rate#7075, DOS/Rate#7091).
  */
 export function resolveCategoryFetchState(
   key: string,
@@ -353,6 +410,7 @@ export function resolveCategoryFetchState(
   let radarCache = prevRadarCache;
   let transientRadar: CrossPlatformDealRadarResponse | null = null;
   let rowsFailed = false;
+  let radarFailed = false;
 
   if (rowsRes !== null) {
     if (rowsRes.ok) {
@@ -364,13 +422,17 @@ export function resolveCategoryFetchState(
     }
   }
 
-  if (radarRes !== null && radarRes.ok && radarRes.radar !== null) {
-    if (radarRes.cacheable) {
-      const next = new Map(prevRadarCache);
-      next.set(key, radarRes.radar);
-      radarCache = next;
+  if (radarRes !== null) {
+    if (radarRes.ok && radarRes.radar !== null) {
+      if (radarRes.cacheable) {
+        const next = new Map(prevRadarCache);
+        next.set(key, radarRes.radar);
+        radarCache = next;
+      } else {
+        transientRadar = radarRes.radar;
+      }
     } else {
-      transientRadar = radarRes.radar;
+      radarFailed = true;
     }
   }
 
@@ -379,6 +441,7 @@ export function resolveCategoryFetchState(
     radarCache,
     transientRadar,
     rowsFailed,
+    radarFailed,
   };
 }
 
@@ -540,6 +603,9 @@ export default function DealFinderWorkspace({
   const [categoryRowsFailedKey, setCategoryRowsFailedKey] = useState<
     string | null
   >(null);
+  const [categoryRadarFailedKey, setCategoryRadarFailedKey] = useState<
+    string | null
+  >(null);
   const [categoryFetchPendingKey, setCategoryFetchPendingKey] = useState<
     string | null
   >(null);
@@ -547,6 +613,8 @@ export default function DealFinderWorkspace({
     string | null
   >(null);
   const [categoryRetryNonce, setCategoryRetryNonce] = useState<number>(0);
+  const [categoryRadarRetryNonce, setCategoryRadarRetryNonce] =
+    useState<number>(0);
   const radarStoreDetailsRef = useRef<HTMLDetailsElement | null>(null);
   const radarStoreSummaryRef = useRef<HTMLElement | null>(null);
 
@@ -564,6 +632,8 @@ export default function DealFinderWorkspace({
       : null;
   const isCategoryRowsFailed =
     categoryCacheKey !== '' && categoryRowsFailedKey === categoryCacheKey;
+  const isCategoryRadarFailed =
+    categoryCacheKey !== '' && categoryRadarFailedKey === categoryCacheKey;
   const isCategoryFetchPending =
     categoryCacheKey !== '' && categoryFetchPendingKey === categoryCacheKey;
   const isCategoryRadarPending =
@@ -650,8 +720,18 @@ export default function DealFinderWorkspace({
     locale,
   ]);
 
+  useEffect(() => {
+    setCategoryRadarFailedKey((prev) =>
+      resolveCategoryRadarFailedKey(prev, categoryCacheKey, {
+        type: 'category_change',
+      })
+    );
+  }, [categoryCacheKey]);
+
   // Independent Deal Radar fetch keyed only on radar cache state and retry
-  // nonce so rows settling or failing never refetches radar (DOS/Rate#7081).
+  // nonces so rows settling or failing never refetches radar, and failing or
+  // retrying radar never wipes or refetches product rows (DOS/Rate#7081,
+  // DOS/Rate#7091).
   useEffect(() => {
     const needRadar =
       cachedCategoryRadar === undefined && activeTransientRadar === null;
@@ -666,6 +746,11 @@ export default function DealFinderWorkspace({
     }
     const controller = new AbortController();
     setCategoryRadarPendingKey(categoryCacheKey);
+    setCategoryRadarFailedKey((prev) =>
+      resolveCategoryRadarFailedKey(prev, categoryCacheKey, {
+        type: 'fetch_start',
+      })
+    );
     void fetchDealRadarForCategory(categoryFilter, locale, {
       signal: controller.signal,
     }).then((radarRes) => {
@@ -691,11 +776,27 @@ export default function DealFinderWorkspace({
               radarRes
             ).radarCache
         );
+        setCategoryRadarFailedKey((prev) =>
+          resolveCategoryRadarFailedKey(prev, categoryCacheKey, {
+            type: 'fetch_success',
+          })
+        );
       } else if (preview.transientRadar !== null) {
         setTransientCategoryRadar({
           key: categoryCacheKey,
           radar: preview.transientRadar,
         });
+        setCategoryRadarFailedKey((prev) =>
+          resolveCategoryRadarFailedKey(prev, categoryCacheKey, {
+            type: 'fetch_success',
+          })
+        );
+      } else if (preview.radarFailed) {
+        setCategoryRadarFailedKey((prev) =>
+          resolveCategoryRadarFailedKey(prev, categoryCacheKey, {
+            type: 'fetch_failure',
+          })
+        );
       }
     });
 
@@ -711,6 +812,7 @@ export default function DealFinderWorkspace({
     cachedCategoryRadar,
     activeTransientRadar,
     categoryRetryNonce,
+    categoryRadarRetryNonce,
     locale,
   ]);
 
@@ -1496,6 +1598,21 @@ export default function DealFinderWorkspace({
     closeFilterSheet();
   };
 
+  const showCategoryLoadingSkeleton = shouldShowCategoryLoadingSkeleton({
+    isRowsPending: isCategoryFetchPending,
+    isRadarPending: isCategoryRadarPending,
+    isRowsFailed: isCategoryRowsFailed,
+    campaignFilter,
+  });
+  const showRadarUnavailableCard = shouldShowCategoryRadarUnavailable({
+    isRankedEmpty: rankedDeals.length === 0,
+    isLoadingSkeleton: showCategoryLoadingSkeleton,
+    isRowsFailed: isCategoryRowsFailed,
+    isRadarFailed: isCategoryRadarFailed,
+    campaignFilter,
+    hasBaseDeals: baseRankedDeals.length > 0,
+  });
+
   return (
     <div>
       <Suspense fallback={null}>
@@ -1613,6 +1730,38 @@ export default function DealFinderWorkspace({
           </div>
         )}
       </Card>
+
+      {isCategoryRadarFailed && !showRadarUnavailableCard && (
+        <Card
+          role="status"
+          aria-live="polite"
+          data-testid="deals-category-radar-error"
+          className="rate-card mb-[12px] flex flex-wrap items-center justify-between gap-[12px] p-[12px] sm:mb-[16px] md:px-[16px]"
+        >
+          <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+            {locale === 'vi'
+              ? 'Không thể tải dữ liệu radar danh mục lúc này.'
+              : 'Could not load category deal radar right now.'}
+          </p>
+          <Button
+            type="button"
+            variant="outline-primary"
+            size="sm"
+            className="min-h-[44px] shrink-0 sm:min-h-9"
+            data-testid="deals-category-radar-retry-btn"
+            onClick={() => {
+              setCategoryRadarFailedKey((prev) =>
+                resolveCategoryRadarFailedKey(prev, categoryCacheKey, {
+                  type: 'retry',
+                })
+              );
+              setCategoryRadarRetryNonce((n) => n + 1);
+            }}
+          >
+            {locale === 'vi' ? 'Thử lại radar' : 'Retry radar'}
+          </Button>
+        </Card>
+      )}
 
       {/* Live Cross-Platform Deal & Fake-Sale Trap Radar (promoted above the fold) */}
       {safeDealRadar &&
@@ -2215,12 +2364,7 @@ export default function DealFinderWorkspace({
 
       {/* Ranked Deals Grid */}
       {rankedDeals.length === 0 ? (
-        shouldShowCategoryLoadingSkeleton({
-          isRowsPending: isCategoryFetchPending,
-          isRadarPending: isCategoryRadarPending,
-          isRowsFailed: isCategoryRowsFailed,
-          campaignFilter,
-        }) ? (
+        showCategoryLoadingSkeleton ? (
           <Card
             className="rate-card p-[24px] sm:p-[32px]"
             aria-busy="true"
@@ -2252,12 +2396,63 @@ export default function DealFinderWorkspace({
               wrap
               className="min-h-[44px] sm:min-h-9"
               onClick={() => {
-                setCategoryRowsFailedKey(null);
+                setCategoryRowsFailedKey((prev) =>
+                  prev === categoryCacheKey ? null : prev
+                );
+                setCategoryRadarFailedKey((prev) =>
+                  resolveCategoryRadarFailedKey(prev, categoryCacheKey, {
+                    type: 'retry',
+                  })
+                );
                 setCategoryRetryNonce((n) => n + 1);
               }}
             >
               {locale === 'vi' ? 'Thử lại' : 'Retry'}
             </Button>
+          </Card>
+        ) : showRadarUnavailableCard ? (
+          <Card
+            className="rate-card p-[32px] text-center sm:p-[48px]"
+            data-testid="deals-category-radar-unavailable"
+          >
+            <p className="mb-[16px]! text-[14px]! leading-[1.6]! text-fg-secondary!">
+              {locale === 'vi'
+                ? 'Chưa thể lọc theo chiến dịch vì dữ liệu radar danh mục đang tạm gián đoạn.'
+                : 'Cannot filter by campaign because category deal radar is temporarily unavailable.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-[8px]">
+              <Button
+                type="button"
+                variant="outline-primary"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                onClick={() => {
+                  setCategoryRadarFailedKey((prev) =>
+                    resolveCategoryRadarFailedKey(prev, categoryCacheKey, {
+                      type: 'retry',
+                    })
+                  );
+                  setCategoryRadarRetryNonce((n) => n + 1);
+                }}
+              >
+                {locale === 'vi' ? 'Thử lại radar' : 'Retry radar'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                onClick={() => {
+                  pendingUrlApplyKeyRef.current = null;
+                  focusCardIndex.current = 0;
+                  applyUrlState(resolveDealsResetState(urlState, true));
+                }}
+              >
+                {t('campaignResetBtn')}
+              </Button>
+            </div>
           </Card>
         ) : (
           <Card className="rate-card p-[32px] text-center sm:p-[48px]">

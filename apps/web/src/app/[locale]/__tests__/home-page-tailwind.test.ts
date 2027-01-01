@@ -1380,6 +1380,12 @@ async function main() {
         );
       }
 
+      assert.match(
+        html,
+        /<a\b[^>]*href="\/compare\?cat=smartphones&amp;slugs=[^"]*"[^>]*rel="nofollow"|<a\b[^>]*rel="nofollow"[^>]*href="\/compare\?cat=smartphones&amp;slugs=[^"]*"/,
+        `${locale}: homepage quick-compare link must emit rel="nofollow" (DOS/Rate#7093)`
+      );
+
       for (const cls of extractHtmlAttrValues(html, 'class')) {
         const normalized = normalizeOutOfScopeChildClasses(cls);
         if (normalized !== null) {

@@ -39,6 +39,7 @@ import {
 import { resolveListingPriceCurrency } from '@/lib/listing-price-currency';
 import { toFormatLocale } from '@/lib/locale-format';
 import type { SupportedRateLocale } from '@/lib/rate-i18n';
+import { buildOfferStoreBrandMap } from '@/lib/store-brands';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -1098,6 +1099,7 @@ export function ItemSizeOffers({ data }: { data: ItemSizePanelData }) {
           offers={data.offers}
           byOffer={data.priceHistory.byOffer}
           radarSignal={data.radarSignal}
+          storeBrandByPlatform={buildOfferStoreBrandMap(data.offers)}
         />
       )}
     </>

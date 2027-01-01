@@ -6,6 +6,12 @@ export interface StoreBrandMeta {
   readonly isMarketplace: boolean;
 }
 
+export interface StoreBrandTile {
+  readonly key: string;
+  readonly monogram: string;
+  readonly badgeClass: string;
+}
+
 export interface StoreDisplayLabel {
   readonly brand: StoreBrandMeta;
   readonly storeLabel: string;
@@ -430,4 +436,37 @@ export function formatStoreDisplayLabel(
       ? `${brand.label} - ${cleanedMerchant}`
       : brand.label,
   };
+}
+
+/**
+ * Builds a platform -> compact store-brand tile lookup map for client offer
+ * explorers, skipping empty, non-string, duplicate, and prototype-polluting keys.
+ */
+export function buildOfferStoreBrandMap(
+  offers: readonly { readonly platform?: unknown }[]
+): Record<string, StoreBrandTile> {
+  const map: Record<string, StoreBrandTile> = {};
+  if (!Array.isArray(offers)) return map;
+  for (let i = 0; i < offers.length; i += 1) {
+    if (!Object.hasOwn(offers, i)) continue;
+    const offer = offers[i];
+    if (!offer || typeof offer !== 'object') continue;
+    const p = Object.hasOwn(offer, 'platform') ? offer.platform : undefined;
+    if (
+      typeof p !== 'string' ||
+      !p ||
+      UNSAFE_KEYS.has(p.toLowerCase()) ||
+      Object.hasOwn(Object.prototype, p) ||
+      Object.hasOwn(map, p)
+    ) {
+      continue;
+    }
+    const b = resolveStoreBrand(p);
+    map[p] = {
+      key: b.key,
+      monogram: b.monogram,
+      badgeClass: b.badgeClass,
+    };
+  }
+  return map;
 }
