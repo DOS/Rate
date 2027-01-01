@@ -85,7 +85,9 @@ Legacy Chrome Web Store API v1.1 closed to new publisher registrations on Decemb
 
 > Initial item creation, Store Listing text, screenshots, and Privacy declarations must be completed manually once in the Chrome Web Store Developer Dashboard before API uploads can update the item.
 
-### Required GitHub Repository Secrets
+### Required GitHub Environment Secrets (`chrome-web-store`)
+
+Store all 5 `CWS_*` credentials below as **`chrome-web-store` GitHub Environment secrets** (NOT repository secrets). The `chrome-web-store` environment enforces a `main`-only deployment branch policy on GitHub so non-`main` branches cannot access these secrets.
 
 | Secret name | Format | Where to get it |
 | :--- | :--- | :--- |
@@ -102,7 +104,7 @@ Legacy Chrome Web Store API v1.1 closed to new publisher registrations on Decemb
 3. Configure the **OAuth consent screen** and add the Chrome Web Store publisher Google account as an authorized user (if in testing mode). Publish the consent screen to production to avoid 7-day refresh-token expiry.
 4. Create an **OAuth 2.0 Client ID** (Application type: Desktop app or Web application with `http://127.0.0.1` / redirect URI) and note the Client ID and Client Secret.
 5. Complete a one-time OAuth authorization code flow requesting scope `https://www.googleapis.com/auth/chromewebstore` with `access_type=offline` and `prompt=consent`, then exchange the authorization code at `https://oauth2.googleapis.com/token` to obtain `refresh_token`.
-6. Store all 5 values above as GitHub Actions repository secrets in `DOS/Rate` (never commit them to git or print them in logs).
+6. Store all 5 values above as `chrome-web-store` GitHub Environment secrets (NOT repository secrets) in `DOS/Rate` (never commit them to git or print them in logs).
 
 ### Running the Workflow
 
@@ -111,4 +113,4 @@ Legacy Chrome Web Store API v1.1 closed to new publisher registrations on Decemb
    - `dry_run: true`: builds, packages, uploads the ZIP + `SHA256SUMS.txt` artifact, and validates ZIP path/header without making any OAuth or CWS API calls.
    - `mode: draft`: uploads the package and polls `:fetchStatus` if `uploadState` is `IN_PROGRESS`, without calling `:publish`.
    - `mode: publish` (with `dry_run: false`): uploads, waits for `uploadState: SUCCEEDED`, and submits via `:publish` (`DEFAULT_PUBLISH`).
-3. Optional hardening: attach a GitHub Environment (with required reviewers) to the `publish-cws` job if you want an extra manual approval gate before live runs.
+3. Deployment protection: the `chrome-web-store` GitHub Environment already enforces a `main`-only deployment branch policy server-side on GitHub so non-`main` branches cannot read `CWS_*` secrets. You can optionally add required reviewers to that environment for an extra manual approval gate before live runs.

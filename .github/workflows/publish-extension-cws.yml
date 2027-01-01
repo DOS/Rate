@@ -27,8 +27,10 @@ permissions:
 jobs:
   publish-cws:
     name: Build, Package & Publish to Chrome Web Store (v2)
-    # Restrict publishing strictly to reviewed commits on main so unreviewed
-    # branches or PR refs can never access CWS credentials or upload builds.
+    # The `chrome-web-store` GitHub Environment enforces a `main`-only
+    # deployment branch policy on GitHub so non-main branches cannot access
+    # CWS credentials. Keep the `if` guard as defense-in-depth.
+    environment: chrome-web-store
     if: github.ref == 'refs/heads/main'
     timeout-minutes: 15
     runs-on: ubuntu-latest
