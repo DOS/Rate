@@ -217,6 +217,8 @@ const mcpFlatKeys = [
   'pgPreset29Desc',
   'pgPreset30Title',
   'pgPreset30Desc',
+  'pgPreset31Title',
+  'pgPreset31Desc',
   'pgCopyMarkdownBtn',
   'pgCopyMarkdownDone',
   'pgDownloadMarkdownBtn',
@@ -414,6 +416,8 @@ for (const locale of ['vi'] as const) {
     'pgPreset29Desc',
     'pgPreset30Title',
     'pgPreset30Desc',
+    'pgPreset31Title',
+    'pgPreset31Desc',
     'pgCopyMarkdownBtn',
     'pgCopyMarkdownDone',
     'pgDownloadMarkdownBtn',
@@ -535,6 +539,44 @@ assert.ok(
     playgroundSrc.includes("title: t('pgPreset30Title')") &&
     playgroundSrc.includes("description: t('pgPreset30Desc')"),
   'ApiPlaygroundClient.tsx must declare runnable mcp-origin-verify preset for verify_product_origin'
+);
+
+// DOS/Rate#7135: pgPreset31 documents ai-digest format=shorts JSON pack with 5-star ratings and Rate links.
+for (const locale of ['vi', 'en'] as const) {
+  const title = String(messages[locale]!.pgPreset31Title);
+  const desc = String(messages[locale]!.pgPreset31Desc);
+  assert.ok(
+    desc.includes('format=shorts'),
+    `${locale}.developers.pgPreset31Desc must reference format=shorts`
+  );
+  assert.match(
+    desc,
+    /5-star|5 sao/i,
+    `${locale}.developers.pgPreset31Desc must note 5-star ratings`
+  );
+  assert.ok(
+    desc.includes('Rate'),
+    `${locale}.developers.pgPreset31Desc must reference Rate brand`
+  );
+  assert.equal(
+    /\/10\b|thang 10|10 scale/i.test(`${title} ${desc}`),
+    false,
+    `${locale}.developers.pgPreset31 must not reference 10-point scores`
+  );
+  assert.equal(
+    /[\u2013\u2014]/.test(`${title} ${desc}`),
+    false,
+    `${locale}.developers.pgPreset31 must contain zero em/en-dashes`
+  );
+}
+assert.ok(
+  playgroundSrc.includes("id: 'ai-digest-shorts'") &&
+    playgroundSrc.includes(
+      "path: '/api/v1/rate/ai-digest?format=shorts&limit=3&locale=vi'"
+    ) &&
+    playgroundSrc.includes("title: t('pgPreset31Title')") &&
+    playgroundSrc.includes("description: t('pgPreset31Desc')"),
+  'ApiPlaygroundClient.tsx must declare runnable ai-digest-shorts preset'
 );
 
 // DOS/Rate#2080: developers.ep22Summary and MCP tool copy stay category-agnostic.
