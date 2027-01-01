@@ -128,18 +128,18 @@ Detailed history for Phases 1 to 7 is archived in [`changelog/2026-10-to-11-phas
 
 ## 4. Status On 2027-01-01
 
-- **`main` branch:** `f452108cd24ba34f7e0bb5a8db22bdbc40bbb31b` (Wave 279, Release #203 via `PR #7198`, `2027-01-01`, LIVE on `rate.vn`).
-- **`dev` branch:** Synced with `main` `f452108cd24ba34f7e0bb5a8db22bdbc40bbb31b` (`b442f793` head at promotion); Wave 280 PRs queued on `dev`.
+- **`main` branch:** `4e9e33bc4c68b1bbd42e58d4842c5ce1b0dfe859` (Wave 280, Release #204 via `PR #7205`, `2027-01-01`, LIVE on `rate.vn`).
+- **`dev` branch:** Synced with `main` `4e9e33bc4c68b1bbd42e58d4842c5ce1b0dfe859` (`c1c832b0` head at promotion); Wave 281 PRs queued on `dev`.
 
 ### 4.1. Release History & Archives (Single Source of Truth)
 
 Release notes are recorded **once** in [`CHANGELOG.md`](./CHANGELOG.md) (never duplicated here):
 
-- **Waves 264 to 279 Highlights (`PR #7079` to `PR #7198`, Releases #188-#203):**
+- **Waves 264 to 280 Highlights (`PR #7079` to `PR #7205`, Releases #188-#204):**
   - Closed `#7037` across Releases #188-#192: converted `/deals` and `/compare` to ISR (`revalidate = 600`) with Wave 81 outage guards, trimmed `/leaderboard` RSC payloads, added cancellable `warm-prod-hubs.yml` post-deploy warming (`vi`/`en`), disallowed combinatorial filter crawl traps in `robots.ts`, and hardened PDV lazy panels.
   - Fixed bare `/compare` defaulting to `smartphones` while preserving post-URL-mount user inputs (`#7101`), decluttered `/deals`, `/leaderboard`, `/merchants`, and `/watchlist` headers, and added AI Assistant Playwright E2E coverage with WCAG 2.2 AA fixes (`#7113`, `#5655`).
   - Shipped `ai-digest?format=shorts` (`#7121`) with OpenAPI/`llms.txt`/API Playground preset parity (`#7127`, `#7135`), `--rate-brand-hover` button contrast hardening (`#7128`), `main`-only CWS publish binding (`#7109`), Dependabot override bumps (`#7110`), `/reviewers/[slug]` claim badge overflow fix (`#7134`), and importer ReDoS/KMP test hardening (`#7129`, `#7136`).
-  - Waves 272-279 (Releases #196-#203): unlayered heading styles across `ReviewerProfile.module.css`, `merchant-profile.module.css`, `SpecsSection.module.css`, and `LeaderboardExplorer.module.css` (`#7141`, `#7158`, `#7165`), decluttered `/inspect`, `/businesses`, and `/developers` hero eyebrows (`#7142`), aligned `business-claim.ts` with Production `rate.business_subscriptions` columns plus multi-claim tier selection, shared `merchants.item_id` lookup, and `revalidateTag` invalidation (`#7148`, `#7164`), shipped filter-aware Ask Rate AI quick prompts including deepened `home`/`compare` flows, `trayCategory`/`empty` parity, and `<= 120`-char comma-boundary caps on client and server `sanitizePageContext` for `brands`/`ids`/`slugs` (`#7149`, `#7157`, `#7185`, `#7192`), Shopping Intent Watch delta/freshness helpers wired into `ShoppingIntentPanel.tsx` with `visibilitychange`/`focus` refresh and hidden mobile chip, drawer sort-bar, and watchlist horizontal scrollbars (`#7150`, `#7171`, `#7178`, `#7186`, `#7193`), and deterministic `daily-shorts.mjs` CLI with URL canonicalization, `expectedLocale` check, VI diacritics, `--min-scripts`, and pre-fetch `--min-scripts > --limit` fail-fast (`#7151`, `#7157`, `#7173`, `#7179`).
+  - Waves 272-280 (Releases #196-#204): unlayered heading styles across `ReviewerProfile.module.css`, `merchant-profile.module.css`, `SpecsSection.module.css`, and `LeaderboardExplorer.module.css` (`#7141`, `#7158`, `#7165`), decluttered `/inspect`, `/businesses`, and `/developers` hero eyebrows (`#7142`), aligned `business-claim.ts` with Production `rate.business_subscriptions` columns plus multi-claim tier selection, shared `merchants.item_id` lookup, and `revalidateTag` invalidation (`#7148`, `#7164`), shipped filter-aware Ask Rate AI quick prompts including deepened `home`/`compare` flows, item-aware `watchlist?items=...` and `merchant`/`business` directory prompts, `trayCategory`/`empty` parity, and `<= 120`-char comma-boundary caps on client and server `sanitizePageContext` for `brands`/`ids`/`slugs`/`items` (`#7149`, `#7157`, `#7185`, `#7192`, `#7199`), Shopping Intent Watch delta/freshness helpers wired into `ShoppingIntentPanel.tsx` with `visibilitychange`/`focus` refresh and hidden mobile chip, drawer sort-bar, watchlist, `/smartphones`, and `/merchants` horizontal scrollbars (`#7150`, `#7171`, `#7178`, `#7186`, `#7193`, `#7200`), and deterministic `daily-shorts.mjs` CLI with URL canonicalization, `expectedLocale` check, VI diacritics, `--min-scripts`, and pre-fetch `--min-scripts > --limit` fail-fast (`#7151`, `#7157`, `#7173`, `#7179`).
 - Recent releases (`7.180 -> 7.189`, including Wave 212 AI): [`CHANGELOG.md`](./CHANGELOG.md)
 - Waves 193 to 202 (`7.170 -> 7.179`): [`changelog/2026-12-waves-193-to-202.md`](./changelog/2026-12-waves-193-to-202.md)
 - Waves 123 to 192 (`7.101 -> 7.169`): [`changelog/2026-12-waves-123-to-192.md`](./changelog/2026-12-waves-123-to-192.md)
@@ -175,12 +175,13 @@ The open items below require an owner product decision, external credential/poli
 
 ### 4.3. Active Engineering Queue (2027-01-01)
 
-- **Wave 280 - Active Queue & Release Docs Sync (`DOS/Rate`):**
-  - [#7199](https://github.com/DOS/Rate/issues/7199): Ask Rate AI item-aware watchlist and filter-aware directory quick prompts plus server `items` comma cap.
-  - [#7200](https://github.com/DOS/Rate/issues/7200): Hide `[scrollbar-width:thin]` horizontal scrollbars on `/smartphones` and `/merchants` chip rows.
-  - [#7201](https://github.com/DOS/Rate/issues/7201): Sync `CHANGELOG.md` and `ROADMAP.md` Section 4 through Release #203 (`f452108c`).
+- **Wave 281 - Active Queue & Release Docs Sync (`DOS/Rate`):**
+  - [#7206](https://github.com/DOS/Rate/issues/7206): Stack `/watchlist` saved intent header and action bar to prevent narrow vertical title column.
+  - [#7207](https://github.com/DOS/Rate/issues/7207): Hide final 10 `[scrollbar-width:thin]` horizontal scrollbar rows site-wide plus guard test.
+  - [#7208](https://github.com/DOS/Rate/issues/7208): Align `MAX_WATCHLIST_FILTER_ITEMS` with `COMBO_CART_MAX_ITEMS = 5` and guard `sector`/`type` sentinels.
+  - [#7209](https://github.com/DOS/Rate/issues/7209): Sync `CHANGELOG.md` and `ROADMAP.md` Section 4 through Release #204 (`4e9e33bc`).
 - **Rate Core & Web (`DOS/Rate`):**
-  - Latest release: **Wave 279 (Release #203)** via `PR #7198` -> `main` `f452108cd24ba34f7e0bb5a8db22bdbc40bbb31b`; see [`CHANGELOG.md`](./CHANGELOG.md).
+  - Latest release: **Wave 280 (Release #204)** via `PR #7205` -> `main` `4e9e33bc4c68b1bbd42e58d4842c5ce1b0dfe859`; see [`CHANGELOG.md`](./CHANGELOG.md).
   - Queued cross-repo & owner-approval items:
     - `DOS/Rate-Services#1882` (`vendor/rate` bump unlocking RS apply runbooks for `#3554`, `#3493`, `#3514`, `#3688`, `#4531`, `#4564` [`DOS/Rate-Services#1640`, `#1571`], `#4676`, and `#4699`).
     - `#3575` Google Place IDs dry-run/apply approval (`open`, `ready`).

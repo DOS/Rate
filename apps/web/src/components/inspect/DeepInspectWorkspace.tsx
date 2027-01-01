@@ -3579,7 +3579,7 @@ export default function DeepInspectWorkspace({
           </form>
 
           {/* Sample quick-test pills */}
-          <div className="flex max-w-full min-w-0 flex-nowrap items-center gap-[8px] overflow-x-auto pt-[8px] pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]">
+          <div className="flex max-w-full min-w-0 flex-nowrap items-center gap-[8px] overflow-x-auto pt-[8px] pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]">
             <span className="shrink-0 text-[13px] text-fg-secondary">
               {inspectMode === 'origin'
                 ? t('originSampleLabel')

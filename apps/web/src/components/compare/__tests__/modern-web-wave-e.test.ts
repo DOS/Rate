@@ -547,7 +547,7 @@ describe('Modern Web Wave E - Wave D polish & leaderboard/directory ergonomics (
     ] as const) {
       assert.match(
         src,
-        /snap-x snap-proximity[\s\S]{0,160}data-testid="business-directory-role-filters"/,
+        /snap-x snap-proximity[\s\S]{0,220}data-testid="business-directory-role-filters"/,
         `${label} role filter strip must enable horizontal scroll-snap on mobile`
       );
       assert.match(

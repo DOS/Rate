@@ -3,10 +3,12 @@ import { describe, it } from 'node:test';
 
 import {
   MAX_ASSISTANT_API_FILTER_VALUE_LEN,
+  MAX_WATCHLIST_FILTER_ITEMS,
   extractAssistantPageContext,
   getAssistantQuickPrompts,
   toAssistantRequestPageContext,
 } from '../assistant-context';
+import { COMBO_CART_MAX_ITEMS } from '@/lib/combo-cart-optimizer';
 import {
   AssistantPageContextSchema,
   sanitizePageContext,
@@ -60,6 +62,10 @@ function assertNonRetailPrompts(
 }
 
 describe('Wave 280: State-aware watchlist items and directory quick prompts', () => {
+  it('keeps MAX_WATCHLIST_FILTER_ITEMS aligned with COMBO_CART_MAX_ITEMS', () => {
+    assert.equal(MAX_WATCHLIST_FILTER_ITEMS, COMBO_CART_MAX_ITEMS);
+  });
+
   it('tailors watchlist prompts for 1, 2 (with disambiguation), and 3+ items in EN and VI', () => {
     const enOne = getAssistantQuickPrompts(
       extractAssistantPageContext({
@@ -163,6 +169,27 @@ describe('Wave 280: State-aware watchlist items and directory quick prompts', ()
     );
     assertPromptHygiene(viFive, 'vi/watchlist/5');
     assert.match(viFive[0], /\b5 sản phẩm đang theo dõi\b/);
+
+    // 6+ distinct items cap at COMBO_CART_MAX_ITEMS (5) in both EN and VI.
+    const enSeven = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/watchlist',
+        search: '?items=a,b,c,d,e,f,g',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(enSeven, 'en/watchlist/7-capped');
+    assert.match(enSeven[0], /\b5 watched items\b/);
+
+    const viSix = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/watchlist',
+        search: '?items=a,A,b,c,d,e,f',
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(viSix, 'vi/watchlist/6-dedup-capped');
+    assert.match(viSix[0], /\b5 sản phẩm đang theo dõi\b/);
   });
 
   it('preserves base watchlist prompts for empty/unsafe items and suppresses retail copy for non-retail filters', () => {
@@ -372,6 +399,63 @@ describe('Wave 280: State-aware watchlist items and directory quick prompts', ()
         pathname: '/merchants',
       })
     );
+  });
+
+  it('ignores sector and type sentinel values on merchant and business directories in EN and VI', () => {
+    const sentinelQueries = [
+      '?sector=all',
+      '?type=all',
+      '?sector=tat-ca',
+      '?sector=any&type=none',
+      `?sector=${encodeURIComponent('tất cả')}&type=default`,
+    ];
+
+    for (const locale of ['en', 'vi'] as const) {
+      const merchantBase = getAssistantQuickPrompts({
+        pageType: 'merchant',
+        locale,
+        pathname: '/merchants',
+      });
+      const businessBase = getAssistantQuickPrompts({
+        pageType: 'business',
+        locale,
+        pathname: '/businesses',
+      });
+      const merchantHeading =
+        locale === 'en' ? 'Shop trust lookup' : 'Tra cứu độ uy tín gian hàng';
+      const businessHeading =
+        locale === 'en' ? 'Business Directory' : 'Danh bạ doanh nghiệp';
+
+      for (const search of sentinelQueries) {
+        const merchantPrompts = getAssistantQuickPrompts(
+          extractAssistantPageContext({
+            pathname: `/${locale}/merchants`,
+            search,
+            heading: merchantHeading,
+            locale,
+          })
+        );
+        assertPromptHygiene(
+          merchantPrompts,
+          `${locale}/merchant/sentinel/${search}`
+        );
+        assert.deepEqual(merchantPrompts, merchantBase);
+
+        const businessPrompts = getAssistantQuickPrompts(
+          extractAssistantPageContext({
+            pathname: `/${locale}/businesses`,
+            search,
+            heading: businessHeading,
+            locale,
+          })
+        );
+        assertPromptHygiene(
+          businessPrompts,
+          `${locale}/business/sentinel/${search}`
+        );
+        assert.deepEqual(businessPrompts, businessBase);
+      }
+    }
   });
 
   it('tailors business directory prompts for active filters while leaving empty/unsafe and single-entity intact', () => {

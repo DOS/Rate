@@ -4551,16 +4551,15 @@ export default function ShoppingIntentPanel({
                   data-testid="shopping-intent-saved-item"
                   data-paused={isPaused ? 'true' : 'false'}
                 >
-                  <div className="flex flex-col justify-between gap-[8px] sm:flex-row sm:items-center">
+                  <div
+                    className="flex flex-col gap-[10px]"
+                    data-testid="shopping-intent-saved-header"
+                  >
                     <div
-                      className={
-                        isPaused
-                          ? 'min-w-0 flex-1 opacity-75'
-                          : 'min-w-0 flex-1'
-                      }
+                      className={isPaused ? 'min-w-0 opacity-75' : 'min-w-0'}
                     >
                       <div className="flex flex-wrap items-center gap-[6px]">
-                        <span className="text-[13px] font-semibold text-fg-primary">
+                        <span className="text-[14px] font-semibold leading-snug text-fg-primary">
                           {saved.query}
                         </span>
                         {actionableDeltaCount > 0 && (
@@ -4627,118 +4626,125 @@ export default function ShoppingIntentPanel({
                         </div>
                       )}
                     </div>
-                    <div className="flex shrink-0 flex-wrap gap-[8px]">
-                      <Button
-                        type="button"
-                        variant={isExpanded ? 'outline-primary' : 'outline'}
-                        size="sm"
-                        wrap
-                        aria-expanded={isExpanded}
-                        aria-controls={drawerId}
-                        aria-label={t('intentExpandDealsAria', {
-                          query: saved.query,
-                        })}
-                        onClick={() => handleToggleExpandSaved(saved)}
-                        data-testid="shopping-intent-expand-deals-btn"
-                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                      >
-                        <CatalogUiIcon
-                          name="chevronDown"
-                          aria-hidden="true"
-                          className={
-                            isExpanded
-                              ? 'rotate-180 transition-transform motion-reduce:transition-none'
-                              : 'transition-transform motion-reduce:transition-none'
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[10px]"
+                      data-testid="shopping-intent-saved-actions"
+                    >
+                      <div className="flex flex-wrap items-center gap-[8px]">
+                        <Button
+                          type="button"
+                          variant={isExpanded ? 'outline-primary' : 'outline'}
+                          size="sm"
+                          wrap
+                          aria-expanded={isExpanded}
+                          aria-controls={drawerId}
+                          aria-label={t('intentExpandDealsAria', {
+                            query: saved.query,
+                          })}
+                          onClick={() => handleToggleExpandSaved(saved)}
+                          data-testid="shopping-intent-expand-deals-btn"
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
+                          <CatalogUiIcon
+                            name="chevronDown"
+                            aria-hidden="true"
+                            className={
+                              isExpanded
+                                ? 'rotate-180 transition-transform motion-reduce:transition-none'
+                                : 'transition-transform motion-reduce:transition-none'
+                            }
+                          />
+                          {hasCachedMatches
+                            ? t('intentExpandDealsWithCountBtn', {
+                                count: cachedMatches!.length,
+                              })
+                            : t('intentExpandDealsBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline-primary"
+                          size="sm"
+                          wrap
+                          onClick={() => handleRefreshSaved(saved)}
+                          data-testid="shopping-intent-refresh-saved-btn"
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
+                          {t('intentRefreshSavedBtn')}
+                        </Button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-[8px]">
+                        <Button
+                          type="button"
+                          variant={alertsOn ? 'outline-success' : 'outline'}
+                          size="sm"
+                          wrap
+                          aria-pressed={alertsOn}
+                          aria-label={t('intentAlertsToggleAria', {
+                            query: saved.query,
+                          })}
+                          onClick={() => handleToggleSavedAlerts(saved)}
+                          data-testid="shopping-intent-toggle-alerts-btn"
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
+                          <CatalogUiIcon name="bell" aria-hidden="true" />
+                          {alertsOn
+                            ? t('intentAlertsOnBtn')
+                            : t('intentAlertsOffBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant={isPaused ? 'warning' : 'outline'}
+                          size="sm"
+                          wrap
+                          aria-pressed={isPaused}
+                          aria-label={
+                            isPaused
+                              ? t('intentResumeSavedAria', {
+                                  query: saved.query,
+                                })
+                              : t('intentPauseSavedAria', {
+                                  query: saved.query,
+                                })
                           }
-                        />
-                        {hasCachedMatches
-                          ? t('intentExpandDealsWithCountBtn', {
-                              count: cachedMatches!.length,
-                            })
-                          : t('intentExpandDealsBtn')}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={isPaused ? 'warning' : 'outline'}
-                        size="sm"
-                        wrap
-                        aria-pressed={isPaused}
-                        aria-label={
-                          isPaused
-                            ? t('intentResumeSavedAria', {
-                                query: saved.query,
-                              })
-                            : t('intentPauseSavedAria', {
-                                query: saved.query,
-                              })
-                        }
-                        onClick={() => handleToggleSavedPaused(saved)}
-                        data-testid="shopping-intent-toggle-pause-btn"
-                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                      >
-                        {isPaused
-                          ? t('intentResumeSavedBtn')
-                          : t('intentPauseSavedBtn')}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={alertsOn ? 'outline-success' : 'outline'}
-                        size="sm"
-                        wrap
-                        aria-pressed={alertsOn}
-                        aria-label={t('intentAlertsToggleAria', {
-                          query: saved.query,
-                        })}
-                        onClick={() => handleToggleSavedAlerts(saved)}
-                        data-testid="shopping-intent-toggle-alerts-btn"
-                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                      >
-                        <CatalogUiIcon name="bell" aria-hidden="true" />
-                        {alertsOn
-                          ? t('intentAlertsOnBtn')
-                          : t('intentAlertsOffBtn')}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={isEditing ? 'outline-primary' : 'outline'}
-                        size="sm"
-                        wrap
-                        aria-expanded={isEditing}
-                        aria-controls={editorId}
-                        aria-label={t('intentEditSavedAria', {
-                          query: saved.query,
-                        })}
-                        onClick={() => handleStartEditSaved(saved)}
-                        data-testid="shopping-intent-edit-saved-btn"
-                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                      >
-                        {t('intentEditSavedBtn')}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline-primary"
-                        size="sm"
-                        wrap
-                        onClick={() => handleRefreshSaved(saved)}
-                        data-testid="shopping-intent-refresh-saved-btn"
-                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                      >
-                        {t('intentRefreshSavedBtn')}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        wrap
-                        aria-label={t('intentRemoveSavedAria', {
-                          query: saved.query,
-                        })}
-                        onClick={() => handleRemoveSaved(saved.id)}
-                        data-testid="shopping-intent-remove-saved-btn"
-                        className="min-h-11 motion-reduce:transition-none sm:min-h-9"
-                      >
-                        {t('intentRemoveSavedBtn')}
-                      </Button>
+                          onClick={() => handleToggleSavedPaused(saved)}
+                          data-testid="shopping-intent-toggle-pause-btn"
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
+                          {isPaused
+                            ? t('intentResumeSavedBtn')
+                            : t('intentPauseSavedBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant={isEditing ? 'outline-primary' : 'outline'}
+                          size="sm"
+                          wrap
+                          aria-expanded={isEditing}
+                          aria-controls={editorId}
+                          aria-label={t('intentEditSavedAria', {
+                            query: saved.query,
+                          })}
+                          onClick={() => handleStartEditSaved(saved)}
+                          data-testid="shopping-intent-edit-saved-btn"
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
+                          {t('intentEditSavedBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          wrap
+                          aria-label={t('intentRemoveSavedAria', {
+                            query: saved.query,
+                          })}
+                          onClick={() => handleRemoveSaved(saved.id)}
+                          data-testid="shopping-intent-remove-saved-btn"
+                          className="min-h-11 motion-reduce:transition-none sm:min-h-9"
+                        >
+                          {t('intentRemoveSavedBtn')}
+                        </Button>
+                      </div>
                     </div>
                   </div>
 
