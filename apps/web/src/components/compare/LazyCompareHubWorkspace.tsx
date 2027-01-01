@@ -330,6 +330,72 @@ export function hasNonDefaultCompareHubProps(props: {
   return false;
 }
 
+/**
+ * Normalizes a compare URL query string (`window.location.search` or
+ * `useSearchParams().toString()`) into a canonical key for deduplicating
+ * redundant URL-triggered mount requests on initial deep-link loads.
+ */
+export function normalizeCompareUrlSearchKey(searchInput?: unknown): string {
+  if (typeof searchInput !== 'string') return '';
+  const trimmed = searchInput.trim();
+  if (trimmed.length === 0) return '';
+  const withoutQuestion = trimmed.startsWith('?') ? trimmed.slice(1) : trimmed;
+  if (withoutQuestion.length === 0) return '';
+  const bounded =
+    withoutQuestion.length > MAX_QUERY_LENGTH
+      ? withoutQuestion.slice(0, MAX_QUERY_LENGTH)
+      : withoutQuestion;
+  try {
+    return new URLSearchParams(bounded).toString();
+  } catch {
+    return bounded;
+  }
+}
+
+export interface CompareHubUrlMountRefs {
+  readonly lastHandledUrlSearchKeyRef: { current: string | null };
+  readonly urlMountGenRef: { current: number };
+  readonly suppressReplayRef: { current: boolean };
+}
+
+/**
+ * Claims a URL-driven mount for `searchKey`. Returns the new generation id on
+ * first sight or on a genuine URL change (clearing stale pending facade
+ * interactions), or `null` when the same normalized search key was already
+ * handled (preserving any user typing/toggles captured after the first call).
+ */
+export function claimCompareHubUrlMount(
+  refs: CompareHubUrlMountRefs,
+  pending: PendingCompareHubInteraction,
+  searchKey?: string
+): number | null {
+  const normalizedKey = normalizeCompareUrlSearchKey(searchKey);
+  if (refs.lastHandledUrlSearchKeyRef.current === normalizedKey) {
+    return null;
+  }
+  refs.lastHandledUrlSearchKeyRef.current = normalizedKey;
+  const nextGen = refs.urlMountGenRef.current + 1;
+  refs.urlMountGenRef.current = nextGen;
+  refs.suppressReplayRef.current = true;
+  clearPendingCompareHubInteraction(pending);
+  return nextGen;
+}
+
+/**
+ * Resets URL mount suppression and dedupe key after a chunk-load error for
+ * the latest uncommitted generation so subsequent retries work cleanly.
+ */
+export function releaseFailedCompareHubUrlMount(
+  refs: CompareHubUrlMountRefs,
+  failedUrlGen: number,
+  hasCommitted: boolean
+): void {
+  if (!hasCommitted && refs.urlMountGenRef.current === failedUrlGen) {
+    refs.suppressReplayRef.current = false;
+    refs.lastHandledUrlSearchKeyRef.current = null;
+  }
+}
+
 function readWindowSearch(): string {
   try {
     if (typeof window === 'undefined' || !window.location) return '';
@@ -390,7 +456,9 @@ export function hasSavedCompareTray(
  * Triggers `onMount` if browser history navigation (`popstate`) introduces
  * active compare URL query parameters while the facade is still mounted.
  */
-export function observeComparePopStateMount(onMount: () => void): () => void {
+export function observeComparePopStateMount(
+  onMount: (searchKey: string) => void
+): () => void {
   if (
     typeof window === 'undefined' ||
     typeof window.addEventListener !== 'function'
@@ -399,8 +467,9 @@ export function observeComparePopStateMount(onMount: () => void): () => void {
   }
 
   const handlePopState = () => {
-    if (hasCompareHubUrlParams(readWindowSearch())) {
-      onMount();
+    const search = readWindowSearch();
+    if (hasCompareHubUrlParams(search)) {
+      onMount(search);
     }
   };
 
@@ -1823,13 +1892,13 @@ export type LazyCompareHubWorkspaceProps = ComponentProps<
 export function CompareHubUrlParamsObserver({
   onParamsDetected,
 }: {
-  readonly onParamsDetected: () => void;
+  readonly onParamsDetected: (searchKey: string) => void;
 }) {
   const searchParams = useSearchParams();
   const searchKey = searchParams.toString();
   useEffect(() => {
     if (hasCompareHubUrlParams(searchKey)) {
-      onParamsDetected();
+      onParamsDetected(searchKey);
     }
   }, [searchKey, onParamsDetected]);
   return null;
@@ -1854,6 +1923,7 @@ export function LazyCompareHubWorkspace({
   const deferredMountRef = useRef(false);
   const suppressReplayRef = useRef(false);
   const urlMountGenRef = useRef(0);
+  const lastHandledUrlSearchKeyRef = useRef<string | null>(null);
   const facadeCleanupRef = useRef<(() => void) | null>(null);
   const replayCleanupRef = useRef<(() => void) | null>(null);
   const pendingRef = useRef<PendingCompareHubInteraction>(
@@ -1894,13 +1964,23 @@ export function LazyCompareHubWorkspace({
   }, []);
 
   const requestMount = useCallback(
-    (source: 'interaction' | 'url' = 'interaction') => {
+    (source: 'interaction' | 'url' = 'interaction', searchKey?: string) => {
       let thisUrlGen = 0;
+      const urlMountRefs: CompareHubUrlMountRefs = {
+        lastHandledUrlSearchKeyRef,
+        urlMountGenRef,
+        suppressReplayRef,
+      };
       if (source === 'url') {
-        thisUrlGen = urlMountGenRef.current + 1;
-        urlMountGenRef.current = thisUrlGen;
-        suppressReplayRef.current = true;
-        clearPendingCompareHubInteraction(pendingRef.current);
+        const claimedGen = claimCompareHubUrlMount(
+          urlMountRefs,
+          pendingRef.current,
+          searchKey ?? readWindowSearch()
+        );
+        if (claimedGen === null) {
+          return;
+        }
+        thisUrlGen = claimedGen;
       }
       void loadCompareWorkspace()
         .then(() => {
@@ -1908,21 +1988,24 @@ export function LazyCompareHubWorkspace({
         })
         .catch(() => {
           // Keep the functional SSR facade visible if chunk loading fails.
-          if (
-            source === 'url' &&
-            !hasCommittedRef.current &&
-            urlMountGenRef.current === thisUrlGen
-          ) {
-            suppressReplayRef.current = false;
+          if (source === 'url') {
+            releaseFailedCompareHubUrlMount(
+              urlMountRefs,
+              thisUrlGen,
+              hasCommittedRef.current
+            );
           }
         });
     },
     [commitMount]
   );
 
-  const requestUrlMount = useCallback(() => {
-    requestMount('url');
-  }, [requestMount]);
+  const requestUrlMount = useCallback(
+    (searchKey?: string) => {
+      requestMount('url', searchKey);
+    },
+    [requestMount]
+  );
 
   const requestInteractionMount = useCallback(() => {
     requestMount('interaction');
@@ -1949,7 +2032,7 @@ export function LazyCompareHubWorkspace({
       search
     );
     if (hasNonDefaultInitial || hasCompareHubUrlParams(search)) {
-      requestUrlMount();
+      requestUrlMount(search);
       return;
     }
     if (canRestoreTray && hasSavedCompareTray()) {
