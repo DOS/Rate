@@ -496,6 +496,8 @@ export function buildNextEnv({ supabaseUrl, anonKey, itemModel = false }) {
     // Every page view carries the CSP report endpoint, so the header specs read it on any
     // request; production samples a tenth of the views (DOS/Rate#2239).
     CSP_REPORT_SAMPLE_RATE: '1',
+    // Match Production rate.vn where the AI Assistant sidebar is enabled (DOS/Rate#7113).
+    NEXT_PUBLIC_RATE_ASSISTANT_ENABLED: 'true',
     // --item-model only; read per request by the web app, set for the build too
     // so both agree. The default run sets nothing here.
     ...(itemModel === true ? { RATE_ITEM_MODEL: 'nullable_variant' } : {}),
