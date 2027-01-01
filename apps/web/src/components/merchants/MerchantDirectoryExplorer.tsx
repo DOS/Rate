@@ -966,9 +966,7 @@ function isNonVndCurrencyCode(currency?: string | null): boolean {
   return Boolean(normalized && normalized !== 'VND');
 }
 
-function isNonRetailMerchantEntity(
-  merchant: Record<string, unknown>
-): boolean {
+function isNonRetailMerchantEntity(merchant: Record<string, unknown>): boolean {
   const entityType = readSafeOwnProp(merchant, 'entity_type');
   if (entityType === 'organization' || entityType === 'place') return true;
   if (readSafeOwnProp(merchant, 'is_non_retail') === true) return true;
@@ -2829,7 +2827,7 @@ export default function MerchantDirectoryExplorer({
       </Suspense>
 
       {/* Search-First Lookup & Compact Marketplace Controls */}
-      <Card className="mb-[20px] p-[16px] shadow-xs sm:p-[20px]">
+      <Card className="mb-[12px] p-[12px] shadow-xs sm:p-[16px]">
         <div className="grid grid-cols-1 items-center gap-[12px] md:grid-cols-2 lg:grid-cols-12">
           {/* Search Input */}
           <div className="md:col-span-2 lg:col-span-6">
@@ -3084,20 +3082,10 @@ export default function MerchantDirectoryExplorer({
       </Card>
 
       {/* Section Header (preserves h1 -> h2 -> h3 order across all states) */}
-      <div className="mb-[14px] flex flex-wrap items-center justify-between gap-[10px]">
-        <div>
-          <h2 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-            {isCuratedPreview ? labels.highlightsTitle : labels.resultsTitle}
-          </h2>
-          {isCuratedPreview && matchedCount > cardsToRender.length && (
-            <p className="mt-[2px]! mb-[0px]! text-[13px]! leading-[1.4]! text-fg-secondary!">
-              {t('lookupHighlightsSubtitle', {
-                shown: cardsToRender.length,
-                total: summaryStats.total || matchedCount,
-              })}
-            </p>
-          )}
-        </div>
+      <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[10px]">
+        <h2 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+          {isCuratedPreview ? labels.highlightsTitle : labels.resultsTitle}
+        </h2>
         <div className="flex min-w-0 flex-wrap items-center gap-[8px]">
           {assistantEnabled && (
             <button
@@ -3249,7 +3237,7 @@ export default function MerchantDirectoryExplorer({
         </Card>
       ) : (
         <>
-          <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-2 lg:gap-[24px]">
+          <div className="grid grid-cols-1 gap-[14px] lg:grid-cols-2 lg:gap-[16px]">
             {cardsToRender.map((merchant, cardIndex) => {
               const dosafeDisplay = merchantDirectoryDosafeDisplay(merchant);
               const reviewDisplay =
@@ -3692,7 +3680,7 @@ export default function MerchantDirectoryExplorer({
             })}
           </div>
           {isCuratedPreview && matchedCount > cardsToRender.length ? (
-            <div className="mt-[24px] text-center">
+            <div className="mt-[16px] text-center">
               <Button
                 type="button"
                 variant="outline"
@@ -3711,7 +3699,7 @@ export default function MerchantDirectoryExplorer({
           ) : (
             !isCuratedPreview &&
             matchedCount > visibleMerchants.length && (
-              <div className="mt-[24px] text-center">
+              <div className="mt-[16px] text-center">
                 <Button
                   type="button"
                   variant="outline"

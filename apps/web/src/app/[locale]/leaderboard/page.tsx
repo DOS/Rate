@@ -424,7 +424,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
           {/* Compact Dark Obsidian Header (DOS/Rate#3782) */}
           <section
             data-testid="leaderboard-hero"
-            className="rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-[var(--rate-glass-border)] py-[16px]! text-fg-primary md:py-[20px]!"
+            className="rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-[var(--rate-glass-border)] py-[12px]! text-fg-primary md:py-[16px]!"
             style={{
               background:
                 'linear-gradient(135deg, #0b0d10 0%, #12151a 60%, #191d24 100%)',
@@ -434,7 +434,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
               <nav
                 aria-label={t('breadcrumbAriaLabel')}
                 data-testid="breadcrumb"
-                className="mb-[6px]"
+                className="mb-[4px]"
               >
                 <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                   <li>
@@ -458,7 +458,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
                 </ol>
               </nav>
 
-              <div className="flex flex-col gap-[10px] lg:flex-row lg:items-center lg:justify-between lg:gap-[16px]">
+              <div className="flex flex-col gap-[8px] lg:flex-row lg:items-center lg:justify-between lg:gap-[16px]">
                 <h1 className="m-[0px]! min-w-0 text-[clamp(1.25rem,2vw,1.625rem)]! leading-[1.2]! font-bold! tracking-[-0.02em]! text-fg-primary!">
                   {copy.title}
                 </h1>
@@ -503,7 +503,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
           </section>
 
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
-          <section className="mx-auto mt-[16px] w-full max-w-[1320px] px-[12px] py-[0px]! sm:px-[16px]">
+          <section className="mx-auto mt-[12px] w-full max-w-[1320px] px-[12px] py-[0px]! sm:px-[16px]">
             <LazyLeaderboardHubShell
               categoryCounts={categoryCounts}
               hubPreviews={hubPreviews}

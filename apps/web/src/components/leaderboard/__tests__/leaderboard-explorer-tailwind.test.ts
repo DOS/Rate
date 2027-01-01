@@ -538,7 +538,6 @@ async function main() {
       'data-slot="input"',
       'data-slot="link"',
       'rate-scoreboard-dark',
-      'rate-eyebrow',
       'rate-spec-pill',
       'rate-tap-link',
       'data-testid="leaderboard-weights-bar"',
@@ -556,6 +555,12 @@ async function main() {
         `${locale}: LeaderboardExplorer SSR HTML must include ${expectedHook}`
       );
     }
+
+    assert.equal(
+      html.includes('rate-eyebrow'),
+      false,
+      `${locale}: LeaderboardExplorer SSR must omit redundant stacked rate-eyebrow chrome (#7104)`
+    );
 
     assertNoLegacyBootstrap(
       extractHtmlClasses(html),
