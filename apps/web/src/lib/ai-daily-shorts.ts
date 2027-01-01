@@ -283,6 +283,13 @@ function sanitizeShortText(raw: string, maxLen: number): string {
   return sanitizeAiDigestText(raw, maxLen).replace(EM_EN_DASH_RE, '-');
 }
 
+function shortenLabel(raw: string, maxLen: number): string {
+  const clean = sanitizeShortText(raw, maxLen);
+  if (raw.trim().length <= maxLen) return clean;
+  const lastSpace = clean.lastIndexOf(' ');
+  return lastSpace > Math.floor(maxLen / 2) ? clean.slice(0, lastSpace) : clean;
+}
+
 function makeBeat(timeRange: string, text: string): AiDailyShortBeat {
   const beat = Object.create(null) as AiDailyShortBeat;
   setOwnProperty(beat, 'timeRange', sanitizeShortText(timeRange, 16));
@@ -364,13 +371,14 @@ function buildDealScript(
   const productName =
     sanitizeAiDigestText(safeReadProp(record, 'productName'), 100) ||
     productSlug;
+  const ctaProductName = shortenLabel(productName, 75);
   const brand = sanitizeAiDigestText(safeReadProp(record, 'brand'), 40);
   const platform = sanitizeAiDigestText(
     safeReadProp(record, 'platform'),
-    40
+    24
   ).toLowerCase();
   const merchantName =
-    sanitizeAiDigestText(safeReadProp(record, 'merchantName'), 60) || platform;
+    sanitizeAiDigestText(safeReadProp(record, 'merchantName'), 40) || platform;
   const isOfficialMall = safeReadProp(record, 'isOfficialMall') === true;
   const rawCurrency = safeReadProp(record, 'currency');
   const currency = normalizePriceCurrency(
@@ -427,15 +435,15 @@ function buildDealScript(
 
   if (verdictType === 'fake_sale_alert') {
     const title = isEn
-      ? `Fake sale alert: ${productName}`
-      : `Cảnh báo sale ảo: ${productName}`;
+      ? `Fake sale alert: ${shortenLabel(productName, 90)}`
+      : `Cảnh báo sale ảo: ${shortenLabel(productName, 90)}`;
     const hook = claimedPctText
       ? isEn
-        ? `Stop before buying ${productName} at a claimed -${claimedPctText} off. Rate checked current market offers.`
-        : `Khoan mua ${productName} ghi giảm ${claimedPctText}. Rate đã kiểm tra giá thị trường hiện tại.`
+        ? `Stop before buying ${ctaProductName} at a claimed ${claimedPctText} off. Rate checked current market offers.`
+        : `Khoan mua ${ctaProductName} ghi giảm ${claimedPctText}. Rate đã kiểm tra giá thị trường hiện tại.`
       : isEn
-        ? `Before clicking buy on ${productName}, check what Rate found in current market offers.`
-        : `Trước khi chốt đơn ${productName}, xem nhanh dữ liệu thị trường hiện tại từ Rate.`;
+        ? `Before clicking buy on ${ctaProductName}, check what Rate found in current market offers.`
+        : `Trước khi chốt đơn ${ctaProductName}, xem nhanh dữ liệu thị trường hiện tại từ Rate.`;
 
     const priceBeatParts: string[] = [];
     if (priceText) {
@@ -461,7 +469,9 @@ function buildDealScript(
     }
     if (markupPctText) {
       priceBeatParts.push(
-        isEn ? `(+${markupPctText} inflated)` : `(đội lên ${markupPctText})`
+        isEn
+          ? `(original price is ${markupPctText} above median)`
+          : `(giá gốc cao hơn trung vị ${markupPctText})`
       );
     }
     const priceBeat =
@@ -495,8 +505,8 @@ function buildDealScript(
           : 'Luôn đối chiếu giá gốc với mặt bằng giá hiện tại.';
 
     const cta = isEn
-      ? `Check real market prices for ${productName} on Rate before you buy.`
-      : `Kiểm tra giá thị trường thực của ${productName} trên Rate trước khi mua.`;
+      ? `Check real market prices for ${ctaProductName} on Rate before you buy.`
+      : `Kiểm tra giá thị trường thực của ${ctaProductName} trên Rate trước khi mua.`;
 
     const beats: AiDailyShortBeat[] = [
       makeBeat('0-5s', hook),
@@ -523,23 +533,23 @@ function buildDealScript(
   const isLowestCurrent = verdict === 'lowest_current_price';
   const title = isEn
     ? isLowestCurrent
-      ? `Lowest current price: ${productName}`
-      : `Real deal check: ${productName}`
+      ? `Lowest current price: ${shortenLabel(productName, 90)}`
+      : `Real deal check: ${shortenLabel(productName, 90)}`
     : isLowestCurrent
-      ? `Giá thấp nhất hiện tại: ${productName}`
-      : `Deal giảm thật: ${productName}`;
+      ? `Giá thấp nhất hiện tại: ${shortenLabel(productName, 90)}`
+      : `Deal giảm thật: ${shortenLabel(productName, 90)}`;
 
   const hook = savingsPctText
     ? isEn
       ? isLowestCurrent
-        ? `${productName} is at the lowest current market price, -${savingsPctText} vs median.`
-        : `${productName} is -${savingsPctText} below current market median.`
+        ? `${ctaProductName} is at the lowest current market price, ${savingsPctText} below median.`
+        : `${ctaProductName} is ${savingsPctText} below current market median.`
       : isLowestCurrent
-        ? `${productName} đang có giá thấp nhất hiện tại, thấp hơn ${savingsPctText} so với trung vị.`
-        : `${productName} đang thấp hơn ${savingsPctText} so với giá trung vị hiện tại.`
+        ? `${ctaProductName} đang có giá thấp nhất hiện tại, thấp hơn ${savingsPctText} so với trung vị.`
+        : `${ctaProductName} đang thấp hơn ${savingsPctText} so với giá trung vị hiện tại.`
     : isEn
-      ? `Real deal spotted on ${productName} in current market offers.`
-      : `Phát hiện giá tốt cho ${productName} trên dữ liệu thị trường hiện tại.`;
+      ? `Real deal spotted on ${ctaProductName} in current market offers.`
+      : `Phát hiện giá tốt cho ${ctaProductName} trên dữ liệu thị trường hiện tại.`;
 
   const priceBeatParts: string[] = [];
   if (priceText) {
@@ -591,8 +601,8 @@ function buildDealScript(
         : 'Dữ liệu phản ánh các tin bán hiện tại trên thị trường.';
 
   const cta = isEn
-    ? `Open ${productName} on Rate to compare live offers and ratings.`
-    : `Mở ${productName} trên Rate để so sánh giá bán và đánh giá mới nhất.`;
+    ? `Open ${ctaProductName} on Rate to compare live offers and ratings.`
+    : `Mở ${ctaProductName} trên Rate để so sánh giá bán và đánh giá mới nhất.`;
 
   const beats: AiDailyShortBeat[] = [
     makeBeat('0-5s', hook),
@@ -637,6 +647,7 @@ function buildSpreadScript(
   const productName =
     sanitizeAiDigestText(safeReadProp(record, 'productName'), 100) ||
     productSlug;
+  const ctaProductName = shortenLabel(productName, 75);
   const brand = sanitizeAiDigestText(safeReadProp(record, 'brand'), 40);
   const rawCurrency = safeReadProp(record, 'currency');
   const currency = normalizePriceCurrency(
@@ -690,17 +701,17 @@ function buildSpreadScript(
   const hashtags = buildHashtags('price_check', locale, categorySlug, brand);
 
   const title = isEn
-    ? `Price check: ${productName}`
-    : `So sánh giá: ${productName}`;
+    ? `Price check: ${shortenLabel(productName, 90)}`
+    : `So sánh giá: ${shortenLabel(productName, 90)}`;
 
   const hook =
     spreadPctText && platformCount !== null
       ? isEn
-        ? `Same ${productName}, ${spreadPctText} price gap across ${platformCount} platforms.`
-        : `Cùng là ${productName} nhưng giá chênh ${spreadPctText} qua ${platformCount} sàn.`
+        ? `Same ${ctaProductName}, ${spreadPctText} price gap across ${platformCount} platforms.`
+        : `Cùng là ${ctaProductName} nhưng giá chênh ${spreadPctText} qua ${platformCount} sàn.`
       : isEn
-        ? `Why you should price-check ${productName} across platforms first.`
-        : `Lý do nên so sánh giá ${productName} giữa các sàn trước khi mua.`;
+        ? `Why you should price-check ${ctaProductName} across platforms first.`
+        : `Lý do nên so sánh giá ${ctaProductName} giữa các sàn trước khi mua.`;
 
   const rangeParts: string[] = [];
   if (minPriceText) {
@@ -742,8 +753,8 @@ function buildSpreadScript(
           : `Rate đối chiếu các tin bán hiện tại cạnh nhau.`;
 
   const cta = isEn
-    ? `Compare live offers for ${productName} on Rate before picking a store.`
-    : `So sánh giá bán thực tế của ${productName} trên Rate trước khi chọn nơi mua.`;
+    ? `Compare live offers for ${ctaProductName} on Rate before picking a store.`
+    : `So sánh giá bán thực tế của ${ctaProductName} trên Rate trước khi chọn nơi mua.`;
 
   const beats: AiDailyShortBeat[] = [
     makeBeat('0-5s', hook),

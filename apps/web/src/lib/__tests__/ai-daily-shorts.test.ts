@@ -128,7 +128,7 @@ function createSampleRadar(): CrossPlatformDealRadarResponse {
         savingsVsMedianPct: -25,
         marketOfferCount: 4,
         claimedDiscountPct: 29.2,
-        fakeMarkupPct: 25,
+        fakeMarkupPct: 76.5,
         jreviewsScore10: 9.0,
         ratingSource: 'buyer',
         explanationVi: 'Trap',
@@ -280,6 +280,26 @@ describe('ai-daily-shorts pure generator (DOS/Rate#7121)', () => {
         `expected ${expectedBuyerStar} in fake alert beats`
       );
       assert.ok(
+        fakeAlert.beats.some((b) =>
+          locale === 'vi'
+            ? b.text.includes('giá gốc cao hơn trung vị 76,5%')
+            : b.text.includes('original price is 76.5% above median')
+        ),
+        'fake_sale_alert beat must attribute fakeMarkupPct to the original price vs median'
+      );
+      if (locale === 'en') {
+        assert.equal(
+          /claimed -\d/.test(fakeAlert.hook),
+          false,
+          `avoid double negative in hook: ${fakeAlert.hook}`
+        );
+        assert.equal(
+          /is -\d/.test(realDealNoRating.hook),
+          false,
+          `avoid double negative in hook: ${realDealNoRating.hook}`
+        );
+      }
+      assert.ok(
         realDealWithRating.beats.some((b) =>
           b.text.includes(expectedExpertStar)
         ),
@@ -423,5 +443,29 @@ describe('ai-daily-shorts pure generator (DOS/Rate#7121)', () => {
 
     const nullPack = buildAiDailyShortsPack(null as unknown as AiDigestPayload);
     assert.deepEqual(nullPack.scripts, []);
+  });
+
+  it('does not truncate Vietnamese price_check CTA mid-word for 100-char product names', () => {
+    const longName =
+      'Dien thoai sieu mong cao cap phien ban dac biet mau den titan dung luong 512GB chinh hang Viet Nam ok';
+    assert.ok(longName.length >= 100);
+    const radar = createSampleRadar();
+    radar.genuineDeals = [];
+    radar.fakeSaleTraps = [];
+    radar.priceSpreadLeaders = [
+      {
+        ...radar.priceSpreadLeaders[0]!,
+        productName: longName,
+      },
+    ];
+    const digest = buildAiDigestPayload(radar, { locale: 'vi', limit: 1 });
+    const pack = buildAiDailyShortsPack(digest);
+    const script = pack.scripts[0];
+    assert.ok(script);
+    assertScriptHygiene(script);
+    assert.ok(
+      script.cta.endsWith('trước khi chọn nơi mua.'),
+      `CTA truncated unexpectedly: ${script.cta}`
+    );
   });
 });
