@@ -370,6 +370,29 @@ export function shouldShowCategoryLoadingSkeleton(state: {
 }
 
 /**
+ * Decides whether `/deals` replaces the empty ranked-grid slot with the
+ * radar-unavailable card instead of a false campaign-empty message, avoiding
+ * duplicate retry cards with the top radar banner (DOS/Rate#7091).
+ */
+export function shouldShowCategoryRadarUnavailable(state: {
+  readonly isRankedEmpty: boolean;
+  readonly isLoadingSkeleton: boolean;
+  readonly isRowsFailed: boolean;
+  readonly isRadarFailed: boolean;
+  readonly campaignFilter: SeasonalSaleFilterMode;
+  readonly hasBaseDeals: boolean;
+}): boolean {
+  return (
+    state.isRankedEmpty &&
+    !state.isLoadingSkeleton &&
+    !state.isRowsFailed &&
+    state.isRadarFailed &&
+    state.campaignFilter !== 'all' &&
+    state.hasBaseDeals
+  );
+}
+
+/**
  * Updates cached category rows and Deal Radar independently so a radar 503
  * never discards valid category products, degraded `no-store` radar payloads
  * stay transient (never pinned long-term), and failed row or radar fetches
@@ -1575,6 +1598,21 @@ export default function DealFinderWorkspace({
     closeFilterSheet();
   };
 
+  const showCategoryLoadingSkeleton = shouldShowCategoryLoadingSkeleton({
+    isRowsPending: isCategoryFetchPending,
+    isRadarPending: isCategoryRadarPending,
+    isRowsFailed: isCategoryRowsFailed,
+    campaignFilter,
+  });
+  const showRadarUnavailableCard = shouldShowCategoryRadarUnavailable({
+    isRankedEmpty: rankedDeals.length === 0,
+    isLoadingSkeleton: showCategoryLoadingSkeleton,
+    isRowsFailed: isCategoryRowsFailed,
+    isRadarFailed: isCategoryRadarFailed,
+    campaignFilter,
+    hasBaseDeals: baseRankedDeals.length > 0,
+  });
+
   return (
     <div>
       <Suspense fallback={null}>
@@ -1693,7 +1731,7 @@ export default function DealFinderWorkspace({
         )}
       </Card>
 
-      {isCategoryRadarFailed && (
+      {isCategoryRadarFailed && !showRadarUnavailableCard && (
         <Card
           role="status"
           aria-live="polite"
@@ -2326,12 +2364,7 @@ export default function DealFinderWorkspace({
 
       {/* Ranked Deals Grid */}
       {rankedDeals.length === 0 ? (
-        shouldShowCategoryLoadingSkeleton({
-          isRowsPending: isCategoryFetchPending,
-          isRadarPending: isCategoryRadarPending,
-          isRowsFailed: isCategoryRowsFailed,
-          campaignFilter,
-        }) ? (
+        showCategoryLoadingSkeleton ? (
           <Card
             className="rate-card p-[24px] sm:p-[32px]"
             aria-busy="true"
@@ -2377,9 +2410,7 @@ export default function DealFinderWorkspace({
               {locale === 'vi' ? 'Thử lại' : 'Retry'}
             </Button>
           </Card>
-        ) : isCategoryRadarFailed &&
-          campaignFilter !== 'all' &&
-          baseRankedDeals.length > 0 ? (
+        ) : showRadarUnavailableCard ? (
           <Card
             className="rate-card p-[32px] text-center sm:p-[48px]"
             data-testid="deals-category-radar-unavailable"

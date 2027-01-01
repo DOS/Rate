@@ -37,6 +37,7 @@ import DealFinderWorkspace, {
   resolveCategoryFetchState,
   resolveCategoryRadarFailedKey,
   resolveDealsResetState,
+  shouldShowCategoryRadarUnavailable,
 } from '../DealFinderWorkspace';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -1260,9 +1261,85 @@ function testCategoryDeepLinkMerging() {
     'vi:laptops'
   );
 
+  // Behavioral tests for radar-unavailable card gating (no duplicate retry cards, DOS/Rate#7091).
+  assert.equal(
+    shouldShowCategoryRadarUnavailable({
+      isRankedEmpty: true,
+      isLoadingSkeleton: false,
+      isRowsFailed: false,
+      isRadarFailed: true,
+      campaignFilter: 'genuine_sale_drops',
+      hasBaseDeals: true,
+    }),
+    true
+  );
+  assert.equal(
+    shouldShowCategoryRadarUnavailable({
+      isRankedEmpty: true,
+      isLoadingSkeleton: false,
+      isRowsFailed: false,
+      isRadarFailed: true,
+      campaignFilter: 'all',
+      hasBaseDeals: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowCategoryRadarUnavailable({
+      isRankedEmpty: true,
+      isLoadingSkeleton: false,
+      isRowsFailed: true,
+      isRadarFailed: true,
+      campaignFilter: 'genuine_sale_drops',
+      hasBaseDeals: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowCategoryRadarUnavailable({
+      isRankedEmpty: true,
+      isLoadingSkeleton: false,
+      isRowsFailed: false,
+      isRadarFailed: false,
+      campaignFilter: 'genuine_sale_drops',
+      hasBaseDeals: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowCategoryRadarUnavailable({
+      isRankedEmpty: true,
+      isLoadingSkeleton: true,
+      isRowsFailed: false,
+      isRadarFailed: true,
+      campaignFilter: 'genuine_sale_drops',
+      hasBaseDeals: true,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowCategoryRadarUnavailable({
+      isRankedEmpty: true,
+      isLoadingSkeleton: false,
+      isRowsFailed: false,
+      isRadarFailed: true,
+      campaignFilter: 'genuine_sale_drops',
+      hasBaseDeals: false,
+    }),
+    false
+  );
+
   const workspaceSrc = readFileSync(
     path.join(webSrcDir, 'components/deals/DealFinderWorkspace.tsx'),
     'utf8'
+  );
+  assert.ok(
+    workspaceSrc.includes('isCategoryRadarFailed && !showRadarUnavailableCard'),
+    'DealFinderWorkspace must suppress the top radar banner when the radar-unavailable card is rendered'
+  );
+  assert.ok(
+    workspaceSrc.includes('data-testid="deals-category-radar-unavailable"'),
+    'DealFinderWorkspace must render the radar-unavailable card in the empty campaign grid slot'
   );
   assert.ok(
     workspaceSrc.includes('/api/deals-rows?category='),
