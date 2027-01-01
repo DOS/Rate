@@ -349,6 +349,8 @@
     background: var(--rate-bg-elevated, #1c2026);
     color: var(--rate-fg-secondary, #94a3b8);
     white-space: nowrap;
+    flex-shrink: 0;
+    max-width: 100%;
   }
 
   .pillWarn {
@@ -562,19 +564,6 @@
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border: 0;
-  }
-
-  .sbTitle {
-    font-size: 0.75rem;
-    font-weight: 800;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--rate-fg-secondary, #94a3b8);
-    margin: 0 0 10px;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
   }
 
   .sbRow {
@@ -939,4 +928,31 @@
       overflow-clip-margin: 6px;
     }
   }
+}
+
+/* Unlayered cascade guard (DOS/Rate#7134): legacy style.scss sets unlayered
+   h2 typography (2.5rem >= 1200px, 2.8rem >= 1500px, 22px <= 767px), color,
+   font-weight, and letter-spacing, which outrank rules inside @layer components.
+   Keeping .sbTitle unlayered guarantees compact sidebar headings and prevents
+   the claim badge pill from overflowing the 330px sidebar card. */
+.sbTitle {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rate-fg-secondary, #94a3b8);
+  font-family: var(--body-font-family, inherit);
+  margin: 0 0 10px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sbTitle > span:not(.pill) {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
