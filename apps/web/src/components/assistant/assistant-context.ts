@@ -168,7 +168,11 @@ function sanitizeFilters(
       continue;
     }
     const maxLen =
-      lowerKey === 'brands' ? MAX_BRANDS_FILTER_VALUE_LEN : MAX_FILTER_VALUE_LEN;
+      lowerKey === 'brands'
+        ? MAX_BRANDS_FILTER_VALUE_LEN
+        : lowerKey === 'ids' || lowerKey === 'slugs'
+          ? MAX_VERSUS_SLUG_LEN
+          : MAX_FILTER_VALUE_LEN;
     const val = sanitizeInlineText(rawVal, maxLen, true);
     if (!val) continue;
     if (!Object.hasOwn(out, lowerKey)) {
@@ -873,6 +877,73 @@ function disambiguateCollidingVersusLabels(
   return [outA, outB];
 }
 
+function isSafeVersusSideSlug(side: string): boolean {
+  return (
+    side.length > 0 &&
+    !HAS_CONTROL_CHAR_RE.test(side) &&
+    !HAS_LONE_SURROGATE_RE.test(side) &&
+    !/\s/.test(side) &&
+    !side.includes('..') &&
+    SAFE_VERSUS_SIDE_RE.test(side) &&
+    !UNSAFE_OBJECT_KEYS.has(side.toLowerCase()) &&
+    !isUrlOrDomainTerm(side)
+  );
+}
+
+const SAFE_VARIANT_PIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const COUNTABLE_COMPARE_SLUG_RE = /^[a-z0-9@._-]+$/i;
+
+function normalizeCompareTokenForLabel(raw: string): string | null {
+  const cleaned = sanitizeInlineText(raw, 160, false);
+  if (!cleaned) return null;
+  const atIndex = cleaned.indexOf('@');
+  if (atIndex === -1) {
+    return isSafeVersusSideSlug(cleaned) ? cleaned : null;
+  }
+  if (cleaned.indexOf('@', atIndex + 1) !== -1) return null;
+  const baseSlug = cleaned.slice(0, atIndex);
+  const variantPin = cleaned.slice(atIndex + 1);
+  if (
+    !isSafeVersusSideSlug(baseSlug) ||
+    !SAFE_VARIANT_PIN_RE.test(variantPin) ||
+    variantPin.includes('..') ||
+    UNSAFE_OBJECT_KEYS.has(variantPin.toLowerCase()) ||
+    isUrlOrDomainTerm(variantPin)
+  ) {
+    return null;
+  }
+  const combined = `${baseSlug}-${variantPin}`;
+  return combined.length <= MAX_VERSUS_SLUG_LEN ? combined : null;
+}
+
+function formatValidatedSlugPairLabels(
+  sideA: string,
+  sideB: string
+): readonly [string, string] | null {
+  if (sideA.toLowerCase() === sideB.toLowerCase()) {
+    return null;
+  }
+  const fullA = formatVersusSideLabelFull(sideA);
+  const fullB = formatVersusSideLabelFull(sideB);
+  if (!fullA || !fullB) return null;
+  const labelA = truncateVersusLabel(fullA);
+  const labelB = truncateVersusLabel(fullB);
+  if (labelA.toLowerCase() === labelB.toLowerCase()) {
+    return disambiguateCollidingVersusLabels(fullA, fullB);
+  }
+  return [labelA, labelB];
+}
+
+function formatComparePairLabels(
+  rawA: string,
+  rawB: string
+): readonly [string, string] | null {
+  const normA = normalizeCompareTokenForLabel(rawA);
+  const normB = normalizeCompareTokenForLabel(rawB);
+  if (!normA || !normB) return null;
+  return formatValidatedSlugPairLabels(normA, normB);
+}
+
 /**
  * Parses a bounded `-vs-` compare slug (e.g. `iphone-16-vs-galaxy-s25`) into
  * a pair of safe, human-readable labels for quick prompts. Preserves
@@ -897,28 +968,10 @@ export function parseVersusSlugLabels(
   if (parts.length !== 2) return null;
   const sideA = parts[0]!;
   const sideB = parts[1]!;
-  if (
-    !sideA ||
-    !sideB ||
-    sideA.includes('..') ||
-    sideB.includes('..') ||
-    !SAFE_VERSUS_SIDE_RE.test(sideA) ||
-    !SAFE_VERSUS_SIDE_RE.test(sideB) ||
-    UNSAFE_OBJECT_KEYS.has(sideA.toLowerCase()) ||
-    UNSAFE_OBJECT_KEYS.has(sideB.toLowerCase()) ||
-    sideA.toLowerCase() === sideB.toLowerCase()
-  ) {
+  if (!isSafeVersusSideSlug(sideA) || !isSafeVersusSideSlug(sideB)) {
     return null;
   }
-  const fullA = formatVersusSideLabelFull(sideA);
-  const fullB = formatVersusSideLabelFull(sideB);
-  if (!fullA || !fullB) return null;
-  const labelA = truncateVersusLabel(fullA);
-  const labelB = truncateVersusLabel(fullB);
-  if (labelA.toLowerCase() === labelB.toLowerCase()) {
-    return disambiguateCollidingVersusLabels(fullA, fullB);
-  }
-  return [labelA, labelB];
+  return formatValidatedSlugPairLabels(sideA, sideB);
 }
 
 const PROMPT_CATEGORY_LABELS: Readonly<
@@ -1031,19 +1084,66 @@ function resolvePromptCategoryLabel(
     : sanitizePromptEntity(key);
 }
 
-function resolvePromptCompareCount(ctx: AssistantPageContext): number | null {
-  if (ctx.traySlugs && ctx.traySlugs.length >= 2) {
-    return Math.min(4, ctx.traySlugs.length);
-  }
-  const rawList = ctx.filters?.ids ?? ctx.filters?.slugs;
-  if (!rawList) return null;
-  const unique = new Set(
-    rawList
-      .split(',')
-      .map((s) => sanitizeInlineText(s, 80, false).toLowerCase())
-      .filter(Boolean)
+function isCountableCompareSlug(raw: string): boolean {
+  return (
+    raw.length > 0 &&
+    !HAS_CONTROL_CHAR_RE.test(raw) &&
+    !HAS_LONE_SURROGATE_RE.test(raw) &&
+    !/\s/.test(raw) &&
+    !raw.includes('..') &&
+    !UNSAFE_OBJECT_KEYS.has(raw.toLowerCase()) &&
+    !isUrlOrDomainTerm(raw) &&
+    COUNTABLE_COMPARE_SLUG_RE.test(raw)
   );
-  return unique.size >= 2 ? Math.min(4, unique.size) : null;
+}
+
+function extractDistinctSafeTraySlugs(ctx: AssistantPageContext): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  forEachOwnArrayEntry(ctx.traySlugs, MAX_TRAY_SLUGS * 2, (entry) => {
+    if (typeof entry !== 'string') return;
+    const cleaned = sanitizeInlineText(entry, 160, false);
+    if (!cleaned || !isCountableCompareSlug(cleaned)) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= MAX_TRAY_SLUGS) return false;
+  });
+  return out;
+}
+
+function extractDistinctSafeFilterSlugs(ctx: AssistantPageContext): string[] {
+  const rawList =
+    readSafeFilter(ctx.filters, 'ids') ??
+    readSafeFilter(ctx.filters, 'slugs');
+  if (!rawList) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of rawList.split(',')) {
+    const cleaned = sanitizeInlineText(part, 160, false);
+    if (!cleaned || !isCountableCompareSlug(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= MAX_TRAY_SLUGS) break;
+  }
+  return out;
+}
+
+function resolvePromptCompareSlugs(ctx: AssistantPageContext): string[] {
+  const traySlugs = extractDistinctSafeTraySlugs(ctx);
+  if (traySlugs.length >= 2) {
+    return traySlugs;
+  }
+  if (ctx.pageType === 'compare') {
+    const filterSlugs = extractDistinctSafeFilterSlugs(ctx);
+    if (filterSlugs.length >= 2) {
+      return filterSlugs;
+    }
+  }
+  return [];
 }
 
 function boundQuickPrompt(text: string): string {
@@ -1065,10 +1165,13 @@ function readSafeFilter(
     if (!Object.hasOwn(filters, key)) return undefined;
     const raw = filters[key];
     if (typeof raw !== 'string') return undefined;
+    const lowerKey = key.toLowerCase();
     const maxLen =
-      key.toLowerCase() === 'brands'
+      lowerKey === 'brands'
         ? MAX_BRANDS_FILTER_VALUE_LEN
-        : MAX_FILTER_VALUE_LEN;
+        : lowerKey === 'ids' || lowerKey === 'slugs'
+          ? MAX_VERSUS_SLUG_LEN
+          : MAX_FILTER_VALUE_LEN;
     const cleaned = sanitizeInlineText(
       raw.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
       maxLen,
@@ -1773,11 +1876,26 @@ function normalizeCompareCueText(raw: string): string {
   return collapsed.slice(start, end);
 }
 
-function hasNonRetailCompareCue(ctx: AssistantPageContext): boolean {
-  if (ctx.pageType !== 'compare' || ctx.category) return false;
+function hasNonRetailCompareCue(
+  ctx: AssistantPageContext,
+  effectiveCategory: string | undefined,
+  extraSlugCandidates: readonly string[] = []
+): boolean {
+  if (
+    (ctx.pageType !== 'compare' && ctx.pageType !== 'home') ||
+    ctx.category ||
+    effectiveCategory
+  ) {
+    return false;
+  }
   const candidates: string[] = [];
-  if (ctx.slug) candidates.push(ctx.slug);
-  if (ctx.title) candidates.push(ctx.title);
+  if (ctx.pageType === 'compare') {
+    if (ctx.slug) candidates.push(ctx.slug);
+    if (ctx.title) candidates.push(ctx.title);
+  }
+  for (const slug of extraSlugCandidates) {
+    candidates.push(slug);
+  }
   for (const raw of candidates) {
     const normalized = normalizeCompareCueText(raw);
     if (!normalized) continue;
@@ -1857,16 +1975,30 @@ export function getAssistantQuickPrompts(
       ? rawFilterCat.toLowerCase()
       : undefined);
   const catLabel = resolvePromptCategoryLabel(effectiveCategory, ctx.locale);
+  const compareSourceSlugs =
+    ctx.pageType === 'compare' || ctx.pageType === 'home'
+      ? resolvePromptCompareSlugs(ctx)
+      : [];
+  const compareCount =
+    compareSourceSlugs.length >= 2
+      ? Math.min(4, compareSourceSlugs.length)
+      : null;
+  const derivedPair =
+    compareSourceSlugs.length === 2
+      ? formatComparePairLabels(compareSourceSlugs[0]!, compareSourceSlugs[1]!)
+      : null;
+  const versusPair =
+    ctx.pageType === 'compare'
+      ? (parseVersusSlugLabels(ctx.slug) ?? derivedPair)
+      : null;
+  const homeTrayPair = ctx.pageType === 'home' ? derivedPair : null;
   const isNonRetail =
     isNonRetailAssistantCategory(effectiveCategory) ||
-    hasNonRetailCompareCue(ctx);
+    hasNonRetailCompareCue(ctx, effectiveCategory, compareSourceSlugs);
   const pf = resolvePromptFilters(ctx, effectiveCategory, isNonRetail);
   const hasScopedFilters = Boolean(
     pf.brand || pf.budget || pf.location || pf.q || pf.verdict || pf.sort || pf.preset
   );
-  const compareCount = resolvePromptCompareCount(ctx);
-  const versusPair =
-    ctx.pageType === 'compare' ? parseVersusSlugLabels(ctx.slug) : null;
 
   if (ctx.locale === 'en') {
     switch (ctx.pageType) {
@@ -2220,6 +2352,59 @@ export function getAssistantQuickPrompts(
           ];
         }
         return base;
+      case 'home': {
+        if (isNonRetail) {
+          const target =
+            catLabel || hasScopedFilters
+              ? `${formatFilterSubject('en', catLabel, pf.brand, 'options')}${buildFilterScopeSuffix('en', pf, true)}`
+              : 'options on Rate';
+          const p2 = homeTrayPair
+            ? boundQuickPrompt(
+                `Compare ${homeTrayPair[0]} vs ${homeTrayPair[1]}: which has better quality and trust?`
+              )
+            : compareCount !== null
+              ? boundQuickPrompt(
+                  `Compare the ${compareCount} items in your tray for quality and trust`
+                )
+              : boundQuickPrompt(`Compare trust and quality among top ${target}`);
+          return [
+            boundQuickPrompt(
+              `Which ${target} earn the most authentic 5-star reviews?`
+            ),
+            boundQuickPrompt(
+              `Summarize real pros and cons across top ${target}`
+            ),
+            p2,
+          ];
+        }
+        const hasHomeFilterState = Boolean(catLabel || hasScopedFilters);
+        const subject = hasHomeFilterState
+          ? formatFilterSubject('en', catLabel, pf.brand, 'picks')
+          : '';
+        const scope = hasHomeFilterState
+          ? buildFilterScopeSuffix('en', pf, true)
+          : '';
+        const p0 = hasHomeFilterState
+          ? boundQuickPrompt(`Best ${subject}${scope} right now?`)
+          : base[0];
+        const p1 = hasHomeFilterState
+          ? boundQuickPrompt(`Top genuine deals for ${subject}${scope} on Rate`)
+          : base[1];
+        const p2 = homeTrayPair
+          ? boundQuickPrompt(
+              `Compare ${homeTrayPair[0]} vs ${homeTrayPair[1]}: which gives better value?`
+            )
+          : compareCount !== null
+            ? boundQuickPrompt(
+                `Compare the ${compareCount} items in your tray for best value`
+              )
+            : hasHomeFilterState
+              ? boundQuickPrompt(
+                  `Compare top ${subject}${scope} by 5-star ratings`
+                )
+              : base[2];
+        return [p0, p1, p2];
+      }
       default:
         return base;
     }
@@ -2557,6 +2742,59 @@ export function getAssistantQuickPrompts(
         ];
       }
       return base;
+    case 'home': {
+      if (isNonRetail) {
+        const target =
+          catLabel || hasScopedFilters
+            ? `${formatFilterSubject('vi', catLabel, pf.brand, 'đơn vị')}${buildFilterScopeSuffix('vi', pf, true)}`
+            : 'đơn vị trên Rate';
+        const p2 = homeTrayPair
+          ? boundQuickPrompt(
+              `So sánh ${homeTrayPair[0]} và ${homeTrayPair[1]}: bên nào uy tín và chất lượng hơn?`
+            )
+          : compareCount !== null
+            ? boundQuickPrompt(
+                `So sánh ${compareCount} lựa chọn trong khay về độ uy tín và chất lượng`
+              )
+            : boundQuickPrompt(
+                `So sánh độ uy tín và chất lượng giữa ${target}`
+              );
+        return [
+          boundQuickPrompt(
+            `Những ${target} nào có đánh giá 5 sao thật và uy tín nhất?`
+          ),
+          boundQuickPrompt(
+            `Tóm tắt ưu nhược điểm thực tế của ${target} nổi bật`
+          ),
+          p2,
+        ];
+      }
+      const hasHomeFilterState = Boolean(catLabel || hasScopedFilters);
+      const subject = hasHomeFilterState
+        ? formatFilterSubject('vi', catLabel, pf.brand, 'sản phẩm')
+        : '';
+      const scope = hasHomeFilterState
+        ? buildFilterScopeSuffix('vi', pf, true)
+        : '';
+      const p0 = hasHomeFilterState
+        ? boundQuickPrompt(`Top ${subject}${scope} nào đáng mua nhất hiện tại?`)
+        : base[0];
+      const p1 = hasHomeFilterState
+        ? boundQuickPrompt(`Tìm deal thật ${subject}${scope} trên Rate hôm nay`)
+        : base[1];
+      const p2 = homeTrayPair
+        ? boundQuickPrompt(
+            `So sánh ${homeTrayPair[0]} và ${homeTrayPair[1]}: lựa chọn nào đáng tiền hơn?`
+          )
+        : compareCount !== null
+          ? boundQuickPrompt(
+              `So sánh ${compareCount} lựa chọn trong khay để chọn mẫu đáng tiền nhất`
+            )
+          : hasHomeFilterState
+            ? boundQuickPrompt(`So sánh top ${subject}${scope} theo điểm 5 sao`)
+            : base[2];
+      return [p0, p1, p2];
+    }
     default:
       return base;
   }
@@ -2848,7 +3086,11 @@ export function toAssistantRequestPageContext(
       trimmedFilters[key] = val;
       continue;
     }
-    if (lowerKey === 'brands') {
+    if (
+      lowerKey === 'brands' ||
+      lowerKey === 'ids' ||
+      lowerKey === 'slugs'
+    ) {
       const capped = capCommaSeparatedFilterValue(
         val,
         MAX_ASSISTANT_API_FILTER_VALUE_LEN
