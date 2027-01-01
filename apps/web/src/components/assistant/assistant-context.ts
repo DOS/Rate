@@ -52,6 +52,7 @@ export interface AssistantPageContext {
   readonly slug?: string;
   readonly title?: string;
   readonly traySlugs?: readonly string[];
+  readonly trayCategory?: string;
   readonly filters?: Readonly<Record<string, string>>;
 }
 
@@ -61,6 +62,7 @@ export interface AssistantPageContextInput {
   readonly title?: unknown;
   readonly heading?: unknown;
   readonly traySlugs?: unknown;
+  readonly trayCategory?: unknown;
   readonly locale?: unknown;
   readonly category?: unknown;
 }
@@ -91,6 +93,7 @@ const ALLOWED_FILTER_KEYS: ReadonlySet<string> = new Set([
   'q',
   'ids',
   'slugs',
+  'empty',
 ]);
 
 const MAX_PATHNAME_LEN = 240;
@@ -241,6 +244,7 @@ function readBrowserContextInput(
   let title = '';
   let heading = '';
   let traySlugs: string[] = [];
+  let trayCategory: string | undefined;
   let category: string | undefined;
   try {
     pathname = window.location?.pathname ?? '/';
@@ -263,11 +267,31 @@ function readBrowserContextInput(
     heading = '';
   }
   try {
-    traySlugs = getCompareTray()
-      .map((item) => sanitizeTraySlug(item.slug))
-      .filter(Boolean);
+    const tray = getCompareTray();
+    const safeSlugs: string[] = [];
+    const seenCategories = new Set<string>();
+    for (const item of tray) {
+      const safeSlug = sanitizeTraySlug(item.slug);
+      if (!safeSlug) continue;
+      safeSlugs.push(safeSlug);
+      if (typeof item.categorySlug === 'string') {
+        const normalizedCat = sanitizeInlineText(
+          item.categorySlug,
+          64,
+          false
+        ).toLowerCase();
+        if (normalizedCat && isCanonicalTrayCategorySlug(normalizedCat)) {
+          seenCategories.add(normalizedCat);
+        }
+      }
+    }
+    traySlugs = safeSlugs;
+    if (seenCategories.size === 1) {
+      trayCategory = [...seenCategories][0];
+    }
   } catch {
     traySlugs = [];
+    trayCategory = undefined;
   }
   return {
     pathname,
@@ -275,6 +299,7 @@ function readBrowserContextInput(
     title,
     heading,
     traySlugs,
+    ...(trayCategory ? { trayCategory } : {}),
     locale: fallbackLocale,
     ...(category ? { category } : {}),
   };
@@ -310,6 +335,14 @@ export function extractAssistantPageContext(
   const second = segments[1];
   const filters = sanitizeFilters(source.search);
   const traySlugs = sanitizeTraySlugs(source.traySlugs);
+  const rawTrayCategory =
+    typeof source.trayCategory === 'string'
+      ? sanitizeInlineText(source.trayCategory, 64, false).toLowerCase()
+      : undefined;
+  const trayCategory =
+    rawTrayCategory && isCanonicalTrayCategorySlug(rawTrayCategory)
+      ? rawTrayCategory
+      : undefined;
   const title = cleanPageTitle(source.heading, source.title);
 
   let pageType: AssistantPageType = 'home';
@@ -383,6 +416,7 @@ export function extractAssistantPageContext(
     ...(slug ? { slug } : {}),
     ...(title ? { title } : {}),
     ...(traySlugs ? { traySlugs } : {}),
+    ...(traySlugs && trayCategory ? { trayCategory } : {}),
     ...(filters ? { filters } : {}),
   };
   return context;
@@ -1133,7 +1167,10 @@ function extractDistinctSafeFilterSlugs(ctx: AssistantPageContext): string[] {
   return out;
 }
 
-function resolvePromptCompareSlugs(ctx: AssistantPageContext): string[] {
+function resolvePromptCompareSlugs(
+  ctx: AssistantPageContext,
+  effectiveCategory: string | undefined
+): string[] {
   if (ctx.pageType === 'compare') {
     // Route-level /compare/[versus] owns the comparison; never mix in tray or
     // query slugs when a versus route slug is present.
@@ -1143,6 +1180,19 @@ function resolvePromptCompareSlugs(ctx: AssistantPageContext): string[] {
     const filterSlugs = extractDistinctSafeFilterSlugs(ctx);
     if (filterSlugs.length > 0) {
       return filterSlugs.length >= 2 ? filterSlugs : [];
+    }
+    // Explicit ?empty=1 / ?empty=true suppresses saved-tray restore on /compare.
+    const rawEmpty = readSafeFilter(ctx.filters, 'empty')?.toLowerCase();
+    if (rawEmpty === '1' || rawEmpty === 'true') {
+      return [];
+    }
+    // Ignore saved tray when /compare explicitly targets a different category.
+    if (
+      effectiveCategory &&
+      ctx.trayCategory &&
+      ctx.trayCategory !== effectiveCategory
+    ) {
+      return [];
     }
     const traySlugs = extractDistinctSafeTraySlugs(ctx);
     return traySlugs.length >= 2 ? traySlugs : [];
@@ -1980,7 +2030,7 @@ export function getAssistantQuickPrompts(
   const catLabel = resolvePromptCategoryLabel(effectiveCategory, ctx.locale);
   const compareSourceSlugs =
     ctx.pageType === 'compare' || ctx.pageType === 'home'
-      ? resolvePromptCompareSlugs(ctx)
+      ? resolvePromptCompareSlugs(ctx, effectiveCategory)
       : [];
   const compareCount =
     compareSourceSlugs.length >= 2
@@ -1997,11 +2047,21 @@ export function getAssistantQuickPrompts(
   const homeTrayPair = ctx.pageType === 'home' ? derivedPair : null;
   const homeTrayIsNonRetail =
     ctx.pageType === 'home' && compareSourceSlugs.length >= 2
-      ? hasNonRetailTextCue(compareSourceSlugs)
+      ? ctx.trayCategory
+        ? isNonRetailAssistantCategory(ctx.trayCategory)
+        : hasNonRetailTextCue(compareSourceSlugs)
       : false;
+  const usingCompareTray =
+    ctx.pageType === 'compare' &&
+    !ctx.slug &&
+    !effectiveCategory &&
+    extractDistinctSafeFilterSlugs(ctx).length === 0 &&
+    compareSourceSlugs.length >= 2;
   const isNonRetail =
     isNonRetailAssistantCategory(effectiveCategory) ||
-    hasNonRetailCompareCue(ctx, effectiveCategory, compareSourceSlugs);
+    (usingCompareTray && ctx.trayCategory
+      ? isNonRetailAssistantCategory(ctx.trayCategory)
+      : hasNonRetailCompareCue(ctx, effectiveCategory, compareSourceSlugs));
   const pf = resolvePromptFilters(ctx, effectiveCategory, isNonRetail);
   const hasScopedFilters = Boolean(
     pf.brand || pf.budget || pf.location || pf.q || pf.verdict || pf.sort || pf.preset
@@ -2827,7 +2887,8 @@ export function areAssistantContextsEqual(
     a.pathname !== b.pathname ||
     a.category !== b.category ||
     a.slug !== b.slug ||
-    a.title !== b.title
+    a.title !== b.title ||
+    a.trayCategory !== b.trayCategory
   ) {
     return false;
   }
@@ -3051,13 +3112,18 @@ function capCommaSeparatedFilterValue(
 export function toAssistantRequestPageContext(
   ctx: AssistantPageContext
 ): AssistantPageContext {
-  const filters = ctx.filters;
-  if (!filters || typeof filters !== 'object') return ctx;
+  const hasTrayCategory = Object.hasOwn(ctx, 'trayCategory');
+  const { trayCategory: _localTrayCategory, ...baseCtx } = ctx;
+  void _localTrayCategory;
+  const filters = baseCtx.filters;
+  if (!filters || typeof filters !== 'object') {
+    return hasTrayCategory ? baseCtx : ctx;
+  }
   let ownKeys: string[];
   try {
     ownKeys = Object.keys(filters);
   } catch {
-    return ctx;
+    return hasTrayCategory ? baseCtx : ctx;
   }
   let needsTrim = false;
   for (const key of ownKeys) {
@@ -3080,7 +3146,7 @@ export function toAssistantRequestPageContext(
       break;
     }
   }
-  if (!needsTrim) return ctx;
+  if (!needsTrim) return hasTrayCategory ? baseCtx : ctx;
 
   const trimmedFilters: Record<string, string> = {};
   for (const key of ownKeys) {
@@ -3117,9 +3183,9 @@ export function toAssistantRequestPageContext(
     }
   }
   if (Object.keys(trimmedFilters).length > 0) {
-    return { ...ctx, filters: trimmedFilters };
+    return { ...baseCtx, filters: trimmedFilters };
   }
-  const { filters: _dropped, ...rest } = ctx;
+  const { filters: _dropped, ...rest } = baseCtx;
   void _dropped;
   return rest;
 }

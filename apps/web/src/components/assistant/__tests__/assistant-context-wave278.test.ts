@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 
 import {
   MAX_ASSISTANT_API_FILTER_VALUE_LEN,
+  areAssistantContextsEqual,
   extractAssistantPageContext,
   getAssistantQuickPrompts,
   toAssistantRequestPageContext,
@@ -575,6 +576,71 @@ describe('Wave 278: State-aware Ask Rate AI quick prompts for home and compare',
       retailRouteNonRetailTray.join(' '),
       /Nha Khoa|trust/i
     );
+
+    // /compare?category=<other> ignores a saved tray from a different category.
+    const crossCategoryLaptops = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/compare',
+        search: '?category=laptops',
+        traySlugs: ['iphone-16', 'galaxy-s25'],
+        trayCategory: 'smartphones',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(crossCategoryLaptops, 'en/compare/cross-cat-laptops');
+    assert.doesNotMatch(
+      crossCategoryLaptops.join(' '),
+      /iPhone 16|Galaxy S25/
+    );
+    assert.match(crossCategoryLaptops[2], /laptops/i);
+
+    const crossCategoryNonRetail = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/compare',
+        search: '?cat=dental-clinics',
+        traySlugs: ['iphone-16', 'galaxy-s25'],
+        trayCategory: 'smartphones',
+        locale: 'en',
+      })
+    );
+    assertNonRetailPrompts(
+      crossCategoryNonRetail,
+      'en',
+      'en/compare/cross-cat-dental'
+    );
+    assert.doesNotMatch(
+      crossCategoryNonRetail.join(' '),
+      /iPhone 16|Galaxy S25/
+    );
+
+    // Matching trayCategory still uses the saved tray pair labels.
+    const matchingCategoryTray = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/compare',
+        search: '?category=smartphones',
+        traySlugs: ['iphone-16', 'galaxy-s25'],
+        trayCategory: 'smartphones',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(matchingCategoryTray, 'en/compare/matching-cat-tray');
+    assert.match(matchingCategoryTray[0], /iPhone 16/);
+    assert.match(matchingCategoryTray[0], /Galaxy S25/);
+
+    // Explicit ?empty=1 / ?empty=true suppresses saved tray fallback.
+    for (const emptySearch of ['?empty=1', '?empty=true']) {
+      const emptyCompare = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: '/en/compare',
+          search: emptySearch,
+          traySlugs: ['iphone-16', 'galaxy-s25'],
+          trayCategory: 'smartphones',
+          locale: 'en',
+        })
+      );
+      assert.deepEqual(emptyCompare, genericEnCompare);
+      assert.doesNotMatch(emptyCompare.join(' '), /iPhone 16|Galaxy S25/);
+    }
   });
 
   it('detects non-retail cues on compare from ids/slugs/traySlugs when ?cat= is absent', () => {
@@ -609,6 +675,73 @@ describe('Wave 278: State-aware Ask Rate AI quick prompts for home and compare',
     );
     assertPromptHygiene(retailCatWins, 'en/compare/retail-cat-wins');
     assert.match(retailCatWins[0], /better value/i);
+
+    // Home tray with non-retail trayCategory uses trust/quality tone even when
+    // slugs contain no listed non-retail cue words.
+    const homeNonRetailTrayCatEn = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en',
+        traySlugs: ['pho-thin', 'com-tam-ba-ghien'],
+        trayCategory: 'restaurants',
+        locale: 'en',
+      })
+    );
+    assertNonRetailPrompts(
+      homeNonRetailTrayCatEn,
+      'en',
+      'en/home/non-retail-tray-category'
+    );
+    assert.match(homeNonRetailTrayCatEn[2], /Pho Thin/);
+    assert.match(homeNonRetailTrayCatEn[2], /Com Tam Ba Ghien/);
+    assert.match(homeNonRetailTrayCatEn[2], /quality and trust/i);
+
+    const homeNonRetailTrayCatVi = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi',
+        traySlugs: ['pho-thin', 'com-tam-ba-ghien'],
+        trayCategory: 'restaurants',
+        locale: 'vi',
+      })
+    );
+    assertNonRetailPrompts(
+      homeNonRetailTrayCatVi,
+      'vi',
+      'vi/home/non-retail-tray-category'
+    );
+    assert.match(homeNonRetailTrayCatVi[2], /uy tín và chất lượng/i);
+
+    // Compare tray without category also respects non-retail trayCategory.
+    const compareNonRetailTrayCat = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/compare',
+        traySlugs: ['pho-thin', 'com-tam-ba-ghien'],
+        trayCategory: 'restaurants',
+        locale: 'en',
+      })
+    );
+    assertNonRetailPrompts(
+      compareNonRetailTrayCat,
+      'en',
+      'en/compare/non-retail-tray-category'
+    );
+
+    // Equality check tracks trayCategory and API request copy strips it.
+    const ctxPhone = extractAssistantPageContext({
+      pathname: '/en/compare',
+      traySlugs: ['a', 'b'],
+      trayCategory: 'smartphones',
+      locale: 'en',
+    });
+    const ctxLaptop = extractAssistantPageContext({
+      pathname: '/en/compare',
+      traySlugs: ['a', 'b'],
+      trayCategory: 'laptops',
+      locale: 'en',
+    });
+    assert.equal(areAssistantContextsEqual(ctxPhone, ctxLaptop), false);
+    const reqCtx = toAssistantRequestPageContext(ctxPhone);
+    assert.equal(Object.hasOwn(reqCtx, 'trayCategory'), false);
+    assert.deepEqual(reqCtx.traySlugs, ['a', 'b']);
   });
 
   it('caps ids and slugs at comma boundaries in toAssistantRequestPageContext', () => {
