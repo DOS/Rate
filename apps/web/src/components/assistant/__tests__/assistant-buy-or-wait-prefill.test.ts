@@ -281,7 +281,10 @@ describe('watchlist and mcp context extraction + Buy-or-Wait quick prompts', () 
       'Vivo',
       'Asus ROG',
     ].join(',');
-    assert.ok(brandsList.length >= 81 && brandsList.length <= 120, `len=${brandsList.length}`);
+    assert.ok(
+      brandsList.length >= 81 && brandsList.length <= 120,
+      `len=${brandsList.length}`
+    );
 
     const parsed = AssistantPageContextSchema.safeParse({
       pageType: 'category',
@@ -391,6 +394,52 @@ describe('watchlist and mcp context extraction + Buy-or-Wait quick prompts', () 
     assert.equal(mixedCase.filters?.Slugs, twoSlugs);
     assert.equal((mixedCase.filters?.q as string | undefined)?.length, 80);
     assert.equal((mixedCase.filters?.sort as string | undefined)?.length, 80);
+  });
+
+  it('preserves 81-120 char items filters and drops overflow at comma boundaries', () => {
+    const twoItems = [
+      'midea-kj300gvn-air-purifier-white-edition',
+      'electrolux-eum0930ad-vn-mini-fridge-silver',
+    ].join(',');
+    assert.ok(
+      twoItems.length >= 81 && twoItems.length <= 120,
+      `itemsLen=${twoItems.length}`
+    );
+
+    const parsed = AssistantPageContextSchema.safeParse({
+      pageType: 'watchlist',
+      locale: 'en',
+      pathname: '/watchlist',
+      filters: {
+        items: twoItems,
+        q: 'q'.repeat(100),
+      },
+    });
+    assert.equal(parsed.success, true);
+    if (!parsed.success) return;
+
+    const sanitized = sanitizePageContext(parsed.data);
+    assert.equal(sanitized.filters?.items, twoItems);
+    assert.equal((sanitized.filters?.q as string | undefined)?.length, 80);
+
+    const threeItems = `${twoItems},samsung-galaxy-s25-ultra-512gb-titanium`;
+    assert.ok(threeItems.length > 120 && threeItems.length <= 320);
+
+    const trimmed = sanitizePageContext({
+      pageType: 'watchlist',
+      locale: 'en',
+      pathname: '/watchlist',
+      filters: { items: threeItems },
+    });
+    assert.equal(trimmed.filters?.items, twoItems);
+
+    const mixedCase = sanitizePageContext({
+      pageType: 'watchlist',
+      locale: 'en',
+      pathname: '/watchlist',
+      filters: { Items: threeItems },
+    });
+    assert.equal(mixedCase.filters?.Items, twoItems);
   });
 
   it('provides Buy-or-Wait timing quick prompts for pdv, deals, compare, and watchlist', () => {
