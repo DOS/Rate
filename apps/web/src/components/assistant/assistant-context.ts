@@ -553,6 +553,9 @@ const QUICK_PROMPTS: Readonly<
 };
 
 const MAX_PROMPT_ENTITY_LEN = 48;
+const MAX_PROMPT_FILTER_LEN = 28;
+const MAX_FILTER_VND_AMOUNT = 1_000_000_000_000;
+const MIN_FILTER_VND_AMOUNT = 1_000;
 const MAX_VERSUS_SLUG_LEN = 200;
 const MAX_VERSUS_LABEL_LEN = 36;
 const MAX_QUICK_PROMPT_LEN = 140;
@@ -560,6 +563,81 @@ const PROMPT_DASH_RE = /[\u2013\u2014]+/g;
 const PROMPT_OUT_OF_10_RE = /\/\s?10(?![\d])/g;
 const SAFE_VERSUS_SIDE_RE = /^[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?$/i;
 const VERSUS_SPLIT_RE = /-vs-/i;
+const FILTER_SLUG_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
+const FILTER_VND_COMPACT_RE =
+  /^(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(m|tr|trieu|triệu|k|nghin|nghìn)?$/i;
+
+const PROMPT_VERDICT_LABELS: Readonly<
+  Record<AssistantLocale, Readonly<Record<string, string>>>
+> = {
+  vi: {
+    buy_now: 'nên mua ngay',
+    good_price: 'giá tốt',
+    wait_for_drop: 'chờ giảm giá',
+    avoid_inflated: 'tránh kê giá',
+    real_deal: 'deal thật',
+  },
+  en: {
+    buy_now: 'buy-now',
+    good_price: 'good-price',
+    wait_for_drop: 'wait-for-drop',
+    avoid_inflated: 'avoid-inflated',
+    real_deal: 'real-deal',
+  },
+};
+
+const PROMPT_SORT_LABELS: Readonly<
+  Record<AssistantLocale, Readonly<Record<string, string>>>
+> = {
+  vi: {
+    best_value: 'đáng tiền nhất',
+    price_asc: 'giá thấp nhất',
+    price_desc: 'giá cao nhất',
+    rating_desc: 'điểm 5 sao cao nhất',
+    spread_desc: 'chênh giá lớn nhất',
+    most_reviewed: 'nhiều đánh giá nhất',
+  },
+  en: {
+    best_value: 'best value',
+    price_asc: 'lowest price',
+    price_desc: 'highest price',
+    rating_desc: 'highest 5-star rating',
+    spread_desc: 'biggest price spread',
+    most_reviewed: 'most reviewed',
+  },
+};
+
+const NON_RETAIL_SAFE_SORT_KEYS: ReadonlySet<string> = new Set([
+  'rating_desc',
+  'most_reviewed',
+]);
+
+const PROMPT_PRESET_LABELS: Readonly<
+  Record<AssistantLocale, Readonly<Record<string, string>>>
+> = {
+  vi: {
+    camera: 'camera',
+    gaming: 'gaming',
+    battery: 'pin bền',
+    photography: 'chụp ảnh',
+    study_work: 'học tập và làm việc',
+    laptop_32gb: 'laptop RAM 32GB',
+    flagship_phone: 'điện thoại flagship',
+    quiet_air_purifier: 'máy lọc không khí êm',
+  },
+  en: {
+    camera: 'camera',
+    gaming: 'gaming',
+    battery: 'battery life',
+    photography: 'photography',
+    study_work: 'study and work',
+    laptop_32gb: '32GB RAM laptop',
+    flagship_phone: 'flagship phone',
+    quiet_air_purifier: 'quiet air purifier',
+  },
+};
+
+const NON_RETAIL_SAFE_PRESET_KEYS: ReadonlySet<string> = new Set();
 
 const VERSUS_LABEL_WORD_MAP: Readonly<Record<string, string>> = {
   iphone: 'iPhone',
@@ -889,6 +967,264 @@ function boundQuickPrompt(text: string): string {
     true
   );
   return sliceUtf16Safe(cleaned, MAX_QUICK_PROMPT_LEN).trim();
+}
+
+function readSafeFilter(
+  filters: Readonly<Record<string, string>> | undefined,
+  key: string
+): string | undefined {
+  if (!filters || typeof filters !== 'object') return undefined;
+  if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) return undefined;
+  try {
+    if (!Object.hasOwn(filters, key)) return undefined;
+    const raw = filters[key];
+    if (typeof raw !== 'string') return undefined;
+    const cleaned = sanitizeInlineText(
+      raw.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
+      MAX_FILTER_VALUE_LEN,
+      true
+    );
+    if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase())) {
+      return undefined;
+    }
+    return cleaned;
+  } catch {
+    return undefined;
+  }
+}
+
+function truncatePromptFilter(cleaned: string): string {
+  if (cleaned.length <= MAX_PROMPT_FILTER_LEN) return cleaned;
+  return `${sliceUtf16Safe(cleaned, MAX_PROMPT_FILTER_LEN - 3).trimEnd()}...`;
+}
+
+function formatFilterEntityLabel(
+  raw: string | undefined
+): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = sanitizeInlineText(
+    raw.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
+    MAX_FILTER_VALUE_LEN,
+    true
+  );
+  if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase())) {
+    return undefined;
+  }
+  if (FILTER_SLUG_RE.test(cleaned)) {
+    const tokens = cleaned.split(/[-_]+/).filter(Boolean);
+    if (tokens.length === 0) return undefined;
+    const formatted = tokens
+      .map((token) => {
+        if (Object.hasOwn(VERSUS_LABEL_WORD_MAP, token)) {
+          return VERSUS_LABEL_WORD_MAP[token]!;
+        }
+        return `${token.charAt(0).toUpperCase()}${token.slice(1)}`;
+      })
+      .join(' ');
+    return truncatePromptFilter(formatted);
+  }
+  return truncatePromptFilter(cleaned);
+}
+
+function formatFilterQueryTerm(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = sanitizeInlineText(
+    raw.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
+    MAX_FILTER_VALUE_LEN,
+    true
+  );
+  if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase())) {
+    return undefined;
+  }
+  return truncatePromptFilter(cleaned);
+}
+
+function parseFilterVndAmount(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = FILTER_VND_COMPACT_RE.exec(trimmed);
+  if (!match) return null;
+  const numPart = match[1]!;
+  const suffix = (match[2] ?? '').toLowerCase();
+  let multiplier = 1;
+  if (
+    suffix === 'm' ||
+    suffix === 'tr' ||
+    suffix === 'trieu' ||
+    suffix === 'triệu'
+  ) {
+    multiplier = 1_000_000;
+  } else if (suffix === 'k' || suffix === 'nghin' || suffix === 'nghìn') {
+    multiplier = 1_000;
+  }
+  const normalized = /^\d{1,3}(?:[.,]\d{3})+$/.test(numPart)
+    ? numPart.replace(/[.,]/g, '')
+    : numPart.replace(',', '.');
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  const amount = Math.round(parsed * multiplier);
+  if (
+    !Number.isSafeInteger(amount) ||
+    amount < MIN_FILTER_VND_AMOUNT ||
+    amount > MAX_FILTER_VND_AMOUNT
+  ) {
+    return null;
+  }
+  return amount;
+}
+
+function formatVndCompactNumber(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded)
+    ? String(rounded)
+    : rounded.toFixed(1).replace(/\.0$/, '');
+}
+
+function formatVndAmount(amount: number, locale: AssistantLocale): string {
+  if (amount >= 999_500) {
+    const millions = formatVndCompactNumber(amount / 1_000_000);
+    return locale === 'en' ? `${millions}M VND` : `${millions} triệu`;
+  }
+  const thousands = Math.round(amount / 1_000);
+  return locale === 'en' ? `${thousands}K VND` : `${thousands} nghìn`;
+}
+
+function formatBudgetPhrase(
+  minRaw: string | undefined,
+  maxRaw: string | undefined,
+  locale: AssistantLocale
+): string | undefined {
+  const min = parseFilterVndAmount(minRaw);
+  const max = parseFilterVndAmount(maxRaw);
+  if (min !== null && max !== null) {
+    if (min > max) return undefined;
+    if (min === max) {
+      const value = formatVndAmount(max, locale);
+      return locale === 'en' ? `around ${value}` : `tầm ${value}`;
+    }
+    if (min >= 999_500 && max >= 999_500) {
+      const lo = formatVndCompactNumber(min / 1_000_000);
+      const hi = formatVndCompactNumber(max / 1_000_000);
+      return locale === 'en'
+        ? `from ${lo}M to ${hi}M VND`
+        : `từ ${lo} đến ${hi} triệu`;
+    }
+    if (min < 999_500 && max < 999_500) {
+      const lo = Math.round(min / 1_000);
+      const hi = Math.round(max / 1_000);
+      return locale === 'en'
+        ? `from ${lo}K to ${hi}K VND`
+        : `từ ${lo} đến ${hi} nghìn`;
+    }
+    const lo = formatVndAmount(min, locale);
+    const hi = formatVndAmount(max, locale);
+    return locale === 'en'
+      ? `from ${lo.replace(/ VND$/, '')} to ${hi}`
+      : `từ ${lo} đến ${hi}`;
+  }
+  if (max !== null) {
+    const value = formatVndAmount(max, locale);
+    return locale === 'en' ? `under ${value}` : `dưới ${value}`;
+  }
+  if (min !== null) {
+    const value = formatVndAmount(min, locale);
+    return locale === 'en' ? `from ${value}` : `từ ${value}`;
+  }
+  return undefined;
+}
+
+interface ResolvedPromptFilters {
+  readonly brand?: string;
+  readonly budget?: string;
+  readonly location?: string;
+  readonly q?: string;
+  readonly verdict?: string;
+  readonly sort?: string;
+  readonly preset?: string;
+}
+
+function resolvePromptFilters(
+  ctx: AssistantPageContext,
+  isNonRetail: boolean
+): ResolvedPromptFilters {
+  const filters = ctx.filters;
+  if (!filters || typeof filters !== 'object') {
+    return {};
+  }
+  const brand = formatFilterEntityLabel(readSafeFilter(filters, 'brand'));
+  const budget = formatBudgetPhrase(
+    readSafeFilter(filters, 'minprice'),
+    readSafeFilter(filters, 'maxprice'),
+    ctx.locale
+  );
+  const district = formatFilterEntityLabel(readSafeFilter(filters, 'district'));
+  const province = formatFilterEntityLabel(readSafeFilter(filters, 'province'));
+  const location =
+    district && province
+      ? `${district}, ${province}`
+      : (district ?? province);
+  const q = formatFilterQueryTerm(readSafeFilter(filters, 'q'));
+  const rawVerdict = readSafeFilter(filters, 'verdict')?.toLowerCase();
+  const verdict =
+    !isNonRetail &&
+    rawVerdict &&
+    Object.hasOwn(PROMPT_VERDICT_LABELS[ctx.locale], rawVerdict)
+      ? PROMPT_VERDICT_LABELS[ctx.locale][rawVerdict]
+      : undefined;
+  const rawSort = readSafeFilter(filters, 'sort')?.toLowerCase();
+  const sortAllowed =
+    rawSort &&
+    Object.hasOwn(PROMPT_SORT_LABELS[ctx.locale], rawSort) &&
+    (!isNonRetail || NON_RETAIL_SAFE_SORT_KEYS.has(rawSort));
+  const sort = sortAllowed ? PROMPT_SORT_LABELS[ctx.locale][rawSort] : undefined;
+  const rawPreset = readSafeFilter(filters, 'preset')?.toLowerCase();
+  const presetAllowed =
+    rawPreset &&
+    Object.hasOwn(PROMPT_PRESET_LABELS[ctx.locale], rawPreset) &&
+    (!isNonRetail || NON_RETAIL_SAFE_PRESET_KEYS.has(rawPreset));
+  const preset = presetAllowed
+    ? PROMPT_PRESET_LABELS[ctx.locale][rawPreset]
+    : undefined;
+
+  return {
+    ...(brand ? { brand } : {}),
+    ...(budget ? { budget } : {}),
+    ...(location ? { location } : {}),
+    ...(q ? { q } : {}),
+    ...(verdict ? { verdict } : {}),
+    ...(sort ? { sort } : {}),
+    ...(preset ? { preset } : {}),
+  };
+}
+
+function formatFilterSubject(
+  locale: AssistantLocale,
+  catLabel: string | undefined,
+  brand: string | undefined,
+  fallbackNoun: string
+): string {
+  const noun = catLabel ?? fallbackNoun;
+  if (!brand) return noun;
+  return locale === 'en' ? `${brand} ${noun}` : `${noun} ${brand}`;
+}
+
+function buildFilterScopeSuffix(
+  locale: AssistantLocale,
+  pf: ResolvedPromptFilters,
+  includeBudget: boolean
+): string {
+  const parts: string[] = [];
+  if (includeBudget && pf.budget) parts.push(pf.budget);
+  if (pf.location) {
+    parts.push(locale === 'en' ? `in ${pf.location}` : `tại ${pf.location}`);
+  }
+  if (parts.length < 2 && pf.q) {
+    parts.push(locale === 'en' ? `matching "${pf.q}"` : `khớp "${pf.q}"`);
+  }
+  if (parts.length < 2 && pf.preset) {
+    parts.push(locale === 'en' ? `for ${pf.preset}` : `cho ${pf.preset}`);
+  }
+  return parts.length > 0 ? ` ${parts.join(', ')}` : '';
 }
 
 const NON_RETAIL_COMPARE_TOKENS: ReadonlySet<string> = new Set([
@@ -1311,9 +1647,22 @@ export function getAssistantQuickPrompts(
 ): readonly [string, string, string] {
   const base = QUICK_PROMPTS[ctx.locale][ctx.pageType];
   const entity = sanitizePromptEntity(ctx.title);
-  const catLabel = resolvePromptCategoryLabel(ctx.category, ctx.locale);
+  const rawFilterCat =
+    readSafeFilter(ctx.filters, 'cat') ??
+    readSafeFilter(ctx.filters, 'category');
+  const effectiveCategory =
+    ctx.category ??
+    (rawFilterCat && isCanonicalTrayCategorySlug(rawFilterCat.toLowerCase())
+      ? rawFilterCat.toLowerCase()
+      : undefined);
+  const catLabel = resolvePromptCategoryLabel(effectiveCategory, ctx.locale);
   const isNonRetail =
-    isNonRetailAssistantCategory(ctx.category) || hasNonRetailCompareCue(ctx);
+    isNonRetailAssistantCategory(effectiveCategory) ||
+    hasNonRetailCompareCue(ctx);
+  const pf = resolvePromptFilters(ctx, isNonRetail);
+  const hasScopedFilters = Boolean(
+    pf.brand || pf.budget || pf.location || pf.q || pf.verdict || pf.sort || pf.preset
+  );
   const compareCount = resolvePromptCompareCount(ctx);
   const versusPair =
     ctx.pageType === 'compare' ? parseVersusSlugLabels(ctx.slug) : null;
@@ -1429,18 +1778,40 @@ export function getAssistantQuickPrompts(
       }
       case 'category':
         if (isNonRetail) {
-          const target = catLabel ?? 'options in this category';
+          const target = hasScopedFilters
+            ? `${formatFilterSubject('en', catLabel, pf.brand, 'options')}${buildFilterScopeSuffix('en', pf, true)}`
+            : (catLabel ?? 'options in this category');
+          const sortHint = pf.sort ? ` (sorted by ${pf.sort})` : '';
           return [
             boundQuickPrompt(
               `Which ${target} earn the most authentic 5-star reviews?`
             ),
             boundQuickPrompt(
-              `Summarize common pros and cons across top ${target}`
+              `Summarize real pros and cons across top ${target}`
             ),
             boundQuickPrompt(
-              `Compare trust and quality among leading ${target}`
+              `Compare trust and quality among leading ${target}${sortHint}`
             ),
           ];
+        }
+        if (hasScopedFilters) {
+          const subject = formatFilterSubject('en', catLabel, pf.brand, 'picks');
+          const scope = buildFilterScopeSuffix('en', pf, true);
+          const sortCue = pf.sort ? ` sorted by ${pf.sort}` : '';
+          const p0 = boundQuickPrompt(
+            `Recommend the top 3 ${subject}${scope}${sortCue}`
+          );
+          const p1 = pf.verdict
+            ? boundQuickPrompt(
+                `Which ${subject}${scope} match the ${pf.verdict} verdict?`
+              )
+            : boundQuickPrompt(
+                `Which ${subject}${scope} have real deals below median price?`
+              );
+          const p2 = boundQuickPrompt(
+            `Which ${subject}${scope} have high authentic 5-star ratings?`
+          );
+          return [p0, p1, p2];
         }
         if (catLabel) {
           return [
@@ -1456,10 +1827,13 @@ export function getAssistantQuickPrompts(
         return base;
       case 'leaderboard':
         if (isNonRetail) {
-          const target = catLabel ?? 'ranked options';
+          const target = hasScopedFilters
+            ? `${formatFilterSubject('en', catLabel, pf.brand, 'ranked options')}${buildFilterScopeSuffix('en', pf, true)}`
+            : (catLabel ?? 'ranked options');
+          const sortHint = pf.sort ? ` (${pf.sort})` : '';
           return [
             boundQuickPrompt(
-              `Explain the quality pros and cons of the top ${target}`
+              `Explain the quality pros and cons of the top ${target}${sortHint}`
             ),
             boundQuickPrompt(
               `Which ${target} have the most authentic 5-star reviews?`
@@ -1467,6 +1841,25 @@ export function getAssistantQuickPrompts(
             boundQuickPrompt(
               `Compare trust and consistency among the top ${target}`
             ),
+          ];
+        }
+        if (hasScopedFilters) {
+          const subject = formatFilterSubject(
+            'en',
+            catLabel,
+            pf.brand,
+            'ranked picks'
+          );
+          const scope = buildFilterScopeSuffix('en', pf, true);
+          const sortCue = pf.sort ? ` (${pf.sort})` : '';
+          return [
+            boundQuickPrompt(
+              `Explain the top ranked ${subject}${scope}${sortCue} differences`
+            ),
+            boundQuickPrompt(
+              `Which ${subject}${scope} pick balances price and 5-star ratings?`
+            ),
+            base[2],
           ];
         }
         if (catLabel) {
@@ -1483,7 +1876,10 @@ export function getAssistantQuickPrompts(
         return base;
       case 'deals':
         if (isNonRetail) {
-          const target = catLabel ?? 'options in this category';
+          const target = hasScopedFilters
+            ? `${formatFilterSubject('en', catLabel, pf.brand, 'options')}${buildFilterScopeSuffix('en', pf, true)}`
+            : (catLabel ?? 'options in this category');
+          const sortHint = pf.sort ? ` (${pf.sort})` : '';
           return [
             boundQuickPrompt(
               `Which ${target} have the most authentic 5-star reviews?`
@@ -1492,7 +1888,25 @@ export function getAssistantQuickPrompts(
               `Summarize real pros and cons across top ${target}`
             ),
             boundQuickPrompt(
-              `Compare trust and quality among leading ${target}`
+              `Compare trust and quality among leading ${target}${sortHint}`
+            ),
+          ];
+        }
+        if (hasScopedFilters) {
+          const subject = formatFilterSubject('en', catLabel, pf.brand, 'items');
+          const scope = buildFilterScopeSuffix('en', pf, true);
+          const verdictCue = pf.verdict ? ` (${pf.verdict})` : '';
+          const sortCue = pf.sort ? ` sorted by ${pf.sort}` : '';
+          const comboScope = pf.budget ? ` ${pf.budget}` : '';
+          return [
+            boundQuickPrompt(
+              `Which ${subject}${scope} deals${verdictCue} are buy-now vs wait?`
+            ),
+            boundQuickPrompt(
+              `Spot inflated list-price traps in ${subject}${scope}${sortCue}`
+            ),
+            boundQuickPrompt(
+              `Plan a multi-store ${subject}${comboScope} combo cart from trusted stores`
             ),
           ];
         }
@@ -1504,6 +1918,55 @@ export function getAssistantQuickPrompts(
             base[1],
             boundQuickPrompt(
               `Plan a multi-store ${catLabel} combo cart from trusted stores`
+            ),
+          ];
+        }
+        return base;
+      case 'watchlist':
+        if (isNonRetail) {
+          const target = `${formatFilterSubject('en', catLabel, pf.brand, 'options')}${buildFilterScopeSuffix('en', pf, true)}`;
+          return [
+            boundQuickPrompt(
+              `Which ${target} earn the most authentic 5-star reviews?`
+            ),
+            boundQuickPrompt(
+              `Summarize real pros and cons across ${target}`
+            ),
+            boundQuickPrompt(
+              `Compare trust and quality among ${target}`
+            ),
+          ];
+        }
+        if (catLabel || hasScopedFilters) {
+          const subject = formatFilterSubject('en', catLabel, pf.brand, 'picks');
+          const scope = buildFilterScopeSuffix('en', pf, true);
+          const verdictCue = pf.verdict ? ` (${pf.verdict})` : '';
+          const comboScope = pf.budget ? ` ${pf.budget}` : '';
+          return [
+            boundQuickPrompt(
+              `Should ${subject}${scope}${verdictCue} be buy-now or wait for a drop?`
+            ),
+            boundQuickPrompt(
+              `How to set realistic target prices for ${subject}${scope}?`
+            ),
+            boundQuickPrompt(
+              `Optimize a multi-store combo cart for ${subject}${comboScope}`
+            ),
+          ];
+        }
+        return base;
+      case 'inspect':
+        if (pf.q || pf.brand) {
+          const term = pf.q ?? pf.brand!;
+          return [
+            boundQuickPrompt(
+              `Check whether "${term}" listings show fake list-price markups`
+            ),
+            boundQuickPrompt(
+              `What trust signals should I verify for "${term}" listings?`
+            ),
+            boundQuickPrompt(
+              `How does Rate filter paid seeding reviews for "${term}"?`
             ),
           ];
         }
@@ -1661,18 +2124,40 @@ export function getAssistantQuickPrompts(
     }
     case 'category':
       if (isNonRetail) {
-        const target = catLabel ?? 'đơn vị trong danh mục này';
+        const target = hasScopedFilters
+          ? `${formatFilterSubject('vi', catLabel, pf.brand, 'đơn vị')}${buildFilterScopeSuffix('vi', pf, true)}`
+          : (catLabel ?? 'đơn vị trong danh mục này');
+        const sortHint = pf.sort ? ` (${pf.sort})` : '';
         return [
           boundQuickPrompt(
             `Những ${target} nào có điểm 5 sao thật và uy tín nhất?`
           ),
           boundQuickPrompt(
-            `Tóm tắt ưu nhược điểm chung của các ${target} nổi bật`
+            `Tóm tắt ưu nhược điểm thực tế của ${target} nổi bật`
           ),
           boundQuickPrompt(
-            `So sánh độ tin cậy và chất lượng giữa các ${target} hàng đầu`
+            `So sánh độ tin cậy và chất lượng giữa ${target}${sortHint}`
           ),
         ];
+      }
+      if (hasScopedFilters) {
+        const subject = formatFilterSubject('vi', catLabel, pf.brand, 'mẫu');
+        const scope = buildFilterScopeSuffix('vi', pf, true);
+        const sortCue = pf.sort ? ` (${pf.sort})` : '';
+        const p0 = boundQuickPrompt(
+          `Gợi ý top 3 ${subject}${scope}${sortCue} đáng mua nhất`
+        );
+        const p1 = pf.verdict
+          ? boundQuickPrompt(
+              `Mẫu ${subject}${scope} nào đang có tín hiệu ${pf.verdict}?`
+            )
+          : boundQuickPrompt(
+              `Mẫu ${subject}${scope} nào có deal thật dưới giá trung vị?`
+            );
+        const p2 = boundQuickPrompt(
+          `Mẫu ${subject}${scope} nào có điểm 5 sao thật cao nhất?`
+        );
+        return [p0, p1, p2];
       }
       if (catLabel) {
         return [
@@ -1688,10 +2173,13 @@ export function getAssistantQuickPrompts(
       return base;
     case 'leaderboard':
       if (isNonRetail) {
-        const target = catLabel ?? 'trong bảng xếp hạng';
+        const target = hasScopedFilters
+          ? `${formatFilterSubject('vi', catLabel, pf.brand, 'lựa chọn')}${buildFilterScopeSuffix('vi', pf, true)}`
+          : (catLabel ?? 'trong bảng xếp hạng');
+        const sortHint = pf.sort ? ` (${pf.sort})` : '';
         return [
           boundQuickPrompt(
-            `Giải thích ưu nhược điểm của top đầu bảng xếp hạng ${target}`
+            `Giải thích ưu nhược điểm của top đầu ${target}${sortHint}`
           ),
           boundQuickPrompt(
             `Lựa chọn ${target} nào có điểm 5 sao thật và ít seeding nhất?`
@@ -1699,6 +2187,20 @@ export function getAssistantQuickPrompts(
           boundQuickPrompt(
             `So sánh độ uy tín và chất lượng giữa các ${target} top đầu`
           ),
+        ];
+      }
+      if (hasScopedFilters) {
+        const subject = formatFilterSubject('vi', catLabel, pf.brand, 'mẫu');
+        const scope = buildFilterScopeSuffix('vi', pf, true);
+        const sortCue = pf.sort ? ` (${pf.sort})` : '';
+        return [
+          boundQuickPrompt(
+            `Giải thích top đầu bảng xếp hạng ${subject}${scope}${sortCue}`
+          ),
+          boundQuickPrompt(
+            `Mẫu ${subject}${scope} nào cân bằng tốt giữa giá và điểm 5 sao?`
+          ),
+          base[2],
         ];
       }
       if (catLabel) {
@@ -1715,16 +2217,37 @@ export function getAssistantQuickPrompts(
       return base;
     case 'deals':
       if (isNonRetail) {
-        const target = catLabel ?? 'đơn vị';
+        const target = hasScopedFilters
+          ? `${formatFilterSubject('vi', catLabel, pf.brand, 'đơn vị')}${buildFilterScopeSuffix('vi', pf, true)}`
+          : (catLabel ?? 'đơn vị');
+        const sortHint = pf.sort ? ` (${pf.sort})` : '';
         return [
           boundQuickPrompt(
             `Những ${target} nào có đánh giá 5 sao thật và uy tín nhất?`
           ),
           boundQuickPrompt(
-            `Tóm tắt ưu nhược điểm thực tế của các ${target} nổi bật`
+            `Tóm tắt ưu nhược điểm thực tế của ${target} nổi bật`
           ),
           boundQuickPrompt(
-            `So sánh độ uy tín và chất lượng giữa các ${target} hàng đầu`
+            `So sánh độ uy tín và chất lượng giữa ${target}${sortHint}`
+          ),
+        ];
+      }
+      if (hasScopedFilters) {
+        const subject = formatFilterSubject('vi', catLabel, pf.brand, 'sản phẩm');
+        const scope = buildFilterScopeSuffix('vi', pf, true);
+        const verdictCue = pf.verdict ? ` (${pf.verdict})` : '';
+        const sortCue = pf.sort ? ` (${pf.sort})` : '';
+        const comboScope = pf.budget ? ` ${pf.budget}` : '';
+        return [
+          boundQuickPrompt(
+            `Deal ${subject}${scope}${verdictCue} nào nên mua ngay hay chờ?`
+          ),
+          boundQuickPrompt(
+            `Kiểm tra bẫy kê giá giả trong deal ${subject}${scope}${sortCue}`
+          ),
+          boundQuickPrompt(
+            `Gợi ý ghép giỏ combo ${subject}${comboScope} đa gian hàng uy tín`
           ),
         ];
       }
@@ -1736,6 +2259,51 @@ export function getAssistantQuickPrompts(
           base[1],
           boundQuickPrompt(
             `Gợi ý ghép giỏ combo ${catLabel} đa gian hàng uy tín`
+          ),
+        ];
+      }
+      return base;
+    case 'watchlist':
+      if (isNonRetail) {
+        const target = `${formatFilterSubject('vi', catLabel, pf.brand, 'đơn vị')}${buildFilterScopeSuffix('vi', pf, true)}`;
+        return [
+          boundQuickPrompt(
+            `Những ${target} nào có đánh giá 5 sao thật và uy tín nhất?`
+          ),
+          boundQuickPrompt(`Tóm tắt ưu nhược điểm thực tế của ${target}`),
+          boundQuickPrompt(`So sánh độ uy tín và chất lượng giữa ${target}`),
+        ];
+      }
+      if (catLabel || hasScopedFilters) {
+        const subject = formatFilterSubject('vi', catLabel, pf.brand, 'sản phẩm');
+        const scope = buildFilterScopeSuffix('vi', pf, true);
+        const verdictCue = pf.verdict ? ` (${pf.verdict})` : '';
+        const comboScope = pf.budget ? ` ${pf.budget}` : '';
+        return [
+          boundQuickPrompt(
+            `Với ${subject}${scope}${verdictCue}, nên mua ngay hay chờ giảm?`
+          ),
+          boundQuickPrompt(
+            `Nên đặt mức giá mục tiêu thế nào cho ${subject}${scope}?`
+          ),
+          boundQuickPrompt(
+            `Tối ưu giỏ combo đa gian hàng cho ${subject}${comboScope}`
+          ),
+        ];
+      }
+      return base;
+    case 'inspect':
+      if (pf.q || pf.brand) {
+        const term = pf.q ?? pf.brand!;
+        return [
+          boundQuickPrompt(
+            `Kiểm tra "${term}" có dấu hiệu giảm giá ảo không?`
+          ),
+          boundQuickPrompt(
+            `Các tín hiệu tin cậy cần xem khi kiểm tra link "${term}"`
+          ),
+          boundQuickPrompt(
+            `Rate lọc review cày xu cho "${term}" như thế nào?`
           ),
         ];
       }
