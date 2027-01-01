@@ -151,6 +151,106 @@ describe('ReviewerProfile sidebar .sbTitle claim badge overflow (DOS/Rate#7134)'
     );
   });
 
+  it('defines .displayName and .sectionTitle outside @layer components so unlayered global h1/h2 rules cannot override them (DOS/Rate#7141)', () => {
+    const code = stripComments(cssSrc);
+    const { inside, outside } = extractLayerComponentsBlock(code);
+
+    assert.doesNotMatch(
+      inside,
+      /(?:^|[}\s])\.displayName\b/,
+      '.displayName must not live inside @layer components where unlayered style.scss h1 wins'
+    );
+    assert.doesNotMatch(
+      inside,
+      /(?:^|[}\s])\.sectionTitle\b/,
+      '.sectionTitle must not live inside @layer components where unlayered style.scss h2 wins'
+    );
+    assert.doesNotMatch(
+      inside,
+      /(?:^|[}\s])\.reviewsHeader\s+\.sectionTitle\b/,
+      '.reviewsHeader .sectionTitle must stay unlayered so it overrides unlayered .sectionTitle margin'
+    );
+
+    const displayNameBody = extractRuleBody(outside, '.displayName');
+    assert.match(
+      displayNameBody,
+      /font-size:\s*21px;/,
+      '.displayName must enforce a compact bounded 21px font-size'
+    );
+    assert.match(
+      displayNameBody,
+      /line-height:\s*1\.25;/,
+      '.displayName must set an explicit compact line-height'
+    );
+    assert.match(
+      displayNameBody,
+      /font-weight:\s*800;/,
+      '.displayName must preserve its 800 heading weight'
+    );
+    assert.match(
+      displayNameBody,
+      /font-family:\s*var\(--body-font-family,\s*inherit\);/,
+      '.displayName must override global h1 heading font-family'
+    );
+    assert.match(
+      displayNameBody,
+      /letter-spacing:\s*normal;/,
+      '.displayName must override global h1 letter-spacing'
+    );
+    assert.match(
+      displayNameBody,
+      /color:\s*var\(--rate-fg-primary,\s*#f1f5f9\);/,
+      '.displayName must override global h1 color with --rate-fg-primary'
+    );
+    assert.match(
+      displayNameBody,
+      /word-break:\s*break-word;/,
+      '.displayName must preserve word-break for long reviewer names'
+    );
+
+    const sectionTitleBody = extractRuleBody(outside, '.sectionTitle');
+    assert.match(
+      sectionTitleBody,
+      /font-size:\s*16px;/,
+      '.sectionTitle must enforce a compact bounded 16px font-size'
+    );
+    assert.match(
+      sectionTitleBody,
+      /line-height:\s*1\.35;/,
+      '.sectionTitle must set an explicit compact line-height'
+    );
+    assert.match(
+      sectionTitleBody,
+      /font-weight:\s*700;/,
+      '.sectionTitle must preserve its 700 heading weight'
+    );
+    assert.match(
+      sectionTitleBody,
+      /font-family:\s*var\(--body-font-family,\s*inherit\);/,
+      '.sectionTitle must override global h2 heading font-family'
+    );
+    assert.match(
+      sectionTitleBody,
+      /letter-spacing:\s*normal;/,
+      '.sectionTitle must override global h2 letter-spacing'
+    );
+    assert.match(
+      sectionTitleBody,
+      /color:\s*var\(--rate-fg-primary,\s*#f1f5f9\);/,
+      '.sectionTitle must override global h2 color with --rate-fg-primary'
+    );
+
+    const reviewsHeaderSectionTitleBody = extractRuleBody(
+      outside,
+      '.reviewsHeader .sectionTitle'
+    );
+    assert.match(
+      reviewsHeaderSectionTitleBody,
+      /margin:\s*0;/,
+      '.reviewsHeader .sectionTitle must reset margin to 0 outside @layer components'
+    );
+  });
+
   it('keeps expert-claim-card heading structured with a text span and .pill badge', () => {
     assert.match(
       clientSrc,

@@ -91,15 +91,6 @@
     align-items: center;
   }
 
-  .displayName {
-    margin: 6px 0 4px;
-    font-size: 21px;
-    line-height: 1.25;
-    font-weight: 800;
-    color: var(--rate-fg-primary, #f1f5f9);
-    word-break: break-word;
-  }
-
   .bio {
     margin: 0 0 10px;
     font-size: 13px;
@@ -183,13 +174,6 @@
     font-size: 0.75rem;
     color: var(--rate-fg-secondary, #94a3b8);
     margin-top: 2px;
-  }
-
-  .sectionTitle {
-    margin: 0 0 12px;
-    font-size: 16px;
-    font-weight: 700;
-    color: var(--rate-fg-primary, #f1f5f9);
   }
 
   .achGrid {
@@ -427,10 +411,6 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
-  }
-
-  .reviewsHeader .sectionTitle {
-    margin: 0;
   }
 
   .reviewsCount {
@@ -930,11 +910,38 @@
   }
 }
 
-/* Unlayered cascade guard (DOS/Rate#7134): legacy style.scss sets unlayered
-   h2 typography (2.5rem >= 1200px, 2.8rem >= 1500px, 22px <= 767px), color,
+/* Unlayered cascade guard (DOS/Rate#7134, DOS/Rate#7141): legacy style.scss sets
+   unlayered h1/h2 typography (h1: 3rem >= 1200px, 3.4rem >= 1500px, 35px <= 767px,
+   22px <= 600px; h2: 2.5rem >= 1200px, 2.8rem >= 1500px, 22px <= 767px), color,
    font-weight, and letter-spacing, which outrank rules inside @layer components.
-   Keeping .sbTitle unlayered guarantees compact sidebar headings and prevents
-   the claim badge pill from overflowing the 330px sidebar card. */
+   Keeping .displayName, .sectionTitle, and .sbTitle unlayered guarantees compact
+   headings across viewports and prevents the claim badge pill from overflowing
+   the 330px sidebar card. */
+.displayName {
+  margin: 6px 0 4px;
+  font-size: 21px;
+  line-height: 1.25;
+  font-weight: 800;
+  letter-spacing: normal;
+  color: var(--rate-fg-primary, #f1f5f9);
+  font-family: var(--body-font-family, inherit);
+  word-break: break-word;
+}
+
+.sectionTitle {
+  margin: 0 0 12px;
+  font-size: 16px;
+  line-height: 1.35;
+  font-weight: 700;
+  letter-spacing: normal;
+  color: var(--rate-fg-primary, #f1f5f9);
+  font-family: var(--body-font-family, inherit);
+}
+
+.reviewsHeader .sectionTitle {
+  margin: 0;
+}
+
 .sbTitle {
   font-size: 0.75rem;
   line-height: 1.35;
