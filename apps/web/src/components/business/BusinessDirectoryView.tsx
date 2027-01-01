@@ -1936,7 +1936,7 @@ export default function BusinessDirectoryView({
 
           {/* Role filter pills */}
           <div
-            className="flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+            className="flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
             role="group"
             aria-label={copy.eyebrow}
             data-testid="business-directory-role-filters"
