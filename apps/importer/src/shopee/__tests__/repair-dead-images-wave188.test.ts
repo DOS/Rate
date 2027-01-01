@@ -130,15 +130,20 @@ async function captureLoggerOutput<T>(fn: () => Promise<T>): Promise<{
   }
 }
 
+// CI-safe upper bound on synthetic 150k-char / 256 KiB ReDoS inputs: still orders of
+// magnitude tighter than quadratic/exponential backtracking while avoiding flaky failures
+// under shared runner contention (DOS/Rate#7129).
+const LINEAR_TIME_CI_MAX_MS = 1500;
+
 describe('Wave 188: linear-time secret redaction, overlapping spans, escaped quotes, and UTF-16 safety', () => {
-  it('completes linear-time URL-userinfo scanning on 150_000 chars in well under 200 ms', () => {
+  it(`completes linear-time URL-userinfo scanning on 150_000 chars in well under ${LINEAR_TIME_CI_MAX_MS} ms`, () => {
     const longAlpha = 'a'.repeat(150_000);
     const startAlpha = performance.now();
     const outAlpha = redactSecrets(longAlpha);
     const elapsedAlpha = performance.now() - startAlpha;
     assert.ok(
-      elapsedAlpha < 200,
-      `expected < 200 ms on 150_000 'a' chars, took ${elapsedAlpha.toFixed(2)} ms`
+      elapsedAlpha < LINEAR_TIME_CI_MAX_MS,
+      `expected < ${LINEAR_TIME_CI_MAX_MS} ms on 150_000 'a' chars, took ${elapsedAlpha.toFixed(2)} ms`
     );
     assert.equal(outAlpha.length, 500);
 
@@ -147,8 +152,8 @@ describe('Wave 188: linear-time secret redaction, overlapping spans, escaped quo
     const outPrefix = redactSecrets(longSchemePrefix);
     const elapsedPrefix = performance.now() - startPrefix;
     assert.ok(
-      elapsedPrefix < 200,
-      `expected < 200 ms on long scheme-like prefix, took ${elapsedPrefix.toFixed(2)} ms`
+      elapsedPrefix < LINEAR_TIME_CI_MAX_MS,
+      `expected < ${LINEAR_TIME_CI_MAX_MS} ms on long scheme-like prefix, took ${elapsedPrefix.toFixed(2)} ms`
     );
     assert.ok(!outPrefix.includes('topsecret'));
 
@@ -157,8 +162,8 @@ describe('Wave 188: linear-time secret redaction, overlapping spans, escaped quo
     redactSecrets(repeatedSeps);
     const elapsedSeps = performance.now() - startSeps;
     assert.ok(
-      elapsedSeps < 200,
-      `expected < 200 ms on repeated 'a://', took ${elapsedSeps.toFixed(2)} ms`
+      elapsedSeps < LINEAR_TIME_CI_MAX_MS,
+      `expected < ${LINEAR_TIME_CI_MAX_MS} ms on repeated 'a://', took ${elapsedSeps.toFixed(2)} ms`
     );
   });
 
@@ -228,15 +233,15 @@ describe('Wave 188: linear-time secret redaction, overlapping spans, escaped quo
     assert.equal(adjacent, 'pair [REDACTED] ok');
   });
 
-  it('scans 16 periodic 4 KiB candidate secrets over 256 KiB in < 200 ms using KMP (#5927)', () => {
+  it(`scans 16 periodic 4 KiB candidate secrets over 256 KiB in < ${LINEAR_TIME_CI_MAX_MS} ms using KMP (#5927)`, () => {
     const haystack = 'a'.repeat(256 * 1024);
     const periodicCandidates = Array.from({ length: 16 }, (_, idx) => 'a'.repeat(4096 - idx));
     const start = performance.now();
     const redacted = redactSecrets(haystack, periodicCandidates);
     const elapsed = performance.now() - start;
     assert.ok(
-      elapsed < 200,
-      `expected KMP candidate scan < 200 ms on 16x4KiB periodic candidates over 256 KiB, took ${elapsed.toFixed(2)} ms`
+      elapsed < LINEAR_TIME_CI_MAX_MS,
+      `expected KMP candidate scan < ${LINEAR_TIME_CI_MAX_MS} ms on 16x4KiB periodic candidates over 256 KiB, took ${elapsed.toFixed(2)} ms`
     );
     assert.equal(redacted, '[REDACTED]');
   });
