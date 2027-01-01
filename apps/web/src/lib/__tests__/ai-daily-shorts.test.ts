@@ -468,4 +468,43 @@ describe('ai-daily-shorts pure generator (DOS/Rate#7121)', () => {
       `CTA truncated unexpectedly: ${script.cta}`
     );
   });
+
+  it('transliterates Vietnamese brand hashtags and skips placeholder brands', () => {
+    const radar = createSampleRadar();
+    radar.fakeSaleTraps = [];
+    radar.priceSpreadLeaders = [];
+    radar.genuineDeals = [
+      {
+        ...radar.genuineDeals[0]!,
+        id: 'vn-brand-1',
+        productSlug: 'may-loc-nuoc',
+        productName: 'May loc nuoc',
+        brand: 'Điện Máy Xanh',
+      },
+      {
+        ...radar.genuineDeals[1]!,
+        id: 'vn-brand-placeholder',
+        productSlug: 'phu-kien-khac',
+        productName: 'Phu kien',
+        brand: 'Khác',
+      },
+    ];
+    const digest = buildAiDigestPayload(radar, { locale: 'vi', limit: 2 });
+    const pack = buildAiDailyShortsPack(digest);
+    const vnScript = pack.scripts[0];
+    const placeholderScript = pack.scripts[1];
+    assert.ok(vnScript);
+    assert.ok(placeholderScript);
+    assertScriptHygiene(vnScript);
+    assertScriptHygiene(placeholderScript);
+    assert.ok(
+      vnScript.hashtags.includes('#DienMayXanh'),
+      `expected #DienMayXanh in ${vnScript.hashtags.join(', ')}`
+    );
+    assert.equal(
+      placeholderScript.hashtags.some((tag) => /^#kh/i.test(tag)),
+      false,
+      `placeholder brand Khác must not emit a hashtag: ${placeholderScript.hashtags.join(', ')}`
+    );
+  });
 });

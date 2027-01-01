@@ -46,6 +46,19 @@ export const AI_DAILY_SHORTS_MAX_HASHTAG_LENGTH = 32;
 const MAX_ITEM_SCAN = 250;
 const EM_EN_DASH_RE = /[\u2013\u2014]/g;
 const NON_TAG_CHAR_RE = /[^a-zA-Z0-9]/g;
+const COMBINING_MARKS_RE = /\p{M}+/gu;
+const PLACEHOLDER_BRAND_KEYS: ReadonlySet<string> = new Set([
+  'khac',
+  'other',
+  'unknown',
+  'none',
+  'n/a',
+  'na',
+  'no brand',
+  'nobrand',
+  'oem',
+  'generic',
+]);
 const VALID_RATING_SOURCES: ReadonlySet<DealRadarRatingSource> =
   new Set<DealRadarRatingSource>(['expert', 'buyer', 'marketplace', 'none']);
 
@@ -221,8 +234,23 @@ function buildGroundedRatingSentence(
   return `Đánh giá trên sàn: ${starsText}.`;
 }
 
+function foldVietnameseToAscii(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(COMBINING_MARKS_RE, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
+}
+
+function isPlaceholderBrand(brand: string): boolean {
+  const folded = foldVietnameseToAscii(brand).trim().toLowerCase();
+  return !folded || PLACEHOLDER_BRAND_KEYS.has(folded);
+}
+
 function toHashtagToken(raw: string): string | null {
-  const cleaned = sanitizeAiDigestText(raw, AI_DAILY_SHORTS_MAX_HASHTAG_LENGTH)
+  const cleaned = foldVietnameseToAscii(
+    sanitizeAiDigestText(raw, AI_DAILY_SHORTS_MAX_HASHTAG_LENGTH * 2)
+  )
     .replace(NON_TAG_CHAR_RE, '')
     .slice(0, AI_DAILY_SHORTS_MAX_HASHTAG_LENGTH - 1);
   if (!cleaned) return null;
@@ -273,7 +301,7 @@ function buildHashtags(
       .join('');
     pushUnique(toHashtagToken(pascal));
   }
-  if (brand) {
+  if (brand && !isPlaceholderBrand(brand)) {
     pushUnique(toHashtagToken(brand));
   }
   return out;
