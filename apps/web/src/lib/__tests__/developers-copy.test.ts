@@ -1463,8 +1463,8 @@ assert.equal(
 );
 assert.equal(
   pageIconTags.length,
-  15,
-  'developers/page.tsx renders 15 decorative RouteUiIcon icons'
+  14,
+  'developers/page.tsx renders 14 decorative RouteUiIcon icons (hero badge icon removed in #7142)'
 );
 for (const tag of [...playgroundIconTags, ...pageIconTags]) {
   assert.match(

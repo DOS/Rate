@@ -16,6 +16,7 @@ const webSrcDir = join(here, '..', '..', '..');
 
 const ICON_MIGRATED_FILES = [
   'app/[locale]/developers/page.tsx',
+  'app/[locale]/mcp/page.tsx',
   'components/developers/ApiPlaygroundClient.tsx',
   'app/[locale]/error.tsx',
   'app/[locale]/merchants/[id]/page.tsx',

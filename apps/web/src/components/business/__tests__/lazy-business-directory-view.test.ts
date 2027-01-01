@@ -276,6 +276,13 @@ describe('LazyBusinessDirectoryView & BusinessDirectorySsrFacade (DOS/Rate#3999)
 
       assert.ok(!html.includes('\uFFFD'), `${locale}: zero mojibake`);
       assert.match(html, /data-testid="business-directory-view"/);
+      // DOS/Rate#7142: no stacked eyebrow badge before <h1>
+      const beforeH1 = html.split('<h1')[0] ?? '';
+      assert.equal(
+        beforeH1.includes('data-slot="badge"'),
+        false,
+        `${locale}: /businesses SSR facade must not stack an eyebrow badge above <h1>`
+      );
       assert.match(html, /<search aria-label="[^"]+"/);
       assert.match(html, /data-testid="business-directory-search-form"/);
       assert.match(html, /data-testid="business-directory-search-input"/);

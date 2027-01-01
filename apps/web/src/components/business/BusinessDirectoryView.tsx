@@ -1870,14 +1870,8 @@ export default function BusinessDirectoryView({
     >
       {/* Trustpilot-style Hero & Search */}
       <Card className="border-[1px] border-solid border-border-subtle">
-        <CardContent className="flex flex-col gap-[20px] p-[20px] sm:p-[28px]">
-          <div className="flex flex-col gap-[10px]">
-            <div className="flex flex-wrap items-center gap-[8px]">
-              <Badge variant="brand">
-                <BusinessIcon name="patchCheck" aria-hidden="true" />
-                <span>{copy.eyebrow}</span>
-              </Badge>
-            </div>
+        <CardContent className="flex flex-col gap-[16px] p-[16px] sm:p-[24px]">
+          <div className="flex flex-col gap-[8px]">
             <h1 className="m-[0px] text-[1.625rem] leading-[1.2] font-bold tracking-tight text-fg-primary sm:text-[2rem]">
               {copy.title}
             </h1>
