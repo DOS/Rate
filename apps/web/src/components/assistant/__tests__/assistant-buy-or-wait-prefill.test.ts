@@ -316,6 +316,83 @@ describe('watchlist and mcp context extraction + Buy-or-Wait quick prompts', () 
     }
   });
 
+  it('preserves 81-120 char ids and slugs filters and trims overflow at comma boundaries', () => {
+    const idsList = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+      '33333333-3333-4333-8333-333333333333',
+    ].join(',');
+    assert.ok(
+      idsList.length >= 81 && idsList.length <= 120,
+      `idsLen=${idsList.length}`
+    );
+
+    const twoSlugs = [
+      'samsung-galaxy-s25-ultra-512gb-titanium-black',
+      'apple-iphone-16-pro-max-512gb-desert-titanium',
+    ].join(',');
+    assert.ok(
+      twoSlugs.length >= 81 && twoSlugs.length <= 120,
+      `slugsLen=${twoSlugs.length}`
+    );
+
+    const parsed = AssistantPageContextSchema.safeParse({
+      pageType: 'compare',
+      locale: 'en',
+      pathname: '/compare',
+      filters: {
+        ids: idsList,
+        slugs: twoSlugs,
+        q: 'q'.repeat(100),
+        sort: 's'.repeat(100),
+      },
+    });
+    assert.equal(parsed.success, true);
+    if (!parsed.success) return;
+
+    const sanitized = sanitizePageContext(parsed.data);
+    assert.equal(sanitized.filters?.ids, idsList);
+    assert.equal(sanitized.filters?.slugs, twoSlugs);
+    assert.equal((sanitized.filters?.q as string | undefined)?.length, 80);
+    assert.equal((sanitized.filters?.sort as string | undefined)?.length, 80);
+
+    // Direct call with >120-char (<=320-char) slugs drops the overflowing third slug cleanly.
+    const threeSlugs = `${twoSlugs},google-pixel-9-pro-xl-256gb-obsidian-unlocked`;
+    assert.ok(threeSlugs.length > 120 && threeSlugs.length <= 320);
+
+    const fourIds = `${idsList},44444444-4444-4444-8444-444444444444`;
+    assert.ok(fourIds.length > 120 && fourIds.length <= 320);
+
+    const trimmed = sanitizePageContext({
+      pageType: 'compare',
+      locale: 'en',
+      pathname: '/compare',
+      filters: {
+        ids: fourIds,
+        slugs: threeSlugs,
+      },
+    });
+    assert.equal(trimmed.filters?.ids, idsList);
+    assert.equal(trimmed.filters?.slugs, twoSlugs);
+
+    // Mixed-case keys route through the same comma-safe 120-char cap.
+    const mixedCase = sanitizePageContext({
+      pageType: 'compare',
+      locale: 'en',
+      pathname: '/compare',
+      filters: {
+        IDs: fourIds,
+        Slugs: threeSlugs,
+        q: 'q'.repeat(100),
+        sort: 's'.repeat(100),
+      },
+    });
+    assert.equal(mixedCase.filters?.IDs, idsList);
+    assert.equal(mixedCase.filters?.Slugs, twoSlugs);
+    assert.equal((mixedCase.filters?.q as string | undefined)?.length, 80);
+    assert.equal((mixedCase.filters?.sort as string | undefined)?.length, 80);
+  });
+
   it('provides Buy-or-Wait timing quick prompts for pdv, deals, compare, and watchlist', () => {
     const pageTypes = ['pdv', 'deals', 'compare', 'watchlist', 'mcp'] as const;
     for (const locale of ['vi', 'en'] as const) {
