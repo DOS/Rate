@@ -576,12 +576,12 @@ export default async function MerchantsDirectoryPage({
         populatedCategorySlugs={populatedCategorySlugs}
       >
         <JsonLd data={merchantsStructuredData} />
-        <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated py-[16px]! text-fg-primary md:py-[20px]!">
+        <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated py-[12px]! text-fg-primary md:py-[16px]!">
           <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <nav
               aria-label={t('breadcrumbAriaLabel')}
               data-testid="breadcrumb"
-              className="mb-[6px]"
+              className="mb-[4px]"
             >
               <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                 <li>
@@ -604,12 +604,12 @@ export default async function MerchantsDirectoryPage({
                 </li>
               </ol>
             </nav>
-            <div className="flex flex-col gap-[10px] md:flex-row md:items-center md:justify-between">
+            <div className="flex flex-col gap-[8px] md:flex-row md:items-center md:justify-between">
               <div className="min-w-0 text-left">
                 <h1 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.2]! font-bold! tracking-[-0.02em]! text-fg-primary! md:text-[26px]!">
                   {t('dirHeroTitle')}
                 </h1>
-                <p className="mb-[6px]! max-w-[720px] text-[14px]! leading-[1.5]! text-fg-secondary!">
+                <p className="mb-[4px]! max-w-[720px] text-[14px]! leading-[1.5]! text-fg-secondary!">
                   {t('dirHeroSubtitle')}
                 </p>
                 <div className="rate-tabular flex flex-wrap items-center gap-x-[8px] gap-y-[2px] text-[13px] text-fg-secondary">
@@ -654,7 +654,7 @@ export default async function MerchantsDirectoryPage({
           </div>
         </div>
 
-        <section className="bg-canvas py-[20px]! md:py-[28px]!">
+        <section className="bg-canvas py-[12px]! md:py-[18px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <LazyMerchantDirectoryExplorer
               initialPage={initialPage}
@@ -664,7 +664,7 @@ export default async function MerchantsDirectoryPage({
               <div>
                 {/* Search-First Lookup & Marketplace Controls (SSR facade) */}
                 <Card
-                  className="mb-[20px] p-[16px] shadow-xs sm:p-[20px]"
+                  className="mb-[12px] p-[12px] shadow-xs sm:p-[16px]"
                   data-merchant-directory-controls=""
                 >
                   <div className="grid grid-cols-1 items-center gap-[12px] md:grid-cols-2 lg:grid-cols-12">
@@ -870,20 +870,10 @@ export default async function MerchantsDirectoryPage({
                 </Card>
 
                 {/* Section Header (preserves h1 -> h2 -> h3 order) */}
-                <div className="mb-[14px] flex flex-wrap items-center justify-between gap-[10px]">
-                  <div>
-                    <h2 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-                      {t('lookupHighlightsTitle')}
-                    </h2>
-                    {initialPage.matched > curatedHighlights.length && (
-                      <p className="mt-[2px]! mb-[0px]! text-[13px]! leading-[1.4]! text-fg-secondary!">
-                        {t('lookupHighlightsSubtitle', {
-                          shown: curatedHighlights.length,
-                          total: summary.total || initialPage.matched,
-                        })}
-                      </p>
-                    )}
-                  </div>
+                <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[10px]">
+                  <h2 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+                    {t('lookupHighlightsTitle')}
+                  </h2>
                   <div className="flex flex-wrap items-center gap-[8px]">
                     <Button
                       type="button"
@@ -932,7 +922,7 @@ export default async function MerchantsDirectoryPage({
                   </Card>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-2 lg:gap-[24px]">
+                    <div className="grid grid-cols-1 gap-[14px] lg:grid-cols-2 lg:gap-[16px]">
                       {curatedHighlights.map((merchant, cardIndex) => {
                         const dosafeDisplay = getFacadeDosafeDisplay(merchant);
                         const reviewDisplay =
@@ -1375,7 +1365,7 @@ export default async function MerchantsDirectoryPage({
                     </div>
 
                     {initialPage.matched > curatedHighlights.length && (
-                      <div className="mt-[24px] text-center">
+                      <div className="mt-[16px] text-center">
                         <Button
                           type="button"
                           variant="outline"

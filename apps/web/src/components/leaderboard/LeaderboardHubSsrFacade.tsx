@@ -393,7 +393,7 @@ export default function LeaderboardHubSsrFacade({
   return (
     <div data-leaderboard-hub-facade="true">
       <div data-testid="leaderboard-hub-view">
-        <Card className="mb-[16px] p-[12px] shadow-xs md:px-[16px] md:py-[14px]">
+        <Card className="mb-[12px] p-[12px] shadow-xs md:px-[16px] md:py-[12px]">
           <div className={styles.hubToolbar}>
             <div
               className={pickerStyles.wrap}
@@ -488,12 +488,9 @@ export default function LeaderboardHubSsrFacade({
 
         <div className={styles.hubHeader}>
           <div className={styles.hubHeaderText}>
-            <h2 className="m-[0px]! mb-[4px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
+            <h2 className="m-[0px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
               {t('hubSectionTitle')}
             </h2>
-            <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-              {t('hubSectionSubtitle')}
-            </p>
           </div>
           {hubHeaderCompare && (
             <div className={styles.hubHeaderAction}>

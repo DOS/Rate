@@ -1871,6 +1871,21 @@ export function parseCompareAutocompleteAnswer(
   ) {
     return null;
   }
+  const categoryProp = readSafeOwnPropStrict(json, 'category');
+  if (!categoryProp.ok) {
+    return null;
+  }
+  const envelopeCategory =
+    categoryProp.present &&
+    typeof categoryProp.value === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(categoryProp.value) &&
+    !HAS_CONTROL_CHAR_RE.test(categoryProp.value)
+      ? categoryProp.value.trim().toLowerCase()
+      : null;
+  const envelopeMatchesActiveCategory =
+    envelopeCategory !== null &&
+    isCanonicalCategorySlug(envelopeCategory) &&
+    envelopeCategory === activeCategory;
   const results: CompareProductTitleInput[] = [];
   forEachOwnArrayEntry(
     dataProp.value,
@@ -1921,8 +1936,58 @@ export function parseCompareAutocompleteAnswer(
         return;
       }
       try {
-        const candidate = entry as unknown as CompareProductTitleInput;
-        if (getMasterProductCategorySlug(candidate) !== activeCategory) {
+        const rawMeta = isPlainRecord(metadataProp.value)
+          ? metadataProp.value
+          : null;
+        const rawSpecs = isPlainRecord(specsProp.value)
+          ? specsProp.value
+          : null;
+        const metaCatProp = rawMeta
+          ? readSafeOwnPropStrict(rawMeta, 'category_slug')
+          : null;
+        const specsCatProp = rawSpecs
+          ? readSafeOwnPropStrict(rawSpecs, 'category_slug')
+          : null;
+        if (
+          (metaCatProp !== null && !metaCatProp.ok) ||
+          (specsCatProp !== null && !specsCatProp.ok)
+        ) {
+          return;
+        }
+        const metaCatNormalized =
+          metaCatProp?.present &&
+          typeof metaCatProp.value === 'string' &&
+          !HAS_LONE_SURROGATE_RE.test(metaCatProp.value) &&
+          !HAS_CONTROL_CHAR_RE.test(metaCatProp.value)
+            ? metaCatProp.value.trim().toLowerCase()
+            : null;
+        const specsCatNormalized =
+          specsCatProp?.present &&
+          typeof specsCatProp.value === 'string' &&
+          !HAS_LONE_SURROGATE_RE.test(specsCatProp.value) &&
+          !HAS_CONTROL_CHAR_RE.test(specsCatProp.value)
+            ? specsCatProp.value.trim().toLowerCase()
+            : null;
+        const hasExplicitRowCategory =
+          (metaCatNormalized !== null &&
+            isCanonicalCategorySlug(metaCatNormalized)) ||
+          (specsCatNormalized !== null &&
+            isCanonicalCategorySlug(specsCatNormalized));
+        const useEnvelopeCategory =
+          !hasExplicitRowCategory && envelopeMatchesActiveCategory;
+        const candidate = useEnvelopeCategory
+          ? ({
+              ...entry,
+              metadata: {
+                ...(rawMeta ?? {}),
+                category_slug: activeCategory,
+              },
+            } as unknown as CompareProductTitleInput)
+          : (entry as unknown as CompareProductTitleInput);
+        if (
+          !useEnvelopeCategory &&
+          getMasterProductCategorySlug(candidate) !== activeCategory
+        ) {
           return;
         }
         const resolved = withResolvedCompareDisplayName(candidate, locale, {

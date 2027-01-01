@@ -565,11 +565,11 @@ export default async function DealsPage({ params }: PageProps) {
         <JsonLd data={dealsStructuredData} />
         <section className="bg-canvas py-[16px]! sm:py-[20px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <Card className="rate-scoreboard-dark rate-surface-dark mb-[12px] p-[14px] sm:mb-[16px] sm:p-[16px]">
+            <Card className="rate-scoreboard-dark rate-surface-dark mb-[12px] p-[12px] sm:mb-[14px] sm:p-[14px]">
               <nav
                 aria-label={t('breadcrumbAriaLabel')}
                 data-testid="breadcrumb"
-                className="mb-[10px]"
+                className="mb-[6px]"
               >
                 <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                   <li>
@@ -592,17 +592,14 @@ export default async function DealsPage({ params }: PageProps) {
                   </li>
                 </ol>
               </nav>
-              <div className="flex flex-col gap-[16px] xl:flex-row xl:items-center xl:justify-between">
+              <div className="flex flex-col gap-[12px] xl:flex-row xl:items-center xl:justify-between">
                 <div className="min-w-0 max-w-[740px] xl:flex-1">
-                  <div className="rate-eyebrow mb-[6px]">
-                    {t('pageEyebrow')}
-                  </div>
                   <h1 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary! sm:text-[26px]!">
                     {t('pageTitle')}
                   </h1>
                   <p
                     data-testid="deals-hero-subtitle"
-                    className="mb-[0px]! min-h-[3em] max-w-[640px] text-[13px]! leading-[1.5]! text-fg-secondary!"
+                    className="mb-[0px]! max-w-[640px] text-[13px]! leading-[1.5]! text-fg-secondary!"
                   >
                     {t('pageSubtitle')}
                   </p>

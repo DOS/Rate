@@ -103,12 +103,15 @@ test.describe('Compare V5 (DOS/Rate#3723)', () => {
       const stickyHeader = page.getByTestId('compare-sticky-header');
       await expect(stickyHeader).toHaveCount(0);
 
-      // Expand specs so the matrix spans multiple viewports.
+      // Wait for the hydrated CompareWorkspace to resolve ?slugs= before
+      // expanding specs so the matrix spans multiple viewports (DOS/Rate#7101).
+      await expect(
+        page.locator('[data-compare-hub-hydrated="true"]')
+      ).toBeVisible();
       const toggleBtn = page.getByTestId('compare-spec-collapse-btn');
-      if (await toggleBtn.isVisible()) {
-        await toggleBtn.click();
-        await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-      }
+      await expect(toggleBtn).toBeVisible();
+      await toggleBtn.click();
+      await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
 
       // Scroll midway down the comparison table so <thead> passes behind the navbar.
       await page.evaluate(() => {

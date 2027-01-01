@@ -3467,7 +3467,7 @@ export default function LeaderboardExplorer({
 
       {viewMode === 'hub' && hasHub ? (
         <div data-testid="leaderboard-hub-view">
-          <Card className="mb-[16px] p-[12px] shadow-xs md:px-[16px] md:py-[14px]">
+          <Card className="mb-[12px] p-[12px] shadow-xs md:px-[16px] md:py-[12px]">
             <div className={styles.hubToolbar}>
               <CategoryPickerPopover
                 options={pickerOptions}
@@ -3501,12 +3501,9 @@ export default function LeaderboardExplorer({
 
           <div className={styles.hubHeader}>
             <div className={styles.hubHeaderText}>
-              <h2 className="m-[0px]! mb-[4px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
+              <h2 className="m-[0px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
                 {t('hubSectionTitle')}
               </h2>
-              <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-                {t('hubSectionSubtitle')}
-              </p>
             </div>
             {(hubHeaderCompare || assistantEnabled) && (
               <div
@@ -4609,16 +4606,11 @@ export default function LeaderboardExplorer({
 
           {/* 2.5. Top 1v1 Head-to-Head Battles among Current Leaderboard */}
           {showdownPairs.length > 0 && top3Compare.length >= 2 && (
-            <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
-              <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
-                <div>
-                  <div className="rate-eyebrow mb-[4px]">
-                    {t('showdownsEyebrow')}
-                  </div>
-                  <h3 className="m-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
-                    {t('showdownsHeading')}
-                  </h3>
-                </div>
+            <Card className="mb-[20px] p-[16px] shadow-xs md:p-[20px]">
+              <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
+                <h3 className="m-[0px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
+                  {t('showdownsHeading')}
+                </h3>
                 <Button
                   variant="outline"
                   size="sm"

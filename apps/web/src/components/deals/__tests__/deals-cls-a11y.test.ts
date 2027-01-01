@@ -187,11 +187,7 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
     'utf8'
   );
 
-  test('deals hero row uses non-wrapping breakpoint layout and stable subtitle min-height across font swaps', () => {
-    // Previously flex-wrap on the outer hero row caused the 3-button CTA bar
-    // to wrap onto row 2 with fallback font and jump across rows on Inter load,
-    // and the Vietnamese subtitle straddled the 1-line/2-line boundary at 740px,
-    // shifting the entire DealFinderWorkspace below by 20px (desktop CLS 0.601).
+  test('deals hero row uses non-wrapping breakpoint layout without redundant eyebrow or forced subtitle dead space', () => {
     const heroCardMatch = dealsPageSrc.match(
       /<Card className="rate-scoreboard-dark[\s\S]*?<\/Card>/
     );
@@ -200,7 +196,7 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
 
     assert.match(
       heroCard,
-      /flex flex-col gap-\[16px\] xl:flex-row xl:items-center xl:justify-between/,
+      /flex flex-col gap-\[12px\] xl:flex-row xl:items-center xl:justify-between/,
       'hero outer container must switch from flex-col to xl:flex-row without outer flex-wrap'
     );
     assert.doesNotMatch(
@@ -213,10 +209,25 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
       /min-w-0 max-w-\[740px\] xl:flex-1/,
       'hero text column must flex-1 with min-w-0 so it absorbs minor font width deltas'
     );
+    assert.doesNotMatch(
+      heroCard,
+      /rate-eyebrow/,
+      'hero card must omit the redundant stacked eyebrow above h1 (#7102)'
+    );
     assert.match(
       heroCard,
-      /min-h-\[3em\] max-w-\[640px\]/,
-      'hero subtitle must reserve 2-line min-height so fallback-to-Inter swap cannot shift DealFinderWorkspace'
+      /data-testid="deals-hero-subtitle"/,
+      'hero subtitle must preserve data-testid="deals-hero-subtitle" for JSON-LD speakable'
+    );
+    assert.match(
+      heroCard,
+      /max-w-\[640px\]/,
+      'hero subtitle must preserve max-w-[640px] measure'
+    );
+    assert.doesNotMatch(
+      heroCard,
+      /min-h-\[3em\]/,
+      'hero subtitle must drop forced min-h-[3em] dead vertical space (#7102)'
     );
     assert.match(
       heroCard,
