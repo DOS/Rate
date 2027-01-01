@@ -1,0 +1,459 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  buildShortsRequestUrl,
+  formatDailyShortsMarkdown,
+  parseCliArgs,
+  resolveSafeOutputPath,
+  runDailyShorts,
+  validateDailyShortsPack,
+} from './daily-shorts.mjs';
+
+const SCRIPT_PATH = fileURLToPath(new URL('./daily-shorts.mjs', import.meta.url));
+
+function makeValidPack(overrides = {}) {
+  return {
+    schemaVersion: '1.0',
+    format: 'shorts',
+    locale: 'vi',
+    generatedAt: '2026-12-30T08:00:00.000Z',
+    ratingScale: '5-star',
+    comparisonScope: 'current_market_offers',
+    canonicalUrl: 'https://rate.vn/deals',
+    scripts: [
+      {
+        id: 'short:real_deal:prod-1',
+        verdictType: 'real_deal',
+        durationSec: 35,
+        title: 'Deal giam that: Tai nghe Test Pro',
+        hook: 'Tai nghe Test Pro dang thap hon 18% so voi trung vi hien tai.',
+        beats: [
+          {
+            timeRange: '0-5s',
+            text: 'Tai nghe Test Pro dang thap hon 18% so voi trung vi hien tai.',
+          },
+          {
+            timeRange: '5-15s',
+            text: '1.290.000 d tai Official Mall (shopee) so voi trung vi 1.580.000 d.',
+          },
+          {
+            timeRange: '15-26s',
+            text: 'Doi chieu tu 12 tin ban hien tai. Danh gia nguoi mua: ★ 4.6.',
+          },
+          {
+            timeRange: '26-35s',
+            text: 'Mo Tai nghe Test Pro tren Rate de so sanh gia ban moi nhat.',
+          },
+        ],
+        cta: 'Mo Tai nghe Test Pro tren Rate de so sanh gia ban moi nhat.',
+        hashtags: ['#Rate', '#DealThat', '#CheckGia'],
+        productSlug: 'tai-nghe-test-pro',
+        canonicalUrl: 'https://rate.vn/earbuds/tai-nghe-test-pro',
+        observedAt: '2026-12-30T07:55:00.000Z',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeJsonResponse(body, init = {}) {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  return new Response(text, {
+    status: init.status ?? 200,
+    headers: {
+      'content-type': init.contentType ?? 'application/json; charset=utf-8',
+      ...(init.headers ?? {}),
+    },
+  });
+}
+
+test('buildShortsRequestUrl constructs canonical URLs and omits limit by default', () => {
+  assert.equal(
+    buildShortsRequestUrl({ baseUrl: 'https://rate.vn', locale: 'vi' }),
+    'https://rate.vn/api/v1/rate/ai-digest?format=shorts&locale=vi'
+  );
+  assert.equal(
+    buildShortsRequestUrl({
+      baseUrl: 'https://rate.vn/',
+      locale: 'en',
+      category: 'earbuds',
+      limit: 3,
+    }),
+    'https://rate.vn/api/v1/rate/ai-digest?format=shorts&locale=en&category=earbuds&limit=3'
+  );
+  assert.equal(
+    buildShortsRequestUrl({
+      baseUrl: 'http://localhost:3000',
+      locale: 'en',
+    }),
+    'http://localhost:3000/api/v1/rate/ai-digest?format=shorts&locale=en'
+  );
+
+  assert.throws(() => buildShortsRequestUrl({ baseUrl: 'http://rate.vn' }));
+  assert.throws(() =>
+    buildShortsRequestUrl({ baseUrl: 'https://rate.vn/extra' })
+  );
+  assert.throws(() => buildShortsRequestUrl({ locale: 'fr' }));
+  assert.throws(() => buildShortsRequestUrl({ category: 'bad_slug!' }));
+  assert.throws(() => buildShortsRequestUrl({ category: '../admin' }));
+  assert.throws(() => buildShortsRequestUrl({ limit: 0 }));
+  assert.throws(() => buildShortsRequestUrl({ limit: 21 }));
+});
+
+test('validateDailyShortsPack accepts valid vi and en packs and empty scripts array', () => {
+  const viRes = validateDailyShortsPack(makeValidPack());
+  assert.equal(viRes.ok, true);
+  assert.equal(viRes.pack.scripts.length, 1);
+  assert.equal(viRes.pack.ratingScale, '5-star');
+
+  const enRes = validateDailyShortsPack(
+    makeValidPack({
+      locale: 'en',
+      scripts: [
+        {
+          id: 'short:fake_sale_alert:prod-2',
+          verdictType: 'fake_sale_alert',
+          durationSec: 38,
+          title: 'Fake sale alert: Widget X',
+          hook: 'Stop before buying Widget X at a claimed 50% off.',
+          beats: [
+            {
+              timeRange: '0-5s',
+              text: 'Stop before buying Widget X at a claimed 50% off.',
+            },
+            {
+              timeRange: '5-38s',
+              text: 'Expert rating: ★ 3.8. Check real market prices on Rate.',
+            },
+          ],
+          cta: 'Check real market prices for Widget X on Rate.',
+          hashtags: ['#Rate', '#FakeSaleAlert'],
+          productSlug: 'widget-x',
+          canonicalUrl: 'https://rate.vn/smartphones/widget-x',
+          observedAt: null,
+        },
+      ],
+    })
+  );
+  assert.equal(enRes.ok, true);
+  assert.equal(enRes.pack.locale, 'en');
+
+  const emptyRes = validateDailyShortsPack(makeValidPack({ scripts: [] }));
+  assert.equal(emptyRes.ok, true);
+  assert.deepEqual(emptyRes.pack.scripts, []);
+});
+
+test('validateDailyShortsPack rejects /10, thang 10, en/em-dashes, invalid bounds, unsafe URLs, and prototype keys', () => {
+  assert.equal(validateDailyShortsPack(null).ok, false);
+  assert.equal(validateDailyShortsPack([]).ok, false);
+  assert.equal(validateDailyShortsPack(makeValidPack({ format: 'json' })).ok, false);
+  assert.equal(
+    validateDailyShortsPack(makeValidPack({ ratingScale: '10-point' })).ok,
+    false
+  );
+  assert.equal(validateDailyShortsPack(makeValidPack({ locale: 'cs' })).ok, false);
+  assert.equal(
+    validateDailyShortsPack(makeValidPack({ scripts: 'not-an-array' })).ok,
+    false
+  );
+
+  // /10 and thang 10 rejected across prose fields
+  const withSlash10 = makeValidPack();
+  withSlash10.scripts[0].hook = 'Rated 8.4/10 by lab reviewers.';
+  assert.equal(validateDailyShortsPack(withSlash10).ok, false);
+
+  const withSpaced10 = makeValidPack();
+  withSpaced10.scripts[0].beats[0].text = 'Score is 7 / 10 overall.';
+  assert.equal(validateDailyShortsPack(withSpaced10).ok, false);
+
+  const withThang10 = makeValidPack();
+  withThang10.scripts[0].cta = 'Xem diem tren thang 10 ngay.';
+  assert.equal(validateDailyShortsPack(withThang10).ok, false);
+
+  // Dates like 20/100 are not /10 ratings
+  const withSlash100 = makeValidPack();
+  withSlash100.scripts[0].beats[1].text = 'Only 20/100 units left at this price.';
+  assert.equal(validateDailyShortsPack(withSlash100).ok, true);
+
+  // Em-dash and en-dash rejected
+  const withEmDash = makeValidPack();
+  withEmDash.scripts[0].title = 'Great deal \u2014 buy now';
+  assert.equal(validateDailyShortsPack(withEmDash).ok, false);
+
+  const withEnDash = makeValidPack();
+  withEnDash.scripts[0].beats[0].text = 'Save 10\u201320% today';
+  assert.equal(validateDailyShortsPack(withEnDash).ok, false);
+
+  // Duration bounds and verdictType
+  const badDurationLow = makeValidPack();
+  badDurationLow.scripts[0].durationSec = 29;
+  assert.equal(validateDailyShortsPack(badDurationLow).ok, false);
+
+  const badDurationHigh = makeValidPack();
+  badDurationHigh.scripts[0].durationSec = 46;
+  assert.equal(validateDailyShortsPack(badDurationHigh).ok, false);
+
+  const badDurationFloat = makeValidPack();
+  badDurationFloat.scripts[0].durationSec = 35.5;
+  assert.equal(validateDailyShortsPack(badDurationFloat).ok, false);
+
+  const badVerdict = makeValidPack();
+  badVerdict.scripts[0].verdictType = 'unknown_verdict';
+  assert.equal(validateDailyShortsPack(badVerdict).ok, false);
+
+  const badUrl = makeValidPack();
+  badUrl.scripts[0].canonicalUrl = 'https://evil.example/earbuds/test';
+  assert.equal(validateDailyShortsPack(badUrl).ok, false);
+
+  const emptyBeats = makeValidPack();
+  emptyBeats.scripts[0].beats = [];
+  assert.equal(validateDailyShortsPack(emptyBeats).ok, false);
+
+  // Prototype-pollution keys rejected recursively
+  const protoTop = JSON.parse(
+    JSON.stringify(makeValidPack()).replace(
+      '{',
+      '{"__proto__":{"polluted":true},'
+    )
+  );
+  assert.equal(validateDailyShortsPack(protoTop).ok, false);
+
+  const protoScript = makeValidPack();
+  Object.defineProperty(protoScript.scripts[0], 'constructor', {
+    value: { polluted: true },
+    enumerable: true,
+  });
+  assert.equal(validateDailyShortsPack(protoScript).ok, false);
+
+  const protoBeat = makeValidPack();
+  Object.defineProperty(protoBeat.scripts[0].beats[0], 'prototype', {
+    value: { polluted: true },
+    enumerable: true,
+  });
+  assert.equal(validateDailyShortsPack(protoBeat).ok, false);
+});
+
+test('formatDailyShortsMarkdown renders deterministic ASCII-hyphen Markdown for vi, en, and empty packs', () => {
+  const md = formatDailyShortsMarkdown(makeValidPack());
+  assert.ok(md.includes('# Rate Daily Shorts (VI)'));
+  assert.ok(md.includes('## 1. Deal giam that: Tai nghe Test Pro'));
+  assert.ok(md.includes('- Verdict: real_deal'));
+  assert.ok(md.includes('- Duration: 35s'));
+  assert.ok(md.includes('**Hook:**'));
+  assert.ok(md.includes('- [0-5s]'));
+  assert.ok(md.includes('**CTA:**'));
+  assert.ok(md.includes('**Hashtags:** #Rate #DealThat #CheckGia'));
+  assert.ok(!/[\u2013\u2014]/.test(md));
+  assert.ok(!/\/\s?10(?![\d])/.test(md));
+
+  const emptyEn = formatDailyShortsMarkdown(
+    makeValidPack({ locale: 'en', scripts: [] })
+  );
+  assert.ok(emptyEn.includes('# Rate Daily Shorts (EN)'));
+  assert.ok(emptyEn.includes('No daily short scripts available'));
+});
+
+test('runDailyShorts supports --dry-run without fetching or writing files', async () => {
+  let fetched = false;
+  const result = await runDailyShorts(
+    {
+      baseUrl: 'https://rate.vn',
+      locale: 'en',
+      limit: 3,
+      outFormat: 'json',
+      timeoutS: 20,
+      dryRun: true,
+    },
+    {
+      fetchImpl: async () => {
+        fetched = true;
+        throw new Error('should not be called');
+      },
+    }
+  );
+  assert.equal(fetched, false);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.dryRun, true);
+  assert.equal(
+    result.url,
+    'https://rate.vn/api/v1/rate/ai-digest?format=shorts&locale=en&limit=3'
+  );
+  const parsed = JSON.parse(result.output);
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.outFormat, 'json');
+  assert.equal(parsed.limit, 3);
+});
+
+test('runDailyShorts sends safe GET with manual redirect and omitted credentials', async () => {
+  const calls = [];
+  const res = await runDailyShorts(
+    {
+      baseUrl: 'https://rate.vn',
+      locale: 'vi',
+      outFormat: 'md',
+      timeoutS: 15,
+    },
+    {
+      fetchImpl: async (url, init) => {
+        calls.push({ url, init });
+        return makeJsonResponse(makeValidPack());
+      },
+    }
+  );
+  assert.equal(res.exitCode, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0].url,
+    'https://rate.vn/api/v1/rate/ai-digest?format=shorts&locale=vi'
+  );
+  assert.equal(calls[0].init.method, 'GET');
+  assert.equal(calls[0].init.redirect, 'manual');
+  assert.equal(calls[0].init.credentials, 'omit');
+  assert.ok(res.output.includes('# Rate Daily Shorts (VI)'));
+});
+
+test('runDailyShorts rejects HTTP 500, redirects, non-JSON, invalid JSON, and invalid packs', async () => {
+  const baseOpts = {
+    baseUrl: 'https://rate.vn',
+    locale: 'vi',
+    outFormat: 'json',
+    timeoutS: 10,
+  };
+
+  const http500 = await runDailyShorts(baseOpts, {
+    fetchImpl: async () => makeJsonResponse({ error: 'boom' }, { status: 500 }),
+  });
+  assert.equal(http500.exitCode, 1);
+  assert.match(http500.error, /500/);
+
+  const redirect = await runDailyShorts(baseOpts, {
+    fetchImpl: async () =>
+      new Response('', {
+        status: 302,
+        headers: { location: 'https://evil.example/' },
+      }),
+  });
+  assert.equal(redirect.exitCode, 1);
+  assert.match(redirect.error, /redirect/i);
+
+  const nonJson = await runDailyShorts(baseOpts, {
+    fetchImpl: async () =>
+      new Response('<html>oops</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      }),
+  });
+  assert.equal(nonJson.exitCode, 1);
+  assert.match(nonJson.error, /content-type/i);
+
+  const badJson = await runDailyShorts(baseOpts, {
+    fetchImpl: async () => makeJsonResponse('{not valid json'),
+  });
+  assert.equal(badJson.exitCode, 1);
+  assert.match(badJson.error, /JSON/i);
+
+  const badProtoJson = await runDailyShorts(baseOpts, {
+    fetchImpl: async () =>
+      makeJsonResponse(
+        '{"format":"shorts","ratingScale":"5-star","locale":"vi","__proto__":{"x":1},"scripts":[]}'
+      ),
+  });
+  assert.equal(badProtoJson.exitCode, 1);
+  assert.match(badProtoJson.error, /prototype/i);
+
+  const badPack = makeValidPack();
+  badPack.scripts[0].hook = 'Score 9/10!';
+  const rejected = await runDailyShorts(baseOpts, {
+    fetchImpl: async () => makeJsonResponse(badPack),
+  });
+  assert.equal(rejected.exitCode, 1);
+  assert.match(rejected.error, /\/10/);
+});
+
+test('resolveSafeOutputPath and --out write safely inside cwd and reject traversal or symlink escapes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rate-daily-shorts-'));
+  const outside = mkdtempSync(join(tmpdir(), 'rate-daily-shorts-outside-'));
+  try {
+    // Reject traversal, absolute outside path, and symlink escape
+    assert.equal(resolveSafeOutputPath('../escape.md', root).ok, false);
+    assert.equal(resolveSafeOutputPath('sub/../../escape.md', root).ok, false);
+    assert.equal(resolveSafeOutputPath(join(outside, 'abs.md'), root).ok, false);
+    assert.equal(resolveSafeOutputPath('/etc/passwd', root).ok, false);
+
+    const escapeDirLink = join(root, 'escape-dir');
+    symlinkSync(outside, escapeDirLink);
+    assert.equal(resolveSafeOutputPath('escape-dir/out.md', root).ok, false);
+
+    const outsideFile = join(outside, 'target.md');
+    writeFileSync(outsideFile, 'keep', 'utf8');
+    const escapeFileLink = join(root, 'escape-file.md');
+    symlinkSync(outsideFile, escapeFileLink);
+    assert.equal(resolveSafeOutputPath('escape-file.md', root).ok, false);
+
+    // Valid nested output path succeeds
+    const res = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'json',
+        timeoutS: 10,
+        out: 'nested/shorts.json',
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => makeJsonResponse(makeValidPack()),
+      }
+    );
+    assert.equal(res.exitCode, 0);
+    assert.ok(res.outPath);
+    const written = JSON.parse(readFileSync(res.outPath, 'utf8'));
+    assert.equal(written.format, 'shorts');
+    assert.equal(written.scripts.length, 1);
+    assert.equal(resolve(root, 'nested/shorts.json').endsWith('nested/shorts.json'), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('parseCliArgs and CLI exit code 2 on invalid arguments', () => {
+  assert.equal(parseCliArgs(['--locale', 'fr']).ok, false);
+  assert.equal(parseCliArgs(['--limit', '25']).ok, false);
+  assert.equal(parseCliArgs(['--category', 'BAD']).ok, false);
+  assert.equal(parseCliArgs(['--out-format', 'yaml']).ok, false);
+  assert.equal(parseCliArgs(['--timeout', '121']).ok, false);
+  assert.equal(parseCliArgs(['--out', '../evil.md']).ok, false);
+  assert.equal(parseCliArgs(['--unknown-flag']).ok, false);
+
+  let exitStatus = 0;
+  try {
+    execFileSync(process.execPath, [SCRIPT_PATH, '--locale', 'invalid'], {
+      stdio: 'pipe',
+    });
+  } catch (err) {
+    exitStatus = err.status;
+  }
+  assert.equal(exitStatus, 2);
+
+  const dryOut = execFileSync(
+    process.execPath,
+    [SCRIPT_PATH, '--dry-run', '--locale', 'vi'],
+    { encoding: 'utf8' }
+  );
+  assert.equal(
+    JSON.parse(dryOut).url,
+    'https://rate.vn/api/v1/rate/ai-digest?format=shorts&locale=vi'
+  );
+});
