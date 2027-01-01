@@ -109,6 +109,18 @@ describe('DOS/Rate#6938 /developers and /mcp declutter + Safari IME safety', () 
     assert.deepEqual([...groupedTools].sort(), [...allToolKeys].sort());
     assert.match(toolGroupsMatch[1]!, /defaultOpen:\s*true/);
 
+    // No redundant stacked hero badge above <h1> (DOS/Rate#7142)
+    assert.equal(
+      src.includes("t('heroBadge')"),
+      false,
+      'developers/page.tsx must not render redundant stacked heroBadge above <h1>'
+    );
+    assert.match(
+      src,
+      /<div className="lg:col-span-8">\s*<h1\b/,
+      'developers/page.tsx hero primary column must start directly with <h1>'
+    );
+
     // No repeated per-card Read-only badge
     assert.equal(
       src.includes("t('mcpReadOnlyBadge')"),

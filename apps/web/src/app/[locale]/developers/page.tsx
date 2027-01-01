@@ -780,14 +780,6 @@ export default async function DevelopersPage({
             </nav>
             <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
               <div className="lg:col-span-8">
-                <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
-                  <RouteUiIcon
-                    name="codeSquare"
-                    aria-hidden="true"
-                    className="text-ink-primary"
-                  />
-                  <span>{t('heroBadge')}</span>
-                </Badge>
                 <h1 className="mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
                   {t('heroTitlePrefix')} -{' '}
                   <span className="text-ink-primary">

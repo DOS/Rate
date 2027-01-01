@@ -2728,7 +2728,6 @@
   "developers": {
     "seoTitle": "Tài liệu REST API v1 cho nhà phát triển | Rate",
     "seoDesc": "Tài liệu và trang chạy thử REST API v1 của Rate: thông số chuẩn hóa theo danh mục, lịch sử giá và đánh giá đã lọc.",
-    "heroBadge": "Mã nguồn mở (open-core) trên GitHub",
     "heroTitlePrefix": "Cổng nhà phát triển",
     "heroTitleHighlight": "REST API v1",
     "heroDescPrefix": "Truy cập mở vào thông số chuẩn hóa theo từng danh mục, lịch sử giá và kết quả lọc đánh giá trong schema",
