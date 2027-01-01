@@ -79,6 +79,7 @@ import {
   createShoppingIntentVisibilityRefreshController,
   extractShoppingIntentSnapshot,
   getDealDeltaFromDiff,
+  getShoppingIntentFreshnessStatus,
 } from './shopping-intent-deltas';
 import {
   applyWatchlistIntentHandoffOverrides,
@@ -680,16 +681,60 @@ function resolveSortableStars5(match: ShoppingIntentMatchItem): {
   return null;
 }
 
+export function shouldShowShoppingIntentStaleBadge(
+  saved: SavedShoppingIntent,
+  hydratedNowMs: number | null
+): boolean {
+  if (hydratedNowMs === null || !Number.isFinite(hydratedNowMs)) {
+    return false;
+  }
+  const isPaused = saved.paused === true;
+  const alertsOn = saved.alertsEnabled !== false;
+  if (isPaused || !alertsOn) {
+    return false;
+  }
+  return (
+    getShoppingIntentFreshnessStatus(saved, { nowMs: hydratedNowMs }).status ===
+    'stale'
+  );
+}
+
 export function sortShoppingIntentMatchedDeals(
   matches: readonly ShoppingIntentMatchItem[],
-  sortMode: ShoppingIntentDrawerSortMode
+  sortMode: ShoppingIntentDrawerSortMode,
+  diff?: ShoppingIntentDiffSummary
 ): ShoppingIntentMatchItem[] {
   if (matches.length <= 1) {
     return [...matches];
   }
   const mode = normalizeDrawerSortMode(sortMode);
   if (mode === 'default') {
-    return [...matches];
+    if (!diff || countActionableIntentDeltas(diff) === 0) {
+      return [...matches];
+    }
+    const indexed = matches.map((item, index) => ({
+      item,
+      index,
+      delta: getDealDeltaFromDiff(diff, item),
+    }));
+    indexed.sort((a, b) => {
+      const aHasDrop = a.delta.priceDropVnd > 0;
+      const bHasDrop = b.delta.priceDropVnd > 0;
+      if (aHasDrop !== bHasDrop) {
+        return aHasDrop ? -1 : 1;
+      }
+      if (aHasDrop && bHasDrop) {
+        if (b.delta.priceDropVnd !== a.delta.priceDropVnd) {
+          return b.delta.priceDropVnd - a.delta.priceDropVnd;
+        }
+        return a.index - b.index;
+      }
+      if (a.delta.isNew !== b.delta.isNew) {
+        return a.delta.isNew ? -1 : 1;
+      }
+      return a.index - b.index;
+    });
+    return indexed.map((entry) => entry.item);
   }
 
   const indexed = matches.map((item, index) => ({ item, index }));
@@ -2731,6 +2776,11 @@ export default function ShoppingIntentPanel({
     useState<boolean>(
       initialHandoffCriteriaAction?.criteriaModifiedFromQuery ?? false
     );
+  const [hydratedNowMs, setHydratedNowMs] = useState<number | null>(null);
+
+  useEffect(() => {
+    setHydratedNowMs(Date.now());
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
   const consumedHandoffSigRef = useRef<string | null>(null);
@@ -4466,8 +4516,17 @@ export default function ShoppingIntentPanel({
                   ? normalizeDrawerSortMode(drawerSortById[saved.id])
                   : 'default';
               const sortedDrawerMatches = cachedMatches
-                ? sortShoppingIntentMatchedDeals(cachedMatches, drawerSortMode)
+                ? sortShoppingIntentMatchedDeals(
+                    cachedMatches,
+                    drawerSortMode,
+                    diff
+                  )
                 : undefined;
+              const showStaleBadge =
+                hydratedNowMs !== null &&
+                !isPaused &&
+                alertsOn &&
+                shouldShowShoppingIntentStaleBadge(saved, hydratedNowMs);
               const isDrawerLoading =
                 safeId &&
                 Object.hasOwn(loadingDrawerById, saved.id) &&
@@ -4518,6 +4577,14 @@ export default function ShoppingIntentPanel({
                             data-testid="shopping-intent-paused-badge"
                           >
                             {t('intentPausedBadge')}
+                          </Badge>
+                        )}
+                        {showStaleBadge && (
+                          <Badge
+                            variant="secondary"
+                            data-testid="shopping-intent-stale-badge"
+                          >
+                            {t('intentStaleBadge')}
                           </Badge>
                         )}
                       </div>
