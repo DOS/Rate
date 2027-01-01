@@ -1456,6 +1456,7 @@
     "intentCardNewMatchBadge": "New match",
     "intentCardPriceDropBadge": "Dropped {amount}",
     "intentPausedBadge": "Paused",
+    "intentStaleBadge": "Due for refresh",
     "intentPausedSummary": "{count, plural, one {# paused} other {# paused}}",
     "intentBatchSkippedPausedNotice": "Checked {checked, plural, one {# active intent} other {# active intents}} ({paused} paused skipped).",
     "intentPauseSavedBtn": "Pause",

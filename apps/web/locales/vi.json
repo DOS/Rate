@@ -1456,6 +1456,7 @@
     "intentCardNewMatchBadge": "Mới khớp tiêu chí",
     "intentCardPriceDropBadge": "Giảm thêm {amount}",
     "intentPausedBadge": "Đang tạm dừng",
+    "intentStaleBadge": "Cần kiểm tra lại",
     "intentPausedSummary": "{count} đang tạm dừng",
     "intentBatchSkippedPausedNotice": "Đã kiểm tra {checked} nhu cầu đang hoạt động (bỏ qua {paused} nhu cầu tạm dừng).",
     "intentPauseSavedBtn": "Tạm dừng",
