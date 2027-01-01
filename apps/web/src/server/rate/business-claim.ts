@@ -57,6 +57,8 @@ const UUID_RE =
 const MAX_HTTP_STATUS_STRING_LENGTH = 16;
 const MAX_CLAIM_FIELD_LENGTH = 64;
 const MAX_ERROR_MESSAGE_LENGTH = 500;
+const MAX_VERIFIED_CLAIMS = 20;
+const MAX_ACTIVE_SUBSCRIPTIONS = 100;
 const BUSINESS_CLAIM_SELECT_COLUMNS = 'id, status, verified_at, updated_at';
 const BUSINESS_SUBSCRIPTION_SELECT_COLUMNS =
   'claim_id, tier, status, verified_badge, updated_at';
@@ -65,6 +67,34 @@ const ALLOWED_SUBSCRIPTION_TIERS: ReadonlySet<string> = new Set([
   'pro',
   'enterprise',
 ]);
+const SUBSCRIPTION_TIER_RANK: Readonly<Record<string, number>> = {
+  free: 1,
+  pro: 2,
+  enterprise: 3,
+};
+
+interface ParsedBusinessSubscriptionRow {
+  readonly claimIdLower: string;
+  readonly tier: string | null;
+  readonly updatedAt: string | null;
+}
+
+function subscriptionTierRank(tier: string | null): number {
+  if (tier === null) return 0;
+  return SUBSCRIPTION_TIER_RANK[tier] ?? 0;
+}
+
+function compareTimestampDesc(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  const msA = Date.parse(a);
+  const msB = Date.parse(b);
+  if (Number.isFinite(msA) && Number.isFinite(msB) && msA !== msB) {
+    return msB - msA;
+  }
+  return a < b ? 1 : -1;
+}
 
 function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) {
@@ -236,10 +266,11 @@ function invokeChainMethod(
   }
 }
 
-function extractSingleClaimRow(
+function extractClaimRows(
   rawData: unknown,
-  table: ClaimLookupTable
-): Record<string, unknown> | null {
+  table: ClaimLookupTable,
+  maxRows: number
+): Record<string, unknown>[] {
   if (!safeIsArray(rawData)) {
     throw new RateDataUnavailableError(table, {
       message: 'Malformed database response data',
@@ -268,7 +299,7 @@ function extractSingleClaimRow(
         message: 'Invalid database response array length',
       });
     }
-    if (rawLen > 1) {
+    if (rawLen > maxRows) {
       throw new RateDataUnavailableError(table, {
         message: 'Unexpected extra rows in database response',
       });
@@ -283,60 +314,66 @@ function extractSingleClaimRow(
     });
   }
 
-  let hasOwnIndexZero = false;
+  const seenOwnIndices = new Set<number>();
   for (let i = 0; i < ownNames.length; i += 1) {
     const name = ownNames[i]!;
     if (!ARRAY_INDEX_RE.test(name)) continue;
-    if (dataLen === 0 || name !== '0') {
+    const idx = Number(name);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= dataLen) {
       throw new RateDataUnavailableError(table, {
         message: 'Unexpected array indices in database response',
       });
     }
-    hasOwnIndexZero = true;
+    seenOwnIndices.add(idx);
   }
 
   if (dataLen === 0) {
-    return null;
+    return [];
   }
 
-  let hasEnumerableIndexZero = false;
+  const seenEnumerableIndices = new Set<number>();
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     if (!ARRAY_INDEX_RE.test(key)) continue;
-    if (key !== '0') {
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= dataLen) {
       throw new RateDataUnavailableError(table, {
         message: 'Unexpected enumerable array indices in database response',
       });
     }
-    hasEnumerableIndexZero = true;
+    seenEnumerableIndices.add(idx);
   }
 
-  if (!hasOwnIndexZero || !hasEnumerableIndexZero) {
-    throw new RateDataUnavailableError(table, {
-      message: 'Sparse or non-enumerable hole in database response array',
-    });
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < dataLen; i += 1) {
+    if (!seenOwnIndices.has(i) || !seenEnumerableIndices.has(i)) {
+      throw new RateDataUnavailableError(table, {
+        message: 'Sparse or non-enumerable hole in database response array',
+      });
+    }
+    let row: unknown;
+    try {
+      row = rawData[i];
+    } catch {
+      throw new RateDataUnavailableError(table, {
+        message: 'Malformed database response row',
+      });
+    }
+    if (!isSafePlainRecord(row)) {
+      throw new RateDataUnavailableError(table, {
+        message: 'Malformed database response row',
+      });
+    }
+    rows.push(row);
   }
-
-  let row: unknown;
-  try {
-    row = rawData[0];
-  } catch {
-    throw new RateDataUnavailableError(table, {
-      message: 'Malformed database response row',
-    });
-  }
-  if (!isSafePlainRecord(row)) {
-    throw new RateDataUnavailableError(table, {
-      message: 'Malformed database response row',
-    });
-  }
-  return row;
+  return rows;
 }
 
-function readAndValidateSingleRowEnvelope(
+function readAndValidateRowsEnvelope(
   rawRes: unknown,
-  table: ClaimLookupTable
-): Record<string, unknown> | null {
+  table: ClaimLookupTable,
+  maxRows: number
+): Record<string, unknown>[] {
   if (!isSafePlainRecord(rawRes)) {
     throw new RateDataUnavailableError(table, {
       message: 'Malformed database response envelope',
@@ -391,7 +428,7 @@ function readAndValidateSingleRowEnvelope(
       message: `HTTP ${parsedStatus.status}`,
     });
   }
-  return extractSingleClaimRow(dataProp.value, table);
+  return extractClaimRows(dataProp.value, table, maxRows);
 }
 
 function parseOptionalClaimString(
@@ -532,11 +569,14 @@ function parseOptionalVerifiedBadge(row: Record<string, unknown>): boolean {
 
 function parseBusinessSubscriptionRow(
   row: Record<string, unknown>,
-  expectedClaimId: string,
-  fallbackUpdatedAt: string | null
-): MerchantBusinessClaimStatus {
-  const claimId = parseUuidField(row, 'claim_id', 'business_subscriptions');
-  if (claimId.toLowerCase() !== expectedClaimId.toLowerCase()) {
+  verifiedClaimByIdLower: ReadonlyMap<string, VerifiedBusinessClaimRow>
+): ParsedBusinessSubscriptionRow {
+  const claimIdLower = parseUuidField(
+    row,
+    'claim_id',
+    'business_subscriptions'
+  ).toLowerCase();
+  if (!verifiedClaimByIdLower.has(claimIdLower)) {
     throw new RateDataUnavailableError('business_subscriptions', {
       message: 'Mismatched business subscription claim_id',
     });
@@ -582,10 +622,49 @@ function parseBusinessSubscriptionRow(
     false
   );
   return {
-    claimed: true,
+    claimIdLower,
     tier,
-    updatedAt: updatedAt ?? fallbackUpdatedAt,
+    updatedAt,
   };
+}
+
+function pickPreferredBusinessSubscription(
+  rows: readonly ParsedBusinessSubscriptionRow[],
+  verifiedClaimByIdLower: ReadonlyMap<string, VerifiedBusinessClaimRow>
+): ParsedBusinessSubscriptionRow {
+  let best = rows[0]!;
+  for (let i = 1; i < rows.length; i += 1) {
+    const candidate = rows[i]!;
+    const rankDiff =
+      subscriptionTierRank(candidate.tier) - subscriptionTierRank(best.tier);
+    if (rankDiff > 0) {
+      best = candidate;
+      continue;
+    }
+    if (rankDiff < 0) {
+      continue;
+    }
+    const candidateUpdatedAt =
+      candidate.updatedAt ??
+      verifiedClaimByIdLower.get(candidate.claimIdLower)?.updatedAt ??
+      null;
+    const bestUpdatedAt =
+      best.updatedAt ??
+      verifiedClaimByIdLower.get(best.claimIdLower)?.updatedAt ??
+      null;
+    const tsCmp = compareTimestampDesc(candidateUpdatedAt, bestUpdatedAt);
+    if (tsCmp < 0) {
+      best = candidate;
+      continue;
+    }
+    if (tsCmp > 0) {
+      continue;
+    }
+    if (candidate.claimIdLower < best.claimIdLower) {
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 function hasConfiguredSupabaseUrl(): boolean {
@@ -682,29 +761,44 @@ export async function readMerchantBusinessClaimUncached(
           invokeChainMethod(
             invokeChainMethod(
               invokeChainMethod(
-                adminClient,
-                'from',
-                ['business_claims'],
+                invokeChainMethod(
+                  invokeChainMethod(
+                    invokeChainMethod(
+                      adminClient,
+                      'from',
+                      ['business_claims'],
+                      'business_claims'
+                    ),
+                    'select',
+                    [BUSINESS_CLAIM_SELECT_COLUMNS],
+                    'business_claims'
+                  ),
+                  'eq',
+                  ['merchant_id', cleanId],
+                  'business_claims'
+                ),
+                'eq',
+                ['status', 'verified'],
                 'business_claims'
               ),
-              'select',
-              [BUSINESS_CLAIM_SELECT_COLUMNS],
+              'is',
+              ['revoked_at', null],
               'business_claims'
             ),
-            'eq',
-            ['merchant_id', cleanId],
+            'order',
+            ['verified_at', { ascending: false, nullsFirst: false }],
             'business_claims'
           ),
-          'eq',
-          ['status', 'verified'],
+          'order',
+          ['updated_at', { ascending: false, nullsFirst: false }],
           'business_claims'
         ),
-        'is',
-        ['revoked_at', null],
+        'order',
+        ['id', { ascending: true }],
         'business_claims'
       ),
       'limit',
-      [1],
+      [MAX_VERIFIED_CLAIMS],
       'business_claims'
     );
     rawClaimRes = await claimQuery;
@@ -716,14 +810,27 @@ export async function readMerchantBusinessClaimUncached(
     );
   }
 
-  const claimRow = readAndValidateSingleRowEnvelope(
+  const claimRows = readAndValidateRowsEnvelope(
     rawClaimRes,
-    'business_claims'
+    'business_claims',
+    MAX_VERIFIED_CLAIMS
   );
-  if (!claimRow) {
+  if (claimRows.length === 0) {
     return null;
   }
-  const verifiedClaim = parseVerifiedBusinessClaimRow(claimRow);
+  const verifiedClaims: VerifiedBusinessClaimRow[] = [];
+  const verifiedClaimByIdLower = new Map<string, VerifiedBusinessClaimRow>();
+  const verifiedClaimIds: string[] = [];
+  for (let i = 0; i < claimRows.length; i += 1) {
+    const parsed = parseVerifiedBusinessClaimRow(claimRows[i]!);
+    const idLower = parsed.id.toLowerCase();
+    if (!verifiedClaimByIdLower.has(idLower)) {
+      verifiedClaimByIdLower.set(idLower, parsed);
+      verifiedClaims.push(parsed);
+      verifiedClaimIds.push(parsed.id);
+    }
+  }
+  const primaryClaim = verifiedClaims[0]!;
 
   // If caller injected only adminClient in an unconfigured env (no URL),
   // preserve the verified claim without crashing on getRateClient().
@@ -731,7 +838,7 @@ export async function readMerchantBusinessClaimUncached(
     return {
       claimed: true,
       tier: null,
-      updatedAt: verifiedClaim.updatedAt,
+      updatedAt: primaryClaim.updatedAt,
     };
   }
 
@@ -766,8 +873,8 @@ export async function readMerchantBusinessClaimUncached(
             [BUSINESS_SUBSCRIPTION_SELECT_COLUMNS],
             'business_subscriptions'
           ),
-          'eq',
-          ['claim_id', verifiedClaim.id],
+          'in',
+          ['claim_id', verifiedClaimIds],
           'business_subscriptions'
         ),
         'eq',
@@ -775,7 +882,7 @@ export async function readMerchantBusinessClaimUncached(
         'business_subscriptions'
       ),
       'limit',
-      [1],
+      [MAX_ACTIVE_SUBSCRIPTIONS],
       'business_subscriptions'
     );
     rawSubRes = await subQuery;
@@ -787,25 +894,34 @@ export async function readMerchantBusinessClaimUncached(
     );
   }
 
-  const subRow = readAndValidateSingleRowEnvelope(
+  const subRows = readAndValidateRowsEnvelope(
     rawSubRes,
-    'business_subscriptions'
+    'business_subscriptions',
+    MAX_ACTIVE_SUBSCRIPTIONS
   );
   // A verified, non-revoked business_claims row establishes ownership even
   // before an active business_subscriptions record is created (matching
   // place-claims.ts `hasVerifiedOwner`).
-  if (!subRow) {
+  if (subRows.length === 0) {
     return {
       claimed: true,
       tier: null,
-      updatedAt: verifiedClaim.updatedAt,
+      updatedAt: primaryClaim.updatedAt,
     };
   }
-  return parseBusinessSubscriptionRow(
-    subRow,
-    verifiedClaim.id,
-    verifiedClaim.updatedAt
+  const parsedSubs = subRows.map((row) =>
+    parseBusinessSubscriptionRow(row, verifiedClaimByIdLower)
   );
+  const bestSub = pickPreferredBusinessSubscription(
+    parsedSubs,
+    verifiedClaimByIdLower
+  );
+  const matchingClaim = verifiedClaimByIdLower.get(bestSub.claimIdLower)!;
+  return {
+    claimed: true,
+    tier: bestSub.tier,
+    updatedAt: bestSub.updatedAt ?? matchingClaim.updatedAt,
+  };
 }
 
 async function _readMerchantBusinessClaim(

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { resolveTxt as dnsResolveTxt } from 'node:dns/promises';
 import { isIP } from 'node:net';
+import { revalidateTag } from 'next/cache';
 import { NextResponse, type NextRequest } from 'next/server';
 import { isPlainRecord } from '@/lib/client-guards';
 import { createLogger, serializeError } from '@/lib/logger';
@@ -8,6 +9,7 @@ import {
   BoundedSlidingWindowRateLimiter,
   type RateLimitCheckResult,
 } from './api-handler';
+import { merchantCacheTag } from './cache-tags';
 import {
   batchLookupPlaceSummaries,
   getPlacePhotosAdminClient,
@@ -148,6 +150,7 @@ export interface PlaceClaimsTestOverrides {
     headers?: Record<string, string>
   ) => Promise<AuthenticatedRateRequest | RejectedRateRequest>;
   resolveTxt?: (hostname: string) => Promise<string[][]>;
+  revalidateTag?: (tag: string, profile: string | { expire?: number }) => void;
 }
 
 let testOverrides: PlaceClaimsTestOverrides | null = null;
@@ -217,6 +220,136 @@ export function setPlaceClaimsTestOverrides(
 
 export function resetPlaceClaimsTestOverrides(): void {
   testOverrides = null;
+}
+
+function invalidateMerchantBusinessClaimCache(
+  merchantIds: readonly (string | null | undefined)[]
+): void {
+  const fn = testOverrides?.revalidateTag ?? revalidateTag;
+  const tags = new Set<string>();
+  for (const rawId of merchantIds) {
+    if (typeof rawId !== 'string') continue;
+    const cleanId = rawId.trim();
+    if (!cleanId || !isValidUuid(cleanId)) continue;
+    const tag = merchantCacheTag(cleanId);
+    if (tag !== 'rate:merchant:') {
+      tags.add(tag);
+    }
+  }
+  for (const tag of tags) {
+    try {
+      fn(tag, { expire: 0 });
+    } catch {
+      // Ignore revalidateTag errors outside Next.js request context so a
+      // committed claim mutation never turns into a 500.
+    }
+  }
+}
+
+/**
+ * Trusted server-side `merchant_id` resolution (DOS/Rate#7164): only link
+ * when the claim has no `merchant_id` yet and `rate.merchants` has a unique
+ * UUID match for `item_id`. Never read `merchant_id` from claimant input.
+ * Note: `rate.merchants.item_id` (uuid, nullable, unique partial index
+ * `uq_rate_merchants_item_id`) lives in the authoritative DOS-Me ledger
+ * (`20270102000000_rate_sellers_views_reviews_gamification_main_sync.sql`)
+ * and in Prod, even though this repo's open-core type mirror lags behind.
+ * Transient lookup failures return retryable 503 before updating the claim
+ * (because `pending -> verified -> revoked` is one-way terminal), while
+ * missing-column/schema-unavailable errors, zero/ambiguous rows, and invalid
+ * UUIDs continue unlinked.
+ */
+async function resolveUniqueMerchantIdByItemId(
+  client: PlaceClaimsAdminClient,
+  itemId: string,
+  claimId: string
+): Promise<
+  | { readonly ok: true; readonly merchantId: string | null }
+  | {
+      readonly ok: false;
+      readonly status: 503;
+      readonly code: 'QUERY_FAILED';
+      readonly error: string;
+    }
+> {
+  if (!isValidUuid(itemId)) {
+    return { ok: true, merchantId: null };
+  }
+  try {
+    const merchantEnvelope = validatePlaceClaimPostgrestEnvelope(
+      await client
+        .schema('rate')
+        .from('merchants')
+        .select('id')
+        .eq('item_id', itemId)
+        .limit(2),
+      { expectArray: true }
+    );
+    if (!merchantEnvelope.ok) {
+      if (isSchemaUnavailableEnvelopeFailure(merchantEnvelope)) {
+        log.warn(
+          'merchants.item_id unavailable during claim verification; proceeding without linking',
+          {
+            claimId,
+            itemId,
+            status: merchantEnvelope.status,
+          }
+        );
+        return { ok: true, merchantId: null };
+      }
+      log.warn(
+        'failed to resolve merchant_id by item_id during claim verification; returning retryable 503',
+        {
+          claimId,
+          itemId,
+          status: merchantEnvelope.status,
+        }
+      );
+      return {
+        ok: false,
+        status: 503,
+        code: 'QUERY_FAILED',
+        error:
+          'Could not resolve merchant record for this claim. Please retry.',
+      };
+    }
+    if (merchantEnvelope.data.length !== 1) {
+      return { ok: true, merchantId: null };
+    }
+    const row = merchantEnvelope.data[0];
+    const candidateId =
+      isPlainRecord(row) && typeof row.id === 'string' ? row.id.trim() : '';
+    if (!candidateId || !isValidUuid(candidateId)) {
+      return { ok: true, merchantId: null };
+    }
+    return { ok: true, merchantId: candidateId };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      log.warn(
+        'merchants.item_id unavailable during claim verification; proceeding without linking',
+        {
+          claimId,
+          itemId,
+          error: serializeError(error),
+        }
+      );
+      return { ok: true, merchantId: null };
+    }
+    log.warn(
+      'unexpected error resolving merchant_id by item_id during claim verification; returning retryable 503',
+      {
+        claimId,
+        itemId,
+        error: serializeError(error),
+      }
+    );
+    return {
+      ok: false,
+      status: 503,
+      code: 'QUERY_FAILED',
+      error: 'Could not resolve merchant record for this claim. Please retry.',
+    };
+  }
 }
 
 export function getPlaceClaimsReadClient(): PlaceClaimsAdminClient | null {
@@ -1921,7 +2054,7 @@ export async function verifyOwnPendingDnsTxtClaim(
         .schema('rate')
         .from('business_claims')
         .select(
-          'id, item_id, status, verification_method, verification_token_hash, metadata'
+          'id, item_id, merchant_id, status, verification_method, verification_token_hash, metadata'
         )
         .eq('item_id', target.itemId)
         .eq('claimant_user_id', input.userId)
@@ -2026,24 +2159,47 @@ export async function verifyOwnPendingDnsTxtClaim(
       };
     }
 
+    const existingMerchantId =
+      typeof pendingRow.merchant_id === 'string' &&
+      isValidUuid(pendingRow.merchant_id.trim())
+        ? pendingRow.merchant_id.trim()
+        : null;
+    let resolvedMerchantId: string | null = null;
+    if (!existingMerchantId) {
+      const merchantLookup = await resolveUniqueMerchantIdByItemId(
+        client,
+        target.itemId,
+        pendingId
+      );
+      if (!merchantLookup.ok) {
+        return merchantLookup;
+      }
+      resolvedMerchantId = merchantLookup.merchantId;
+    }
+
     const nowIso = new Date().toISOString();
     const nextMetadata: Record<string, unknown> = {
       ...pendingMeta,
       dns_txt_verified_at: nowIso,
     };
 
+    const updateFields: Record<string, unknown> = {
+      status: 'verified',
+      verified_at: nowIso,
+      revoked_at: null,
+      reviewed_by: 'dns_txt_auto',
+      metadata: nextMetadata,
+      updated_at: nowIso,
+      ...(!existingMerchantId && resolvedMerchantId
+        ? { merchant_id: resolvedMerchantId }
+        : {}),
+    };
+
     const updateEnvelope = validatePlaceClaimPostgrestEnvelope(
       await client
         .schema('rate')
         .from('business_claims')
-        .update({
-          status: 'verified',
-          verified_at: nowIso,
-          revoked_at: null,
-          reviewed_by: 'dns_txt_auto',
-          metadata: nextMetadata,
-          updated_at: nowIso,
-        })
+        .update(updateFields)
         .eq('id', pendingId)
         .eq('status', 'pending')
         .select(SAFE_CLAIM_SELECT_COLUMNS)
@@ -2101,6 +2257,11 @@ export async function verifyOwnPendingDnsTxtClaim(
       };
     }
 
+    invalidateMerchantBusinessClaimCache([
+      existingMerchantId,
+      claim.merchant_id,
+    ]);
+
     return { ok: true, claim };
   } catch (error) {
     if (isSchemaUnavailableError(error)) {
@@ -2152,7 +2313,7 @@ export async function reviewAdminPlaceClaim(
         .schema('rate')
         .from('business_claims')
         .select(
-          'id, item_id, status, verification_method, verification_token_hash, metadata'
+          'id, item_id, merchant_id, status, verification_method, verification_token_hash, metadata'
         )
         .eq('id', input.claimId)
         .maybeSingle(),
@@ -2209,6 +2370,12 @@ export async function reviewAdminPlaceClaim(
       typeof existingRecord.id === 'string' ? existingRecord.id : input.claimId;
     const existingItemId =
       typeof existingRecord.item_id === 'string' ? existingRecord.item_id : '';
+    const existingMerchantId =
+      typeof existingRecord.merchant_id === 'string' &&
+      isValidUuid(existingRecord.merchant_id.trim())
+        ? existingRecord.merchant_id.trim()
+        : null;
+    let resolvedMerchantId: string | null = null;
 
     const nowIso = new Date().toISOString();
     const existingMeta = isPlainRecord(existingRecord.metadata)
@@ -2328,6 +2495,18 @@ export async function reviewAdminPlaceClaim(
           nextMetadata.dns_txt_verified_at = nowIso;
         }
       }
+
+      if (!existingMerchantId) {
+        const merchantLookup = await resolveUniqueMerchantIdByItemId(
+          client,
+          existingItemId,
+          existingId
+        );
+        if (!merchantLookup.ok) {
+          return merchantLookup;
+        }
+        resolvedMerchantId = merchantLookup.merchantId;
+      }
     }
 
     const updateFields: Record<string, unknown> = {
@@ -2337,6 +2516,11 @@ export async function reviewAdminPlaceClaim(
       updated_at: nowIso,
       ...(input.status === 'verified'
         ? { verified_at: nowIso, revoked_at: null }
+        : {}),
+      ...(input.status === 'verified' &&
+      !existingMerchantId &&
+      resolvedMerchantId
+        ? { merchant_id: resolvedMerchantId }
         : {}),
       ...(input.status === 'revoked' ? { revoked_at: nowIso } : {}),
     };
@@ -2404,6 +2588,13 @@ export async function reviewAdminPlaceClaim(
         code: 'UPDATE_FAILED',
         error: 'Could not serialize updated claim',
       };
+    }
+
+    if (input.status === 'verified' || input.status === 'revoked') {
+      invalidateMerchantBusinessClaimCache([
+        existingMerchantId,
+        claim.merchant_id,
+      ]);
     }
 
     return { ok: true, claim };
