@@ -1428,7 +1428,7 @@ export async function CategoryCatalogContent({
               <div className="rate-catalog-results">
                 {/* Active Filter Chips */}
                 {activeChips.length > 0 && (
-                  <div className="mb-[24px] flex flex-nowrap items-center justify-start gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]">
+                  <div className="mb-[24px] flex flex-nowrap items-center justify-start gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]">
                     {activeChips.map((chip) => (
                       <Badge
                         key={chip.id}
@@ -1570,7 +1570,7 @@ export async function CategoryCatalogContent({
 
                 {isChainCatalog && sectorFacets.length > 0 && (
                   <div
-                    className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                    className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                     data-testid="chains-sector-strip"
                   >
                     <Button
@@ -1620,7 +1620,7 @@ export async function CategoryCatalogContent({
 
                 {isBankCatalog && bankTypeFacets.length > 0 && (
                   <div
-                    className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                    className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                     data-testid="banks-type-strip"
                   >
                     <Button
@@ -1668,7 +1668,7 @@ export async function CategoryCatalogContent({
                 {isHostingProviderCatalog &&
                   hostingProviderTypeFacets.length > 0 && (
                     <div
-                      className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                      className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                       data-testid="hosting-providers-type-strip"
                     >
                       <Button
@@ -1725,7 +1725,7 @@ export async function CategoryCatalogContent({
                 {isTelecomProviderCatalog &&
                   telecomProviderTypeFacets.length > 0 && (
                     <div
-                      className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                      className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                       data-testid="telecom-providers-type-strip"
                     >
                       <Button

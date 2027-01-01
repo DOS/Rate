@@ -31,7 +31,9 @@ function readLocaleMessages(locale: 'vi' | 'en') {
 function classTokens(attrs: string): Set<string> {
   const match = attrs.match(/\bclass="([^"]*)"/);
   assert.ok(match, `expected class attribute in: ${attrs}`);
-  return new Set(match[1]!.split(/\s+/).filter(Boolean));
+  return new Set(
+    match[1]!.replaceAll('&amp;', '&').split(/\s+/).filter(Boolean)
+  );
 }
 
 const mockRouter = {
@@ -163,7 +165,9 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
     assert.equal(groupClasses.has('w-full'), true);
     assert.equal(groupClasses.has('flex-nowrap'), true);
     assert.equal(groupClasses.has('overflow-x-auto'), true);
-    assert.equal(groupClasses.has('[scrollbar-width:thin]'), true);
+    assert.equal(groupClasses.has('[scrollbar-width:none]'), true);
+    assert.equal(groupClasses.has('[&::-webkit-scrollbar]:hidden'), true);
+    assert.equal(groupClasses.has('[scrollbar-width:thin]'), false);
     assert.equal(groupClasses.has('flex-wrap'), false);
 
     const buttons = Array.from(
@@ -771,6 +775,34 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
         /\/10\b/.test(src),
         false,
         `${label} must not contain /10 score display`
+      );
+    }
+  });
+
+  test('smartphones and merchants filter rows hide scrollbars instead of [scrollbar-width:thin] (#7200)', () => {
+    const guardedFiles = [
+      'app/[locale]/smartphones/page.tsx',
+      'app/[locale]/merchants/page.tsx',
+      'components/merchants/MerchantDirectoryExplorer.tsx',
+      'components/merchants/MerchantReviewFilterTabs.tsx',
+    ] as const;
+
+    for (const relPath of guardedFiles) {
+      const src = readFileSync(join(srcRoot, relPath), 'utf8');
+      assert.equal(
+        src.includes('[scrollbar-width:thin]'),
+        false,
+        `${relPath} must not contain [scrollbar-width:thin]`
+      );
+      assert.equal(
+        src.includes('[scrollbar-width:none]'),
+        true,
+        `${relPath} must contain [scrollbar-width:none]`
+      );
+      assert.equal(
+        src.includes('[&::-webkit-scrollbar]:hidden'),
+        true,
+        `${relPath} must contain [&::-webkit-scrollbar]:hidden`
       );
     }
   });
