@@ -30,7 +30,12 @@ export async function fetchAllLeaderboardHubPreviews(
     MAX_HUB_PREVIEWS_RESPONSE_BYTES,
     signal
   );
-  if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object') {
+  if (
+    !parsed.ok ||
+    !parsed.value ||
+    typeof parsed.value !== 'object' ||
+    !Object.hasOwn(parsed.value, 'previews')
+  ) {
     return null;
   }
   const previews = (
