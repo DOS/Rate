@@ -1401,6 +1401,7 @@ function sanitizePathnameToken(raw: unknown): string | null {
 const MAX_SANITIZED_FILTER_VALUE_LEN = 80;
 const MAX_SANITIZED_BRANDS_FILTER_VALUE_LEN = 120;
 const MAX_SANITIZED_BRANDS_INPUT_LEN = 320;
+const COMMA_CAPPED_FILTER_KEYS = new Set(['brands', 'ids', 'slugs']);
 
 function capBrandsFilterValue(raw: string, maxLen: number): string | null {
   if (raw.length <= maxLen) {
@@ -1490,21 +1491,16 @@ export function sanitizePageContext(
       }
       const rawVal = readSafeOwnProp(input.filters, key);
       if (typeof rawVal === 'string') {
-        const cleanVal =
-          key.toLowerCase() === 'brands'
-            ? capBrandsFilterValue(
-                neutralizeContextDelimiters(
-                  sanitizeInlineText(
-                    rawVal,
-                    MAX_SANITIZED_BRANDS_INPUT_LEN,
-                    true
-                  )
-                ),
-                MAX_SANITIZED_BRANDS_FILTER_VALUE_LEN
-              )
-            : neutralizeContextDelimiters(
-                sanitizeInlineText(rawVal, MAX_SANITIZED_FILTER_VALUE_LEN, true)
-              );
+        const cleanVal = COMMA_CAPPED_FILTER_KEYS.has(key.toLowerCase())
+          ? capBrandsFilterValue(
+              neutralizeContextDelimiters(
+                sanitizeInlineText(rawVal, MAX_SANITIZED_BRANDS_INPUT_LEN, true)
+              ),
+              MAX_SANITIZED_BRANDS_FILTER_VALUE_LEN
+            )
+          : neutralizeContextDelimiters(
+              sanitizeInlineText(rawVal, MAX_SANITIZED_FILTER_VALUE_LEN, true)
+            );
         if (cleanVal) {
           setOwnProp(cleanFilters, key, cleanVal);
           count += 1;
