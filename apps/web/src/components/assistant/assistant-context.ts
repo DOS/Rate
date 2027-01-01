@@ -2745,3 +2745,107 @@ export function subscribeAssistantLocationChange(
     }
   };
 }
+
+export const MAX_ASSISTANT_API_FILTER_VALUE_LEN = 120;
+
+function capCommaSeparatedFilterValue(
+  raw: string,
+  maxLen: number
+): string | undefined {
+  let acc = '';
+  let firstNonEmpty: string | undefined;
+  for (const rawPart of raw.split(',')) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    if (firstNonEmpty === undefined) {
+      firstNonEmpty = part;
+    }
+    const candidate = acc ? `${acc},${part}` : part;
+    if (candidate.length <= maxLen) {
+      acc = candidate;
+    } else {
+      break;
+    }
+  }
+  if (acc) return acc;
+  if (!firstNonEmpty) return undefined;
+  return sliceUtf16Safe(firstNonEmpty, maxLen).trimEnd() || undefined;
+}
+
+/**
+ * Returns a request-safe copy of `ctx` matching `PageContextFilterValueSchema`'s
+ * 120-character cap for string filter values. Keeps `extractAssistantPageContext`
+ * intact locally (up to `MAX_BRANDS_FILTER_VALUE_LEN`) so quick prompts retain
+ * accurate `+N` brand counts.
+ */
+export function toAssistantRequestPageContext(
+  ctx: AssistantPageContext
+): AssistantPageContext {
+  const filters = ctx.filters;
+  if (!filters || typeof filters !== 'object') return ctx;
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.keys(filters);
+  } catch {
+    return ctx;
+  }
+  let needsTrim = false;
+  for (const key of ownKeys) {
+    if (UNSAFE_OBJECT_KEYS.has(key.toLowerCase())) {
+      needsTrim = true;
+      break;
+    }
+    try {
+      if (!Object.hasOwn(filters, key)) continue;
+      const val = filters[key];
+      if (
+        typeof val === 'string' &&
+        val.length > MAX_ASSISTANT_API_FILTER_VALUE_LEN
+      ) {
+        needsTrim = true;
+        break;
+      }
+    } catch {
+      needsTrim = true;
+      break;
+    }
+  }
+  if (!needsTrim) return ctx;
+
+  const trimmedFilters: Record<string, string> = {};
+  for (const key of ownKeys) {
+    const lowerKey = key.toLowerCase();
+    if (UNSAFE_OBJECT_KEYS.has(lowerKey)) continue;
+    let val: unknown;
+    try {
+      if (!Object.hasOwn(filters, key)) continue;
+      val = filters[key];
+    } catch {
+      continue;
+    }
+    if (typeof val !== 'string') continue;
+    if (val.length <= MAX_ASSISTANT_API_FILTER_VALUE_LEN) {
+      trimmedFilters[key] = val;
+      continue;
+    }
+    if (lowerKey === 'brands') {
+      const capped = capCommaSeparatedFilterValue(
+        val,
+        MAX_ASSISTANT_API_FILTER_VALUE_LEN
+      );
+      if (capped) trimmedFilters[key] = capped;
+    } else {
+      const capped = sliceUtf16Safe(
+        val,
+        MAX_ASSISTANT_API_FILTER_VALUE_LEN
+      ).trimEnd();
+      if (capped) trimmedFilters[key] = capped;
+    }
+  }
+  if (Object.keys(trimmedFilters).length > 0) {
+    return { ...ctx, filters: trimmedFilters };
+  }
+  const { filters: _dropped, ...rest } = ctx;
+  void _dropped;
+  return rest;
+}
