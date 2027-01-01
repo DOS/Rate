@@ -264,6 +264,58 @@ describe('watchlist and mcp context extraction + Buy-or-Wait quick prompts', () 
     assert.ok((requestCtx.filters?.brands?.length ?? 0) <= 120);
   });
 
+  it('preserves 81-120 char brands filters in sanitizePageContext without mid-brand truncation', () => {
+    const brandsList = [
+      'Apple',
+      'Samsung',
+      'Xiaomi',
+      'OnePlus',
+      'Google Pixel',
+      'Motorola',
+      'Nothing',
+      'Realme',
+      'Honor',
+      'Huawei',
+      'Sony Xperia',
+      'Oppo',
+      'Vivo',
+      'Asus ROG',
+    ].join(',');
+    assert.ok(brandsList.length >= 81 && brandsList.length <= 120, `len=${brandsList.length}`);
+
+    const parsed = AssistantPageContextSchema.safeParse({
+      pageType: 'category',
+      locale: 'en',
+      pathname: '/smartphones',
+      filters: {
+        brands: brandsList,
+        q: 'a'.repeat(100),
+      },
+    });
+    assert.equal(parsed.success, true);
+    if (!parsed.success) return;
+
+    const sanitized = sanitizePageContext(parsed.data);
+    assert.equal(sanitized.filters?.brands, brandsList);
+    assert.equal((sanitized.filters?.q as string | undefined)?.length, 80);
+
+    // Direct call with >120-char brands trims cleanly on a comma boundary.
+    const over120 = `${brandsList},Lenovo,Nokia,Meizu,Nubia`;
+    assert.ok(over120.length > 120);
+    const trimmed = sanitizePageContext({
+      pageType: 'category',
+      locale: 'en',
+      pathname: '/smartphones',
+      filters: { brands: over120 },
+    });
+    const keptBrands = String(trimmed.filters?.brands ?? '');
+    assert.ok(keptBrands.length > 80 && keptBrands.length <= 120);
+    const allowedSet = new Set(over120.split(','));
+    for (const token of keptBrands.split(',')) {
+      assert.ok(allowedSet.has(token), `unexpected truncated brand: ${token}`);
+    }
+  });
+
   it('provides Buy-or-Wait timing quick prompts for pdv, deals, compare, and watchlist', () => {
     const pageTypes = ['pdv', 'deals', 'compare', 'watchlist', 'mcp'] as const;
     for (const locale of ['vi', 'en'] as const) {

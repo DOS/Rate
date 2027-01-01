@@ -1398,6 +1398,34 @@ function sanitizePathnameToken(raw: unknown): string | null {
   return segments.length > 0 ? `/${segments.join('/')}` : '/';
 }
 
+const MAX_SANITIZED_FILTER_VALUE_LEN = 80;
+const MAX_SANITIZED_BRANDS_FILTER_VALUE_LEN = 120;
+const MAX_SANITIZED_BRANDS_INPUT_LEN = 320;
+
+function capBrandsFilterValue(raw: string, maxLen: number): string | null {
+  if (raw.length <= maxLen) {
+    return raw || null;
+  }
+  let acc = '';
+  let firstNonEmpty: string | null = null;
+  for (const rawPart of raw.split(',')) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    if (firstNonEmpty === null) {
+      firstNonEmpty = part;
+    }
+    const candidate = acc ? `${acc},${part}` : part;
+    if (candidate.length <= maxLen) {
+      acc = candidate;
+    } else {
+      break;
+    }
+  }
+  if (acc) return acc;
+  if (!firstNonEmpty) return null;
+  return sliceUtf16Safe(firstNonEmpty, maxLen).trimEnd() || null;
+}
+
 export function sanitizePageContext(
   input: AssistantPageContextInput
 ): SanitizedPageContext {
@@ -1462,9 +1490,21 @@ export function sanitizePageContext(
       }
       const rawVal = readSafeOwnProp(input.filters, key);
       if (typeof rawVal === 'string') {
-        const cleanVal = neutralizeContextDelimiters(
-          sanitizeInlineText(rawVal, 80, true)
-        );
+        const cleanVal =
+          key.toLowerCase() === 'brands'
+            ? capBrandsFilterValue(
+                neutralizeContextDelimiters(
+                  sanitizeInlineText(
+                    rawVal,
+                    MAX_SANITIZED_BRANDS_INPUT_LEN,
+                    true
+                  )
+                ),
+                MAX_SANITIZED_BRANDS_FILTER_VALUE_LEN
+              )
+            : neutralizeContextDelimiters(
+                sanitizeInlineText(rawVal, MAX_SANITIZED_FILTER_VALUE_LEN, true)
+              );
         if (cleanVal) {
           setOwnProp(cleanFilters, key, cleanVal);
           count += 1;
