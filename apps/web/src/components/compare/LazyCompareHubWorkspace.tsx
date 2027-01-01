@@ -165,6 +165,74 @@ function hasCompareIntentValues(
   );
 }
 
+interface CompareHubRawParams {
+  readonly slugs: unknown;
+  readonly cat: unknown;
+  readonly category: unknown;
+  readonly empty: unknown;
+  readonly preset: unknown;
+  readonly weights: unknown;
+}
+
+function readCompareHubRawParams(input: unknown): CompareHubRawParams | null {
+  if (input === null || input === undefined) {
+    return null;
+  }
+
+  try {
+    if (typeof input === 'string') {
+      const trimmed = input.trim();
+      if (trimmed.length === 0) return null;
+      const withoutQuestion = trimmed.startsWith('?')
+        ? trimmed.slice(1)
+        : trimmed;
+      if (withoutQuestion.length === 0) return null;
+      const bounded =
+        withoutQuestion.length > MAX_QUERY_LENGTH
+          ? withoutQuestion.slice(0, MAX_QUERY_LENGTH)
+          : withoutQuestion;
+      const params = new URLSearchParams(bounded);
+      return {
+        slugs: params.get('slugs'),
+        cat: params.get('cat'),
+        category: params.get('category'),
+        empty: params.get('empty'),
+        preset: params.get('preset'),
+        weights: params.get('weights'),
+      };
+    }
+
+    if (
+      typeof URLSearchParams === 'function' &&
+      input instanceof URLSearchParams
+    ) {
+      return {
+        slugs: input.get('slugs'),
+        cat: input.get('cat'),
+        category: input.get('category'),
+        empty: input.get('empty'),
+        preset: input.get('preset'),
+        weights: input.get('weights'),
+      };
+    }
+
+    if (typeof input === 'object') {
+      return {
+        slugs: readSafeOwnProperty(input, 'slugs'),
+        cat: readSafeOwnProperty(input, 'cat'),
+        category: readSafeOwnProperty(input, 'category'),
+        empty: readSafeOwnProperty(input, 'empty'),
+        preset: readSafeOwnProperty(input, 'preset'),
+        weights: readSafeOwnProperty(input, 'weights'),
+      };
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 /**
  * Pure zero-import check that determines whether a URL search string,
  * `URLSearchParams`, or plain params object carries compare deep-link state
@@ -175,62 +243,46 @@ function hasCompareIntentValues(
  * return `false` so initial loads ship 0 B of `CompareWorkspace` JS.
  */
 export function hasCompareHubUrlParams(input: unknown): boolean {
-  if (input === null || input === undefined) {
+  const raw = readCompareHubRawParams(input);
+  if (!raw) return false;
+  return hasCompareIntentValues(
+    raw.slugs,
+    raw.cat,
+    raw.category,
+    raw.empty,
+    raw.preset,
+    raw.weights
+  );
+}
+
+/**
+ * Checks whether URL search params explicitly specify compare products
+ * (`?slugs=`) or an intentionally empty selection (`?empty=1` / `?empty=true`).
+ * Category-only params (`?cat=`, `?category=`) return `false` so saved tray
+ * restoration continues to work on ISR `/compare`.
+ */
+export function hasCompareHubExplicitSelectionParams(input: unknown): boolean {
+  const raw = readCompareHubRawParams(input);
+  if (!raw) return false;
+  return hasNonEmptyParam(raw.slugs) || hasTruthyEmptyParam(raw.empty);
+}
+
+/**
+ * Determines whether the lazy hub may auto-restore a saved Compare Tray from
+ * `localStorage`, checking both SSR flags and client-side URL params (for ISR
+ * `/compare` where `page.tsx` does not read `searchParams`).
+ */
+export function canRestoreCompareHubTray(
+  props: {
+    readonly hasExplicitSlugs?: unknown;
+    readonly hasExplicitEmpty?: unknown;
+  },
+  searchInput?: unknown
+): boolean {
+  if (props.hasExplicitSlugs === true || props.hasExplicitEmpty === true) {
     return false;
   }
-
-  try {
-    if (typeof input === 'string') {
-      const trimmed = input.trim();
-      if (trimmed.length === 0) return false;
-      const withoutQuestion = trimmed.startsWith('?')
-        ? trimmed.slice(1)
-        : trimmed;
-      if (withoutQuestion.length === 0) return false;
-      const bounded =
-        withoutQuestion.length > MAX_QUERY_LENGTH
-          ? withoutQuestion.slice(0, MAX_QUERY_LENGTH)
-          : withoutQuestion;
-      const params = new URLSearchParams(bounded);
-      return hasCompareIntentValues(
-        params.get('slugs'),
-        params.get('cat'),
-        params.get('category'),
-        params.get('empty'),
-        params.get('preset'),
-        params.get('weights')
-      );
-    }
-
-    if (
-      typeof URLSearchParams === 'function' &&
-      input instanceof URLSearchParams
-    ) {
-      return hasCompareIntentValues(
-        input.get('slugs'),
-        input.get('cat'),
-        input.get('category'),
-        input.get('empty'),
-        input.get('preset'),
-        input.get('weights')
-      );
-    }
-
-    if (typeof input === 'object') {
-      return hasCompareIntentValues(
-        readSafeOwnProperty(input, 'slugs'),
-        readSafeOwnProperty(input, 'cat'),
-        readSafeOwnProperty(input, 'category'),
-        readSafeOwnProperty(input, 'empty'),
-        readSafeOwnProperty(input, 'preset'),
-        readSafeOwnProperty(input, 'weights')
-      );
-    }
-  } catch {
-    return false;
-  }
-
-  return false;
+  return !hasCompareHubExplicitSelectionParams(searchInput);
 }
 
 /**
@@ -1558,16 +1610,40 @@ export function replayPendingCompareHubInteraction(
   };
 }
 
+export function clearPendingCompareHubInteraction(
+  pending: PendingCompareHubInteraction
+): void {
+  Object.assign(pending, createEmptyPendingCompareHubInteraction());
+}
+
+/**
+ * Commits captured facade interactions onto the live `CompareWorkspace` DOM,
+ * or clears them without replay when mount was triggered by URL navigation.
+ */
+export function commitCompareHubPendingInteraction(
+  container: HTMLElement | null,
+  pending: PendingCompareHubInteraction,
+  options?: { readonly suppressReplay?: boolean }
+): () => void {
+  if (options?.suppressReplay) {
+    clearPendingCompareHubInteraction(pending);
+    return () => {};
+  }
+  return replayPendingCompareHubInteraction(container, pending);
+}
+
 function CompareHubMountCommitEffect({
   containerRef,
   pendingRef,
   replayCleanupRef,
+  suppressReplayRef,
   onBeforeReplay,
   onCommitted,
 }: {
   readonly containerRef: React.RefObject<HTMLDivElement | null>;
   readonly pendingRef: React.RefObject<PendingCompareHubInteraction>;
   readonly replayCleanupRef: React.RefObject<(() => void) | null>;
+  readonly suppressReplayRef: React.RefObject<boolean>;
   readonly onBeforeReplay: () => void;
   readonly onCommitted: () => void;
 }) {
@@ -1575,9 +1651,10 @@ function CompareHubMountCommitEffect({
     // Detach facade listeners synchronously before paint so no live click or
     // replayed event echoes back into the facade observer.
     onBeforeReplay();
-    const cancelDeferred = replayPendingCompareHubInteraction(
+    const cancelDeferred = commitCompareHubPendingInteraction(
       containerRef.current,
-      pendingRef.current
+      pendingRef.current,
+      { suppressReplay: suppressReplayRef.current }
     );
     const prevCleanup = replayCleanupRef.current;
     replayCleanupRef.current = cancelDeferred;
@@ -1588,7 +1665,14 @@ function CompareHubMountCommitEffect({
       };
     }
     onCommitted();
-  }, [containerRef, pendingRef, replayCleanupRef, onBeforeReplay, onCommitted]);
+  }, [
+    containerRef,
+    pendingRef,
+    replayCleanupRef,
+    suppressReplayRef,
+    onBeforeReplay,
+    onCommitted,
+  ]);
 
   return null;
 }
@@ -1637,10 +1721,8 @@ export function LazyCompareHubWorkspace({
   children,
   ...workspaceProps
 }: LazyCompareHubWorkspaceProps) {
+  const { hasExplicitSlugs, hasExplicitEmpty } = workspaceProps;
   const hasNonDefaultInitial = hasNonDefaultCompareHubProps(workspaceProps);
-  const canRestoreTray =
-    workspaceProps.hasExplicitSlugs !== true &&
-    workspaceProps.hasExplicitEmpty !== true;
   // Always keep SSR and initial hydration on `CompareHubSsrFacade` so React 19
   // never renders a client `React.lazy` inside `<Suspense fallback={ssrFallback}>`
   // during SSR (avoiding dual-DOM streaming/hydration overlap).
@@ -1651,6 +1733,8 @@ export function LazyCompareHubWorkspace({
   const hasCommittedRef = useRef(false);
   const pointerDownActiveRef = useRef(false);
   const deferredMountRef = useRef(false);
+  const suppressReplayRef = useRef(false);
+  const urlMountGenRef = useRef(0);
   const facadeCleanupRef = useRef<(() => void) | null>(null);
   const replayCleanupRef = useRef<(() => void) | null>(null);
   const pendingRef = useRef<PendingCompareHubInteraction>(
@@ -1690,15 +1774,40 @@ export function LazyCompareHubWorkspace({
     });
   }, []);
 
-  const requestMount = useCallback(() => {
-    void loadCompareWorkspace()
-      .then(() => {
-        commitMount();
-      })
-      .catch(() => {
-        // Keep the functional SSR facade visible if chunk loading fails.
-      });
-  }, [commitMount]);
+  const requestMount = useCallback(
+    (source: 'interaction' | 'url' = 'interaction') => {
+      let thisUrlGen = 0;
+      if (source === 'url') {
+        thisUrlGen = urlMountGenRef.current + 1;
+        urlMountGenRef.current = thisUrlGen;
+        suppressReplayRef.current = true;
+        clearPendingCompareHubInteraction(pendingRef.current);
+      }
+      void loadCompareWorkspace()
+        .then(() => {
+          commitMount();
+        })
+        .catch(() => {
+          // Keep the functional SSR facade visible if chunk loading fails.
+          if (
+            source === 'url' &&
+            !hasCommittedRef.current &&
+            urlMountGenRef.current === thisUrlGen
+          ) {
+            suppressReplayRef.current = false;
+          }
+        });
+    },
+    [commitMount]
+  );
+
+  const requestUrlMount = useCallback(() => {
+    requestMount('url');
+  }, [requestMount]);
+
+  const requestInteractionMount = useCallback(() => {
+    requestMount('interaction');
+  }, [requestMount]);
 
   const handlePointerDownChange = useCallback(
     (active: boolean) => {
@@ -1715,31 +1824,45 @@ export function LazyCompareHubWorkspace({
   // become interactive without a click.
   useEffect(() => {
     if (shouldMount) return;
-    if (
-      hasNonDefaultInitial ||
-      hasCompareHubUrlParams(readWindowSearch()) ||
-      (canRestoreTray && hasSavedCompareTray())
-    ) {
-      requestMount();
+    const search = readWindowSearch();
+    const canRestoreTray = canRestoreCompareHubTray(
+      { hasExplicitSlugs, hasExplicitEmpty },
+      search
+    );
+    if (hasNonDefaultInitial || hasCompareHubUrlParams(search)) {
+      requestUrlMount();
+      return;
     }
-  }, [shouldMount, hasNonDefaultInitial, canRestoreTray, requestMount]);
+    if (canRestoreTray && hasSavedCompareTray()) {
+      requestInteractionMount();
+    }
+  }, [
+    shouldMount,
+    hasNonDefaultInitial,
+    hasExplicitSlugs,
+    hasExplicitEmpty,
+    requestUrlMount,
+    requestInteractionMount,
+  ]);
 
   // Upgrade on browser back/forward into deep-linked URLs, before print, and
   // when scrolling past the matrix header so CompareStickyHeader activates.
   useEffect(() => {
     if (shouldMount) return;
-    const stopPopState = observeComparePopStateMount(requestMount);
-    const stopBeforePrint = observeCompareBeforePrintMount(requestMount);
+    const stopPopState = observeComparePopStateMount(requestUrlMount);
+    const stopBeforePrint = observeCompareBeforePrintMount(
+      requestInteractionMount
+    );
     const stopScrollSticky = observeCompareScrollStickyMount(
       containerRef.current,
-      requestMount
+      requestInteractionMount
     );
     return () => {
       stopPopState();
       stopBeforePrint();
       stopScrollSticky();
     };
-  }, [shouldMount, requestMount]);
+  }, [shouldMount, requestUrlMount, requestInteractionMount]);
 
   // Capture & replay facade interactions before the interactive chunk commits.
   useEffect(() => {
@@ -1747,7 +1870,7 @@ export function LazyCompareHubWorkspace({
     const stop = observeCompareHubFacadeInteraction(containerRef.current, {
       pending: pendingRef.current,
       onPreload: preloadCompareWorkspace,
-      onMount: requestMount,
+      onMount: requestInteractionMount,
       onPointerDownChange: handlePointerDownChange,
     });
     facadeCleanupRef.current = stop;
@@ -1757,7 +1880,7 @@ export function LazyCompareHubWorkspace({
       }
       stop();
     };
-  }, [hasCommitted, requestMount, handlePointerDownChange]);
+  }, [hasCommitted, requestInteractionMount, handlePointerDownChange]);
 
   const resolvedFallback =
     ssrFallback ?? children ?? DEFAULT_COMPARE_HUB_FALLBACK;
@@ -1771,7 +1894,7 @@ export function LazyCompareHubWorkspace({
     >
       {!shouldMount && (
         <Suspense fallback={null}>
-          <CompareHubUrlParamsObserver onParamsDetected={requestMount} />
+          <CompareHubUrlParamsObserver onParamsDetected={requestUrlMount} />
         </Suspense>
       )}
       {shouldMount ? (
@@ -1782,6 +1905,7 @@ export function LazyCompareHubWorkspace({
               containerRef={containerRef}
               pendingRef={pendingRef}
               replayCleanupRef={replayCleanupRef}
+              suppressReplayRef={suppressReplayRef}
               onBeforeReplay={detachFacadeObserver}
               onCommitted={handleCommitted}
             />

@@ -2150,6 +2150,13 @@ export function hasCompareUrlSelectionParams(input: unknown): boolean {
   return parseCompareUrlSelection(input).hasSelectionParams;
 }
 
+export function shouldShowCompareCategoryErrorBanner(
+  status: CompareCategoryFetchResult['status'],
+  localDefaultsCount: number
+): boolean {
+  return status === 'error' && localDefaultsCount === 0;
+}
+
 export async function fetchCompareSelectionFromApi(
   slugs: readonly string[],
   variantHints: Readonly<Record<string, string>>,
@@ -5788,7 +5795,14 @@ export default function CompareWorkspace({
           if (catResult.status === 'aborted') return;
           if (catResult.status === 'error') {
             setIsUrlSelectionPending(false);
-            setUrlSelectionError(true);
+            if (
+              shouldShowCompareCategoryErrorBanner(
+                catResult.status,
+                localDefaults.length
+              )
+            ) {
+              setUrlSelectionError(true);
+            }
             return;
           }
           const fetchedRows = catResult.products;

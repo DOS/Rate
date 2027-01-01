@@ -8,6 +8,7 @@ import {
   fetchCompareSelectionFromApi,
   hasCompareUrlSelectionParams,
   parseCompareUrlSelection,
+  shouldShowCompareCategoryErrorBanner,
 } from '../CompareWorkspace';
 import {
   CACHED_STATIC_PAGE_SEGMENTS,
@@ -298,6 +299,24 @@ describe('DOS/Rate#7080: /compare ISR hub & client URL selection sync', () => {
     assert.doesNotMatch(
       readFileSync(fileURLToPath(import.meta.url), 'utf8'),
       /[\u2013\u2014]/
+    );
+  });
+
+  it('suppresses category error banner when local defaults exist (DOS/Rate#7090)', () => {
+    assert.equal(shouldShowCompareCategoryErrorBanner('error', 0), true);
+    assert.equal(shouldShowCompareCategoryErrorBanner('error', 1), false);
+    assert.equal(shouldShowCompareCategoryErrorBanner('error', 2), false);
+    assert.equal(shouldShowCompareCategoryErrorBanner('error', 3), false);
+    assert.equal(shouldShowCompareCategoryErrorBanner('ok', 0), false);
+    assert.equal(shouldShowCompareCategoryErrorBanner('aborted', 0), false);
+
+    const workspaceSrc = readFileSync(
+      join(webSrcDir, 'components/compare/CompareWorkspace.tsx'),
+      'utf8'
+    );
+    assert.match(
+      workspaceSrc,
+      /shouldShowCompareCategoryErrorBanner\(\s*catResult\.status,\s*localDefaults\.length\s*\)/
     );
   });
 });

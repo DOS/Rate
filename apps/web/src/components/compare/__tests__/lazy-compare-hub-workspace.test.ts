@@ -14,8 +14,12 @@ import CompareHubSsrFacade, {
 } from '../CompareHubSsrFacade';
 import LazyCompareHubWorkspace, {
   CompareHubErrorBoundary,
+  canRestoreCompareHubTray,
+  clearPendingCompareHubInteraction,
+  commitCompareHubPendingInteraction,
   createEmptyPendingCompareHubInteraction,
   detectCompareHubFacadeControl,
+  hasCompareHubExplicitSelectionParams,
   hasCompareHubUrlParams,
   hasNonDefaultCompareHubProps,
   hasSavedCompareTray,
@@ -1531,5 +1535,148 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
       stopScroll();
       assert.equal(win.windowListenerCount('scroll'), 0);
     });
+  });
+
+  it('gates tray restore on URL ?slugs=/?empty=1 in ISR mode and clears stale facade clicks on URL mounts (DOS/Rate#7090)', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    // Explicit selection URL param helper
+    assert.equal(hasCompareHubExplicitSelectionParams(''), false);
+    assert.equal(hasCompareHubExplicitSelectionParams('?cat=laptops'), false);
+    assert.equal(
+      hasCompareHubExplicitSelectionParams('?category=tablets&preset=camera'),
+      false
+    );
+    assert.equal(hasCompareHubExplicitSelectionParams('?empty=0'), false);
+    assert.equal(hasCompareHubExplicitSelectionParams('?empty=false'), false);
+    assert.equal(
+      hasCompareHubExplicitSelectionParams('?slugs=\u0000bad'),
+      false
+    );
+    assert.equal(hasCompareHubExplicitSelectionParams('?slugs=   '), false);
+    assert.equal(
+      hasCompareHubExplicitSelectionParams('?slugs=iphone-16,galaxy-s25'),
+      true
+    );
+    assert.equal(hasCompareHubExplicitSelectionParams('?empty=1'), true);
+    assert.equal(hasCompareHubExplicitSelectionParams('?empty=true'), true);
+    assert.equal(
+      hasCompareHubExplicitSelectionParams(new URLSearchParams('empty=1')),
+      true
+    );
+    assert.equal(
+      hasCompareHubExplicitSelectionParams({ slugs: 'iphone-16' }),
+      true
+    );
+
+    // canRestoreCompareHubTray checks both SSR props and client URL params (ISR mode)
+    assert.equal(canRestoreCompareHubTray({}, ''), true);
+    assert.equal(canRestoreCompareHubTray({}, '?cat=laptops'), true);
+    assert.equal(
+      canRestoreCompareHubTray(
+        { hasExplicitSlugs: false, hasExplicitEmpty: false },
+        '?slugs=iphone-16,galaxy-s25'
+      ),
+      false
+    );
+    assert.equal(
+      canRestoreCompareHubTray(
+        { hasExplicitSlugs: false, hasExplicitEmpty: false },
+        '?empty=1'
+      ),
+      false
+    );
+    assert.equal(
+      canRestoreCompareHubTray(
+        { hasExplicitSlugs: false, hasExplicitEmpty: false },
+        '?empty=true'
+      ),
+      false
+    );
+    assert.equal(
+      canRestoreCompareHubTray({ hasExplicitSlugs: true }, ''),
+      false
+    );
+    assert.equal(
+      canRestoreCompareHubTray({ hasExplicitEmpty: true }, ''),
+      false
+    );
+
+    // Stale pending facade interactions are cleared (never replayed) on URL-driven mount
+    const liveContainer = createMockElement('div');
+    const liveSearch = appendChild(
+      liveContainer,
+      createMockElement('input', { id: 'compare-autocomplete-input' })
+    );
+    const livePicker = appendChild(
+      liveContainer,
+      createMockElement('button', {
+        'data-testid': 'compare-category-picker-btn',
+      })
+    );
+    const liveDiff = appendChild(
+      liveContainer,
+      createMockElement('input', { id: 'toggle-diff-only', type: 'checkbox' })
+    );
+
+    const stalePending = createEmptyPendingCompareHubInteraction();
+    stalePending.searchQuery = 'stale query';
+    stalePending.selectionStart = 2;
+    stalePending.selectionEnd = 5;
+    stalePending.diffOnlyChecked = true;
+    stalePending.clickedControl = { kind: 'category-picker' };
+    stalePending.focusControl = { kind: 'search' };
+
+    const cancelUrl = commitCompareHubPendingInteraction(
+      liveContainer as unknown as HTMLElement,
+      stalePending,
+      { suppressReplay: true }
+    );
+    t.mock.timers.tick(0);
+    t.mock.timers.tick(0);
+    cancelUrl();
+
+    assert.deepEqual(stalePending, createEmptyPendingCompareHubInteraction());
+    assert.equal(liveSearch.value, '');
+    assert.equal(liveSearch.focused, 0);
+    assert.equal(livePicker.clicked, 0);
+    assert.equal(liveDiff.clicked, 0);
+
+    // Direct helper resets pending object in place
+    const toClear = createEmptyPendingCompareHubInteraction();
+    toClear.clickedControl = { kind: 'clear-all' };
+    clearPendingCompareHubInteraction(toClear);
+    assert.deepEqual(toClear, createEmptyPendingCompareHubInteraction());
+
+    // Normal interaction-driven mount still replays pending clicks and focus
+    const interactionPending = createEmptyPendingCompareHubInteraction();
+    interactionPending.searchQuery = 'pixel 9';
+    interactionPending.clickedControl = { kind: 'category-picker' };
+    const cancelInteraction = commitCompareHubPendingInteraction(
+      liveContainer as unknown as HTMLElement,
+      interactionPending,
+      { suppressReplay: false }
+    );
+    assert.equal(liveSearch.value, 'pixel 9');
+    t.mock.timers.tick(0);
+    assert.equal(livePicker.clicked, 1);
+    cancelInteraction();
+
+    // Source wiring guards: URL mount triggers pass through requestUrlMount
+    const lazySrc = readFileSync(lazyLoaderPath, 'utf8');
+    assert.match(
+      lazySrc,
+      /<CompareHubUrlParamsObserver onParamsDetected=\{requestUrlMount\} \/>/
+    );
+    assert.match(lazySrc, /observeComparePopStateMount\(requestUrlMount\)/);
+    assert.match(
+      lazySrc,
+      /if \(hasNonDefaultInitial \|\| hasCompareHubUrlParams\(search\)\) \{\s*requestUrlMount\(\);/
+    );
+    assert.match(
+      lazySrc,
+      /canRestoreCompareHubTray\(\s*\{ hasExplicitSlugs, hasExplicitEmpty \},\s*search\s*\)/
+    );
+    assert.match(lazySrc, /suppressReplayRef/);
   });
 });
