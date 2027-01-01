@@ -573,4 +573,83 @@ describe('ShoppingIntentPanel Wave 276 (DOS/Rate#7171)', () => {
       }
     });
   });
+
+  describe('Wave 278 drawer sort bar hidden scrollbar (DOS/Rate#7186)', () => {
+    it('leaves zero [scrollbar-width:thin] occurrences in ShoppingIntentPanel.tsx and hides native scrollbar on shopping-intent-drawer-sort-bar', () => {
+      const source = readFileSync(panelPath, 'utf8');
+      assert.equal(
+        source.includes('[scrollbar-width:thin]'),
+        false,
+        'ShoppingIntentPanel.tsx must contain zero [scrollbar-width:thin] occurrences'
+      );
+
+      const saved = makeSavedIntent({
+        id: 'intent-drawer-scrollbar',
+        query: 'OLED laptop',
+      });
+      const match = makeMatchItem({
+        masterProductId: 'mp-drawer-scrollbar',
+        slug: 'drawer-scrollbar',
+        lowestVerifiedPriceVnd: 15_000_000,
+      });
+      const wsMessages = pickClientMessages(localeCatalogs.en, 'watchlist');
+      const html = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: mockRouter },
+          React.createElement(
+            IntlProvider,
+            {
+              locale: 'en',
+              timeZone: 'Asia/Ho_Chi_Minh',
+              messages: wsMessages,
+            },
+            React.createElement(ShoppingIntentPanel, {
+              locale: 'en',
+              initialSavedIntents: [saved],
+              initialExpandedSavedIntentIds: [saved.id],
+              initialSavedMatchesById: {
+                [saved.id]: [match],
+              },
+            })
+          )
+        )
+      );
+
+      const tagMatch = html.match(
+        /<div\b[^>]*data-testid="shopping-intent-drawer-sort-bar"[^>]*>/
+      );
+      assert.ok(
+        tagMatch,
+        'Expected rendered div for shopping-intent-drawer-sort-bar'
+      );
+      const classMatch = tagMatch[0].match(/class="([^"]*)"/);
+      assert.ok(
+        classMatch,
+        'Expected class attribute on shopping-intent-drawer-sort-bar'
+      );
+      const classValue = classMatch[1] ?? '';
+      assert.ok(
+        classValue.includes('overflow-x-auto'),
+        'shopping-intent-drawer-sort-bar must keep overflow-x-auto'
+      );
+      assert.ok(
+        classValue.includes('snap-x snap-proximity'),
+        'shopping-intent-drawer-sort-bar must keep snap-x snap-proximity'
+      );
+      assert.ok(
+        classValue.includes('[scrollbar-width:none]'),
+        'shopping-intent-drawer-sort-bar must declare [scrollbar-width:none]'
+      );
+      assert.ok(
+        classValue.includes('[&amp;::-webkit-scrollbar]:hidden') ||
+          classValue.includes('[&::-webkit-scrollbar]:hidden'),
+        'shopping-intent-drawer-sort-bar must declare [&::-webkit-scrollbar]:hidden'
+      );
+      assert.ok(
+        !classValue.includes('[scrollbar-width:thin]'),
+        'shopping-intent-drawer-sort-bar must not declare [scrollbar-width:thin]'
+      );
+    });
+  });
 });

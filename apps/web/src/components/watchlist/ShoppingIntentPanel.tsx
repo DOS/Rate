@@ -5130,7 +5130,7 @@ export default function ShoppingIntentPanel({
                           <div
                             role="group"
                             aria-label={t('intentDrawerSortAria')}
-                            className="mb-[10px] flex max-w-full min-w-0 flex-nowrap items-center gap-[6px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                            className="mb-[10px] flex max-w-full min-w-0 flex-nowrap items-center gap-[6px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                             data-testid="shopping-intent-drawer-sort-bar"
                           >
                             <span className="shrink-0 text-[12px] font-medium text-fg-secondary">
