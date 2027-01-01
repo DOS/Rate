@@ -9,7 +9,11 @@ import {
   plainCompareCell,
   specPart,
 } from '../compare-cell';
-import { itemSizePanelPath, shouldLazyLoadSizes } from '../item-size-panel';
+import {
+  itemSizePanelPath,
+  LAZY_ITEM_SIZES_ABOVE,
+  shouldLazyLoadSizes,
+} from '../item-size-panel';
 import {
   formatHostingProviderTypeLabel,
   formatTelecomProviderTypeLabel,
@@ -183,8 +187,9 @@ describe('formatters, item-size, and watchlist guards (DOS/Rate#3177)', () => {
       assert.equal(segs[3]?.spec, true);
 
       // item-size-panel (LAZY_ITEM_SIZES_ABOVE = 1, DOS/Rate#7074)
-      assert.equal(shouldLazyLoadSizes(1, 500_000), false);
-      assert.equal(shouldLazyLoadSizes(2, 0), true);
+      assert.equal(LAZY_ITEM_SIZES_ABOVE, 1);
+      assert.equal(shouldLazyLoadSizes(LAZY_ITEM_SIZES_ABOVE, 500_000), false);
+      assert.equal(shouldLazyLoadSizes(LAZY_ITEM_SIZES_ABOVE + 1, 0), true);
       assert.equal(shouldLazyLoadSizes(5, 0), true);
       assert.equal(shouldLazyLoadSizes(2, 150_000), true);
       assert.equal(

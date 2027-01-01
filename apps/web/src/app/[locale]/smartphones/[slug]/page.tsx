@@ -12,8 +12,8 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import InfoTip from '@/components/elementary/InfoTip';
 import { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import {
+  buildOfferStoreBrandMap,
   resolveOfferMerchantDisplay,
-  resolveStoreBrand,
 } from '@/lib/store-brands';
 import { notFound, permanentRedirect } from 'next/navigation';
 import {
@@ -57,7 +57,10 @@ import {
   LazyProductSpecsExportToolbar as ProductSpecsExportToolbar,
 } from '@/components/product/LazyProductExportActions';
 import LazyBuyOrWaitCard from '@/components/product/LazyBuyOrWaitCard';
-import { shouldLazyLoadSizes } from '@/lib/item-size-panel';
+import {
+  LAZY_ITEM_SIZES_ABOVE,
+  shouldLazyLoadSizes,
+} from '@/lib/item-size-panel';
 import {
   getCachedChainBranches,
   getCachedMasterProductBySlug,
@@ -236,7 +239,6 @@ import {
   buildPlacePhotoImageJsonLd,
   resolvePlacePhotoAttribution,
 } from '@/lib/place-photo-attribution';
-import type { OfferStoreBrandTile } from '@/components/leaderboard/ProductOffersExplorer';
 import PlaceDetailsSection, {
   type PlaceAmenityItem,
 } from '@/components/product/PlaceDetailsSection';
@@ -244,32 +246,6 @@ import specStyles from '@/components/product/SpecsSection.module.css';
 import RelatedItemsFields from '@/components/item/RelatedItemsFields';
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
 import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
-
-function buildOfferStoreBrandMap(
-  offers: readonly { readonly platform: string }[]
-): Record<string, OfferStoreBrandTile> {
-  const map: Record<string, OfferStoreBrandTile> = {};
-  for (const offer of offers) {
-    const p = offer.platform;
-    if (
-      !p ||
-      p === '__proto__' ||
-      p === 'constructor' ||
-      p === 'prototype' ||
-      Object.hasOwn(Object.prototype, p) ||
-      Object.hasOwn(map, p)
-    ) {
-      continue;
-    }
-    const b = resolveStoreBrand(p);
-    map[p] = {
-      key: b.key,
-      monogram: b.monogram,
-      badgeClass: b.badgeClass,
-    };
-  }
-  return map;
-}
 import {
   applyItemRelationsToStructuredDataNode,
   buildItemRelationStructuredDataLinks,
@@ -1992,7 +1968,9 @@ export async function ProductDetailView({
     defaultSize !== undefined &&
     shouldLazyLoadSizes(
       itemVariants.length,
-      itemSizePanelBytes(itemVariants.filter((v) => v !== defaultSize))
+      itemVariants.length > LAZY_ITEM_SIZES_ABOVE
+        ? 0
+        : itemSizePanelBytes(itemVariants.filter((v) => v !== defaultSize))
     );
   const sizeSlugs = Object.fromEntries(
     itemVariants.map((v) => [v.variant.variant_key, v.variant.slug])

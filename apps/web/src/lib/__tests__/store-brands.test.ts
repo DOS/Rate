@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildOfferStoreBrandMap,
   formatStoreDisplayLabel,
   resolveOfferMerchantDisplay,
   resolveStoreBrand,
@@ -169,4 +170,54 @@ test('resolveOfferMerchantDisplay deduplicates identical merchant and store labe
   );
   assert.equal(shopeeUnicodeSeller.primaryLabel, 'Shopee 旗舰店');
   assert.equal(shopeeUnicodeSeller.showStoreBadgeOnSecondLine, true);
+});
+
+test('buildOfferStoreBrandMap builds compact tiles and guards hostile/invalid inputs (#7092)', () => {
+  const sparse: { platform?: unknown }[] = [];
+  sparse[0] = { platform: 'shopee' };
+  sparse[2] = { platform: 'cellphones.com.vn' };
+  assert.deepEqual(Object.keys(buildOfferStoreBrandMap(sparse)).sort(), [
+    'cellphones.com.vn',
+    'shopee',
+  ]);
+
+  const map = buildOfferStoreBrandMap([
+    { platform: 'shopee' },
+    { platform: 'cellphones.com.vn' },
+    { platform: 'shopee' },
+    { platform: '' },
+    { platform: 123 },
+    { platform: '__proto__' },
+    { platform: 'constructor' },
+    { platform: 'prototype' },
+    { platform: 'toString' },
+    { platform: 'valueOf' },
+    { platform: 'hasOwnProperty' },
+    {},
+    null as unknown as { platform?: unknown },
+    Object.create({ platform: 'lazada' }) as { platform?: unknown },
+  ]);
+
+  assert.deepEqual(Object.keys(map).sort(), ['cellphones.com.vn', 'shopee']);
+  assert.deepEqual(map['shopee'], {
+    key: 'shopee',
+    monogram: 'S',
+    badgeClass: 'bg-orange-700 text-zinc-50',
+  });
+  assert.deepEqual(map['cellphones.com.vn'], {
+    key: 'cellphones',
+    monogram: 'S',
+    badgeClass: 'bg-red-700 text-zinc-50',
+  });
+  assert.equal(Object.hasOwn(map, '__proto__'), false);
+  assert.equal(Object.hasOwn(map, 'constructor'), false);
+  assert.equal(Object.hasOwn(map, 'prototype'), false);
+  assert.equal(Object.hasOwn(map, 'toString'), false);
+  assert.equal(Object.hasOwn(map, 'lazada'), false);
+  assert.deepEqual(
+    buildOfferStoreBrandMap(
+      'not-an-array' as unknown as { platform?: unknown }[]
+    ),
+    {}
+  );
 });

@@ -314,10 +314,20 @@ async function main() {
     if (req === '@/components/leaderboard/ProductOffersExplorer') {
       return {
         __esModule: true,
-        default: ({ productSlug }: { productSlug: string }) =>
+        default: ({
+          productSlug,
+          storeBrandByPlatform,
+        }: {
+          productSlug: string;
+          storeBrandByPlatform?: Record<
+            string,
+            { key: string; monogram: string; badgeClass: string }
+          >;
+        }) =>
           React.createElement('div', {
             'data-testid': 'mock-offers-explorer',
             'data-slug': productSlug,
+            'data-store-brands': JSON.stringify(storeBrandByPlatform ?? null),
           }),
       };
     }
@@ -437,6 +447,12 @@ async function main() {
       );
       assert.ok(
         offersPopulatedHtml.includes('data-testid="mock-offers-explorer"')
+      );
+      assert.ok(
+        offersPopulatedHtml.includes(
+          '&quot;shopee&quot;:{&quot;key&quot;:&quot;shopee&quot;,&quot;monogram&quot;:&quot;S&quot;,&quot;badgeClass&quot;:&quot;bg-orange-700 text-zinc-50&quot;}'
+        ),
+        `${locale} ItemSizeOffers must forward storeBrandByPlatform for lazy-switched sizes (#7092)`
       );
       assertNoLegacyBootstrap(
         extractHtmlClasses(offersPopulatedHtml),
