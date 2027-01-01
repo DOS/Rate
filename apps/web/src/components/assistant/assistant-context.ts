@@ -20,6 +20,7 @@ import {
   DEFAULT_DEALS_MAX_BUDGET_VND,
   sanitizeDealsBudget,
 } from '@/lib/deals-url';
+import { isPlaceCategorySlug } from '@/lib/place-category-slugs';
 
 export type AssistantLocale = 'vi' | 'en';
 
@@ -69,6 +70,8 @@ const ALLOWED_FILTER_KEYS: ReadonlySet<string> = new Set([
   'sort',
   'preset',
   'persona',
+  'segment',
+  'salemode',
   'verdict',
   'province',
   'district',
@@ -630,26 +633,84 @@ const PROMPT_PRESET_LABELS: Readonly<
   Record<AssistantLocale, Readonly<Record<string, string>>>
 > = {
   vi: {
+    value: 'giá trị nhất',
     camera: 'camera',
     gaming: 'gaming',
     battery: 'pin bền',
     endurance: 'pin bền lâu',
     photography: 'chụp ảnh',
+    commute_anc: 'di chuyển và chống ồn',
+    calls_work: 'gọi và công việc',
+    audiophile: 'chất âm',
+    fitness: 'tập luyện',
+    office: 'văn phòng',
+    smart_daily: 'dùng hằng ngày',
     study_work: 'học tập và làm việc',
     laptop_32gb: 'laptop RAM 32GB',
     flagship_phone: 'điện thoại flagship',
     quiet_air_purifier: 'máy lọc không khí êm',
   },
   en: {
+    value: 'best value',
     camera: 'camera',
     gaming: 'gaming',
     battery: 'battery life',
     endurance: 'endurance & battery',
     photography: 'photography',
+    commute_anc: 'commute & ANC',
+    calls_work: 'calls & work',
+    audiophile: 'audiophile sound',
+    fitness: 'fitness',
+    office: 'office work',
+    smart_daily: 'daily wear',
     study_work: 'study and work',
     laptop_32gb: '32GB RAM laptop',
     flagship_phone: 'flagship phone',
     quiet_air_purifier: 'quiet air purifier',
+  },
+};
+
+const PROMPT_PRESET_ALIASES: Readonly<Record<string, string>> = {
+  value_hunter: 'value',
+  best_value: 'value',
+  anc: 'commute_anc',
+  commute: 'commute_anc',
+  calls: 'calls_work',
+  meetings: 'calls_work',
+  music: 'audiophile',
+  sound: 'audiophile',
+  study: 'study_work',
+  productivity: 'study_work',
+  health: 'fitness',
+  photo: 'camera',
+  vlog: 'camera',
+};
+
+const PROMPT_SEGMENT_LABELS: Readonly<
+  Record<AssistantLocale, Readonly<Record<string, string>>>
+> = {
+  vi: {
+    under15m: 'dưới 15 triệu',
+    '15to25m': 'từ 15 đến 25 triệu',
+    over25m: 'trên 25 triệu',
+  },
+  en: {
+    under15m: 'under 15M VND',
+    '15to25m': 'from 15M to 25M VND',
+    over25m: 'over 25M VND',
+  },
+};
+
+const PROMPT_SALE_MODE_LABELS: Readonly<
+  Record<AssistantLocale, Readonly<Record<string, string>>>
+> = {
+  vi: {
+    genuine_sale_drops: 'giảm giá thật',
+    inflated_presale_warnings: 'cảnh báo kê giá ảo',
+  },
+  en: {
+    genuine_sale_drops: 'genuine drops',
+    inflated_presale_warnings: 'inflated markup alert',
   },
 };
 
@@ -1082,10 +1143,14 @@ function formatBrandsFilter(
     if (seen.has(key)) continue;
     seen.add(key);
     labels.push(label);
-    if (labels.length >= 2) break;
+    if (labels.length >= 20) break;
   }
   if (labels.length === 0) return undefined;
-  return truncatePromptFilter(labels.join(', '));
+  if (labels.length <= 2) {
+    return truncatePromptFilter(labels.join(', '));
+  }
+  const extraCount = labels.length - 2;
+  return truncatePromptFilter(`${labels[0]}, ${labels[1]} +${extraCount}`);
 }
 
 function parseFilterVndAmount(raw: string | undefined): number | null {
@@ -1194,6 +1259,7 @@ interface ResolvedPromptFilters {
 
 function resolvePromptFilters(
   ctx: AssistantPageContext,
+  effectiveCategory: string | undefined,
   isNonRetail: boolean
 ): ResolvedPromptFilters {
   const filters = ctx.filters;
@@ -1214,25 +1280,52 @@ function resolvePromptFilters(
       }
     }
   }
-  const budget = formatBudgetPhrase(
-    readSafeFilter(filters, 'minprice'),
+  const rawMinPrice = readSafeFilter(filters, 'minprice');
+  let budget = formatBudgetPhrase(
+    rawMinPrice,
     rawMaxPrice ?? dealsBudgetMax,
     ctx.locale
   );
-  const district = formatFilterEntityLabel(readSafeFilter(filters, 'district'));
-  const province = formatFilterEntityLabel(readSafeFilter(filters, 'province'));
-  const location =
-    district && province
-      ? `${district}, ${province}`
-      : (district ?? province);
+  if (!budget && ctx.pageType === 'leaderboard' && !isNonRetail) {
+    const rawSegment = readSafeFilter(filters, 'segment')?.toLowerCase();
+    if (
+      rawSegment &&
+      Object.hasOwn(PROMPT_SEGMENT_LABELS[ctx.locale], rawSegment)
+    ) {
+      budget = PROMPT_SEGMENT_LABELS[ctx.locale][rawSegment];
+    }
+  }
+
+  let location: string | undefined;
+  if (effectiveCategory && isPlaceCategorySlug(effectiveCategory)) {
+    const province = formatFilterEntityLabel(
+      readSafeFilter(filters, 'province')
+    );
+    if (province) {
+      const district = formatFilterEntityLabel(
+        readSafeFilter(filters, 'district')
+      );
+      location = district ? `${district}, ${province}` : province;
+    }
+  }
+
   const q = formatFilterQueryTerm(readSafeFilter(filters, 'q'));
   const rawVerdict = readSafeFilter(filters, 'verdict')?.toLowerCase();
-  const verdict =
+  let verdict =
     !isNonRetail &&
     rawVerdict &&
     Object.hasOwn(PROMPT_VERDICT_LABELS[ctx.locale], rawVerdict)
       ? PROMPT_VERDICT_LABELS[ctx.locale][rawVerdict]
       : undefined;
+  if (!verdict && ctx.pageType === 'deals' && !isNonRetail) {
+    const rawSaleMode = readSafeFilter(filters, 'salemode')?.toLowerCase();
+    if (
+      rawSaleMode &&
+      Object.hasOwn(PROMPT_SALE_MODE_LABELS[ctx.locale], rawSaleMode)
+    ) {
+      verdict = PROMPT_SALE_MODE_LABELS[ctx.locale][rawSaleMode];
+    }
+  }
   const rawSort = readSafeFilter(filters, 'sort')?.toLowerCase();
   const sortAllowed =
     rawSort &&
@@ -1242,12 +1335,16 @@ function resolvePromptFilters(
   const rawPreset = (
     readSafeFilter(filters, 'preset') ?? readSafeFilter(filters, 'persona')
   )?.toLowerCase();
+  const canonicalPreset =
+    rawPreset && Object.hasOwn(PROMPT_PRESET_ALIASES, rawPreset)
+      ? PROMPT_PRESET_ALIASES[rawPreset]!
+      : rawPreset;
   const presetAllowed =
-    rawPreset &&
-    Object.hasOwn(PROMPT_PRESET_LABELS[ctx.locale], rawPreset) &&
-    (!isNonRetail || NON_RETAIL_SAFE_PRESET_KEYS.has(rawPreset));
+    canonicalPreset &&
+    Object.hasOwn(PROMPT_PRESET_LABELS[ctx.locale], canonicalPreset) &&
+    (!isNonRetail || NON_RETAIL_SAFE_PRESET_KEYS.has(canonicalPreset));
   const preset = presetAllowed
-    ? PROMPT_PRESET_LABELS[ctx.locale][rawPreset]
+    ? PROMPT_PRESET_LABELS[ctx.locale][canonicalPreset]
     : undefined;
 
   return {
@@ -1723,7 +1820,7 @@ export function getAssistantQuickPrompts(
   const isNonRetail =
     isNonRetailAssistantCategory(effectiveCategory) ||
     hasNonRetailCompareCue(ctx);
-  const pf = resolvePromptFilters(ctx, isNonRetail);
+  const pf = resolvePromptFilters(ctx, effectiveCategory, isNonRetail);
   const hasScopedFilters = Boolean(
     pf.brand || pf.budget || pf.location || pf.q || pf.verdict || pf.sort || pf.preset
   );
@@ -2423,4 +2520,208 @@ export function getAssistantQuickPrompts(
     default:
       return base;
   }
+}
+
+/**
+ * Shallow structural equality check for extracted assistant page contexts so
+ * background URL/tray syncs can skip redundant React state updates.
+ */
+export function areAssistantContextsEqual(
+  a: AssistantPageContext,
+  b: AssistantPageContext
+): boolean {
+  if (a === b) return true;
+  if (
+    a.pageType !== b.pageType ||
+    a.locale !== b.locale ||
+    a.pathname !== b.pathname ||
+    a.category !== b.category ||
+    a.slug !== b.slug ||
+    a.title !== b.title
+  ) {
+    return false;
+  }
+  const trayA = a.traySlugs;
+  const trayB = b.traySlugs;
+  if (trayA !== trayB) {
+    if (!trayA || !trayB || trayA.length !== trayB.length) return false;
+    for (let i = 0; i < trayA.length; i += 1) {
+      if (trayA[i] !== trayB[i]) return false;
+    }
+  }
+  const filtersA = a.filters;
+  const filtersB = b.filters;
+  if (filtersA !== filtersB) {
+    if (!filtersA || !filtersB) return false;
+    const keysA = Object.keys(filtersA);
+    const keysB = Object.keys(filtersB);
+    if (keysA.length !== keysB.length) return false;
+    for (const key of keysA) {
+      if (!Object.hasOwn(filtersB, key) || filtersA[key] !== filtersB[key]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+const locationListeners = new Set<() => void>();
+let locationNotifyScheduled = false;
+let locationTargetWindow: Window | null = null;
+let origPushState: History['pushState'] | null = null;
+let origReplaceState: History['replaceState'] | null = null;
+let wrappedPushState: History['pushState'] | null = null;
+let wrappedReplaceState: History['replaceState'] | null = null;
+
+function dispatchLocationListeners(): void {
+  locationNotifyScheduled = false;
+  const snapshot = [...locationListeners];
+  for (const listener of snapshot) {
+    try {
+      listener();
+    } catch {
+      // Never let a single subscriber break navigation or sibling listeners.
+    }
+  }
+}
+
+function scheduleLocationNotify(): void {
+  if (locationNotifyScheduled || locationListeners.size === 0) return;
+  locationNotifyScheduled = true;
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(dispatchLocationListeners);
+  } else {
+    void Promise.resolve().then(dispatchLocationListeners);
+  }
+}
+
+function handleWindowLocationEvent(): void {
+  scheduleLocationNotify();
+}
+
+function installLocationHooks(win: Window): void {
+  try {
+    win.addEventListener?.('popstate', handleWindowLocationEvent);
+    win.addEventListener?.('hashchange', handleWindowLocationEvent);
+  } catch {
+    // Ignore hostile/non-standard EventTarget implementations.
+  }
+  try {
+    const hist = win.history;
+    if (!hist) return;
+    if (typeof hist.pushState === 'function') {
+      const original = hist.pushState;
+      const wrapped: History['pushState'] = function pushStateWrapper(
+        this: History,
+        ...args: Parameters<History['pushState']>
+      ) {
+        const result = Reflect.apply(original, this, args);
+        scheduleLocationNotify();
+        return result;
+      };
+      hist.pushState = wrapped;
+      if (hist.pushState === wrapped) {
+        origPushState = original;
+        wrappedPushState = wrapped;
+      }
+    }
+  } catch {
+    // Frozen or read-only history.pushState: keep popstate/hashchange fallback.
+  }
+  try {
+    const hist = win.history;
+    if (!hist) return;
+    if (typeof hist.replaceState === 'function') {
+      const original = hist.replaceState;
+      const wrapped: History['replaceState'] = function replaceStateWrapper(
+        this: History,
+        ...args: Parameters<History['replaceState']>
+      ) {
+        const result = Reflect.apply(original, this, args);
+        scheduleLocationNotify();
+        return result;
+      };
+      hist.replaceState = wrapped;
+      if (hist.replaceState === wrapped) {
+        origReplaceState = original;
+        wrappedReplaceState = wrapped;
+      }
+    }
+  } catch {
+    // Frozen or read-only history.replaceState: keep popstate/hashchange fallback.
+  }
+}
+
+function uninstallLocationHooks(): void {
+  const win = locationTargetWindow;
+  locationTargetWindow = null;
+  if (!win) {
+    origPushState = null;
+    origReplaceState = null;
+    wrappedPushState = null;
+    wrappedReplaceState = null;
+    return;
+  }
+  try {
+    win.removeEventListener?.('popstate', handleWindowLocationEvent);
+    win.removeEventListener?.('hashchange', handleWindowLocationEvent);
+  } catch {
+    // Ignore cleanup errors.
+  }
+  try {
+    if (
+      win.history &&
+      wrappedPushState &&
+      origPushState &&
+      win.history.pushState === wrappedPushState
+    ) {
+      win.history.pushState = origPushState;
+    }
+  } catch {
+    // Ignore frozen/read-only history restoration errors.
+  }
+  try {
+    if (
+      win.history &&
+      wrappedReplaceState &&
+      origReplaceState &&
+      win.history.replaceState === wrappedReplaceState
+    ) {
+      win.history.replaceState = origReplaceState;
+    }
+  } catch {
+    // Ignore frozen/read-only history restoration errors.
+  }
+  origPushState = null;
+  origReplaceState = null;
+  wrappedPushState = null;
+  wrappedReplaceState = null;
+}
+
+/**
+ * SSR-safe, ref-counted subscription for browser URL/query changes across
+ * `pushState`, `replaceState` (used by `/deals` and `/businesses`), `popstate`,
+ * and `hashchange`. Listeners run asynchronously on a microtask so callers
+ * mutating history during render/effects never trigger state-update warnings.
+ */
+export function subscribeAssistantLocationChange(
+  listener: () => void
+): () => void {
+  if (typeof window === 'undefined' || typeof listener !== 'function') {
+    return () => {};
+  }
+  if (locationListeners.size === 0) {
+    locationTargetWindow = window;
+    installLocationHooks(window);
+  }
+  locationListeners.add(listener);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    locationListeners.delete(listener);
+    if (locationListeners.size === 0) {
+      uninstallLocationHooks();
+    }
+  };
 }

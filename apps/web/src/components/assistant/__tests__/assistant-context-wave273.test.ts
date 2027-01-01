@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  areAssistantContextsEqual,
   extractAssistantPageContext,
   getAssistantQuickPrompts,
+  subscribeAssistantLocationChange,
   type AssistantPageContext,
 } from '../assistant-context';
 
@@ -579,5 +581,261 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     );
     assertPromptHygiene(enNewestNonRetail, 'en/non-retail/newest');
     assert.match(enNewestNonRetail[2], /newest/);
+  });
+
+  it('restricts location filters to place categories and requires province before district', () => {
+    // Retail category ignores province/district.
+    const retailLoc = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: '?province=da-nang&district=hai-chau',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(retailLoc, 'en/retail/location-ignored');
+    assert.doesNotMatch(retailLoc.join(' '), /Da Nang|Hai Chau/i);
+
+    // Place category with district alone (no province) ignores district.
+    const districtOnly = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/dental-clinics',
+        search: '?district=district-1',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(districtOnly, 'en/place/district-only');
+    assert.doesNotMatch(districtOnly.join(' '), /District 1/i);
+
+    // Place category with province + district includes both.
+    const placeBoth = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/dental-clinics',
+        search: '?province=ho-chi-minh&district=district-1',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(placeBoth, 'en/place/province-and-district');
+    assert.match(placeBoth[0], /District 1, Ho Chi Minh/);
+  });
+
+  it('shows +N remainder when more than 2 brands are selected', () => {
+    const threeBrands = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: '?brands=apple,samsung,xiaomi',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(threeBrands, 'en/category/3-brands');
+    assert.match(threeBrands[0], /Apple, Samsung \+1/);
+
+    const fourBrandsVi = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/laptops',
+        search: '?brands=apple,asus,lenovo,dell',
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(fourBrandsVi, 'vi/category/4-brands');
+    assert.match(fourBrandsVi[0], /Apple, Asus \+2/);
+  });
+
+  it('supports expanded use-case presets, aliases, segment=, and saleMode=', () => {
+    const presets: readonly [string, RegExp][] = [
+      ['value', /best value/i],
+      ['value_hunter', /best value/i],
+      ['commute_anc', /commute & ANC/i],
+      ['anc', /commute & ANC/i],
+      ['calls_work', /calls & work/i],
+      ['audiophile', /audiophile sound/i],
+      ['fitness', /fitness/i],
+      ['office', /office work/i],
+      ['smart_daily', /daily wear/i],
+    ];
+    for (const [preset, expected] of presets) {
+      const prompts = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: '/en/leaderboard/earbuds',
+          search: `?preset=${preset}`,
+          locale: 'en',
+        })
+      );
+      assertPromptHygiene(prompts, `en/leaderboard/preset=${preset}`);
+      assert.match(prompts[0], expected, `preset=${preset}: ${prompts[0]}`);
+    }
+
+    const segmentEn = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/leaderboard/smartphones',
+        search: '?segment=15to25m',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(segmentEn, 'en/leaderboard/segment');
+    assert.match(segmentEn[0], /from 15M to 25M VND/);
+
+    const segmentVi = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/leaderboard/smartphones',
+        search: '?segment=under15m',
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(segmentVi, 'vi/leaderboard/segment');
+    assert.match(segmentVi[0], /dưới 15 triệu/);
+
+    const saleModeEn = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/deals',
+        search: '?cat=laptops&saleMode=genuine_sale_drops',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(saleModeEn, 'en/deals/saleMode-genuine');
+    assert.match(saleModeEn[0], /genuine drops/);
+
+    const saleModeVi = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/deals',
+        search: '?cat=smartphones&saleMode=inflated_presale_warnings',
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(saleModeVi, 'vi/deals/saleMode-inflated');
+    assert.match(saleModeVi[0], /cảnh báo kê giá ảo/);
+  });
+
+  it('compares assistant contexts structurally and ignores redundant updates', () => {
+    const a = extractAssistantPageContext({
+      pathname: '/en/smartphones',
+      search: '?brands=Apple&maxprice=15000000',
+      locale: 'en',
+    });
+    const b = extractAssistantPageContext({
+      pathname: '/en/smartphones',
+      search: '?brands=Apple&maxprice=15000000',
+      locale: 'en',
+    });
+    const c = extractAssistantPageContext({
+      pathname: '/en/smartphones',
+      search: '?brands=Samsung&maxprice=15000000',
+      locale: 'en',
+    });
+    assert.equal(areAssistantContextsEqual(a, b), true);
+    assert.equal(areAssistantContextsEqual(a, c), false);
+  });
+
+  it('subscribes to pushState, replaceState, popstate, restores history on last unsubscribe, and tolerates frozen history', async () => {
+    const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    try {
+      const listeners = new Map<string, Set<() => void>>();
+      const nativePush = function pushState(
+        _data: unknown,
+        _unused: string,
+        _url?: string | URL | null
+      ) {
+        return undefined;
+      };
+      const nativeReplace = function replaceState(
+        _data: unknown,
+        _unused: string,
+        _url?: string | URL | null
+      ) {
+        return undefined;
+      };
+      const mockHistory = {
+        pushState: nativePush,
+        replaceState: nativeReplace,
+      };
+      const mockWindow = {
+        history: mockHistory,
+        addEventListener: (event: string, fn: () => void) => {
+          const set = listeners.get(event) ?? new Set();
+          set.add(fn);
+          listeners.set(event, set);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          listeners.get(event)?.delete(fn);
+        },
+      };
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: mockWindow,
+      });
+
+      let countA = 0;
+      let countB = 0;
+      const unsubA = subscribeAssistantLocationChange(() => {
+        countA += 1;
+        throw new Error('listener boom');
+      });
+      const unsubB = subscribeAssistantLocationChange(() => {
+        countB += 1;
+      });
+
+      assert.notEqual(mockHistory.pushState, nativePush);
+      assert.notEqual(mockHistory.replaceState, nativeReplace);
+
+      // pushState notifies asynchronously and tolerates a throwing listener.
+      mockHistory.pushState({}, '', '/smartphones?brands=Apple');
+      assert.equal(countB, 0);
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(countA, 1);
+      assert.equal(countB, 1);
+
+      // replaceState notifies.
+      mockHistory.replaceState({}, '', '/smartphones?brands=Samsung');
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(countA, 2);
+      assert.equal(countB, 2);
+
+      // popstate notifies.
+      for (const fn of listeners.get('popstate') ?? []) fn();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(countB, 3);
+
+      // First unsubscribe keeps hooks alive for second subscriber.
+      unsubA();
+      unsubA(); // idempotent double unsubscribe
+      assert.notEqual(mockHistory.pushState, nativePush);
+
+      // Last unsubscribe restores original history methods cleanly.
+      unsubB();
+      assert.equal(mockHistory.pushState, nativePush);
+      assert.equal(mockHistory.replaceState, nativeReplace);
+      assert.equal(listeners.get('popstate')?.size ?? 0, 0);
+
+      // Frozen/read-only history fails gracefully without throwing.
+      const frozenHistory = Object.freeze({
+        pushState: nativePush,
+        replaceState: nativeReplace,
+      });
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: {
+          history: frozenHistory,
+          addEventListener: mockWindow.addEventListener,
+          removeEventListener: mockWindow.removeEventListener,
+        },
+      });
+      let frozenCalls = 0;
+      const unsubFrozen = subscribeAssistantLocationChange(() => {
+        frozenCalls += 1;
+      });
+      for (const fn of listeners.get('popstate') ?? []) fn();
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(frozenCalls, 1);
+      unsubFrozen();
+    } finally {
+      if (origWindow) {
+        Object.defineProperty(globalThis, 'window', origWindow);
+      } else {
+        Reflect.deleteProperty(globalThis, 'window');
+      }
+    }
   });
 });

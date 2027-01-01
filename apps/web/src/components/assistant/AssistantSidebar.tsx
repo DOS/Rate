@@ -121,9 +121,11 @@ import {
   type InspectMiniAuditResult,
 } from './assistant-action-cards';
 import {
+  areAssistantContextsEqual,
   extractAssistantPageContext,
   getAssistantContextLabel,
   getAssistantQuickPrompts,
+  subscribeAssistantLocationChange,
   type AssistantPageContext,
 } from './assistant-context';
 import {
@@ -4638,14 +4640,22 @@ export default function AssistantSidebar({
     };
   }, []);
 
-  // Refresh page context whenever navigation or the compare tray changes while open.
+  // Refresh page context whenever navigation, URL query filters, or the compare tray change while open.
   useEffect(() => {
     if (initialContext) return;
     const refresh = () => {
-      setContext(extractAssistantPageContext(undefined, locale));
+      const next = extractAssistantPageContext(undefined, locale);
+      setContext((prev) =>
+        areAssistantContextsEqual(prev, next) ? prev : next
+      );
     };
     refresh();
-    return subscribeCompareTray(refresh);
+    const unsubTray = subscribeCompareTray(refresh);
+    const unsubLocation = subscribeAssistantLocationChange(refresh);
+    return () => {
+      unsubTray();
+      unsubLocation();
+    };
   }, [pathname, locale, initialContext]);
 
   // Keep inline 1-tap Compare and Watch Price chip states synchronized with live stores.
