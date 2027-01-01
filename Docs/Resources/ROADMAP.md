@@ -128,17 +128,18 @@ Detailed history for Phases 1 to 7 is archived in [`changelog/2026-10-to-11-phas
 
 ## 4. Status On 2027-01-01
 
-- **`main` branch:** `d08546b85aa409b37fd6216f5f39b4655f3d9c92` (Wave 271, Release #195 via `PR #7140`, `2027-01-01`, LIVE on `rate.vn`).
-- **`dev` branch:** Synced with `main` `d08546b85aa409b37fd6216f5f39b4655f3d9c92` (`b2fb7e25` head at promotion); Wave 272 PRs queued on `dev`.
+- **`main` branch:** `7acdb5c77ef37f9692d8a04666cf42b805b3b463` (Wave 274, Release #198 via `PR #7162`, `2027-01-01`, LIVE on `rate.vn`).
+- **`dev` branch:** Synced with `main` `7acdb5c77ef37f9692d8a04666cf42b805b3b463` (`007bc3e0` head at promotion); Wave 275 PRs queued on `dev`.
 
 ### 4.1. Release History & Archives (Single Source of Truth)
 
 Release notes are recorded **once** in [`CHANGELOG.md`](./CHANGELOG.md) (never duplicated here):
 
-- **Waves 264 to 271 Highlights (`PR #7079` to `PR #7140`, Releases #188-#195):**
+- **Waves 264 to 274 Highlights (`PR #7079` to `PR #7162`, Releases #188-#198):**
   - Closed `#7037` across Releases #188-#192: converted `/deals` and `/compare` to ISR (`revalidate = 600`) with Wave 81 outage guards, trimmed `/leaderboard` RSC payloads, added cancellable `warm-prod-hubs.yml` post-deploy warming (`vi`/`en`), disallowed combinatorial filter crawl traps in `robots.ts`, and hardened PDV lazy panels.
   - Fixed bare `/compare` defaulting to `smartphones` while preserving post-URL-mount user inputs (`#7101`), decluttered `/deals`, `/leaderboard`, `/merchants`, and `/watchlist` headers, and added AI Assistant Playwright E2E coverage with WCAG 2.2 AA fixes (`#7113`, `#5655`).
   - Shipped `ai-digest?format=shorts` (`#7121`) with OpenAPI/`llms.txt`/API Playground preset parity (`#7127`, `#7135`), `--rate-brand-hover` button contrast hardening (`#7128`), `main`-only CWS publish binding (`#7109`), Dependabot override bumps (`#7110`), `/reviewers/[slug]` claim badge overflow fix (`#7134`), and importer ReDoS/KMP test hardening (`#7129`, `#7136`).
+  - Waves 272-274 (Releases #196-#198): unlayered heading styles across `ReviewerProfile.module.css`, `merchant-profile.module.css`, and `SpecsSection.module.css` (`#7141`, `#7158`), decluttered `/inspect`, `/businesses`, and `/developers` hero eyebrows (`#7142`), aligned `business-claim.ts` with Production `rate.business_subscriptions` columns (`#7148`), shipped filter-aware Ask Rate AI quick prompts with `<= 120`-char caps (`#7149`, `#7157`), Shopping Intent Watch delta/freshness helpers (`#7150`), and deterministic `daily-shorts.mjs` CLI (`#7151`, `#7157`).
 - Recent releases (`7.180 -> 7.189`, including Wave 212 AI): [`CHANGELOG.md`](./CHANGELOG.md)
 - Waves 193 to 202 (`7.170 -> 7.179`): [`changelog/2026-12-waves-193-to-202.md`](./changelog/2026-12-waves-193-to-202.md)
 - Waves 123 to 192 (`7.101 -> 7.169`): [`changelog/2026-12-waves-123-to-192.md`](./changelog/2026-12-waves-123-to-192.md)
@@ -174,12 +175,10 @@ The open items below require an owner product decision, external credential/poli
 
 ### 4.3. Active Engineering Queue (2027-01-01)
 
-- **Wave 272 - Heading Cascade, Hero Declutter & Release Docs Sync (`DOS/Rate`):**
-  - [#7141](https://github.com/DOS/Rate/issues/7141): Unlayer `displayName` and `sectionTitle` headings in `ReviewerProfile.module.css`.
-  - [#7142](https://github.com/DOS/Rate/issues/7142): Declutter stacked hero eyebrows on `/inspect`, `/businesses`, and `/developers`.
-  - [#7143](https://github.com/DOS/Rate/issues/7143): Sync `CHANGELOG.md` and `ROADMAP.md` Section 4 for Releases #194 and #195.
+- **Wave 275 - Release Docs Sync (`DOS/Rate`):**
+  - [#7163](https://github.com/DOS/Rate/issues/7163): Sync `CHANGELOG.md` and `ROADMAP.md` Section 4 through Release #198 (`7acdb5c7`).
 - **Rate Core & Web (`DOS/Rate`):**
-  - Latest release: **Wave 271 (Release #195)** via `PR #7140` -> `main` `d08546b85aa409b37fd6216f5f39b4655f3d9c92`; see [`CHANGELOG.md`](./CHANGELOG.md).
+  - Latest release: **Wave 274 (Release #198)** via `PR #7162` -> `main` `7acdb5c77ef37f9692d8a04666cf42b805b3b463`; see [`CHANGELOG.md`](./CHANGELOG.md).
   - Queued cross-repo & owner-approval items:
     - `DOS/Rate-Services#1882` (`vendor/rate` bump unlocking RS apply runbooks for `#3554`, `#3493`, `#3514`, `#3688`, `#4531`, `#4564` [`DOS/Rate-Services#1640`, `#1571`], `#4676`, and `#4699`).
     - `#3575` Google Place IDs dry-run/apply approval (`open`, `ready`).
