@@ -140,7 +140,7 @@ describe('LazyProductOffersExplorer viewport code-splitting (DOS/Rate#3956)', ()
   const pdvPageSrc = readFileSync(pdvPagePath, 'utf8');
   const selfSrc = readFileSync(testFilePath, 'utf8');
 
-  it('removes static runtime ProductOffersExplorer import from smartphones/[slug]/page.tsx while preserving type-only import, anchors, PriceStrip, and Offer JSON-LD', () => {
+  it('removes static runtime ProductOffersExplorer import from smartphones/[slug]/page.tsx while preserving shared store brand helper, lazy size byte short-circuit, anchors, PriceStrip, and Offer JSON-LD', () => {
     assert.doesNotMatch(
       pdvPageSrc,
       /import\s+(?!type\b)[^;]*from\s+['"]@\/components\/leaderboard\/ProductOffersExplorer['"]/,
@@ -148,8 +148,13 @@ describe('LazyProductOffersExplorer viewport code-splitting (DOS/Rate#3956)', ()
     );
     assert.match(
       pdvPageSrc,
-      /import\s+type\s*\{\s*OfferStoreBrandTile\s*\}\s*from\s*['"]@\/components\/leaderboard\/ProductOffersExplorer['"]/,
-      'smartphones/[slug]/page.tsx must keep OfferStoreBrandTile as a type-only import'
+      /import\s*\{[\s\S]*?\bbuildOfferStoreBrandMap\b[\s\S]*?\}\s*from\s*['"]@\/lib\/store-brands['"]/,
+      'smartphones/[slug]/page.tsx must import buildOfferStoreBrandMap from @/lib/store-brands'
+    );
+    assert.match(
+      pdvPageSrc,
+      /itemVariants\.length\s*>\s*LAZY_ITEM_SIZES_ABOVE\s*\?\s*0\s*:\s*itemSizePanelBytes\(/,
+      'smartphones/[slug]/page.tsx must short-circuit itemSizePanelBytes when itemVariants.length > LAZY_ITEM_SIZES_ABOVE (#7092)'
     );
     assert.doesNotMatch(
       pdvPageSrc,
