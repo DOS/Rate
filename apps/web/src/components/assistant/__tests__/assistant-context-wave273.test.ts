@@ -109,7 +109,7 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     const enDeals = getAssistantQuickPrompts(
       extractAssistantPageContext({
         pathname: '/en/deals',
-        search: '?cat=laptops&brand=lg&maxprice=25000000&verdict=buy_now&sort=price_asc',
+        search: '?cat=laptops&brand=lg&budget=25000000&verdict=buy_now&sort=price_asc',
         locale: 'en',
       })
     );
@@ -123,7 +123,7 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     const viDeals = getAssistantQuickPrompts(
       extractAssistantPageContext({
         pathname: '/vi/deals',
-        search: '?cat=smartphones&maxprice=12500000&verdict=wait_for_drop',
+        search: '?cat=smartphones&budget=12500000&verdict=wait_for_drop',
         locale: 'vi',
       })
     );
@@ -131,6 +131,35 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     assert.match(viDeals[0], /dưới 12\.5 triệu/);
     assert.match(viDeals[0], /chờ giảm giá/);
     assert.ok(viDeals.some((p) => /combo/i.test(p)));
+
+    // Default /deals 65M budget ceiling is omitted cleanly.
+    const defaultDealsBudget = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/deals',
+        search: '?cat=laptops&budget=65000000',
+        locale: 'en',
+      })
+    );
+    assert.deepEqual(
+      defaultDealsBudget,
+      getAssistantQuickPrompts({
+        pageType: 'deals',
+        locale: 'en',
+        pathname: '/deals',
+        category: 'laptops',
+      })
+    );
+
+    // /deals persona param maps into preset wording (including endurance).
+    const dealsPersona = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/deals',
+        search: '?cat=smartphones&persona=endurance',
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(dealsPersona, 'en/deals/persona-endurance');
+    assert.match(dealsPersona[0], /endurance & battery/);
 
     const enLeaderboard = getAssistantQuickPrompts(
       extractAssistantPageContext({
@@ -143,6 +172,17 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     assert.match(enLeaderboard[0], /Asus/);
     assert.match(enLeaderboard[0], /gaming/);
     assert.match(enLeaderboard[0], /highest 5-star rating/);
+
+    // Avoid duplicate "Mẫu mẫu" in Vietnamese leaderboard/category without catLabel.
+    const viLeaderboardNoCat = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/leaderboard',
+        search: '?brand=apple',
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(viLeaderboardNoCat, 'vi/leaderboard/no-cat-brand');
+    assert.doesNotMatch(viLeaderboardNoCat.join(' '), /mẫu\s+mẫu/i);
   });
 
   it('handles compact VND formats and ignores invalid or inverted budget bounds', () => {
@@ -221,12 +261,12 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     const enDealsNonRetail = getAssistantQuickPrompts(
       extractAssistantPageContext({
         pathname: '/en/deals',
-        search: '?cat=hotels&province=ha-noi&q=boutique&maxprice=2000000',
+        search: '?cat=hotels&province=ha-noi&q=boutique&budget=5000000',
         locale: 'en',
       })
     );
     assertPromptHygiene(enDealsNonRetail, 'en/non-retail/deals');
-    assert.match(enDealsNonRetail[0], /under 2M VND/);
+    assert.match(enDealsNonRetail[0], /under 5M VND/);
     assert.match(enDealsNonRetail[0], /Ha Noi/);
     assert.doesNotMatch(enDealsNonRetail.join(' '), RETAIL_EN_RE);
 

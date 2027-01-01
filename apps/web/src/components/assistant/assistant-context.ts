@@ -16,6 +16,10 @@ import {
   sanitizeInlineText,
   sliceUtf16Safe,
 } from '@/lib/client-guards';
+import {
+  DEFAULT_DEALS_MAX_BUDGET_VND,
+  sanitizeDealsBudget,
+} from '@/lib/deals-url';
 
 export type AssistantLocale = 'vi' | 'en';
 
@@ -64,11 +68,13 @@ const ALLOWED_FILTER_KEYS: ReadonlySet<string> = new Set([
   'brands',
   'sort',
   'preset',
+  'persona',
   'verdict',
   'province',
   'district',
   'minprice',
   'maxprice',
+  'budget',
   'price',
   'storage',
   'ram',
@@ -627,6 +633,7 @@ const PROMPT_PRESET_LABELS: Readonly<
     camera: 'camera',
     gaming: 'gaming',
     battery: 'pin bền',
+    endurance: 'pin bền lâu',
     photography: 'chụp ảnh',
     study_work: 'học tập và làm việc',
     laptop_32gb: 'laptop RAM 32GB',
@@ -637,6 +644,7 @@ const PROMPT_PRESET_LABELS: Readonly<
     camera: 'camera',
     gaming: 'gaming',
     battery: 'battery life',
+    endurance: 'endurance & battery',
     photography: 'photography',
     study_work: 'study and work',
     laptop_32gb: '32GB RAM laptop',
@@ -1193,9 +1201,22 @@ function resolvePromptFilters(
     return {};
   }
   const brand = formatBrandsFilter(filters);
+  const rawMaxPrice = readSafeFilter(filters, 'maxprice');
+  let dealsBudgetMax: string | undefined;
+  if (!rawMaxPrice && ctx.pageType === 'deals') {
+    const parsedDealsBudget = parseFilterVndAmount(
+      readSafeFilter(filters, 'budget')
+    );
+    if (parsedDealsBudget !== null) {
+      const snapped = sanitizeDealsBudget(parsedDealsBudget);
+      if (snapped < DEFAULT_DEALS_MAX_BUDGET_VND) {
+        dealsBudgetMax = String(snapped);
+      }
+    }
+  }
   const budget = formatBudgetPhrase(
     readSafeFilter(filters, 'minprice'),
-    readSafeFilter(filters, 'maxprice'),
+    rawMaxPrice ?? dealsBudgetMax,
     ctx.locale
   );
   const district = formatFilterEntityLabel(readSafeFilter(filters, 'district'));
@@ -1218,7 +1239,9 @@ function resolvePromptFilters(
     Object.hasOwn(PROMPT_SORT_LABELS[ctx.locale], rawSort) &&
     (!isNonRetail || NON_RETAIL_SAFE_SORT_KEYS.has(rawSort));
   const sort = sortAllowed ? PROMPT_SORT_LABELS[ctx.locale][rawSort] : undefined;
-  const rawPreset = readSafeFilter(filters, 'preset')?.toLowerCase();
+  const rawPreset = (
+    readSafeFilter(filters, 'preset') ?? readSafeFilter(filters, 'persona')
+  )?.toLowerCase();
   const presetAllowed =
     rawPreset &&
     Object.hasOwn(PROMPT_PRESET_LABELS[ctx.locale], rawPreset) &&
@@ -2182,7 +2205,7 @@ export function getAssistantQuickPrompts(
         ];
       }
       if (hasScopedFilters) {
-        const subject = formatFilterSubject('vi', catLabel, pf.brand, 'mẫu');
+        const subject = formatFilterSubject('vi', catLabel, pf.brand, 'sản phẩm');
         const scope = buildFilterScopeSuffix('vi', pf, true);
         const sortCue = pf.sort ? ` (${pf.sort})` : '';
         const p0 = boundQuickPrompt(
@@ -2231,7 +2254,7 @@ export function getAssistantQuickPrompts(
         ];
       }
       if (hasScopedFilters) {
-        const subject = formatFilterSubject('vi', catLabel, pf.brand, 'mẫu');
+        const subject = formatFilterSubject('vi', catLabel, pf.brand, 'sản phẩm');
         const scope = buildFilterScopeSuffix('vi', pf, true);
         const sortCue = pf.sort ? ` (${pf.sort})` : '';
         return [
