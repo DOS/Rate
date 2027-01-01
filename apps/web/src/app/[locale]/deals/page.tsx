@@ -236,7 +236,6 @@ function LiveCouponsSkeleton() {
       data-testid="live-coupons-skeleton"
     >
       <div className="mb-[16px] flex flex-col gap-[8px]">
-        <div className="h-[14px] w-[140px] animate-pulse rounded-[6px] bg-elevated" />
         <div className="h-[24px] w-[260px] animate-pulse rounded-[6px] bg-elevated" />
         <div className="h-[18px] w-full max-w-[440px] animate-pulse rounded-[6px] bg-elevated" />
       </div>
