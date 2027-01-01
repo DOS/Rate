@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +26,8 @@ import ShoppingIntentPanel, {
 import { SHOPPING_INTENT_STALE_REFRESH_MS } from '../shopping-intent-deltas';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const panelPath = join(here, '..', 'ShoppingIntentPanel.tsx');
+const watchlistDir = join(here, '..');
+const panelPath = join(watchlistDir, 'ShoppingIntentPanel.tsx');
 
 const mockRouter: AppRouterInstance = {
   back: () => {},
@@ -649,6 +650,28 @@ describe('ShoppingIntentPanel Wave 276 (DOS/Rate#7171)', () => {
       assert.ok(
         !classValue.includes('[scrollbar-width:thin]'),
         'shopping-intent-drawer-sort-bar must not declare [scrollbar-width:thin]'
+      );
+    });
+  });
+
+  describe('Wave 279 remaining watchlist scrollbars hidden (DOS/Rate#7193)', () => {
+    it('leaves zero [scrollbar-width:thin] occurrences across all *.tsx files in apps/web/src/components/watchlist/', () => {
+      const tsxFiles = readdirSync(watchlistDir)
+        .filter((name) => name.endsWith('.tsx'))
+        .sort();
+      assert.ok(
+        tsxFiles.length > 0,
+        'Expected at least one .tsx file in apps/web/src/components/watchlist/'
+      );
+      const offenders = tsxFiles.filter((name) =>
+        readFileSync(join(watchlistDir, name), 'utf8').includes(
+          '[scrollbar-width:thin]'
+        )
+      );
+      assert.deepEqual(
+        offenders,
+        [],
+        `Expected zero [scrollbar-width:thin] occurrences across watchlist *.tsx files, found: ${offenders.join(', ')}`
       );
     });
   });
