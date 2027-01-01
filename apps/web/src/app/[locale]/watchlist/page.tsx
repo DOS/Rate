@@ -257,12 +257,11 @@ export default async function WatchlistPage({
   // while keeping CLS 0.000, unified 8px [data-slot="button"] radius, 320px
   // reflow, and Buyer-before-Expert 5-star ratings (DOS/Rate#3993).
   const ssrFacade = (
-    <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]">
+    <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[20px] sm:px-[16px] md:py-[28px]">
       {/* Header Banner (DESIGN.md v3.0 Dark Obsidian Command Header) */}
-      <div className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[24px] md:p-[48px]">
+      <div className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[16px] md:p-[24px]">
         <div className="flex flex-col items-start justify-between gap-[16px] lg:flex-row lg:items-center">
           <div>
-            <span className="rate-eyebrow mb-[8px]">{t('heroBadge')}</span>
             <h1 className="mt-[0px]! mb-[8px]! text-[28px]! leading-[1.25]! font-bold! text-fg-primary! md:text-[32px]!">
               {t('heroTitle', { count: 0 })}
             </h1>

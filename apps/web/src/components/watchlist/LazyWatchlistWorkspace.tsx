@@ -47,7 +47,7 @@ const InnerWatchlistWorkspace = React.lazy(
 
 const DEFAULT_WATCHLIST_FALLBACK = (
   <div
-    className="mx-auto min-h-[360px] w-full max-w-[1320px] px-[12px] py-[48px] sm:px-[16px]"
+    className="mx-auto min-h-[360px] w-full max-w-[1320px] px-[12px] py-[20px] sm:px-[16px] md:py-[28px]"
     data-testid="watchlist-workspace-loading"
     aria-busy="true"
   />

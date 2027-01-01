@@ -2542,7 +2542,6 @@ export default function WatchlistComboOptimizer({
       </Suspense>
       <div className="mb-[16px] flex flex-col items-start justify-between gap-[16px] lg:flex-row lg:items-center">
         <div>
-          <span className="rate-eyebrow mb-[8px]">{t('comboEyebrow')}</span>
           <h2
             id={`${sectionId}-title`}
             className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.3]! font-bold! text-fg-primary!"
