@@ -1011,7 +1011,9 @@ function resolveWatchlistPromptTarget(
   return { kind: 'count', count: items.length };
 }
 
-const MAX_WATCHLIST_FILTER_ITEMS = 20;
+// Kept in sync with COMBO_CART_MAX_ITEMS in src/lib/combo-cart-optimizer.ts
+// without importing combo-cart-optimizer into the AssistantSidebar client graph.
+export const MAX_WATCHLIST_FILTER_ITEMS = 5;
 
 function extractDistinctSafeWatchlistItems(
   ctx: AssistantPageContext
@@ -1077,8 +1079,12 @@ const PROMPT_MERCHANT_PLATFORM_LABELS: Readonly<Record<string, string>> = {
   fptshop: 'FPT Shop',
 };
 
-const UNSAFE_PLATFORM_SENTINELS: ReadonlySet<string> = new Set([
+const UNSAFE_FILTER_SENTINELS: ReadonlySet<string> = new Set([
   'all',
+  'any',
+  'none',
+  'default',
+  'tat ca',
   'null',
   'undefined',
   'nan',
@@ -1088,18 +1094,37 @@ const UNSAFE_PLATFORM_SENTINELS: ReadonlySet<string> = new Set([
   'false',
 ]);
 
+function isUnsafeFilterSentinel(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  if (
+    UNSAFE_FILTER_SENTINELS.has(lower) ||
+    UNSAFE_OBJECT_KEYS.has(lower) ||
+    /^0+$/.test(lower)
+  ) {
+    return true;
+  }
+  const normalized = lower
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[-_\s]+/g, ' ')
+    .trim();
+  return UNSAFE_FILTER_SENTINELS.has(normalized);
+}
+
+function formatDirectoryFilterLabel(
+  raw: string | undefined
+): string | undefined {
+  if (!raw || isUnsafeFilterSentinel(raw)) return undefined;
+  return formatFilterEntityLabel(raw);
+}
+
 function formatMerchantPlatformFilter(
   filters: Readonly<Record<string, string>> | undefined
 ): string | undefined {
   const raw = readSafeFilter(filters, 'platform');
   if (!raw) return undefined;
   const lower = raw.toLowerCase();
-  if (
-    UNSAFE_PLATFORM_SENTINELS.has(lower) ||
-    UNSAFE_OBJECT_KEYS.has(lower) ||
-    /^0+$/.test(lower) ||
-    isUrlOrDomainTerm(raw)
-  ) {
+  if (isUnsafeFilterSentinel(raw) || isUrlOrDomainTerm(raw)) {
     return undefined;
   }
   if (Object.hasOwn(PROMPT_MERCHANT_PLATFORM_LABELS, lower)) {
@@ -2328,11 +2353,11 @@ export function getAssistantQuickPrompts(
     hasNonRetailTextCue(watchlistItems);
   const dirSector =
     ctx.pageType === 'merchant' || ctx.pageType === 'business'
-      ? formatFilterEntityLabel(readSafeFilter(ctx.filters, 'sector'))
+      ? formatDirectoryFilterLabel(readSafeFilter(ctx.filters, 'sector'))
       : undefined;
   const dirType =
     ctx.pageType === 'merchant' || ctx.pageType === 'business'
-      ? formatFilterEntityLabel(readSafeFilter(ctx.filters, 'type'))
+      ? formatDirectoryFilterLabel(readSafeFilter(ctx.filters, 'type'))
       : undefined;
   const dirRole =
     ctx.pageType === 'business'
