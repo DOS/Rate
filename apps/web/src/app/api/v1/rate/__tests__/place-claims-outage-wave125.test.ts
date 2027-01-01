@@ -953,6 +953,7 @@ describe('Wave 125 place-claims outage propagation (DOS/Rate#5065)', () => {
 
     for (const stage of stages) {
       for (const outage of outagePayloads) {
+        let updateCalled = false;
         resetPlaceClaimsRateLimitersForTests();
         setPlaceClaimsTestOverrides({
           adminClient: makeMockClient(({ table, op, callIndex }) => {
@@ -978,7 +979,11 @@ describe('Wave 125 place-claims outage propagation (DOS/Rate#5065)', () => {
               if (stage === 'verified_check') return outage.make(true);
               return { data: [], error: null, status: 200 };
             }
+            if (table === 'merchants' && op === 'select') {
+              return { data: [], error: null, status: 200 };
+            }
             if (table === 'business_claims' && op === 'update') {
+              updateCalled = true;
               return outage.make(false);
             }
             return { data: null, error: null, status: 200 };
@@ -1002,6 +1007,13 @@ describe('Wave 125 place-claims outage propagation (DOS/Rate#5065)', () => {
           503,
           `PATCH /places/[id]/claim stage=${stage} (${outage.label})`
         );
+        if (stage === 'update') {
+          assert.equal(
+            updateCalled,
+            true,
+            `PATCH /places/[id]/claim stage=update (${outage.label}) must reach update`
+          );
+        }
         assertPrivateNoStore(res, `PATCH /places/[id]/claim ${stage}`);
         const body = (await res.json()) as { ok: boolean; code: string };
         assert.equal(body.ok, false);
@@ -1083,6 +1095,7 @@ describe('Wave 125 place-claims outage propagation (DOS/Rate#5065)', () => {
 
     for (const stage of stages) {
       for (const outage of outagePayloads) {
+        let updateCalled = false;
         setPlaceClaimsTestOverrides({
           adminClient: makeMockClient(({ table, op, callIndex }) => {
             if (table === 'business_claims' && op === 'select') {
@@ -1110,7 +1123,11 @@ describe('Wave 125 place-claims outage propagation (DOS/Rate#5065)', () => {
                 status: 200,
               };
             }
+            if (table === 'merchants' && op === 'select') {
+              return { data: [], error: null, status: 200 };
+            }
             if (table === 'business_claims' && op === 'update') {
+              updateCalled = true;
               return outage.make(false);
             }
             return { data: null, error: null, status: 200 };
@@ -1137,6 +1154,13 @@ describe('Wave 125 place-claims outage propagation (DOS/Rate#5065)', () => {
           503,
           `PATCH /admin/place-claims stage=${stage} (${outage.label})`
         );
+        if (stage === 'update') {
+          assert.equal(
+            updateCalled,
+            true,
+            `PATCH /admin/place-claims stage=update (${outage.label}) must reach update`
+          );
+        }
         assertPrivateNoStore(res, `PATCH /admin/place-claims ${stage}`);
         const body = (await res.json()) as { ok: boolean; code: string };
         assert.equal(body.ok, false);

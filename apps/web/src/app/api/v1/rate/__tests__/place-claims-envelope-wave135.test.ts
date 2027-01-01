@@ -938,6 +938,7 @@ describe('Wave 135: place-claims PostgREST envelope and status hardening (DOS/Ra
 
       for (const stage of stages) {
         for (const tc of ROUTE_FAILURE_CASES) {
+          let updateCalled = false;
           resetPlaceClaimsRateLimitersForTests();
           setPlaceClaimsTestOverrides({
             adminClient: makeMockClient(({ table, op, callIndex }) => {
@@ -963,7 +964,11 @@ describe('Wave 135: place-claims PostgREST envelope and status hardening (DOS/Ra
                 if (stage === 'verified_check') return tc.makeEnvelope(true);
                 return { data: [], error: null, status: 200 };
               }
+              if (table === 'merchants' && op === 'select') {
+                return { data: [], error: null, status: 200 };
+              }
               if (table === 'business_claims' && op === 'update') {
+                updateCalled = true;
                 return tc.makeEnvelope(false);
               }
               return { data: null, error: null, status: 200 };
@@ -987,6 +992,13 @@ describe('Wave 135: place-claims PostgREST envelope and status hardening (DOS/Ra
             503,
             `PATCH /places/[id]/claim stage=${stage} (${tc.label}): expected 503`
           );
+          if (stage === 'update') {
+            assert.equal(
+              updateCalled,
+              true,
+              `PATCH /places/[id]/claim stage=update (${tc.label}) must reach update`
+            );
+          }
           assertPrivateNoStore(
             res,
             `PATCH /places/[id]/claim stage=${stage} (${tc.label})`
@@ -1032,6 +1044,7 @@ describe('Wave 135: place-claims PostgREST envelope and status hardening (DOS/Ra
 
       for (const stage of stages) {
         for (const tc of ROUTE_FAILURE_CASES) {
+          let updateCalled = false;
           setPlaceClaimsTestOverrides({
             adminClient: makeMockClient(({ table, op, callIndex }) => {
               if (table === 'business_claims' && op === 'select') {
@@ -1058,7 +1071,11 @@ describe('Wave 135: place-claims PostgREST envelope and status hardening (DOS/Ra
                   status: 200,
                 };
               }
+              if (table === 'merchants' && op === 'select') {
+                return { data: [], error: null, status: 200 };
+              }
               if (table === 'business_claims' && op === 'update') {
+                updateCalled = true;
                 return tc.makeEnvelope(false);
               }
               return { data: null, error: null, status: 200 };
@@ -1085,6 +1102,13 @@ describe('Wave 135: place-claims PostgREST envelope and status hardening (DOS/Ra
             503,
             `PATCH /admin/place-claims stage=${stage} (${tc.label}): expected 503`
           );
+          if (stage === 'update') {
+            assert.equal(
+              updateCalled,
+              true,
+              `PATCH /admin/place-claims stage=update (${tc.label}) must reach update`
+            );
+          }
           assertPrivateNoStore(
             res,
             `PATCH /admin/place-claims stage=${stage} (${tc.label})`
