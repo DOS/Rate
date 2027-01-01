@@ -717,7 +717,7 @@ export default function MerchantReviewFilterTabs({
         aria-label={safeLabels[0] || undefined}
         className={cn(
           styles.tabBar,
-          'flex-nowrap! overflow-x-auto snap-x snap-proximity pb-[4px] [scrollbar-width:thin] sm:flex-wrap! sm:overflow-visible sm:pb-[0px]'
+          'flex-nowrap! overflow-x-auto snap-x snap-proximity pb-[4px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap! sm:overflow-visible sm:pb-[0px]'
         )}
         data-testid="merchant-review-filter-tabs"
       >

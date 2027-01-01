@@ -1401,7 +1401,7 @@ function sanitizePathnameToken(raw: unknown): string | null {
 const MAX_SANITIZED_FILTER_VALUE_LEN = 80;
 const MAX_SANITIZED_BRANDS_FILTER_VALUE_LEN = 120;
 const MAX_SANITIZED_BRANDS_INPUT_LEN = 320;
-const COMMA_CAPPED_FILTER_KEYS = new Set(['brands', 'ids', 'slugs']);
+const COMMA_CAPPED_FILTER_KEYS = new Set(['brands', 'ids', 'slugs', 'items']);
 
 function capBrandsFilterValue(raw: string, maxLen: number): string | null {
   if (raw.length <= maxLen) {

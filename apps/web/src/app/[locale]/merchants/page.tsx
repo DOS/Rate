@@ -736,7 +736,7 @@ export default async function MerchantsDirectoryPage({
                       className={cn(
                         scrollStyles.scrollFadeX,
                         scrollStyles.scrollFadeRail,
-                        'flex w-full flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:thin]'
+                        'flex w-full flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
                       )}
                       role="group"
                       aria-label={t('platformFilterAria')}
