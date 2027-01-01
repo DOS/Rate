@@ -121,9 +121,12 @@ import {
   type InspectMiniAuditResult,
 } from './assistant-action-cards';
 import {
+  areAssistantContextsEqual,
   extractAssistantPageContext,
   getAssistantContextLabel,
   getAssistantQuickPrompts,
+  subscribeAssistantLocationChange,
+  toAssistantRequestPageContext,
   type AssistantPageContext,
 } from './assistant-context';
 import {
@@ -3834,7 +3837,9 @@ export async function sendAssistantChatMessage(
             credentials: 'same-origin',
             redirect: 'error',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pageContext: freshContext }),
+            body: JSON.stringify({
+              pageContext: toAssistantRequestPageContext(freshContext),
+            }),
             signal: sessionTimeout.signal,
           }),
         sessionTimeout.signal
@@ -3940,7 +3945,7 @@ export async function sendAssistantChatMessage(
       body: JSON.stringify({
         sessionId: targetSid,
         message: cleaned,
-        pageContext: freshContext,
+        pageContext: toAssistantRequestPageContext(freshContext),
       }),
       signal,
     });
@@ -4638,14 +4643,22 @@ export default function AssistantSidebar({
     };
   }, []);
 
-  // Refresh page context whenever navigation or the compare tray changes while open.
+  // Refresh page context whenever navigation, URL query filters, or the compare tray change while open.
   useEffect(() => {
     if (initialContext) return;
     const refresh = () => {
-      setContext(extractAssistantPageContext(undefined, locale));
+      const next = extractAssistantPageContext(undefined, locale);
+      setContext((prev) =>
+        areAssistantContextsEqual(prev, next) ? prev : next
+      );
     };
     refresh();
-    return subscribeCompareTray(refresh);
+    const unsubTray = subscribeCompareTray(refresh);
+    const unsubLocation = subscribeAssistantLocationChange(refresh);
+    return () => {
+      unsubTray();
+      unsubLocation();
+    };
   }, [pathname, locale, initialContext]);
 
   // Keep inline 1-tap Compare and Watch Price chip states synchronized with live stores.

@@ -28,6 +28,7 @@ import {
   extractAssistantPageContext,
   getAssistantContextLabel,
   getAssistantQuickPrompts,
+  toAssistantRequestPageContext,
 } from '../assistant-context';
 import AssistantSidebar, {
   applyBuyOrWaitWatchTarget,
@@ -220,6 +221,47 @@ describe('watchlist and mcp context extraction + Buy-or-Wait quick prompts', () 
         assert.equal(sanitizePageContext(parsed.data).pageType, ctx.pageType);
       }
     }
+  });
+
+  it('trims oversized brands filters cleanly via toAssistantRequestPageContext to satisfy AssistantPageContextSchema', () => {
+    const manyBrands = [
+      'Apple',
+      'Samsung',
+      'Xiaomi',
+      'OnePlus',
+      'Google Pixel',
+      'Motorola',
+      'Nothing',
+      'Realme',
+      'Honor',
+      'Huawei',
+      'Sony Xperia',
+      'Oppo',
+      'Vivo',
+      'Asus ROG',
+      'Lenovo',
+      'Nokia',
+      'Meizu',
+      'Nubia',
+      'Sharp',
+      'BlackBerry',
+      'Tecno',
+      'Infinix',
+    ].join(',');
+    assert.ok(manyBrands.length > 120);
+
+    const rawCtx = extractAssistantPageContext({
+      pathname: '/en/smartphones',
+      search: `?brands=${encodeURIComponent(manyBrands)}`,
+      locale: 'en',
+    });
+    assert.ok((rawCtx.filters?.brands?.length ?? 0) > 120);
+    assert.equal(AssistantPageContextSchema.safeParse(rawCtx).success, false);
+
+    const requestCtx = toAssistantRequestPageContext(rawCtx);
+    const parsed = AssistantPageContextSchema.safeParse(requestCtx);
+    assert.equal(parsed.success, true);
+    assert.ok((requestCtx.filters?.brands?.length ?? 0) <= 120);
   });
 
   it('provides Buy-or-Wait timing quick prompts for pdv, deals, compare, and watchlist', () => {

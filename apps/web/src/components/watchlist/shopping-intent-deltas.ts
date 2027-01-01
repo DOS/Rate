@@ -20,6 +20,7 @@ export const SHOPPING_INTENT_STALE_REFRESH_MS = 30 * 60 * 1000;
 export const MAX_SNAPSHOT_KEYS_PER_INTENT = MAX_LAST_SEEN_PRODUCTS_PER_INTENT;
 export const DEFAULT_VISIBILITY_REFRESH_COOLDOWN_MS = 60 * 1000;
 export const MAX_AUTO_REFRESHES_PER_SESSION = 6;
+export const DEFAULT_DELTA_SUMMARY_TOP_KEYS = 3;
 
 const SAFE_KEY_RE = /^[a-zA-Z0-9._:-]{1,96}$/;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -73,6 +74,38 @@ export interface ShoppingIntentAutoRefreshOptions {
 
 export interface ShoppingIntentStaleSelectOptions extends ShoppingIntentAutoRefreshOptions {
   readonly maxBatch?: number;
+}
+
+export interface RankShoppingIntentDeltasOptions {
+  readonly limit?: number;
+}
+
+export interface ShoppingIntentDeltaSummary {
+  readonly hasActionable: boolean;
+  readonly newCount: number;
+  readonly priceDropCount: number;
+  readonly totalActionableCount: number;
+  readonly biggestDropVnd: number;
+  readonly biggestDropKey: string | null;
+  readonly topKeys: readonly string[];
+}
+
+export type ShoppingIntentFreshnessStatusKind =
+  | 'never'
+  | 'paused'
+  | 'alerts-off'
+  | 'stale'
+  | 'fresh';
+
+export interface ShoppingIntentFreshnessStatus {
+  readonly status: ShoppingIntentFreshnessStatusKind;
+  readonly ageMs: number | null;
+  readonly nextRefreshInMs: number | null;
+}
+
+export interface ShoppingIntentFreshnessOptions {
+  readonly nowMs?: number;
+  readonly staleAfterMs?: number;
 }
 
 export interface ShoppingIntentVisibilityRefreshControllerOptions {
@@ -190,6 +223,37 @@ function sanitizePositivePrice(raw: unknown): number | null {
   const rounded = Math.round(raw);
   if (rounded < 1 || rounded > MAX_VALID_VND_PRICE) return null;
   return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function sanitizeNonNegativePriceDrop(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+  const rounded = Math.round(raw);
+  if (rounded <= 0) return 0;
+  if (rounded > MAX_VALID_VND_PRICE) return MAX_VALID_VND_PRICE;
+  return rounded;
+}
+
+function resolveDeltaRankLimit(
+  options: RankShoppingIntentDeltasOptions | undefined
+): number {
+  if (!isPlainRecord(options)) {
+    return MAX_SNAPSHOT_KEYS_PER_INTENT;
+  }
+  const rawLimit = ownProp(options, 'limit');
+  if (rawLimit === undefined) {
+    return MAX_SNAPSHOT_KEYS_PER_INTENT;
+  }
+  if (typeof rawLimit !== 'number' || Number.isNaN(rawLimit)) {
+    return MAX_SNAPSHOT_KEYS_PER_INTENT;
+  }
+  if (rawLimit === Number.POSITIVE_INFINITY) {
+    return MAX_SNAPSHOT_KEYS_PER_INTENT;
+  }
+  if (rawLimit <= 0) {
+    return 0;
+  }
+  const floored = Math.floor(rawLimit);
+  return Math.min(MAX_SNAPSHOT_KEYS_PER_INTENT, floored);
 }
 
 /**
@@ -492,6 +556,204 @@ export function countActionableIntentDeltas(
 }
 
 /**
+ * Deterministically ranks valid deal deltas from a `ShoppingIntentDeltaResult`.
+ * Ordering:
+ * 1. Strictly largest `priceDropVnd` first,
+ * 2. `isNew === true` items next,
+ * 3. Lowest valid `currentPriceVnd` next (nulls last),
+ * 4. Deterministic key tie-break (`a.key.localeCompare(b.key)`).
+ *
+ * Skips malformed entries and unsafe prototype keys safely. Optional `limit`
+ * is clamped to `[0, MAX_SNAPSHOT_KEYS_PER_INTENT]`.
+ */
+export function rankShoppingIntentDeltas(
+  deltaResult: ShoppingIntentDeltaResult | null | undefined,
+  options?: RankShoppingIntentDeltasOptions
+): ShoppingIntentDealDelta[] {
+  const limit = resolveDeltaRankLimit(options);
+  if (limit === 0 || !isPlainRecord(deltaResult)) {
+    return [];
+  }
+  const rawDeltasByKey = ownProp(deltaResult, 'deltasByKey');
+  if (!isPlainRecord(rawDeltasByKey)) {
+    return [];
+  }
+
+  const ranked: ShoppingIntentDealDelta[] = [];
+  const keys = Object.keys(rawDeltasByKey);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!isSafeDeltaKey(key)) continue;
+    const rawEntry = ownProp(rawDeltasByKey, key);
+    if (!isPlainRecord(rawEntry)) continue;
+    const entryKey = ownProp(rawEntry, 'key');
+    if (!isSafeDeltaKey(entryKey) || entryKey !== key) continue;
+    const rawIsNew = ownProp(rawEntry, 'isNew');
+    if (typeof rawIsNew !== 'boolean') continue;
+    const priceDropVnd = sanitizeNonNegativePriceDrop(
+      ownProp(rawEntry, 'priceDropVnd')
+    );
+    if (priceDropVnd === null) continue;
+
+    ranked.push({
+      key,
+      isNew: rawIsNew,
+      priceDropVnd,
+      previousPriceVnd: sanitizePositivePrice(
+        ownProp(rawEntry, 'previousPriceVnd')
+      ),
+      currentPriceVnd: sanitizePositivePrice(
+        ownProp(rawEntry, 'currentPriceVnd')
+      ),
+    });
+  }
+
+  ranked.sort((a, b) => {
+    if (a.priceDropVnd !== b.priceDropVnd) {
+      return b.priceDropVnd - a.priceDropVnd;
+    }
+    if (a.isNew !== b.isNew) {
+      return a.isNew ? -1 : 1;
+    }
+    if (a.currentPriceVnd !== b.currentPriceVnd) {
+      if (a.currentPriceVnd === null) return 1;
+      if (b.currentPriceVnd === null) return -1;
+      return a.currentPriceVnd - b.currentPriceVnd;
+    }
+    return a.key.localeCompare(b.key);
+  });
+
+  return ranked.slice(0, limit);
+}
+
+/**
+ * Summarizes actionable deal deltas from a `ShoppingIntentDeltaResult` safely,
+ * deriving counts, biggest price drop, and top 3 actionable keys from
+ * `rankShoppingIntentDeltas`.
+ */
+export function summarizeShoppingIntentDeltas(
+  deltaResult: ShoppingIntentDeltaResult | null | undefined
+): ShoppingIntentDeltaSummary {
+  const rankedActionable = rankShoppingIntentDeltas(deltaResult).filter(
+    (entry) => entry.priceDropVnd > 0 || entry.isNew
+  );
+
+  let newCount = 0;
+  let priceDropCount = 0;
+  let biggestDropVnd = 0;
+  let biggestDropKey: string | null = null;
+
+  for (let i = 0; i < rankedActionable.length; i += 1) {
+    const entry = rankedActionable[i]!;
+    if (entry.isNew) {
+      newCount += 1;
+    }
+    if (entry.priceDropVnd > 0) {
+      priceDropCount += 1;
+      if (entry.priceDropVnd > biggestDropVnd) {
+        biggestDropVnd = entry.priceDropVnd;
+        biggestDropKey = entry.key;
+      }
+    }
+  }
+
+  const totalActionableCount = newCount + priceDropCount;
+  const topKeys = rankedActionable
+    .slice(0, DEFAULT_DELTA_SUMMARY_TOP_KEYS)
+    .map((entry) => entry.key);
+
+  return {
+    hasActionable: totalActionableCount > 0,
+    newCount,
+    priceDropCount,
+    totalActionableCount,
+    biggestDropVnd,
+    biggestDropKey,
+    topKeys,
+  };
+}
+
+/**
+ * Computes the freshness and auto-refresh eligibility status for a single saved
+ * intent, consistent with `shouldAutoRefreshIntent` and
+ * `SHOPPING_INTENT_STALE_REFRESH_MS`. Future `lastCheckedAt` timestamps are
+ * clamped so `ageMs >= 0`, and invalid/NaN `nowMs` or `staleAfterMs` fall back
+ * safely.
+ */
+export function getShoppingIntentFreshnessStatus(
+  intent: SavedShoppingIntent | null | undefined,
+  options?: ShoppingIntentFreshnessOptions
+): ShoppingIntentFreshnessStatus {
+  const safeOptions = isPlainRecord(options) ? options : undefined;
+  const rawNowMs = safeOptions ? ownProp(safeOptions, 'nowMs') : undefined;
+  const nowMs =
+    typeof rawNowMs === 'number' && Number.isFinite(rawNowMs)
+      ? rawNowMs
+      : Date.now();
+  const rawStaleAfterMs = safeOptions
+    ? ownProp(safeOptions, 'staleAfterMs')
+    : undefined;
+  const staleAfterMs =
+    typeof rawStaleAfterMs === 'number' &&
+    Number.isFinite(rawStaleAfterMs) &&
+    rawStaleAfterMs >= 0
+      ? rawStaleAfterMs
+      : SHOPPING_INTENT_STALE_REFRESH_MS;
+
+  if (!isPlainRecord(intent)) {
+    return {
+      status: 'never',
+      ageMs: null,
+      nextRefreshInMs: null,
+    };
+  }
+
+  const lastCheckedIso = sanitizeOptionalIso(ownProp(intent, 'lastCheckedAt'));
+  const checkedMs = lastCheckedIso ? Date.parse(lastCheckedIso) : NaN;
+  const ageMs = Number.isFinite(checkedMs)
+    ? Math.max(0, nowMs - checkedMs)
+    : null;
+
+  if (ownProp(intent, 'paused') === true) {
+    return {
+      status: 'paused',
+      ageMs,
+      nextRefreshInMs: null,
+    };
+  }
+
+  if (ownProp(intent, 'alertsEnabled') === false) {
+    return {
+      status: 'alerts-off',
+      ageMs,
+      nextRefreshInMs: null,
+    };
+  }
+
+  if (ageMs === null) {
+    return {
+      status: 'never',
+      ageMs: null,
+      nextRefreshInMs: 0,
+    };
+  }
+
+  if (ageMs > staleAfterMs) {
+    return {
+      status: 'stale',
+      ageMs,
+      nextRefreshInMs: 0,
+    };
+  }
+
+  return {
+    status: 'fresh',
+    ageMs,
+    nextRefreshInMs: staleAfterMs - ageMs,
+  };
+}
+
+/**
  * Visibility-aware 30-minute staleness predicate for a single saved intent.
  * - Never refreshes while the page is hidden (`isVisible === false`).
  * - Never refreshes while a batch check is already in-flight (`isInFlight === true`).
@@ -642,13 +904,18 @@ export function createShoppingIntentVisibilityRefreshController(
       return false;
     }
 
-    const nowMs = options.getNowMs ? options.getNowMs() : Date.now();
-    if (
-      lastAttemptMs !== null &&
-      safeAttemptCooldownMs > 0 &&
-      nowMs - lastAttemptMs < safeAttemptCooldownMs
-    ) {
-      return false;
+    const rawNowMs = options.getNowMs ? options.getNowMs() : Date.now();
+    const nowMs =
+      typeof rawNowMs === 'number' && Number.isFinite(rawNowMs)
+        ? rawNowMs
+        : Date.now();
+    if (lastAttemptMs !== null) {
+      const elapsedMs = nowMs - lastAttemptMs;
+      if (elapsedMs < 0) {
+        lastAttemptMs = null;
+      } else if (safeAttemptCooldownMs > 0 && elapsedMs < safeAttemptCooldownMs) {
+        return false;
+      }
     }
 
     const sourceIntents = options.getSourceIntents();
