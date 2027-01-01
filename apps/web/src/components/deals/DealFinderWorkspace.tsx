@@ -1772,15 +1772,12 @@ export default function DealFinderWorkspace({
             className="rate-card mb-[16px] p-[14px] sm:mb-[20px] md:px-[20px] md:py-[16px]"
             data-testid="cross-platform-deal-radar"
           >
-            <div className="mb-[12px] flex flex-col gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[10px]">
+            <div className="mb-[10px] flex flex-col gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[8px]">
               <div className="flex flex-wrap items-center justify-between gap-[8px]">
-                <h2 className="mt-[0px]! mb-[0px]! flex flex-wrap items-center gap-[8px] text-[16px]! leading-[1.4]! font-bold! text-fg-primary!">
-                  <Badge
-                    variant="warning"
-                    className="max-w-full whitespace-normal"
-                  >
+                <h2 className="mt-[0px]! mb-[0px]! flex flex-wrap items-baseline gap-x-[8px] gap-y-[2px] text-[16px]! leading-[1.4]! font-bold! text-fg-primary!">
+                  <span className="max-w-full whitespace-normal">
                     {t('radarTitle')}
-                  </Badge>
+                  </span>
                   <span className="text-[13px] font-medium text-fg-secondary">
                     {t('radarSubtitle', {
                       offers: safeDealRadar.totalOffersAnalyzed,
@@ -1885,13 +1882,10 @@ export default function DealFinderWorkspace({
                       : ''
                   }
                 >
-                  <h3 className="rate-radar-list-title is-good mt-[0px]! mb-[4px]! text-[15px]! leading-[1.4]! font-bold!">
+                  <h3 className="rate-radar-list-title is-good mt-[0px]! mb-[10px]! text-[15px]! leading-[1.4]! font-bold!">
                     <HomeSpriteIcon name="graphDownArrow" aria-hidden="true" />
                     {t('radarGoodTitle')}
                   </h3>
-                  <p className="mt-[0px]! mb-[12px]! text-[12px]! leading-[1.45]! text-fg-muted!">
-                    {t('radarGoodSubtitle')}
-                  </p>
                   {filteredGenuineDeals.length > 0 ? (
                     <ul
                       className={`${styles.radarList} rate-radar-list m-[0px]! list-none! p-[0px]!`}
@@ -2038,16 +2032,13 @@ export default function DealFinderWorkspace({
                       : ''
                   }
                 >
-                  <h3 className="rate-radar-list-title is-bad mt-[0px]! mb-[4px]! text-[15px]! leading-[1.4]! font-bold!">
+                  <h3 className="rate-radar-list-title is-bad mt-[0px]! mb-[10px]! text-[15px]! leading-[1.4]! font-bold!">
                     <HomeSpriteIcon
                       name="exclamationTriangle"
                       aria-hidden="true"
                     />
                     {t('radarBadTitle')}
                   </h3>
-                  <p className="mt-[0px]! mb-[12px]! text-[12px]! leading-[1.45]! text-fg-muted!">
-                    {t('radarBadSubtitle')}
-                  </p>
                   {filteredFakeSaleTraps.length > 0 ? (
                     <ul
                       className={`${styles.radarList} rate-radar-list m-[0px]! list-none! p-[0px]!`}
@@ -2208,13 +2199,10 @@ export default function DealFinderWorkspace({
                 data-testid="deals-price-spread-leaders"
                 className={`${styles.radarSpreadSection} rate-radar-spread`}
               >
-                <h3 className="rate-radar-list-title mt-[0px]! mb-[4px]! text-[15px]! leading-[1.4]! font-bold!">
+                <h3 className="rate-radar-list-title mt-[0px]! mb-[10px]! text-[15px]! leading-[1.4]! font-bold!">
                   <HomeSpriteIcon name="arrowLeftRight" aria-hidden="true" />
                   {t('radarSpreadTitle')}
                 </h3>
-                <p className="mt-[0px]! mb-[12px]! text-[12px]! leading-[1.45]! text-fg-muted!">
-                  {t('radarSpreadSubtitle')}
-                </p>
                 <div className="grid grid-cols-1 gap-[10px] md:grid-cols-2 lg:grid-cols-3">
                   {visibleSpreadLeaders.map((s, index) => {
                     const sCurrency =
@@ -2303,26 +2291,18 @@ export default function DealFinderWorkspace({
 
       {/* Shopping Intent quick-launch strip (kept below Genuine Deals vs Fake Sales) */}
       <Card
-        className="rate-card mb-[16px] p-[14px] sm:mb-[20px] sm:p-[16px]"
+        className="rate-card mb-[16px] p-[12px] sm:mb-[16px] sm:p-[14px]"
         role="region"
         aria-labelledby={intentStripLabelId}
         data-testid="deals-shopping-intent-strip"
       >
         <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-          <div className="flex flex-wrap items-center gap-[8px]">
-            <Badge variant="default" className="shrink-0">
-              {t('intentStripEyebrow')}
-            </Badge>
-            <span
-              id={intentStripLabelId}
-              className="text-[13px] font-semibold text-fg-primary"
-            >
-              {t('intentStripTitle')}
-            </span>
-            <span className="text-[12px] text-fg-secondary">
-              {t('intentStripSubtitle')}
-            </span>
-          </div>
+          <span
+            id={intentStripLabelId}
+            className="text-[13px] font-semibold text-fg-primary"
+          >
+            {t('intentStripTitle')}
+          </span>
           <Button
             variant="outline-primary"
             size="sm"
