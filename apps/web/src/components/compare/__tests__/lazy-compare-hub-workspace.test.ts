@@ -1857,4 +1857,147 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
       }
     }
   });
+
+  it('defers post-URL replay via MutationObserver while CompareWorkspace shows URL loading skeleton (DOS/Rate#7101)', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    const skeletonContainer = createMockElement('div');
+    const loadingCard = appendChild(
+      skeletonContainer,
+      createMockElement('div', {
+        'data-testid': 'compare-url-selection-loading',
+      })
+    );
+
+    const observerCallbacks: Array<() => void> = [];
+    let disconnectedCount = 0;
+    const prevMutationObserver = (globalThis as Record<string, unknown>)
+      .MutationObserver;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+
+    class MockMutationObserver {
+      private readonly cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+        observerCallbacks.push(cb);
+      }
+      observe() {
+        // No-op for unit test mock.
+      }
+      disconnect() {
+        disconnectedCount += 1;
+      }
+    }
+
+    (globalThis as Record<string, unknown>).MutationObserver =
+      MockMutationObserver;
+    (globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      body: createMockElement('body'),
+      documentElement: createMockElement('html'),
+    };
+
+    try {
+      const pending = createEmptyPendingCompareHubInteraction();
+      pending.searchQuery = 'pixel 9 pro';
+      pending.selectionStart = 2;
+      pending.selectionEnd = 7;
+      pending.diffOnlyChecked = true;
+      pending.highlightWinnersChecked = false;
+      pending.clickedControl = { kind: 'clear-all' };
+      pending.focusControl = { kind: 'search' };
+
+      const cancel = commitCompareHubPendingInteraction(
+        skeletonContainer as unknown as HTMLElement,
+        pending,
+        { suppressReplay: true, preservePostUrlInputs: true }
+      );
+
+      // Pending ref is cleared synchronously while snapshot awaits controls.
+      assert.deepEqual(pending, createEmptyPendingCompareHubInteraction());
+      assert.equal(observerCallbacks.length, 1);
+      assert.equal(disconnectedCount, 0);
+
+      // Still loading: mutation fires with no search input yet.
+      observerCallbacks[0]!();
+      assert.equal(disconnectedCount, 0);
+
+      // Controls mount after URL selection fetch finishes.
+      skeletonContainer.children = skeletonContainer.children.filter(
+        (c) => c !== loadingCard
+      );
+      const liveSearch = appendChild(
+        skeletonContainer,
+        createMockElement('input', {
+          id: 'compare-autocomplete-input',
+          type: 'text',
+        })
+      );
+      const liveDiff = appendChild(
+        skeletonContainer,
+        createMockElement('input', {
+          id: 'toggle-diff-only',
+          type: 'checkbox',
+        })
+      );
+      const liveWinners = appendChild(
+        skeletonContainer,
+        createMockElement('input', {
+          id: 'toggle-highlight-winners',
+          type: 'checkbox',
+        })
+      );
+      liveWinners.checked = true;
+      const liveClearAll = appendChild(
+        skeletonContainer,
+        createMockElement('button', { 'data-testid': 'compare-clear-all-btn' })
+      );
+
+      observerCallbacks[0]!();
+      t.mock.timers.tick(0);
+      t.mock.timers.tick(0);
+
+      assert.equal(disconnectedCount, 1);
+      assert.equal(liveSearch.value, 'pixel 9 pro');
+      assert.equal(liveSearch.focused, 1);
+      assert.equal(liveSearch.selectionStart, 2);
+      assert.equal(liveSearch.selectionEnd, 7);
+      assert.equal(liveDiff.clicked, 1);
+      assert.equal(liveWinners.clicked, 1);
+      assert.equal(liveClearAll.clicked, 0);
+      cancel();
+
+      // Error banner disconnects observer cleanly without replaying.
+      const errorContainer = createMockElement('div');
+      const errorPending = createEmptyPendingCompareHubInteraction();
+      errorPending.searchQuery = 'iphone 16';
+      const cancelErr = commitCompareHubPendingInteraction(
+        errorContainer as unknown as HTMLElement,
+        errorPending,
+        { suppressReplay: true, preservePostUrlInputs: true }
+      );
+      assert.equal(observerCallbacks.length, 2);
+      appendChild(
+        errorContainer,
+        createMockElement('div', {
+          'data-testid': 'compare-url-selection-error',
+        })
+      );
+      observerCallbacks[1]!();
+      assert.equal(disconnectedCount, 2);
+      cancelErr();
+    } finally {
+      if (prevMutationObserver === undefined) {
+        delete (globalThis as Record<string, unknown>).MutationObserver;
+      } else {
+        (globalThis as Record<string, unknown>).MutationObserver =
+          prevMutationObserver;
+      }
+      if (prevDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDocument;
+      }
+    }
+  });
 });

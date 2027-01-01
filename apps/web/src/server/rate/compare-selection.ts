@@ -1277,24 +1277,48 @@ async function groupCatalogCandidates(
   });
 }
 
-function mergeCatalogRowsBySlug<T extends ItemCatalogRow>(
+function mergeCatalogRowsBySlugAndItem<T extends ItemCatalogRow>(
   existing: readonly T[],
-  incoming: readonly T[]
+  incoming: readonly T[],
+  dedupeByItem: boolean
 ): T[] {
   const seenSlugs = new Set<string>();
+  const seenItemSlugs = new Set<string>();
   for (const row of existing) {
-    const slug = ownProp(row as unknown as Record<string, unknown>, 'slug');
+    const rec = row as unknown as Record<string, unknown>;
+    const slug = ownProp(rec, 'slug');
     if (typeof slug === 'string' && slug) {
       seenSlugs.add(slug);
+    }
+    if (dedupeByItem) {
+      const itemSlug = ownProp(rec, 'item_slug');
+      if (typeof itemSlug === 'string' && itemSlug) {
+        seenItemSlugs.add(itemSlug);
+      }
     }
   }
   const merged = [...existing];
   for (const row of incoming) {
-    const slug = ownProp(row as unknown as Record<string, unknown>, 'slug');
-    if (typeof slug === 'string' && slug && !seenSlugs.has(slug)) {
-      seenSlugs.add(slug);
-      merged.push(row);
+    const rec = row as unknown as Record<string, unknown>;
+    const slug = ownProp(rec, 'slug');
+    if (typeof slug !== 'string' || !slug || seenSlugs.has(slug)) {
+      continue;
     }
+    if (dedupeByItem) {
+      const itemSlug = ownProp(rec, 'item_slug');
+      if (
+        typeof itemSlug === 'string' &&
+        itemSlug &&
+        seenItemSlugs.has(itemSlug)
+      ) {
+        continue;
+      }
+      if (typeof itemSlug === 'string' && itemSlug) {
+        seenItemSlugs.add(itemSlug);
+      }
+    }
+    seenSlugs.add(slug);
+    merged.push(row);
   }
   return merged;
 }
@@ -1344,12 +1368,12 @@ async function readComparePageSelection(
     let categoryDefaults = catalogCandidates
       .filter((product) => safeProductCategorySlug(product) === activeCategory)
       .slice(0, 3);
-    // When the global top-50 catalog contains zero rows for activeCategory
-    // (for example, bare /compare defaulting to smartphones when monitors fill
-    // the top-50 window), fetch the target category explicitly before falling
-    // back to catalogCandidates[0].
+    // When the global top-50 catalog contains fewer than 3 rows for
+    // activeCategory (for example, bare /compare defaulting to smartphones when
+    // monitors fill the top-50 window), fetch the target category explicitly
+    // before falling back to catalogCandidates[0].
     if (
-      categoryDefaults.length === 0 &&
+      categoryDefaults.length < 3 &&
       isCanonicalCategorySlug(activeCategory)
     ) {
       const fetchedActiveCategory = await getCachedMasterProducts({
@@ -1358,18 +1382,20 @@ async function readComparePageSelection(
       });
       const rawActiveCategory = filterSafeMasterProducts(fetchedActiveCategory);
       if (rawActiveCategory.length > 0) {
-        allRawCatalogCandidates = mergeCatalogRowsBySlug(
+        allRawCatalogCandidates = mergeCatalogRowsBySlugAndItem(
           allRawCatalogCandidates,
-          rawActiveCategory
+          rawActiveCategory,
+          false
         );
         const activeCategoryCandidates = await groupCatalogCandidates(
           rawActiveCategory,
           resolvedSelection !== null,
           strictItemGrouping
         );
-        catalogCandidates = mergeCatalogRowsBySlug(
+        catalogCandidates = mergeCatalogRowsBySlugAndItem(
           catalogCandidates,
-          activeCategoryCandidates
+          activeCategoryCandidates,
+          true
         );
         categoryDefaults = catalogCandidates
           .filter(

@@ -1626,6 +1626,8 @@ const URL_SUPPRESSED_CLICK_KINDS: ReadonlySet<
   'clear-all',
 ]);
 
+const DEFERRED_URL_REPLAY_TIMEOUT_MS = 10_000;
+
 function isUrlSuppressedClick(
   control: CompareHubFacadeControlDescriptor
 ): boolean {
@@ -1635,12 +1637,27 @@ function isUrlSuppressedClick(
   return control.kind === 'toolbar-action' && control.action === 'watch-all';
 }
 
+function hasPendingCompareHubAction(
+  pending: PendingCompareHubInteraction
+): boolean {
+  return (
+    pending.searchQuery !== null ||
+    pending.diffOnlyChecked !== null ||
+    pending.highlightWinnersChecked !== null ||
+    pending.clickedControl !== null ||
+    pending.focusControl !== null
+  );
+}
+
 /**
  * Commits captured facade interactions onto the live `CompareWorkspace` DOM,
  * or clears them without replay when mount was triggered by URL navigation.
  * When `preservePostUrlInputs` is true, pre-URL state has already been cleared
  * at request time so post-request search/toggle inputs and search focus still
- * replay while index/product-bound facade clicks are dropped.
+ * replay while index/product-bound facade clicks are dropped. On `?slugs=` and
+ * `?category=` deep links where `CompareWorkspace` initially renders a loading
+ * skeleton without controls, defers replay via `MutationObserver` until
+ * `#compare-autocomplete-input` mounts (bounded by a safety timeout).
  */
 export function commitCompareHubPendingInteraction(
   container: HTMLElement | null,
@@ -1660,6 +1677,68 @@ export function commitCompareHubPendingInteraction(
       }
       if (pending.focusControl && pending.focusControl.kind !== 'search') {
         pending.focusControl = null;
+      }
+      if (!hasPendingCompareHubAction(pending)) {
+        clearPendingCompareHubInteraction(pending);
+        return () => {};
+      }
+      if (
+        container &&
+        container.isConnected !== false &&
+        typeof container.querySelector === 'function' &&
+        container.querySelector('input#compare-autocomplete-input') === null &&
+        container.querySelector(
+          '[data-testid="compare-url-selection-error"]'
+        ) === null &&
+        typeof MutationObserver === 'function'
+      ) {
+        const snapshot: PendingCompareHubInteraction = { ...pending };
+        clearPendingCompareHubInteraction(pending);
+        let cancelled = false;
+        let disconnected = false;
+        let cancelReplay: (() => void) | null = null;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const disconnect = () => {
+          if (disconnected) return;
+          disconnected = true;
+          observer.disconnect();
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+        };
+        const observer = new MutationObserver(() => {
+          if (cancelled || container.isConnected === false) {
+            disconnect();
+            return;
+          }
+          if (
+            container.querySelector(
+              '[data-testid="compare-url-selection-error"]'
+            ) !== null
+          ) {
+            disconnect();
+            return;
+          }
+          if (
+            container.querySelector('input#compare-autocomplete-input') !== null
+          ) {
+            disconnect();
+            cancelReplay = replayPendingCompareHubInteraction(
+              container,
+              snapshot
+            );
+          }
+        });
+        timer = setTimeout(() => {
+          disconnect();
+        }, DEFERRED_URL_REPLAY_TIMEOUT_MS);
+        observer.observe(container, { childList: true, subtree: true });
+        return () => {
+          cancelled = true;
+          disconnect();
+          cancelReplay?.();
+        };
       }
       return replayPendingCompareHubInteraction(container, pending);
     }
