@@ -3,10 +3,12 @@ import { describe, it } from 'node:test';
 
 import {
   MAX_ASSISTANT_API_FILTER_VALUE_LEN,
+  MAX_WATCHLIST_FILTER_ITEMS,
   extractAssistantPageContext,
   getAssistantQuickPrompts,
   toAssistantRequestPageContext,
 } from '../assistant-context';
+import { COMBO_CART_MAX_ITEMS } from '@/lib/combo-cart-optimizer';
 import {
   AssistantPageContextSchema,
   sanitizePageContext,
@@ -60,6 +62,10 @@ function assertNonRetailPrompts(
 }
 
 describe('Wave 280: State-aware watchlist items and directory quick prompts', () => {
+  it('keeps MAX_WATCHLIST_FILTER_ITEMS aligned with COMBO_CART_MAX_ITEMS', () => {
+    assert.equal(MAX_WATCHLIST_FILTER_ITEMS, COMBO_CART_MAX_ITEMS);
+  });
+
   it('tailors watchlist prompts for 1, 2 (with disambiguation), and 3+ items in EN and VI', () => {
     const enOne = getAssistantQuickPrompts(
       extractAssistantPageContext({

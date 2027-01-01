@@ -17,7 +17,6 @@ import {
   sanitizeInlineText,
   sliceUtf16Safe,
 } from '@/lib/client-guards';
-import { COMBO_CART_MAX_ITEMS } from '@/lib/combo-cart-optimizer';
 import {
   DEFAULT_DEALS_MAX_BUDGET_VND,
   sanitizeDealsBudget,
@@ -1012,7 +1011,9 @@ function resolveWatchlistPromptTarget(
   return { kind: 'count', count: items.length };
 }
 
-const MAX_WATCHLIST_FILTER_ITEMS = COMBO_CART_MAX_ITEMS;
+// Kept in sync with COMBO_CART_MAX_ITEMS in src/lib/combo-cart-optimizer.ts
+// without importing combo-cart-optimizer into the AssistantSidebar client graph.
+export const MAX_WATCHLIST_FILTER_ITEMS = 5;
 
 function extractDistinctSafeWatchlistItems(
   ctx: AssistantPageContext
