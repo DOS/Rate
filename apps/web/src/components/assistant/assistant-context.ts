@@ -52,6 +52,7 @@ export interface AssistantPageContext {
   readonly slug?: string;
   readonly title?: string;
   readonly traySlugs?: readonly string[];
+  readonly trayCategory?: string;
   readonly filters?: Readonly<Record<string, string>>;
 }
 
@@ -61,6 +62,7 @@ export interface AssistantPageContextInput {
   readonly title?: unknown;
   readonly heading?: unknown;
   readonly traySlugs?: unknown;
+  readonly trayCategory?: unknown;
   readonly locale?: unknown;
   readonly category?: unknown;
 }
@@ -91,6 +93,7 @@ const ALLOWED_FILTER_KEYS: ReadonlySet<string> = new Set([
   'q',
   'ids',
   'slugs',
+  'empty',
 ]);
 
 const MAX_PATHNAME_LEN = 240;
@@ -98,8 +101,9 @@ const MAX_TITLE_LEN = 140;
 const MAX_FILTER_ENTRIES = 8;
 const MAX_FILTER_VALUE_LEN = 80;
 const MAX_BRANDS_FILTER_VALUE_LEN = 320;
-const MAX_FILTER_SEARCH_LEN = 768;
 const MAX_TRAY_SLUGS = 4;
+const MAX_COMPARE_FILTER_LIST_LEN = MAX_TRAY_SLUGS * 160 + (MAX_TRAY_SLUGS - 1);
+const MAX_FILTER_SEARCH_LEN = 768;
 
 function normalizeAssistantLocale(raw: unknown): AssistantLocale {
   if (typeof raw === 'string') {
@@ -168,7 +172,11 @@ function sanitizeFilters(
       continue;
     }
     const maxLen =
-      lowerKey === 'brands' ? MAX_BRANDS_FILTER_VALUE_LEN : MAX_FILTER_VALUE_LEN;
+      lowerKey === 'brands'
+        ? MAX_BRANDS_FILTER_VALUE_LEN
+        : lowerKey === 'ids' || lowerKey === 'slugs'
+          ? MAX_COMPARE_FILTER_LIST_LEN
+          : MAX_FILTER_VALUE_LEN;
     const val = sanitizeInlineText(rawVal, maxLen, true);
     if (!val) continue;
     if (!Object.hasOwn(out, lowerKey)) {
@@ -236,6 +244,7 @@ function readBrowserContextInput(
   let title = '';
   let heading = '';
   let traySlugs: string[] = [];
+  let trayCategory: string | undefined;
   let category: string | undefined;
   try {
     pathname = window.location?.pathname ?? '/';
@@ -258,11 +267,31 @@ function readBrowserContextInput(
     heading = '';
   }
   try {
-    traySlugs = getCompareTray()
-      .map((item) => sanitizeTraySlug(item.slug))
-      .filter(Boolean);
+    const tray = getCompareTray();
+    const safeSlugs: string[] = [];
+    const seenCategories = new Set<string>();
+    for (const item of tray) {
+      const safeSlug = sanitizeTraySlug(item.slug);
+      if (!safeSlug) continue;
+      safeSlugs.push(safeSlug);
+      if (typeof item.categorySlug === 'string') {
+        const normalizedCat = sanitizeInlineText(
+          item.categorySlug,
+          64,
+          false
+        ).toLowerCase();
+        if (normalizedCat && isCanonicalTrayCategorySlug(normalizedCat)) {
+          seenCategories.add(normalizedCat);
+        }
+      }
+    }
+    traySlugs = safeSlugs;
+    if (seenCategories.size === 1) {
+      trayCategory = [...seenCategories][0];
+    }
   } catch {
     traySlugs = [];
+    trayCategory = undefined;
   }
   return {
     pathname,
@@ -270,6 +299,7 @@ function readBrowserContextInput(
     title,
     heading,
     traySlugs,
+    ...(trayCategory ? { trayCategory } : {}),
     locale: fallbackLocale,
     ...(category ? { category } : {}),
   };
@@ -305,6 +335,14 @@ export function extractAssistantPageContext(
   const second = segments[1];
   const filters = sanitizeFilters(source.search);
   const traySlugs = sanitizeTraySlugs(source.traySlugs);
+  const rawTrayCategory =
+    typeof source.trayCategory === 'string'
+      ? sanitizeInlineText(source.trayCategory, 64, false).toLowerCase()
+      : undefined;
+  const trayCategory =
+    rawTrayCategory && isCanonicalTrayCategorySlug(rawTrayCategory)
+      ? rawTrayCategory
+      : undefined;
   const title = cleanPageTitle(source.heading, source.title);
 
   let pageType: AssistantPageType = 'home';
@@ -378,6 +416,7 @@ export function extractAssistantPageContext(
     ...(slug ? { slug } : {}),
     ...(title ? { title } : {}),
     ...(traySlugs ? { traySlugs } : {}),
+    ...(traySlugs && trayCategory ? { trayCategory } : {}),
     ...(filters ? { filters } : {}),
   };
   return context;
@@ -873,6 +912,73 @@ function disambiguateCollidingVersusLabels(
   return [outA, outB];
 }
 
+function isSafeVersusSideSlug(side: string): boolean {
+  return (
+    side.length > 0 &&
+    !HAS_CONTROL_CHAR_RE.test(side) &&
+    !HAS_LONE_SURROGATE_RE.test(side) &&
+    !/\s/.test(side) &&
+    !side.includes('..') &&
+    SAFE_VERSUS_SIDE_RE.test(side) &&
+    !UNSAFE_OBJECT_KEYS.has(side.toLowerCase()) &&
+    !isUrlOrDomainTerm(side)
+  );
+}
+
+const SAFE_VARIANT_PIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const COUNTABLE_COMPARE_SLUG_RE = /^[a-z0-9@._-]+$/i;
+
+function normalizeCompareTokenForLabel(raw: string): string | null {
+  const cleaned = sanitizeInlineText(raw, 160, false);
+  if (!cleaned) return null;
+  const atIndex = cleaned.indexOf('@');
+  if (atIndex === -1) {
+    return isSafeVersusSideSlug(cleaned) ? cleaned : null;
+  }
+  if (cleaned.indexOf('@', atIndex + 1) !== -1) return null;
+  const baseSlug = cleaned.slice(0, atIndex);
+  const variantPin = cleaned.slice(atIndex + 1);
+  if (
+    !isSafeVersusSideSlug(baseSlug) ||
+    !SAFE_VARIANT_PIN_RE.test(variantPin) ||
+    variantPin.includes('..') ||
+    UNSAFE_OBJECT_KEYS.has(variantPin.toLowerCase()) ||
+    isUrlOrDomainTerm(variantPin)
+  ) {
+    return null;
+  }
+  const combined = `${baseSlug}-${variantPin}`;
+  return combined.length <= MAX_VERSUS_SLUG_LEN ? combined : null;
+}
+
+function formatValidatedSlugPairLabels(
+  sideA: string,
+  sideB: string
+): readonly [string, string] | null {
+  if (sideA.toLowerCase() === sideB.toLowerCase()) {
+    return null;
+  }
+  const fullA = formatVersusSideLabelFull(sideA);
+  const fullB = formatVersusSideLabelFull(sideB);
+  if (!fullA || !fullB) return null;
+  const labelA = truncateVersusLabel(fullA);
+  const labelB = truncateVersusLabel(fullB);
+  if (labelA.toLowerCase() === labelB.toLowerCase()) {
+    return disambiguateCollidingVersusLabels(fullA, fullB);
+  }
+  return [labelA, labelB];
+}
+
+function formatComparePairLabels(
+  rawA: string,
+  rawB: string
+): readonly [string, string] | null {
+  const normA = normalizeCompareTokenForLabel(rawA);
+  const normB = normalizeCompareTokenForLabel(rawB);
+  if (!normA || !normB) return null;
+  return formatValidatedSlugPairLabels(normA, normB);
+}
+
 /**
  * Parses a bounded `-vs-` compare slug (e.g. `iphone-16-vs-galaxy-s25`) into
  * a pair of safe, human-readable labels for quick prompts. Preserves
@@ -897,28 +1003,10 @@ export function parseVersusSlugLabels(
   if (parts.length !== 2) return null;
   const sideA = parts[0]!;
   const sideB = parts[1]!;
-  if (
-    !sideA ||
-    !sideB ||
-    sideA.includes('..') ||
-    sideB.includes('..') ||
-    !SAFE_VERSUS_SIDE_RE.test(sideA) ||
-    !SAFE_VERSUS_SIDE_RE.test(sideB) ||
-    UNSAFE_OBJECT_KEYS.has(sideA.toLowerCase()) ||
-    UNSAFE_OBJECT_KEYS.has(sideB.toLowerCase()) ||
-    sideA.toLowerCase() === sideB.toLowerCase()
-  ) {
+  if (!isSafeVersusSideSlug(sideA) || !isSafeVersusSideSlug(sideB)) {
     return null;
   }
-  const fullA = formatVersusSideLabelFull(sideA);
-  const fullB = formatVersusSideLabelFull(sideB);
-  if (!fullA || !fullB) return null;
-  const labelA = truncateVersusLabel(fullA);
-  const labelB = truncateVersusLabel(fullB);
-  if (labelA.toLowerCase() === labelB.toLowerCase()) {
-    return disambiguateCollidingVersusLabels(fullA, fullB);
-  }
-  return [labelA, labelB];
+  return formatValidatedSlugPairLabels(sideA, sideB);
 }
 
 const PROMPT_CATEGORY_LABELS: Readonly<
@@ -1031,19 +1119,86 @@ function resolvePromptCategoryLabel(
     : sanitizePromptEntity(key);
 }
 
-function resolvePromptCompareCount(ctx: AssistantPageContext): number | null {
-  if (ctx.traySlugs && ctx.traySlugs.length >= 2) {
-    return Math.min(4, ctx.traySlugs.length);
-  }
-  const rawList = ctx.filters?.ids ?? ctx.filters?.slugs;
-  if (!rawList) return null;
-  const unique = new Set(
-    rawList
-      .split(',')
-      .map((s) => sanitizeInlineText(s, 80, false).toLowerCase())
-      .filter(Boolean)
+function isCountableCompareSlug(raw: string): boolean {
+  return (
+    raw.length > 0 &&
+    !HAS_CONTROL_CHAR_RE.test(raw) &&
+    !HAS_LONE_SURROGATE_RE.test(raw) &&
+    !/\s/.test(raw) &&
+    !raw.includes('..') &&
+    !UNSAFE_OBJECT_KEYS.has(raw.toLowerCase()) &&
+    !isUrlOrDomainTerm(raw) &&
+    COUNTABLE_COMPARE_SLUG_RE.test(raw)
   );
-  return unique.size >= 2 ? Math.min(4, unique.size) : null;
+}
+
+function extractDistinctSafeTraySlugs(ctx: AssistantPageContext): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  forEachOwnArrayEntry(ctx.traySlugs, MAX_TRAY_SLUGS * 2, (entry) => {
+    if (typeof entry !== 'string') return;
+    const cleaned = sanitizeInlineText(entry, 160, false);
+    if (!cleaned || !isCountableCompareSlug(cleaned)) return;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= MAX_TRAY_SLUGS) return false;
+  });
+  return out;
+}
+
+function extractDistinctSafeFilterSlugs(ctx: AssistantPageContext): string[] {
+  const rawList =
+    readSafeFilter(ctx.filters, 'ids') ??
+    readSafeFilter(ctx.filters, 'slugs');
+  if (!rawList) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of rawList.split(',')) {
+    const cleaned = sanitizeInlineText(part, 160, false);
+    if (!cleaned || !isCountableCompareSlug(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= MAX_TRAY_SLUGS) break;
+  }
+  return out;
+}
+
+function resolvePromptCompareSlugs(
+  ctx: AssistantPageContext,
+  effectiveCategory: string | undefined
+): string[] {
+  if (ctx.pageType === 'compare') {
+    // Route-level /compare/[versus] owns the comparison; never mix in tray or
+    // query slugs when a versus route slug is present.
+    if (ctx.slug) {
+      return [];
+    }
+    const filterSlugs = extractDistinctSafeFilterSlugs(ctx);
+    if (filterSlugs.length > 0) {
+      return filterSlugs.length >= 2 ? filterSlugs : [];
+    }
+    // Explicit ?empty=1 / ?empty=true suppresses saved-tray restore on /compare.
+    const rawEmpty = readSafeFilter(ctx.filters, 'empty')?.toLowerCase();
+    if (rawEmpty === '1' || rawEmpty === 'true') {
+      return [];
+    }
+    // Ignore saved tray when /compare explicitly targets a different category.
+    if (
+      effectiveCategory &&
+      ctx.trayCategory &&
+      ctx.trayCategory !== effectiveCategory
+    ) {
+      return [];
+    }
+    const traySlugs = extractDistinctSafeTraySlugs(ctx);
+    return traySlugs.length >= 2 ? traySlugs : [];
+  }
+  const traySlugs = extractDistinctSafeTraySlugs(ctx);
+  return traySlugs.length >= 2 ? traySlugs : [];
 }
 
 function boundQuickPrompt(text: string): string {
@@ -1065,10 +1220,13 @@ function readSafeFilter(
     if (!Object.hasOwn(filters, key)) return undefined;
     const raw = filters[key];
     if (typeof raw !== 'string') return undefined;
+    const lowerKey = key.toLowerCase();
     const maxLen =
-      key.toLowerCase() === 'brands'
+      lowerKey === 'brands'
         ? MAX_BRANDS_FILTER_VALUE_LEN
-        : MAX_FILTER_VALUE_LEN;
+        : lowerKey === 'ids' || lowerKey === 'slugs'
+          ? MAX_COMPARE_FILTER_LIST_LEN
+          : MAX_FILTER_VALUE_LEN;
     const cleaned = sanitizeInlineText(
       raw.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
       maxLen,
@@ -1773,11 +1931,7 @@ function normalizeCompareCueText(raw: string): string {
   return collapsed.slice(start, end);
 }
 
-function hasNonRetailCompareCue(ctx: AssistantPageContext): boolean {
-  if (ctx.pageType !== 'compare' || ctx.category) return false;
-  const candidates: string[] = [];
-  if (ctx.slug) candidates.push(ctx.slug);
-  if (ctx.title) candidates.push(ctx.title);
+function hasNonRetailTextCue(candidates: readonly string[]): boolean {
   for (const raw of candidates) {
     const normalized = normalizeCompareCueText(raw);
     if (!normalized) continue;
@@ -1843,6 +1997,23 @@ function hasNonRetailCompareCue(ctx: AssistantPageContext): boolean {
   return false;
 }
 
+function hasNonRetailCompareCue(
+  ctx: AssistantPageContext,
+  effectiveCategory: string | undefined,
+  extraSlugCandidates: readonly string[] = []
+): boolean {
+  if (ctx.pageType !== 'compare' || ctx.category || effectiveCategory) {
+    return false;
+  }
+  const candidates: string[] = [];
+  if (ctx.slug) candidates.push(ctx.slug);
+  if (ctx.title) candidates.push(ctx.title);
+  for (const slug of extraSlugCandidates) {
+    candidates.push(slug);
+  }
+  return hasNonRetailTextCue(candidates);
+}
+
 export function getAssistantQuickPrompts(
   ctx: AssistantPageContext
 ): readonly [string, string, string] {
@@ -1857,16 +2028,47 @@ export function getAssistantQuickPrompts(
       ? rawFilterCat.toLowerCase()
       : undefined);
   const catLabel = resolvePromptCategoryLabel(effectiveCategory, ctx.locale);
+  const compareSourceSlugs =
+    ctx.pageType === 'compare' || ctx.pageType === 'home'
+      ? resolvePromptCompareSlugs(ctx, effectiveCategory)
+      : [];
+  const compareCount =
+    compareSourceSlugs.length >= 2
+      ? Math.min(4, compareSourceSlugs.length)
+      : null;
+  const derivedPair =
+    compareSourceSlugs.length === 2
+      ? formatComparePairLabels(compareSourceSlugs[0]!, compareSourceSlugs[1]!)
+      : null;
+  const versusPair =
+    ctx.pageType === 'compare'
+      ? (parseVersusSlugLabels(ctx.slug) ?? derivedPair)
+      : null;
+  const homeTrayPair = ctx.pageType === 'home' ? derivedPair : null;
+  const homeTrayIsNonRetail =
+    ctx.pageType === 'home' && compareSourceSlugs.length >= 2
+      ? ctx.trayCategory
+        ? isNonRetailAssistantCategory(ctx.trayCategory)
+        : hasNonRetailTextCue(compareSourceSlugs)
+      : false;
+  const usingCompareTray =
+    ctx.pageType === 'compare' &&
+    !ctx.slug &&
+    !effectiveCategory &&
+    extractDistinctSafeFilterSlugs(ctx).length === 0 &&
+    compareSourceSlugs.length >= 2;
   const isNonRetail =
     isNonRetailAssistantCategory(effectiveCategory) ||
-    hasNonRetailCompareCue(ctx);
+    (usingCompareTray && ctx.trayCategory
+      ? isNonRetailAssistantCategory(ctx.trayCategory)
+      : hasNonRetailCompareCue(ctx, effectiveCategory, compareSourceSlugs));
   const pf = resolvePromptFilters(ctx, effectiveCategory, isNonRetail);
   const hasScopedFilters = Boolean(
     pf.brand || pf.budget || pf.location || pf.q || pf.verdict || pf.sort || pf.preset
   );
-  const compareCount = resolvePromptCompareCount(ctx);
-  const versusPair =
-    ctx.pageType === 'compare' ? parseVersusSlugLabels(ctx.slug) : null;
+  const hasHomeFilterState = Boolean(
+    catLabel || pf.brand || pf.budget || pf.location || pf.q || pf.preset
+  );
 
   if (ctx.locale === 'en') {
     switch (ctx.pageType) {
@@ -2220,6 +2422,61 @@ export function getAssistantQuickPrompts(
           ];
         }
         return base;
+      case 'home': {
+        const hasActiveHomeTray = homeTrayPair !== null || compareCount !== null;
+        const p2 = homeTrayPair
+          ? homeTrayIsNonRetail
+            ? boundQuickPrompt(
+                `Compare ${homeTrayPair[0]} vs ${homeTrayPair[1]}: which has better quality and trust?`
+              )
+            : boundQuickPrompt(
+                `Compare ${homeTrayPair[0]} vs ${homeTrayPair[1]}: which gives better value?`
+              )
+          : compareCount !== null
+            ? homeTrayIsNonRetail
+              ? boundQuickPrompt(
+                  `Compare the ${compareCount} items in your tray for quality and trust`
+                )
+              : boundQuickPrompt(
+                  `Compare the ${compareCount} items in your tray for best value`
+                )
+            : null;
+        if (isNonRetail || (!hasHomeFilterState && homeTrayIsNonRetail)) {
+          const target = hasHomeFilterState
+            ? `${formatFilterSubject('en', catLabel, pf.brand, 'options')}${buildFilterScopeSuffix('en', pf, true)}`
+            : 'options on Rate';
+          return [
+            boundQuickPrompt(
+              `Which ${target} earn the most authentic 5-star reviews?`
+            ),
+            boundQuickPrompt(
+              `Summarize real pros and cons across top ${target}`
+            ),
+            p2 ??
+              boundQuickPrompt(`Compare trust and quality among top ${target}`),
+          ];
+        }
+        const subject = hasHomeFilterState
+          ? formatFilterSubject('en', catLabel, pf.brand, 'picks')
+          : '';
+        const scope = hasHomeFilterState
+          ? buildFilterScopeSuffix('en', pf, true)
+          : '';
+        const p0 = hasHomeFilterState
+          ? boundQuickPrompt(`Best ${subject}${scope} right now?`)
+          : base[0];
+        const p1 = hasHomeFilterState
+          ? boundQuickPrompt(`Top genuine deals for ${subject}${scope} on Rate`)
+          : base[1];
+        const resolvedP2 =
+          p2 ??
+          (!hasActiveHomeTray && hasHomeFilterState
+            ? boundQuickPrompt(
+                `Compare top ${subject}${scope} by 5-star ratings`
+              )
+            : base[2]);
+        return [p0, p1, resolvedP2];
+      }
       default:
         return base;
     }
@@ -2557,6 +2814,59 @@ export function getAssistantQuickPrompts(
         ];
       }
       return base;
+    case 'home': {
+      const hasActiveHomeTray = homeTrayPair !== null || compareCount !== null;
+      const p2 = homeTrayPair
+        ? homeTrayIsNonRetail
+          ? boundQuickPrompt(
+              `So sánh ${homeTrayPair[0]} và ${homeTrayPair[1]}: bên nào uy tín và chất lượng hơn?`
+            )
+          : boundQuickPrompt(
+              `So sánh ${homeTrayPair[0]} và ${homeTrayPair[1]}: lựa chọn nào đáng tiền hơn?`
+            )
+        : compareCount !== null
+          ? homeTrayIsNonRetail
+            ? boundQuickPrompt(
+                `So sánh ${compareCount} lựa chọn trong khay về độ uy tín và chất lượng`
+              )
+            : boundQuickPrompt(
+                `So sánh ${compareCount} lựa chọn trong khay để chọn mẫu đáng tiền nhất`
+              )
+          : null;
+      if (isNonRetail || (!hasHomeFilterState && homeTrayIsNonRetail)) {
+        const target = hasHomeFilterState
+          ? `${formatFilterSubject('vi', catLabel, pf.brand, 'đơn vị')}${buildFilterScopeSuffix('vi', pf, true)}`
+          : 'đơn vị trên Rate';
+        return [
+          boundQuickPrompt(
+            `Những ${target} nào có đánh giá 5 sao thật và uy tín nhất?`
+          ),
+          boundQuickPrompt(
+            `Tóm tắt ưu nhược điểm thực tế của ${target} nổi bật`
+          ),
+          p2 ??
+            boundQuickPrompt(`So sánh độ uy tín và chất lượng giữa ${target}`),
+        ];
+      }
+      const subject = hasHomeFilterState
+        ? formatFilterSubject('vi', catLabel, pf.brand, 'sản phẩm')
+        : '';
+      const scope = hasHomeFilterState
+        ? buildFilterScopeSuffix('vi', pf, true)
+        : '';
+      const p0 = hasHomeFilterState
+        ? boundQuickPrompt(`Top ${subject}${scope} nào đáng mua nhất hiện tại?`)
+        : base[0];
+      const p1 = hasHomeFilterState
+        ? boundQuickPrompt(`Tìm deal thật ${subject}${scope} trên Rate hôm nay`)
+        : base[1];
+      const resolvedP2 =
+        p2 ??
+        (!hasActiveHomeTray && hasHomeFilterState
+          ? boundQuickPrompt(`So sánh top ${subject}${scope} theo điểm 5 sao`)
+          : base[2]);
+      return [p0, p1, resolvedP2];
+    }
     default:
       return base;
   }
@@ -2577,7 +2887,8 @@ export function areAssistantContextsEqual(
     a.pathname !== b.pathname ||
     a.category !== b.category ||
     a.slug !== b.slug ||
-    a.title !== b.title
+    a.title !== b.title ||
+    a.trayCategory !== b.trayCategory
   ) {
     return false;
   }
@@ -2801,13 +3112,18 @@ function capCommaSeparatedFilterValue(
 export function toAssistantRequestPageContext(
   ctx: AssistantPageContext
 ): AssistantPageContext {
-  const filters = ctx.filters;
-  if (!filters || typeof filters !== 'object') return ctx;
+  const hasTrayCategory = Object.hasOwn(ctx, 'trayCategory');
+  const { trayCategory: _localTrayCategory, ...baseCtx } = ctx;
+  void _localTrayCategory;
+  const filters = baseCtx.filters;
+  if (!filters || typeof filters !== 'object') {
+    return hasTrayCategory ? baseCtx : ctx;
+  }
   let ownKeys: string[];
   try {
     ownKeys = Object.keys(filters);
   } catch {
-    return ctx;
+    return hasTrayCategory ? baseCtx : ctx;
   }
   let needsTrim = false;
   for (const key of ownKeys) {
@@ -2830,7 +3146,7 @@ export function toAssistantRequestPageContext(
       break;
     }
   }
-  if (!needsTrim) return ctx;
+  if (!needsTrim) return hasTrayCategory ? baseCtx : ctx;
 
   const trimmedFilters: Record<string, string> = {};
   for (const key of ownKeys) {
@@ -2848,7 +3164,11 @@ export function toAssistantRequestPageContext(
       trimmedFilters[key] = val;
       continue;
     }
-    if (lowerKey === 'brands') {
+    if (
+      lowerKey === 'brands' ||
+      lowerKey === 'ids' ||
+      lowerKey === 'slugs'
+    ) {
       const capped = capCommaSeparatedFilterValue(
         val,
         MAX_ASSISTANT_API_FILTER_VALUE_LEN
@@ -2863,9 +3183,9 @@ export function toAssistantRequestPageContext(
     }
   }
   if (Object.keys(trimmedFilters).length > 0) {
-    return { ...ctx, filters: trimmedFilters };
+    return { ...baseCtx, filters: trimmedFilters };
   }
-  const { filters: _dropped, ...rest } = ctx;
+  const { filters: _dropped, ...rest } = baseCtx;
   void _dropped;
   return rest;
 }

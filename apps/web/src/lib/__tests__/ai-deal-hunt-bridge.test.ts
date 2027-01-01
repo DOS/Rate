@@ -239,8 +239,20 @@ describe('ai-deal-hunt-bridge', () => {
       locale: 'vi',
     });
     const compareViPrompts = getAssistantQuickPrompts(compareVi);
-    assert.match(compareViPrompts[0], /\b2\b/);
-    assert.match(compareViPrompts[2], /điện thoại/i);
+    assert.match(compareViPrompts[0], /iPhone 16 Pro/);
+    assert.match(compareViPrompts[0], /Galaxy S25 Ultra/);
+    assert.match(compareViPrompts[2], /iPhone 16 Pro/);
+    assert.match(compareViPrompts[2], /Galaxy S25 Ultra/);
+
+    const compareViThree = extractAssistantPageContext({
+      pathname: '/compare',
+      search: '?cat=smartphones',
+      traySlugs: ['iphone-16-pro', 'galaxy-s25-ultra', 'xiaomi-15-ultra'],
+      locale: 'vi',
+    });
+    const compareViThreePrompts = getAssistantQuickPrompts(compareViThree);
+    assert.match(compareViThreePrompts[0], /\b3\b/);
+    assert.match(compareViThreePrompts[2], /điện thoại/i);
 
     const dealsVi = extractAssistantPageContext({
       pathname: '/deals',
