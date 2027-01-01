@@ -679,7 +679,34 @@ async function main() {
         emptyHtml.includes('min-h-[44px]'),
       `${locale}: suggestions fallback renders Card and 44px mobile Button`
     );
+
+    // DOS/Rate#7142: decluttered hero removes stacked rate-eyebrow and aligns Copy Link with <h1>.
+    assert.equal(
+      richHtml.includes('rate-eyebrow'),
+      false,
+      `${locale}: /inspect hero must not render redundant stacked rate-eyebrow`
+    );
+    assert.match(
+      richHtml,
+      /<h1\b[^>]*>[\s\S]*?<\/h1>\s*<button\b[^>]*data-inspect-control="copy-link"/,
+      `${locale}: /inspect Copy Link button must share the heading row with <h1>`
+    );
   }
+
+  const facadeSrc = readFileSync(
+    join(webSrcDir, 'components/inspect/DeepInspectSsrFacade.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    facadeSrc.includes('rate-eyebrow'),
+    false,
+    'DeepInspectSsrFacade.tsx must not render redundant stacked rate-eyebrow'
+  );
+  assert.match(
+    facadeSrc,
+    /<h1\b[^>]*>[\s\S]*?<\/h1>\s*<Button\b[^>]*data-inspect-facade-control="copy-link"/,
+    'DeepInspectSsrFacade.tsx Copy Link button must share the heading row with <h1>'
+  );
 
   console.warn('✅ DeepInspectWorkspace Tailwind v4 migration suite passed');
 }

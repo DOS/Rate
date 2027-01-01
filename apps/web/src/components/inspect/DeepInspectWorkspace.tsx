@@ -3392,10 +3392,10 @@ export default function DeepInspectWorkspace({
     (master && result?.canonicalHrefs?.[master.id]) || masterHref;
 
   return (
-    <div className="bg-canvas py-[48px]">
+    <div className="bg-canvas py-[20px] md:py-[28px]">
       <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
         {/* Top Hero Inspector Card */}
-        <div className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[24px] lg:p-[48px]">
+        <div className="rate-scoreboard-dark rate-surface-dark mb-[24px] p-[16px] md:p-[24px]">
           <nav
             aria-label={resolvedBreadcrumbAriaLabel}
             data-testid="breadcrumb"
@@ -3420,23 +3420,21 @@ export default function DeepInspectWorkspace({
             </ol>
           </nav>
 
-          <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
-            <span className="rate-eyebrow">{t('badge')}</span>
+          <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+            <h1 className="m-[0px]! min-w-0 text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[32px]!">
+              {t('title')}
+            </h1>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              className="ml-auto min-h-[44px] sm:min-h-9"
+              className="ml-auto min-h-[44px] shrink-0 sm:min-h-9"
               onClick={handleCopyReportLink}
               data-inspect-control="copy-link"
             >
               {copied ? t('copiedLinkBtn') : t('copyLinkBtn')}
             </Button>
           </div>
-
-          <h1 className="mt-[0px]! mb-[8px]! text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[32px]!">
-            {t('title')}
-          </h1>
           <p className="mb-[16px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
             {inspectMode === 'origin' ? t('originPanelLead') : t('subtitle')}
           </p>

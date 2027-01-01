@@ -2728,7 +2728,6 @@
   "developers": {
     "seoTitle": "REST API v1 docs for developers | Rate",
     "seoDesc": "Docs and a live playground for the Rate REST API v1: category-scoped standardized specs, price history and filtered reviews.",
-    "heroBadge": "Open-core, source on GitHub",
     "heroTitlePrefix": "Developer portal",
     "heroTitleHighlight": "REST API v1",
     "heroDescPrefix": "Open access to category-scoped standardized specs, price history and review filtering results in the schema",
