@@ -3,6 +3,20 @@ import Module from 'node:module';
 import { describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
 import {
+  AI_DAILY_SHORTS_FORMAT,
+  AI_DAILY_SHORTS_MAX_BEAT_LENGTH,
+  AI_DAILY_SHORTS_MAX_CTA_LENGTH,
+  AI_DAILY_SHORTS_MAX_DURATION_SEC,
+  AI_DAILY_SHORTS_MAX_HASHTAG_LENGTH,
+  AI_DAILY_SHORTS_MAX_HASHTAGS,
+  AI_DAILY_SHORTS_MAX_HOOK_LENGTH,
+  AI_DAILY_SHORTS_MAX_TITLE_LENGTH,
+  AI_DAILY_SHORTS_MIN_DURATION_SEC,
+  AI_DAILY_SHORTS_SCHEMA_VERSION,
+} from '@/lib/ai-daily-shorts';
+import {
+  AI_DIGEST_COMPARISON_SCOPE,
+  AI_DIGEST_MAX_LIMIT,
   parseAiDigestFormatStrict,
   parseAiDigestLimitStrict,
   parseAiDigestLocaleStrict,
@@ -192,13 +206,125 @@ describe('ai-digest OpenAPI, llms.txt, and content-negotiation parity (DOS/Rate#
 
     const okResponse = op.responses['200'];
     assert.ok(okResponse, 'OpenAPI 200 response must be defined');
+    const jsonSchema = okResponse.content?.['application/json']?.schema as
+      { oneOf?: Array<Record<string, unknown>> } | undefined;
     assert.ok(
-      okResponse.content?.['application/json'],
+      jsonSchema,
       'OpenAPI 200 response must document application/json'
     );
     assert.ok(
+      Array.isArray(jsonSchema.oneOf) && jsonSchema.oneOf.length === 2,
+      'OpenAPI 200 application/json schema must use oneOf for envelope and shorts pack'
+    );
+    assert.deepEqual(jsonSchema.oneOf, [
+      {
+        type: 'object',
+        required: ['ok', 'data'],
+        properties: {
+          ok: { type: 'boolean', example: true },
+          data: { $ref: '#/components/schemas/AiDigestPayload' },
+        },
+      },
+      { $ref: '#/components/schemas/AiDailyShortsPack' },
+    ]);
+    assert.ok(
       okResponse.content?.['text/markdown'],
       'OpenAPI 200 response must document text/markdown'
+    );
+
+    const shortsPackSchema = spec.components.schemas.AiDailyShortsPack as {
+      required?: string[];
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    assert.ok(shortsPackSchema, 'AiDailyShortsPack schema must be defined');
+    assert.deepEqual(shortsPackSchema.required, [
+      'schemaVersion',
+      'format',
+      'locale',
+      'generatedAt',
+      'ratingScale',
+      'comparisonScope',
+      'canonicalUrl',
+      'scripts',
+    ]);
+    assert.deepEqual(shortsPackSchema.properties?.schemaVersion?.enum, [
+      AI_DAILY_SHORTS_SCHEMA_VERSION,
+    ]);
+    assert.deepEqual(shortsPackSchema.properties?.format?.enum, [
+      AI_DAILY_SHORTS_FORMAT,
+    ]);
+    assert.deepEqual(shortsPackSchema.properties?.locale?.enum, ['vi', 'en']);
+    assert.deepEqual(shortsPackSchema.properties?.ratingScale?.enum, [
+      '5-star',
+    ]);
+    assert.deepEqual(shortsPackSchema.properties?.comparisonScope?.enum, [
+      AI_DIGEST_COMPARISON_SCOPE,
+    ]);
+    assert.equal(
+      shortsPackSchema.properties?.scripts?.maxItems,
+      AI_DIGEST_MAX_LIMIT
+    );
+
+    const shortScriptSchema = spec.components.schemas.AiDailyShortScript as {
+      required?: string[];
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    assert.ok(shortScriptSchema, 'AiDailyShortScript schema must be defined');
+    assert.deepEqual(shortScriptSchema.properties?.verdictType?.enum, [
+      'real_deal',
+      'fake_sale_alert',
+      'price_check',
+    ]);
+    assert.equal(
+      shortScriptSchema.properties?.durationSec?.minimum,
+      AI_DAILY_SHORTS_MIN_DURATION_SEC
+    );
+    assert.equal(
+      shortScriptSchema.properties?.durationSec?.maximum,
+      AI_DAILY_SHORTS_MAX_DURATION_SEC
+    );
+    assert.equal(
+      shortScriptSchema.properties?.title?.maxLength,
+      AI_DAILY_SHORTS_MAX_TITLE_LENGTH
+    );
+    assert.equal(
+      shortScriptSchema.properties?.hook?.maxLength,
+      AI_DAILY_SHORTS_MAX_HOOK_LENGTH
+    );
+    assert.equal(
+      shortScriptSchema.properties?.cta?.maxLength,
+      AI_DAILY_SHORTS_MAX_CTA_LENGTH
+    );
+    assert.equal(
+      shortScriptSchema.properties?.hashtags?.maxItems,
+      AI_DAILY_SHORTS_MAX_HASHTAGS
+    );
+    assert.equal(
+      (shortScriptSchema.properties?.hashtags?.items as { maxLength?: number })
+        ?.maxLength,
+      AI_DAILY_SHORTS_MAX_HASHTAG_LENGTH
+    );
+
+    const shortBeatSchema = spec.components.schemas.AiDailyShortBeat as {
+      required?: string[];
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    assert.ok(shortBeatSchema, 'AiDailyShortBeat schema must be defined');
+    assert.deepEqual(shortBeatSchema.required, ['timeRange', 'text']);
+    assert.equal(
+      shortBeatSchema.properties?.text?.maxLength,
+      AI_DAILY_SHORTS_MAX_BEAT_LENGTH
+    );
+    assert.equal(
+      EM_EN_DASH_RE.test(
+        JSON.stringify({
+          shortsPackSchema,
+          shortScriptSchema,
+          shortBeatSchema,
+        })
+      ),
+      false,
+      'OpenAPI shorts schemas must contain zero Unicode em/en-dashes'
     );
 
     const headers = okResponse.headers ?? {};
@@ -264,7 +390,13 @@ describe('ai-digest OpenAPI, llms.txt, and content-negotiation parity (DOS/Rate#
     assert.deepEqual(paramsByName.get('format')?.schema?.enum, [
       'json',
       'markdown',
+      'shorts',
     ]);
+    assert.match(
+      paramsByName.get('limit')?.description ?? '',
+      /format=shorts/,
+      'OpenAPI limit description must clarify format=shorts script cap'
+    );
     assert.deepEqual(paramsByName.get('locale')?.schema?.enum, ['vi', 'en']);
 
     assert.equal(
@@ -365,7 +497,7 @@ describe('ai-digest OpenAPI, llms.txt, and content-negotiation parity (DOS/Rate#
     ] as const) {
       assert.equal(
         params.get('format'),
-        'json|markdown',
+        'json|markdown|shorts',
         `${label} format spec`
       );
       for (const value of (params.get('format') ?? '').split('|')) {
@@ -462,6 +594,12 @@ describe('ai-digest OpenAPI, llms.txt, and content-negotiation parity (DOS/Rate#
         expectedKind: 'json',
       },
       {
+        label: 'explicit ?format=shorts overrides Accept: text/markdown',
+        url: `${AI_DIGEST_URL}?format=shorts`,
+        accept: 'text/markdown',
+        expectedKind: 'shorts',
+      },
+      {
         label: 'explicit ?format=markdown overrides Accept: application/json',
         url: `${AI_DIGEST_URL}?format=markdown`,
         accept: 'application/json',
@@ -541,6 +679,35 @@ describe('ai-digest OpenAPI, llms.txt, and content-negotiation parity (DOS/Rate#
             `${testCase.label}: Markdown response must set X-Robots-Tag: noindex`
           );
           assert.match(bodyText, /^# /);
+        } else if (testCase.expectedKind === 'shorts') {
+          assert.match(
+            contentType,
+            /^application\/json\b/i,
+            `${testCase.label}: expected application/json Content-Type`
+          );
+          assert.equal(
+            res.headers.get('x-markdown-tokens'),
+            null,
+            `${testCase.label}: shorts JSON response must omit X-Markdown-Tokens`
+          );
+          const parsed = JSON.parse(bodyText) as {
+            ok?: unknown;
+            schemaVersion: string;
+            format: string;
+            ratingScale: string;
+            comparisonScope: string;
+            scripts: unknown[];
+          };
+          assert.equal(
+            'ok' in parsed,
+            false,
+            `${testCase.label}: shorts response must be a bare AiDailyShortsPack without ok envelope`
+          );
+          assert.equal(parsed.schemaVersion, AI_DAILY_SHORTS_SCHEMA_VERSION);
+          assert.equal(parsed.format, AI_DAILY_SHORTS_FORMAT);
+          assert.equal(parsed.ratingScale, '5-star');
+          assert.equal(parsed.comparisonScope, AI_DIGEST_COMPARISON_SCOPE);
+          assert.ok(Array.isArray(parsed.scripts));
         } else {
           assert.match(
             contentType,

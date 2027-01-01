@@ -8802,9 +8802,9 @@ function buildBaseRateOpenApiSpec(
         get: {
           operationId: 'getAiDealDigest',
           summary:
-            'Compact JSON or Markdown deal digest for RAG pipelines and AI agents',
+            'Compact JSON, Markdown, or daily shorts deal digest for RAG pipelines and AI agents',
           description:
-            'Returns a lightweight, cacheable snapshot of verified genuine deals, fake-sale traps, top cross-platform price spreads, and category counts in JSON (`format=json`) or Markdown (`format=markdown`). When `format` is omitted, requests sending `Accept: text/markdown` (with RFC 9110 q > 0 and strictly higher than any explicit `application/json` or `text/html` quality; ties default to `json`) receive Markdown; explicit `format` always takes precedence, and 200 responses emit `Vary: Accept` for cache safety. Deal verdicts compare current market listings (`comparisonScope: "current_market_offers"`), using `lowest_current_price` for the lowest current offer rather than historical all-time lows. Every rating uses a 5-star scale with explicit `ratingSource` provenance (`expertRatingStars5` / `expertRatingStarsText` are populated only when `ratingSource` is `"expert"`), every Rate link uses the canonical `https://rate.vn` origin, and all text uses ASCII hyphens only. Limited to 60 requests per minute per client IP; cacheable healthy responses return static policy rate-limit headers.',
+            'Returns a lightweight, cacheable snapshot of verified genuine deals, fake-sale traps, top cross-platform price spreads, and category counts in JSON (`format=json`), Markdown (`format=markdown`), or bare `AiDailyShortsPack` JSON (`format=shorts`, deterministic 30-45s short-form script pack with no `{ ok, data }` envelope). When `format` is omitted, requests sending `Accept: text/markdown` (with RFC 9110 q > 0 and strictly higher than any explicit `application/json` or `text/html` quality; ties default to `json`) receive Markdown; explicit `format` always takes precedence, and 200 responses emit `Vary: Accept` for cache safety. Deal verdicts compare current market listings (`comparisonScope: "current_market_offers"`), using `lowest_current_price` for the lowest current offer rather than historical all-time lows. Every rating uses a 5-star scale with explicit `ratingSource` provenance (`expertRatingStars5` / `expertRatingStarsText` are populated only when `ratingSource` is `"expert"`), every Rate link uses the canonical `https://rate.vn` origin, and all text uses ASCII hyphens only. Limited to 60 requests per minute per client IP; cacheable healthy responses return static policy rate-limit headers.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -8812,10 +8812,10 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Response format (`json` or `markdown`). When omitted, negotiates `markdown` when `Accept: text/markdown` has q > 0 and strictly exceeds any explicit `application/json` or `text/html` quality (ties default to `json`); otherwise defaults to `json`. Explicit `format` always overrides `Accept`.',
+                'Response format (`json`, `markdown`, or `shorts`). `shorts` returns a bare `AiDailyShortsPack` JSON object (no `{ ok, data }` envelope). When omitted, negotiates `markdown` when `Accept: text/markdown` has q > 0 and strictly exceeds any explicit `application/json` or `text/html` quality (ties default to `json`); otherwise defaults to `json`. Explicit `format` always overrides `Accept`.',
               schema: {
                 type: 'string',
-                enum: ['json', 'markdown'],
+                enum: ['json', 'markdown', 'shorts'],
                 default: 'json',
               },
             },
@@ -8847,7 +8847,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: false,
               description:
-                'Maximum items per digest section (integer from 1 to 20; defaults to 10).',
+                'Maximum items per digest section for `format=json`/`markdown`, or maximum total scripts when `format=shorts` (integer from 1 to 20; defaults to 10).',
               schema: {
                 type: 'integer',
                 minimum: 1,
@@ -8895,7 +8895,7 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description:
-                'Compact AI deal digest in JSON (`application/json`) or Markdown (`text/markdown`) format.',
+                'Compact AI deal digest in JSON (`application/json`, wrapped `AiDigestPayload` for `format=json` or bare `AiDailyShortsPack` for `format=shorts`) or Markdown (`text/markdown`) format.',
               headers: {
                 'Cache-Control': publicCacheControlHeader(
                   'public, s-maxage=300, stale-while-revalidate=600',
@@ -8942,7 +8942,7 @@ function buildBaseRateOpenApiSpec(
                 },
                 'Content-Signal': {
                   description:
-                    'Machine-readable AI content usage signal (emitted on both `format=json` and `format=markdown` 200 responses).',
+                    'Machine-readable AI content usage signal (emitted on `format=json`, `format=markdown`, and `format=shorts` 200 responses).',
                   schema: {
                     type: 'string',
                     example: 'ai-train=yes, search=yes, ai-input=yes',
@@ -8955,14 +8955,14 @@ function buildBaseRateOpenApiSpec(
                 },
                 'X-Robots-Tag': {
                   description:
-                    'Prevents search engines from indexing API responses (`noindex`; applied to both `format=json` and `format=markdown` 200 responses via `/api/:path*` in `next.config.mjs`, and also set explicitly by the route handler on `format=markdown`).',
+                    'Prevents search engines from indexing API responses (`noindex`; applied to `format=json`, `format=markdown`, and `format=shorts` 200 responses via `/api/:path*` in `next.config.mjs`, and also set explicitly by the route handler on `format=markdown`).',
                   schema: {
                     type: 'string',
                     example: 'noindex',
                   },
                 },
                 'Access-Control-Expose-Headers': {
-                  description: `Response headers readable by cross-origin browser clients. Both \`format=json\` and \`format=markdown\` 200 responses emit \`${PUBLIC_API_MARKDOWN_EXPOSE_HEADERS}\`, including \`Content-Signal\` and \`X-Markdown-Tokens\`.`,
+                  description: `Response headers readable by cross-origin browser clients. \`format=json\`, \`format=markdown\`, and \`format=shorts\` 200 responses all emit \`${PUBLIC_API_MARKDOWN_EXPOSE_HEADERS}\`, including \`Content-Signal\` and \`X-Markdown-Tokens\`.`,
                   schema: {
                     type: 'string',
                     example: PUBLIC_API_MARKDOWN_EXPOSE_HEADERS,
@@ -8972,12 +8972,19 @@ function buildBaseRateOpenApiSpec(
               content: {
                 'application/json': {
                   schema: {
-                    type: 'object',
-                    required: ['ok', 'data'],
-                    properties: {
-                      ok: { type: 'boolean', example: true },
-                      data: { $ref: '#/components/schemas/AiDigestPayload' },
-                    },
+                    oneOf: [
+                      {
+                        type: 'object',
+                        required: ['ok', 'data'],
+                        properties: {
+                          ok: { type: 'boolean', example: true },
+                          data: {
+                            $ref: '#/components/schemas/AiDigestPayload',
+                          },
+                        },
+                      },
+                      { $ref: '#/components/schemas/AiDailyShortsPack' },
+                    ],
                   },
                 },
                 'text/markdown': {
@@ -14611,6 +14618,90 @@ function buildBaseRateOpenApiSpec(
             priceSpreadLeaders: {
               type: 'array',
               items: { $ref: '#/components/schemas/AiDigestSpreadItem' },
+            },
+          },
+        },
+        AiDailyShortBeat: {
+          type: 'object',
+          required: ['timeRange', 'text'],
+          properties: {
+            timeRange: { type: 'string', maxLength: 16, example: '0-5s' },
+            text: { type: 'string', maxLength: 220 },
+          },
+        },
+        AiDailyShortScript: {
+          type: 'object',
+          required: [
+            'id',
+            'verdictType',
+            'durationSec',
+            'title',
+            'hook',
+            'beats',
+            'cta',
+            'hashtags',
+            'productSlug',
+            'canonicalUrl',
+            'observedAt',
+          ],
+          properties: {
+            id: { type: 'string', maxLength: 180 },
+            verdictType: {
+              type: 'string',
+              enum: ['real_deal', 'fake_sale_alert', 'price_check'],
+            },
+            durationSec: { type: 'integer', minimum: 30, maximum: 45 },
+            title: { type: 'string', maxLength: 120 },
+            hook: { type: 'string', maxLength: 180 },
+            beats: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/AiDailyShortBeat' },
+            },
+            cta: { type: 'string', maxLength: 160 },
+            hashtags: {
+              type: 'array',
+              maxItems: 6,
+              items: { type: 'string', maxLength: 32 },
+            },
+            productSlug: { type: 'string', maxLength: 160 },
+            canonicalUrl: { type: 'string', format: 'uri' },
+            observedAt: { type: ['string', 'null'], format: 'date-time' },
+          },
+        },
+        AiDailyShortsPack: {
+          type: 'object',
+          required: [
+            'schemaVersion',
+            'format',
+            'locale',
+            'generatedAt',
+            'ratingScale',
+            'comparisonScope',
+            'canonicalUrl',
+            'scripts',
+          ],
+          properties: {
+            schemaVersion: { type: 'string', enum: ['1.0'], example: '1.0' },
+            format: { type: 'string', enum: ['shorts'] },
+            locale: { type: 'string', enum: ['vi', 'en'] },
+            generatedAt: {
+              type: ['string', 'null'],
+              format: 'date-time',
+              description:
+                'ISO-8601 timestamp when the underlying radar snapshot was generated, or null when unavailable.',
+            },
+            ratingScale: { type: 'string', enum: ['5-star'] },
+            comparisonScope: {
+              type: 'string',
+              enum: ['current_market_offers'],
+            },
+            canonicalUrl: { type: 'string', format: 'uri' },
+            scripts: {
+              type: 'array',
+              maxItems: 20,
+              description:
+                'Short-form video/post scripts capped in total by the `limit` query parameter (1 to 20).',
+              items: { $ref: '#/components/schemas/AiDailyShortScript' },
             },
           },
         },

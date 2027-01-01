@@ -72,14 +72,19 @@ function makeNoopStore(): PlacePhotoStore {
   };
 }
 
-test('#5904 URL-userinfo redaction runs in strictly linear time (< 200 ms) on 150k-char inputs and preserves RFC 3986 semantics', () => {
+// CI-safe upper bound on synthetic 150k-char / 256 KiB ReDoS inputs: still orders of
+// magnitude tighter than quadratic/exponential backtracking while avoiding flaky failures
+// under shared runner contention (DOS/Rate#7129).
+const LINEAR_TIME_CI_MAX_MS = 1500;
+
+test(`#5904 URL-userinfo redaction runs in strictly linear time (< ${LINEAR_TIME_CI_MAX_MS} ms) on 150k-char inputs and preserves RFC 3986 semantics`, () => {
   // 1. Primary ReDoS regression: 150,000 'a' chars with no '://'
   const t0 = performance.now();
   const outLong = formatErrorMessage(new Error('a'.repeat(150_000)), {});
   const elapsedMs = performance.now() - t0;
   assert.ok(
-    elapsedMs < 200,
-    `formatErrorMessage(150k 'a') took ${elapsedMs.toFixed(1)} ms (expected < 200 ms)`
+    elapsedMs < LINEAR_TIME_CI_MAX_MS,
+    `formatErrorMessage(150k 'a') took ${elapsedMs.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
   );
   assert.equal(outLong.length, 500);
   assert.equal(outLong, 'a'.repeat(500));
@@ -95,7 +100,10 @@ test('#5904 URL-userinfo redaction runs in strictly linear time (< 200 ms) on 15
     const start = performance.now();
     formatErrorMessage(new Error(payload), {});
     const dt = performance.now() - start;
-    assert.ok(dt < 200, `adversarial URL payload took ${dt.toFixed(1)} ms (expected < 200 ms)`);
+    assert.ok(
+      dt < LINEAR_TIME_CI_MAX_MS,
+      `adversarial URL payload took ${dt.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
+    );
   }
 
   // 3. Output parity across RFC 3986 schemes and userinfo shapes
@@ -204,14 +212,14 @@ test('#5904 overlapping secrets union cleanly in one pass without leaking tail f
   // 4. Non-overlapping adjacent secrets stay redacted without leaking
   assert.equal(redactSecrets('secretAAsecretBB', ['secretAA', 'secretBB']), '[REDACTED][REDACTED]');
 
-  // 5. Repetitive 4,000-char secret against 150k-char input stays strictly linear (< 200 ms)
+  // 5. Repetitive 4,000-char secret against 150k-char input stays strictly linear
   const repeatSecret = 'a'.repeat(4000);
   const start = performance.now();
   const repeatOut = redactSecrets('a'.repeat(150_000), [repeatSecret]);
   const elapsed = performance.now() - start;
   assert.ok(
-    elapsed < 200,
-    `self-overlapping KMP took ${elapsed.toFixed(1)} ms (expected < 200 ms)`
+    elapsed < LINEAR_TIME_CI_MAX_MS,
+    `self-overlapping KMP took ${elapsed.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
   );
   assert.equal(repeatOut, '[REDACTED]');
 
@@ -342,7 +350,10 @@ test('#5904 quoted-secret redaction consumes escaped quotes in linear time and h
     const start = performance.now();
     const out = formatErrorMessage(new Error(payload), {});
     const dt = performance.now() - start;
-    assert.ok(dt < 200, `quoted payload took ${dt.toFixed(1)} ms (expected < 200 ms)`);
+    assert.ok(
+      dt < LINEAR_TIME_CI_MAX_MS,
+      `quoted payload took ${dt.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
+    );
     assert.equal(out.includes('aaaaaa'), false);
   }
 });

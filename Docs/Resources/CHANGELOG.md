@@ -1,6 +1,6 @@
 # Rate Platform Changelog
 
-> **Last updated:** 2026-12-29  
+> **Last updated:** 2027-01-01  
 > **Active roadmap & open items:** [`Docs/Resources/ROADMAP.md`](./ROADMAP.md)  
 > **Release & promotion workflow (`dev` -> `main`):** [`Docs/Resources/RELEASE.md`](./RELEASE.md)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
@@ -19,7 +19,15 @@
 
 ## Branch Sync (Current State Only)
 
-> **Latest production promotion:** Wave 212 AI (`PR #6337`, `2026-12-29`): promoted `dev` `13c62a66` -> `main` `9c340c451c44d50abc418fc0e514096ccf478c0b` (`136th consecutive` CI prebuilt deploy, `Deploy Vercel Prebuilt` run `52427693308` `success`, `verify-live.mjs` OK, 18/18 HTTP `200`, `PASS 295/295 (100%) parity=PASS` `p50=141.9ms`). Subsequent commits remain queued on `dev`.
+> **Latest production promotion:** Release #193 (`PR #7126`, `2027-01-01`): promoted `dev` `ca606594` -> `main` `a0cfea27a4f88a781a951c6c2f7f031cde155be1` (`Deploy Vercel Prebuilt` run `53099356531` `success`, `Warm Production Hubs` run `53099695348` `success`). Subsequent commits remain queued on `dev`.
+
+## Releases #188-#193 Summary (Waves 264-269, 2026-12-31 to 2027-01-01)
+
+- [x] **Release #193 (`PR #7126`, `main` `a0cfea27`, `2027-01-01`, Wave 269):** Shipped `GET /api/v1/rate/ai-digest?format=shorts` daily short-form script pack (`#7121`, `PR #7124`, `ROADMAP.md` refresh), solid `--rate-brand` background on active `.mca` review pager chip for WCAG 2.2 AA contrast (`#5655`, `PR #7123`), `main`-only `chrome-web-store` GitHub Environment binding for CWS publishing (`#7109`, `PR #7122`), and root `pnpm.overrides` floor bumps clearing 12 of 14 transitive Dependabot alerts (`#7110`, `PR #7125`).
+- [x] **Release #192 (`PR #7120`, `main` `0762f810`, `2027-01-01`, Wave 268):** Added Playwright E2E coverage for AI Assistant composer focus, retry, and streaming while fixing a WCAG 2.2 AA `label-content-name-mismatch` on the non-compact Ask Rate AI trigger (`#7113`, `PR #7119`), deduplicated `/compare` initial URL mount (`PR #7116`), decluttered `LiveCouponsSection` and pruned dead Wave 267 locale keys (`PR #7117`), and added unit tests for `fetchAllLeaderboardHubPreviews` and `LocaleSwitcher.handleSelect` (`PR #7118`).
+- [x] **Release #191 (`PR #7111`, `main` `a87c53bd`, `2027-01-01`, Wave 267):** Defaulted bare `/compare` to `smartphones` and preserved post-URL-mount inputs (`#7101`, `PR #7108`), and decluttered `/watchlist`, `/deals`, `/leaderboard`, and `/merchants` hero and section headers (`PR #7105`, `PR #7106`, `PR #7107`).
+- [x] **Release #190 (`PR #7100`, `main` `ad3d37d7`, `2027-01-01`, Wave 266):** Hardened `/compare` category error banner and ISR URL hydration (`PR #7096`), `/deals` radar failure state and coupon validation (`PR #7097`), PDV lazy panel props (`PR #7095`), SEO `rel=nofollow` / `robots.ts` `/compare?category=` rules (`PR #7094`), and relative future test date (`PR #7099`).
+- [x] **Releases #188-#189 (`PR #7079` `3a7f2813`, `PR #7089` `86e63aa0`, `2026-12-31`, Waves 264-265):** Closed `#7037` post-Wave 81 ISR, origin transfer, and hub warm-up checks via `/deals` and `/compare` ISR (`revalidate = 600` with outage guards, `PR #7078`, `PR #7088`), `/deals` RSC radar dedupe (`PR #7087`), `/leaderboard` slim cached reads (`PR #7086`), PDV sprite and lazy-variant trim (`PR #7076`), `robots.ts` filter crawl-trap rules (`PR #7077`), and post-deploy `vi`/`en` hub warm-up extracted into cancellable `workflow_run` (`PR #7072`, `PR #7084`).
 
 ## Recent Releases (7.180 to 7.189)
 

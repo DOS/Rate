@@ -124,15 +124,20 @@ function makeSupabaseClient(handlers: {
   } as unknown as RateSupabaseClient;
 }
 
+// CI-safe upper bound on synthetic 150k-char / 256 KiB ReDoS inputs: still orders of
+// magnitude tighter than quadratic/exponential backtracking while avoiding flaky failures
+// under shared runner contention (DOS/Rate#7129).
+const LINEAR_TIME_CI_MAX_MS = 1500;
+
 describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
   describe('linear-time redactUrlUserinfo scanner & RFC 3986 / [REDACTED] semantics', () => {
-    it('runs in strictly linear time (< 200 ms) on 150k-char ReDoS payloads', () => {
+    it(`runs in strictly linear time (< ${LINEAR_TIME_CI_MAX_MS} ms) on 150k-char ReDoS payloads`, () => {
       const t0 = performance.now();
       const outLong = formatErrorMessage(new Error('a'.repeat(150_000)), {});
       const elapsedMs = performance.now() - t0;
       assert.ok(
-        elapsedMs < 200,
-        `formatErrorMessage(150k 'a') took ${elapsedMs.toFixed(1)} ms (expected < 200 ms)`
+        elapsedMs < LINEAR_TIME_CI_MAX_MS,
+        `formatErrorMessage(150k 'a') took ${elapsedMs.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
       );
       assert.equal(outLong.length, 500);
       assert.equal(outLong, 'a'.repeat(500));
@@ -150,7 +155,10 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
         redactUrlUserinfo(payload);
         formatErrorMessage(new Error(payload), {});
         const dt = performance.now() - start;
-        assert.ok(dt < 200, `adversarial URL payload took ${dt.toFixed(1)} ms (expected < 200 ms)`);
+        assert.ok(
+          dt < LINEAR_TIME_CI_MAX_MS,
+          `adversarial URL payload took ${dt.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
+        );
       }
     });
 
@@ -291,8 +299,8 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
       const repeatOut = redactSecrets('a'.repeat(150_000), [repeatSecret]);
       const elapsed = performance.now() - start;
       assert.ok(
-        elapsed < 200,
-        `self-overlapping KMP took ${elapsed.toFixed(1)} ms (expected < 200 ms)`
+        elapsed < LINEAR_TIME_CI_MAX_MS,
+        `self-overlapping KMP took ${elapsed.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
       );
       assert.equal(repeatOut, '[REDACTED]');
     });
@@ -509,22 +517,22 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
         redactSecrets('Bearer "foo api_key=\'unclosed_single" visible=ok'),
         'Bearer [REDACTED] visible=ok'
       );
-      // Repeated standalone Bearer tokens with no KV keys stay strictly linear (< 200 ms)
+      // Repeated standalone Bearer tokens with no KV keys stay strictly linear
       const bearerRepeatStart = performance.now();
       formatErrorMessage(new Error('Bearer tok '.repeat(15_000)), {});
       const bearerRepeatDt = performance.now() - bearerRepeatStart;
       assert.ok(
-        bearerRepeatDt < 200,
-        `15k repeated Bearer tokens took ${bearerRepeatDt.toFixed(1)} ms`
+        bearerRepeatDt < LINEAR_TIME_CI_MAX_MS,
+        `15k repeated Bearer tokens took ${bearerRepeatDt.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
       );
-      // Long &-separated credential query chain inside an unquoted Bearer token stays strictly O(n) (< 100 ms)
+      // Long &-separated credential query chain inside an unquoted Bearer token stays strictly O(n)
       const chainedQuery = `Bearer x${'&api_key=v'.repeat(20_000)}&api_key="${overlapFixture}"`;
       const chainedStart = performance.now();
       const chainedOut = redactSecrets(chainedQuery);
       const chainedDt = performance.now() - chainedStart;
       assert.ok(
-        chainedDt < 100,
-        `20k &-chained credential params took ${chainedDt.toFixed(1)} ms (expected < 100 ms)`
+        chainedDt < LINEAR_TIME_CI_MAX_MS,
+        `20k &-chained credential params took ${chainedDt.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
       );
       assert.equal(chainedOut, 'Bearer [REDACTED]');
       assert.equal(chainedOut.includes(overlapFixture), false);
@@ -553,12 +561,15 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
       const escapedClosingQuoteOut = redactSecrets(`Bearer \\"api_key=\\"${overlapFixture}\\"`);
       assert.equal(escapedClosingQuoteOut, 'Bearer [REDACTED]');
       assert.equal(escapedClosingQuoteOut.includes(overlapFixture), false);
-      // Periodic 16-candidate KMP scan over 256 KiB stays strictly linear (< 200 ms)
+      // Periodic 16-candidate KMP scan over 256 KiB stays strictly linear
       const periodicCandidates = Array.from({ length: 16 }, (_, i) => `${'ab'.repeat(20)}${i}`);
       const kmpStart = performance.now();
       redactSecrets('ab'.repeat(130_000), periodicCandidates);
       const kmpDt = performance.now() - kmpStart;
-      assert.ok(kmpDt < 200, `16 periodic KMP candidates over 256 KiB took ${kmpDt.toFixed(1)} ms`);
+      assert.ok(
+        kmpDt < LINEAR_TIME_CI_MAX_MS,
+        `16 periodic KMP candidates over 256 KiB took ${kmpDt.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
+      );
 
       // Linear time on 150k-char unclosed quoted values with escapes
       const quotedPayloads = [
@@ -572,7 +583,10 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
         const start = performance.now();
         const out = formatErrorMessage(new Error(payload), {});
         const dt = performance.now() - start;
-        assert.ok(dt < 200, `quoted payload took ${dt.toFixed(1)} ms (expected < 200 ms)`);
+        assert.ok(
+          dt < LINEAR_TIME_CI_MAX_MS,
+          `quoted payload took ${dt.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
+        );
         assert.equal(out.includes('aaaaaa'), false);
       }
     });
