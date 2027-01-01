@@ -3,6 +3,7 @@ import {
   isCanonicalTrayCategorySlug,
   sanitizeTraySlug,
 } from '@/components/compare/compare-tray';
+import { parseLeaderboardSegmentParam } from '@/components/leaderboard/leaderboard-url-state';
 import type { CanonicalCategorySlug } from '@/lib/canonical-category-slugs';
 import {
   isNonRetailCategoryOrEntity,
@@ -21,6 +22,10 @@ import {
   sanitizeDealsBudget,
 } from '@/lib/deals-url';
 import { isPlaceCategorySlug } from '@/lib/place-category-slugs';
+import {
+  formatVietnamDistrictLabel,
+  formatVietnamProvinceLabel,
+} from '@/lib/place-display';
 
 export type AssistantLocale = 'vi' | 'en';
 
@@ -92,6 +97,8 @@ const MAX_PATHNAME_LEN = 240;
 const MAX_TITLE_LEN = 140;
 const MAX_FILTER_ENTRIES = 8;
 const MAX_FILTER_VALUE_LEN = 80;
+const MAX_BRANDS_FILTER_VALUE_LEN = 320;
+const MAX_FILTER_SEARCH_LEN = 768;
 const MAX_TRAY_SLUGS = 4;
 
 function normalizeAssistantLocale(raw: unknown): AssistantLocale {
@@ -137,7 +144,7 @@ function sanitizePathname(raw: unknown): string {
 function sanitizeFilters(
   rawSearch: unknown
 ): Record<string, string> | undefined {
-  const cleaned = sanitizeInlineText(rawSearch, 512, false);
+  const cleaned = sanitizeInlineText(rawSearch, MAX_FILTER_SEARCH_LEN, false);
   if (!cleaned) return undefined;
   const query = cleaned.startsWith('?') ? cleaned.slice(1) : cleaned;
   if (!query) return undefined;
@@ -160,7 +167,9 @@ function sanitizeFilters(
     ) {
       continue;
     }
-    const val = sanitizeInlineText(rawVal, MAX_FILTER_VALUE_LEN, true);
+    const maxLen =
+      lowerKey === 'brands' ? MAX_BRANDS_FILTER_VALUE_LEN : MAX_FILTER_VALUE_LEN;
+    const val = sanitizeInlineText(rawVal, maxLen, true);
     if (!val) continue;
     if (!Object.hasOwn(out, lowerKey)) {
       out[lowerKey] = val;
@@ -1056,9 +1065,13 @@ function readSafeFilter(
     if (!Object.hasOwn(filters, key)) return undefined;
     const raw = filters[key];
     if (typeof raw !== 'string') return undefined;
+    const maxLen =
+      key.toLowerCase() === 'brands'
+        ? MAX_BRANDS_FILTER_VALUE_LEN
+        : MAX_FILTER_VALUE_LEN;
     const cleaned = sanitizeInlineText(
       raw.replace(PROMPT_DASH_RE, '-').replace(PROMPT_OUT_OF_10_RE, ''),
-      MAX_FILTER_VALUE_LEN,
+      maxLen,
       true
     );
     if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned.toLowerCase())) {
@@ -1287,24 +1300,31 @@ function resolvePromptFilters(
     ctx.locale
   );
   if (!budget && ctx.pageType === 'leaderboard' && !isNonRetail) {
-    const rawSegment = readSafeFilter(filters, 'segment')?.toLowerCase();
+    const rawSegment = readSafeFilter(filters, 'segment');
+    const parsedSegment = parseLeaderboardSegmentParam(rawSegment);
     if (
-      rawSegment &&
-      Object.hasOwn(PROMPT_SEGMENT_LABELS[ctx.locale], rawSegment)
+      parsedSegment !== 'all' &&
+      Object.hasOwn(PROMPT_SEGMENT_LABELS[ctx.locale], parsedSegment)
     ) {
-      budget = PROMPT_SEGMENT_LABELS[ctx.locale][rawSegment];
+      budget = PROMPT_SEGMENT_LABELS[ctx.locale][parsedSegment];
     }
   }
 
   let location: string | undefined;
   if (effectiveCategory && isPlaceCategorySlug(effectiveCategory)) {
-    const province = formatFilterEntityLabel(
-      readSafeFilter(filters, 'province')
-    );
+    const rawProvince = readSafeFilter(filters, 'province');
+    const provinceLabel = rawProvince
+      ? (formatVietnamProvinceLabel(rawProvince, ctx.locale) ??
+        formatFilterEntityLabel(rawProvince))
+      : undefined;
+    const province = formatFilterQueryTerm(provinceLabel);
     if (province) {
-      const district = formatFilterEntityLabel(
-        readSafeFilter(filters, 'district')
-      );
+      const rawDistrict = readSafeFilter(filters, 'district');
+      const districtLabel = rawDistrict
+        ? (formatVietnamDistrictLabel(rawDistrict, ctx.locale) ??
+          formatFilterEntityLabel(rawDistrict))
+        : undefined;
+      const district = formatFilterQueryTerm(districtLabel);
       location = district ? `${district}, ${province}` : province;
     }
   }

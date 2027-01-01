@@ -255,7 +255,7 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
       })
     );
     assertPromptHygiene(viPlaces, 'vi/non-retail/restaurants');
-    assert.match(viPlaces[0], /Da Nang/);
+    assert.match(viPlaces[0], /Đà Nẵng/);
     assert.match(viPlaces[2], /nhiều đánh giá nhất/);
     assert.doesNotMatch(viPlaces.join(' '), RETAIL_VI_RE);
     assert.doesNotMatch(viPlaces.join(' '), /deal thật|nên mua/i);
@@ -269,7 +269,7 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     );
     assertPromptHygiene(enDealsNonRetail, 'en/non-retail/deals');
     assert.match(enDealsNonRetail[0], /under 5M VND/);
-    assert.match(enDealsNonRetail[0], /Ha Noi/);
+    assert.match(enDealsNonRetail[0], /Hanoi/);
     assert.doesNotMatch(enDealsNonRetail.join(' '), RETAIL_EN_RE);
 
     const viLeaderboardNonRetail = getAssistantQuickPrompts(
@@ -280,7 +280,7 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
       })
     );
     assertPromptHygiene(viLeaderboardNonRetail, 'vi/non-retail/leaderboard');
-    assert.match(viLeaderboardNonRetail[0], /Ho Chi Minh/);
+    assert.match(viLeaderboardNonRetail[0], /Hồ Chí Minh|TP\.?\s?HCM/i);
     assert.match(viLeaderboardNonRetail[0], /điểm 5 sao cao nhất/);
     assert.doesNotMatch(viLeaderboardNonRetail.join(' '), RETAIL_VI_RE);
   });
@@ -606,19 +606,29 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     assertPromptHygiene(districtOnly, 'en/place/district-only');
     assert.doesNotMatch(districtOnly.join(' '), /District 1/i);
 
-    // Place category with province + district includes both.
-    const placeBoth = getAssistantQuickPrompts(
+    // Place category with province + district includes localized names.
+    const placeBothEn = getAssistantQuickPrompts(
       extractAssistantPageContext({
         pathname: '/en/dental-clinics',
-        search: '?province=ho-chi-minh&district=district-1',
+        search: '?province=ho-chi-minh&district=quan-1',
         locale: 'en',
       })
     );
-    assertPromptHygiene(placeBoth, 'en/place/province-and-district');
-    assert.match(placeBoth[0], /District 1, Ho Chi Minh/);
+    assertPromptHygiene(placeBothEn, 'en/place/province-and-district');
+    assert.match(placeBothEn[0], /District 1, Ho Chi Minh/i);
+
+    const placeBothVi = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/dental-clinics',
+        search: '?province=ho-chi-minh&district=quan-1',
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(placeBothVi, 'vi/place/province-and-district');
+    assert.match(placeBothVi[0], /Quận 1, .*Hồ Chí Minh|Quận 1, TP\.?\s?HCM/i);
   });
 
-  it('shows +N remainder when more than 2 brands are selected', () => {
+  it('shows +N remainder when more than 2 brands are selected, including lists over 80 chars', () => {
     const threeBrands = getAssistantQuickPrompts(
       extractAssistantPageContext({
         pathname: '/en/smartphones',
@@ -638,6 +648,30 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
     );
     assertPromptHygiene(fourBrandsVi, 'vi/category/4-brands');
     assert.match(fourBrandsVi[0], /Apple, Asus \+2/);
+
+    const longBrands = [
+      'Apple',
+      'Samsung',
+      'Xiaomi',
+      'OnePlus',
+      'Google Pixel',
+      'Motorola',
+      'Nothing',
+      'Realme',
+      'Honor',
+      'Huawei',
+      'Sony Xperia',
+    ].join(',');
+    assert.ok(longBrands.length > 80);
+    const over80 = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/smartphones',
+        search: `?brands=${encodeURIComponent(longBrands)}`,
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(over80, 'en/category/long-brands');
+    assert.match(over80[0], /Apple, Samsung \+9/);
   });
 
   it('supports expanded use-case presets, aliases, segment=, and saleMode=', () => {
@@ -664,25 +698,55 @@ describe('Wave 273: Filter-aware contextual quick prompts for Ask Rate AI', () =
       assert.match(prompts[0], expected, `preset=${preset}: ${prompts[0]}`);
     }
 
-    const segmentEn = getAssistantQuickPrompts(
-      extractAssistantPageContext({
-        pathname: '/en/leaderboard/smartphones',
-        search: '?segment=15to25m',
-        locale: 'en',
-      })
-    );
-    assertPromptHygiene(segmentEn, 'en/leaderboard/segment');
-    assert.match(segmentEn[0], /from 15M to 25M VND/);
+    for (const [seg, expected] of [
+      ['budget', /under 15M VND/],
+      ['mid', /from 15M to 25M VND/],
+      ['flagship', /over 25M VND/],
+      ['15to25m', /from 15M to 25M VND/],
+    ] as const) {
+      const prompts = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: '/en/leaderboard/smartphones',
+          search: `?segment=${seg}`,
+          locale: 'en',
+        })
+      );
+      assertPromptHygiene(prompts, `en/leaderboard/segment=${seg}`);
+      assert.match(prompts[0], expected);
+    }
 
-    const segmentVi = getAssistantQuickPrompts(
-      extractAssistantPageContext({
-        pathname: '/vi/leaderboard/smartphones',
-        search: '?segment=under15m',
-        locale: 'vi',
+    for (const [seg, expected] of [
+      ['budget', /dưới 15 triệu/],
+      ['mid', /từ 15 đến 25 triệu/],
+      ['flagship', /trên 25 triệu/],
+      ['under15m', /dưới 15 triệu/],
+    ] as const) {
+      const prompts = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: '/vi/leaderboard/smartphones',
+          search: `?segment=${seg}`,
+          locale: 'vi',
+        })
+      );
+      assertPromptHygiene(prompts, `vi/leaderboard/segment=${seg}`);
+      assert.match(prompts[0], expected);
+    }
+
+    assert.deepEqual(
+      getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: '/en/leaderboard/smartphones',
+          search: '?segment=all',
+          locale: 'en',
+        })
+      ),
+      getAssistantQuickPrompts({
+        pageType: 'leaderboard',
+        locale: 'en',
+        pathname: '/leaderboard/smartphones',
+        category: 'smartphones',
       })
     );
-    assertPromptHygiene(segmentVi, 'vi/leaderboard/segment');
-    assert.match(segmentVi[0], /dưới 15 triệu/);
 
     const saleModeEn = getAssistantQuickPrompts(
       extractAssistantPageContext({
