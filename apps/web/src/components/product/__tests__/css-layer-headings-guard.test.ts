@@ -5,6 +5,10 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
+const leaderboardCssPath = join(
+  here,
+  '../../leaderboard/LeaderboardExplorer.module.css'
+);
 const specsCssPath = join(here, '../SpecsSection.module.css');
 const merchantCssPath = join(
   here,
@@ -396,5 +400,48 @@ describe('CSS @layer components heading cascade guard (DOS/Rate#7158)', () => {
     assert.match(specsH3Desktop.body, /padding:\s*10px 12px 10px 0;/);
     assert.match(specsH3Desktop.body, /border-radius:\s*0;/);
     assert.match(specsH3Desktop.body, /background:\s*transparent;/);
+  });
+
+  it('keeps .hubCardTitle out of @layer components in LeaderboardExplorer.module.css (DOS/Rate#7165)', () => {
+    const rawCss = readFileSync(leaderboardCssPath, 'utf8');
+    assert.equal(/[\u2013\u2014]/.test(rawCss), false, 'no em/en-dashes');
+
+    const hits = findBareHeadingSelectorsInLayer(rawCss);
+    assert.deepEqual(
+      hits,
+      [],
+      `LeaderboardExplorer.module.css must not nest bare h1-h6 selectors inside @layer components: ${hits.join(', ')}`
+    );
+
+    const { insideBlocks, outside } = splitLayerComponents(rawCss);
+    assert.match(
+      insideBlocks.join('\n'),
+      /\.hubCard\s*\{/,
+      'non-heading rules must stay inside @layer components'
+    );
+
+    const insideHubCardTitle = insideBlocks.flatMap((block) =>
+      collectStyleRules(block).filter((rule) =>
+        splitSelectorList(rule.selector).some((part) =>
+          /\.hubCardTitle(?=[\s>+~).:#[]|$)/.test(part)
+        )
+      )
+    );
+    assert.deepEqual(
+      insideHubCardTitle,
+      [],
+      '.hubCardTitle must not be declared inside @layer components'
+    );
+
+    const hubCardTitle = findOutsideRule(outside, '.hubCardTitle');
+    assert.match(hubCardTitle.body, /margin:\s*0\s*!important;/);
+    assert.match(hubCardTitle.body, /display:\s*inline-flex;/);
+    assert.match(hubCardTitle.body, /align-items:\s*center;/);
+    assert.match(hubCardTitle.body, /gap:\s*8px;/);
+    assert.match(hubCardTitle.body, /font-weight:\s*800;/);
+    assert.match(hubCardTitle.body, /font-size:\s*15\.5px;/);
+    assert.match(hubCardTitle.body, /line-height:\s*1\.3;/);
+    assert.match(hubCardTitle.body, /color:\s*var\(--rate-fg-primary\);/);
+    assert.match(hubCardTitle.body, /min-width:\s*0;/);
   });
 });
