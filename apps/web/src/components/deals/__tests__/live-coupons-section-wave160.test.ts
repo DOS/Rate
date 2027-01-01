@@ -1031,6 +1031,14 @@ describe('LiveCouponsSection Wave 160 SSR parity, hostile prop safety, and sourc
     assert.equal(src.includes('safeExternalHttpUrl'), true);
     assert.equal(src.includes('text-[12px] text-fg-secondary'), true);
     assert.equal(src.includes('text-fg-muted'), false);
+    assert.equal(src.includes('rate-eyebrow'), false);
+    assert.equal(src.includes('couponsEyebrow'), false);
+    const facadeSrc = readFileSync(
+      join(HERE, '..', 'LiveCouponsSsrFacade.tsx'),
+      'utf8'
+    );
+    assert.equal(facadeSrc.includes('rate-eyebrow'), false);
+    assert.equal(facadeSrc.includes('couponsEyebrow'), false);
     assert.equal(
       src.includes('rel="noopener noreferrer nofollow sponsored"'),
       true

@@ -353,6 +353,12 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
       false,
       'LiveCouponsSection.tsx must not use text-fg-muted on bg-elevated surfaces'
     );
+    assert.equal(
+      couponsSrc.includes('rate-eyebrow') ||
+        couponsSrc.includes('couponsEyebrow'),
+      false,
+      'LiveCouponsSection.tsx must not render redundant stacked couponsEyebrow (#7114)'
+    );
     assert.ok(
       couponsSrc.includes('text-[12px] text-fg-secondary'),
       'coupon expiry date must use text-fg-secondary for >= 4.5:1 light-mode contrast'
