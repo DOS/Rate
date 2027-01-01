@@ -2942,7 +2942,7 @@ export default function MerchantDirectoryExplorer({
               className={cn(
                 scrollStyles.scrollFadeX,
                 scrollStyles.scrollFadeRail,
-                'flex w-full min-w-0 flex-1 flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:thin]'
+                'flex w-full min-w-0 flex-1 flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
               )}
               role="group"
               aria-label={labels.platformFilterAria}
