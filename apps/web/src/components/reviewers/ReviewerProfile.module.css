@@ -667,8 +667,8 @@
   }
 
   .btnPrimary:hover:not(:disabled) {
-    filter: brightness(1.06);
-    background: var(--rate-brand, #ff2e29);
+    background: var(--rate-brand-hover, #b42828);
+    border-color: var(--rate-brand-hover, #b42828);
   }
 
   .btnGood {

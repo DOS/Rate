@@ -511,8 +511,9 @@
 
 .btnPrimary:hover,
 .btnPrimary:focus {
+  background: var(--rate-brand-hover, #b42828);
+  border-color: var(--rate-brand-hover, #b42828);
   color: var(--rate-brand-fg, #ffffff);
-  filter: brightness(1.06);
 }
 
 .btnFull {
