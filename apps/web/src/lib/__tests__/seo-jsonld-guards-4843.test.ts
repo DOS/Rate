@@ -701,12 +701,15 @@ describe('JSON-LD Brand, variantless ProductGroup, and lodging starRating guards
   });
 
   it('preserves valid single-object ProductGroup.hasVariant as a normalized array while downgrading invalid single-object hasVariant (DOS/Rate#4851)', () => {
+    const futureValidUntil = new Date(Date.now() + 90 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
     // 1. Valid single-object Product in hasVariant preserves ProductGroup and normalizes to a 1-element array.
     const singleVariantDoc = buildProductDetailJsonLd({
       canonicalUrl: `${SITE_URL}/smartphones/apple-iphone-17`,
       locale: 'en',
       name: 'Apple iPhone 17',
-      defaultOfferPriceValidUntil: '2026-12-31',
+      defaultOfferPriceValidUntil: futureValidUntil,
       entityNode: {
         '@type': 'ProductGroup',
         name: 'Apple iPhone 17',
@@ -753,7 +756,7 @@ describe('JSON-LD Brand, variantless ProductGroup, and lodging starRating guards
     assert.equal('brand' in variants[0]!, false);
     assert.equal(
       (variants[0]!.offers as Record<string, unknown>).priceValidUntil,
-      '2026-12-31'
+      futureValidUntil
     );
 
     // 2. Invalid or hostile single-object hasVariant still downgrades ProductGroup cleanly to Product.
