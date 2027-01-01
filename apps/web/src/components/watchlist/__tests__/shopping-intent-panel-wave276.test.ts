@@ -675,4 +675,131 @@ describe('ShoppingIntentPanel Wave 276 (DOS/Rate#7171)', () => {
       );
     });
   });
+
+  describe('Wave 281 saved intent card header and actions layout (DOS/Rate#7206)', () => {
+    it('stacks the full-width query header above a two-group wrapping action bar with all 6 buttons intact', () => {
+      const saved = makeSavedIntent({
+        id: 'intent-card-layout',
+        query:
+          'Thin OLED laptop 16GB RAM 512GB SSD under 25M VND from official mall',
+      });
+      const wsMessages = pickClientMessages(localeCatalogs.en, 'watchlist');
+      const html = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: mockRouter },
+          React.createElement(
+            IntlProvider,
+            {
+              locale: 'en',
+              timeZone: 'Asia/Ho_Chi_Minh',
+              messages: wsMessages,
+            },
+            React.createElement(ShoppingIntentPanel, {
+              locale: 'en',
+              initialSavedIntents: [saved],
+            })
+          )
+        )
+      );
+
+      const headerMatch = html.match(
+        /<div\b[^>]*data-testid="shopping-intent-saved-header"[^>]*>/
+      );
+      assert.ok(
+        headerMatch,
+        'Expected rendered div for shopping-intent-saved-header'
+      );
+      const headerClass = headerMatch[0].match(/class="([^"]*)"/)?.[1] ?? '';
+      assert.ok(
+        headerClass.includes('flex-col'),
+        'shopping-intent-saved-header must stack with flex-col'
+      );
+      assert.ok(
+        !headerClass.includes('sm:flex-row'),
+        'shopping-intent-saved-header must not switch to sm:flex-row'
+      );
+
+      const actionsStart = html.indexOf(
+        'data-testid="shopping-intent-saved-actions"'
+      );
+      assert.ok(
+        actionsStart >= 0,
+        'Expected rendered div for shopping-intent-saved-actions'
+      );
+      const actionsTagMatch = html.match(
+        /<div\b[^>]*data-testid="shopping-intent-saved-actions"[^>]*>/
+      );
+      assert.ok(actionsTagMatch);
+      const actionsClass =
+        actionsTagMatch[0].match(/class="([^"]*)"/)?.[1] ?? '';
+      assert.ok(
+        actionsClass.includes('flex-wrap'),
+        'shopping-intent-saved-actions must wrap cleanly with flex-wrap'
+      );
+      assert.ok(
+        !actionsClass.includes('shrink-0'),
+        'shopping-intent-saved-actions must not force shrink-0'
+      );
+      assert.ok(
+        actionsClass.includes(
+          'border-t-[1px] border-solid border-border-subtle'
+        ),
+        'shopping-intent-saved-actions must render the top divider using the repo border convention'
+      );
+
+      const actionsEnd = html.indexOf('</li>', actionsStart);
+      assert.ok(
+        actionsEnd > actionsStart,
+        'Expected closing </li> for saved item'
+      );
+      const actionsSlice = html.slice(actionsStart, actionsEnd);
+      const buttonGroupMatches = actionsSlice.match(
+        /<div class="flex flex-wrap items-center gap-\[8px\]">/g
+      );
+      assert.equal(
+        buttonGroupMatches?.length,
+        2,
+        'Expected two grouped flex containers inside shopping-intent-saved-actions'
+      );
+
+      const expectedTestIdsInOrder = [
+        'shopping-intent-expand-deals-btn',
+        'shopping-intent-refresh-saved-btn',
+        'shopping-intent-toggle-alerts-btn',
+        'shopping-intent-toggle-pause-btn',
+        'shopping-intent-edit-saved-btn',
+        'shopping-intent-remove-saved-btn',
+      ];
+      let lastIdx = -1;
+      for (const testId of expectedTestIdsInOrder) {
+        const idx = actionsSlice.indexOf(`data-testid="${testId}"`);
+        assert.ok(idx >= 0, `Expected ${testId} inside saved actions bar`);
+        assert.ok(
+          idx > lastIdx,
+          `Expected ${testId} to preserve left-to-right group ordering`
+        );
+        lastIdx = idx;
+      }
+
+      const secondGroupIdx = actionsSlice.indexOf(
+        '<div class="flex flex-wrap items-center gap-[8px]">',
+        actionsSlice.indexOf(
+          '<div class="flex flex-wrap items-center gap-[8px]">'
+        ) + 1
+      );
+      assert.ok(
+        actionsSlice.indexOf(
+          'data-testid="shopping-intent-refresh-saved-btn"'
+        ) < secondGroupIdx,
+        'Refresh button must sit in the primary left group'
+      );
+      assert.ok(
+        actionsSlice.indexOf(
+          'data-testid="shopping-intent-toggle-alerts-btn"'
+        ) > secondGroupIdx,
+        'Alerts button must sit in the management right group'
+      );
+    });
+  });
 });
