@@ -382,6 +382,19 @@ describe('mcp-insights highlight outage guards (DOS/Rate#4954)', () => {
 
 describe('business-claim 5xx and malformed envelope guards (DOS/Rate#4954)', () => {
   it('throws RateDataUnavailableError from uncached reader on error-less 5xx and malformed envelopes', async () => {
+    const claimId = '71487148-7148-4148-8148-714871487148';
+    const validAdmin = makeChainClient(() => ({
+      data: [
+        {
+          id: claimId,
+          status: 'verified',
+          verified_at: '2026-12-19T00:00:00Z',
+          updated_at: '2026-12-20T00:00:00Z',
+        },
+      ],
+      error: null,
+    }));
+
     for (const badRes of [
       null,
       undefined,
@@ -394,7 +407,11 @@ describe('business-claim 5xx and malformed envelope guards (DOS/Rate#4954)', () 
     ]) {
       const client = makeChainClient(() => badRes);
       await assert.rejects(
-        () => readMerchantBusinessClaimUncached(MERCHANT_ID, { client }),
+        () =>
+          readMerchantBusinessClaimUncached(MERCHANT_ID, {
+            adminClient: validAdmin,
+            client,
+          }),
         RateDataUnavailableError
       );
     }
@@ -405,6 +422,7 @@ describe('business-claim 5xx and malformed envelope guards (DOS/Rate#4954)', () 
     }));
     assert.equal(
       await readMerchantBusinessClaimUncached(MERCHANT_ID, {
+        adminClient: unclaimedClient,
         client: unclaimedClient,
       }),
       null
@@ -413,8 +431,10 @@ describe('business-claim 5xx and malformed envelope guards (DOS/Rate#4954)', () 
     const claimedClient = makeChainClient(() => ({
       data: [
         {
+          claim_id: claimId,
           status: 'active',
-          plan_tier: 'enterprise',
+          tier: 'enterprise',
+          verified_badge: true,
           updated_at: '2026-12-20T00:00:00Z',
         },
       ],
@@ -422,6 +442,7 @@ describe('business-claim 5xx and malformed envelope guards (DOS/Rate#4954)', () 
     }));
     assert.deepEqual(
       await readMerchantBusinessClaimUncached(MERCHANT_ID, {
+        adminClient: validAdmin,
         client: claimedClient,
       }),
       {
