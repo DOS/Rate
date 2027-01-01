@@ -4,7 +4,6 @@
 @layer components {
   .gs,
   .gs > div,
-  .gs > div > h3,
   .gs dl,
   .gs dl > div,
   .gs dt,
@@ -34,19 +33,6 @@
     border-bottom: 1px solid var(--rate-border-subtle);
   }
 
-  .gs > div > h3 {
-    margin: 8px 0 4px;
-    padding: 6px 10px;
-    border-radius: 6px;
-    background: var(--rate-bg-elevated);
-    font-size: 0.75rem;
-    line-height: 1.35;
-    font-weight: 800;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--rate-ink-primary);
-  }
-
   .gs dl,
   .gs dt,
   .gs dd {
@@ -66,7 +52,6 @@
     border-bottom: 0;
   }
 
-  .gs > div > h3,
   .gs dt,
   .gs dd {
     overflow-wrap: anywhere;
@@ -116,13 +101,6 @@
       grid-template-columns: 150px minmax(0, 1fr);
     }
 
-    .gs > div > h3 {
-      margin: 0;
-      padding: 10px 12px 10px 0;
-      border-radius: 0;
-      background: transparent;
-    }
-
     .gs dl > div {
       grid-template-columns: 180px minmax(0, 1fr);
       gap: 12px;
@@ -152,5 +130,32 @@
 
   .ct > a[data-slot='link']:hover {
     text-decoration: underline;
+  }
+}
+
+/* Unlayered cascade guard (DOS/Rate#7158): keep .gs > div > h3 outside
+   @layer components so unlayered legacy style.scss h3 rules cannot override
+   color, font-weight, or letter-spacing. */
+.gs > div > h3 {
+  min-width: 0;
+  margin: 8px 0 4px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--rate-bg-elevated);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--rate-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 768px) {
+  .gs > div > h3 {
+    margin: 0;
+    padding: 10px 12px 10px 0;
+    border-radius: 0;
+    background: transparent;
   }
 }
