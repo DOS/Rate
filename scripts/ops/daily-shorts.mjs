@@ -886,6 +886,13 @@ export function parseCliArgs(argv, deps = {}) {
     };
   }
 
+  if (limit !== undefined && minScripts > limit) {
+    return {
+      ok: false,
+      error: `--min-scripts (${minScripts}) must not exceed --limit (${limit})`,
+    };
+  }
+
   if (!ALLOWED_OUT_FORMAT_SET.has(values['out-format'])) {
     return {
       ok: false,
@@ -967,6 +974,17 @@ export async function runDailyShorts(options, deps = {}) {
       };
     }
     minScripts = parsedMinScripts;
+  }
+
+  const parsedLimit =
+    options?.limit !== undefined && options?.limit !== null
+      ? parseBoundedInt(options.limit, MIN_LIMIT, MAX_LIMIT)
+      : undefined;
+  if (parsedLimit !== undefined && minScripts > parsedLimit) {
+    return {
+      exitCode: 2,
+      error: `--min-scripts (${minScripts}) must not exceed --limit (${parsedLimit})`,
+    };
   }
 
   const outFormat = options?.outFormat ?? DEFAULT_OUT_FORMAT;
