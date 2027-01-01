@@ -636,10 +636,10 @@ async function runPart03() {
     '  ✅ [50/51] Dependabot Alert #722 Override, env.mjs Prod Fallback Removal (T13), .nvmrc & CI Least-Privilege Permissions (#172) passed'
   );
 
-  // 51. Issue #173: js-yaml>=4.1.1 override eliminates sprintf-js (#724) & all Client Components in src/components/** import @/lib/rate-domain instead of @/lib/rate-api (Audit T12)
+  // 51. Issue #173 (raised to ^4.3.3 in #7110): js-yaml>=4.3.3 override eliminates sprintf-js (#724) and clears high alert #788 & all Client Components in src/components/** import @/lib/rate-domain instead of @/lib/rate-api (Audit T12)
   assert.ok(
-    rootPkgSrc172.includes('"js-yaml@<4.1.0": "^4.1.1"'),
-    'root package.json must override js-yaml@<4.1.0 to ^4.1.1 to eliminate sprintf-js (#173)'
+    rootPkgSrc172.includes('"js-yaml@<4.3.3": "^4.3.3"'),
+    'root package.json must override js-yaml@<4.3.3 to ^4.3.3 to eliminate sprintf-js (#173) and clear high alert #788 (#7110)'
   );
 
   assert.ok(
