@@ -49,7 +49,7 @@ export const AI_DIGEST_DEFAULT_MIN_TRUST = 0;
 export const AI_DIGEST_PLATFORMS = EXTENSION_MARKETPLACES;
 export type AiDigestPlatform = ExtensionMarketplace | 'all';
 
-export const AI_DIGEST_FORMATS = ['json', 'markdown'] as const;
+export const AI_DIGEST_FORMATS = ['json', 'markdown', 'shorts'] as const;
 export type AiDigestFormat = (typeof AI_DIGEST_FORMATS)[number];
 
 export const AI_DIGEST_LOCALES = ['vi', 'en'] as const;
@@ -345,7 +345,7 @@ export function sanitizeExternalOfferUrl(rawUrl: unknown): string | null {
   return out;
 }
 
-/** Strict parser for `format=json|markdown` (defaults to `json`). */
+/** Strict parser for `format=json|markdown|shorts` (defaults to `json`). */
 export function parseAiDigestFormatStrict(
   raw: string | undefined
 ): AiDigestFormat | null {
