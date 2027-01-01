@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import {
   mkdtempSync,
   readFileSync,
@@ -204,7 +205,9 @@ test('validateDailyShortsPack rejects /10, thang 10, en/em-dashes, invalid bound
 
   const modelNumberWithScore = makeValidPack();
   modelNumberWithScore.scripts[0].title = 'Philips AC0650/10 9/10';
-  assert.equal(validateDailyShortsPack(modelNumberWithScore).ok, false);
+  const modelNumberWithScoreRes = validateDailyShortsPack(modelNumberWithScore);
+  assert.equal(modelNumberWithScoreRes.ok, false);
+  assert.match(modelNumberWithScoreRes.errors.join('; '), /\/10/);
 
   // Dates like 20/100 are not /10 ratings
   const withSlash100 = makeValidPack();
@@ -527,4 +530,151 @@ test('parseCliArgs and CLI exit code 2 on invalid arguments', () => {
     JSON.parse(dryOut).url,
     'https://rate.vn/api/v1/rate/ai-digest?format=shorts&locale=vi'
   );
+});
+
+test('validateDailyShortsPack and CLI skip standalone N/10 sibling script with stderr warning while keeping valid scripts and hard-failing non-recoverable errors', async () => {
+  const validSibling = makeValidPack().scripts[0];
+  const rcScript = {
+    ...makeValidPack().scripts[0],
+    id: 'short:price_check:rc-1',
+    verdictType: 'price_check',
+    title: 'Model 1/10 RC',
+    hook: 'Check price for Model 1/10 RC today.',
+    productSlug: 'model-1-10-rc',
+    canonicalUrl: 'https://rate.vn/toys/model-1-10-rc',
+  };
+  const mixedPack = makeValidPack({
+    scripts: [rcScript, validSibling],
+  });
+
+  const validation = validateDailyShortsPack(mixedPack);
+  assert.equal(validation.ok, true);
+  assert.equal(validation.pack.scripts.length, 1);
+  assert.equal(validation.pack.scripts[0].id, validSibling.id);
+  assert.equal(validation.warnings.length, 1);
+  assert.match(validation.warnings[0], /short:price_check:rc-1/);
+  assert.match(validation.warnings[0], /\/10/);
+
+  const runRes = await runDailyShorts(
+    {
+      baseUrl: 'https://rate.vn',
+      locale: 'vi',
+      outFormat: 'json',
+      timeoutS: 10,
+    },
+    {
+      fetchImpl: async () => makeJsonResponse(mixedPack),
+    }
+  );
+  assert.equal(runRes.exitCode, 0);
+  assert.equal(JSON.parse(runRes.output).scripts.length, 1);
+  assert.equal(runRes.warnings?.length, 1);
+
+  // Non-recoverable error on a script that also has standalone 1/10 must still fail hard.
+  const rcWithEmDash = makeValidPack({
+    scripts: [
+      { ...rcScript, hook: 'Model 1/10 RC \u2014 bad dash.' },
+      validSibling,
+    ],
+  });
+  assert.equal(validateDailyShortsPack(rcWithEmDash).ok, false);
+
+  const rcWithLabeledScore = makeValidPack({
+    scripts: [
+      { ...rcScript, hook: 'Model 1/10 RC rating: 8/10.' },
+      validSibling,
+    ],
+  });
+  assert.equal(validateDailyShortsPack(rcWithLabeledScore).ok, false);
+
+  const rcWithBadDuration = makeValidPack({
+    scripts: [{ ...rcScript, durationSec: 12 }, validSibling],
+  });
+  assert.equal(validateDailyShortsPack(rcWithBadDuration).ok, false);
+
+  const rcWithBadUrl = makeValidPack({
+    scripts: [
+      { ...rcScript, canonicalUrl: 'https://evil.example/toys/rc' },
+      validSibling,
+    ],
+  });
+  assert.equal(validateDailyShortsPack(rcWithBadUrl).ok, false);
+
+  const rcWithThang10 = makeValidPack({
+    scripts: [{ ...rcScript, cta: 'Xem thang điểm 10 ngay.' }, validSibling],
+  });
+  assert.equal(validateDailyShortsPack(rcWithThang10).ok, false);
+
+  // If every script in a non-empty pack fails standalone /10, fail hard without writing --out.
+  const allRcDir = mkdtempSync(join(tmpdir(), 'rate-daily-shorts-all-rc-'));
+  try {
+    const outFile = join(allRcDir, 'existing.json');
+    writeFileSync(outFile, '{"keep":true}\n', 'utf8');
+    const allRcRes = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'json',
+        timeoutS: 10,
+        out: 'existing.json',
+      },
+      {
+        cwd: allRcDir,
+        fetchImpl: async () =>
+          makeJsonResponse(makeValidPack({ scripts: [rcScript] })),
+      }
+    );
+    assert.equal(allRcRes.exitCode, 1);
+    assert.match(allRcRes.error, /\/10/);
+    assert.equal(readFileSync(outFile, 'utf8'), '{"keep":true}\n');
+  } finally {
+    rmSync(allRcDir, { recursive: true, force: true });
+  }
+
+  // End-to-end CLI check: stdout has clean JSON with only valid sibling; stderr has concise warning.
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(mixedPack));
+  });
+  await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  try {
+    const addr = server.address();
+    const child = await new Promise((resolveChild, rejectChild) => {
+      const proc = spawn(
+        process.execPath,
+        [
+          SCRIPT_PATH,
+          '--base-url',
+          `http://127.0.0.1:${addr.port}`,
+          '--locale',
+          'vi',
+          '--out-format',
+          'json',
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      let stdout = '';
+      let stderr = '';
+      proc.stdout.setEncoding('utf8');
+      proc.stderr.setEncoding('utf8');
+      proc.stdout.on('data', (chunk) => {
+        stdout += chunk;
+      });
+      proc.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      proc.on('error', rejectChild);
+      proc.on('close', (status) => {
+        resolveChild({ status, stdout, stderr });
+      });
+    });
+    assert.equal(child.status, 0);
+    const parsedOut = JSON.parse(child.stdout);
+    assert.equal(parsedOut.scripts.length, 1);
+    assert.equal(parsedOut.scripts[0].id, validSibling.id);
+    assert.match(child.stderr, /Skipped scripts\[0\] \(short:price_check:rc-1\)/);
+    assert.match(child.stderr, /standalone \/10/);
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
 });
