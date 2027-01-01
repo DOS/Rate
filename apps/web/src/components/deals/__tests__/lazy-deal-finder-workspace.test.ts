@@ -397,7 +397,9 @@ describe('DealFinderSsrFacade & LazyDealFinderWorkspace static source guards', (
     assert.equal(pageSrc.includes('<IntentLink href="/leaderboard">'), true);
     assert.equal(pageSrc.includes("from '@/lib/navigation'"), false);
     assert.equal(pageSrc.includes('<Link'), false);
-    assert.equal(pageSrc.includes('min-h-[3em]'), true);
+    assert.equal(pageSrc.includes('data-testid="deals-hero-subtitle"'), true);
+    assert.equal(pageSrc.includes('min-h-[3em]'), false);
+    assert.equal(pageSrc.includes('rate-eyebrow'), false);
     assert.equal(pageSrc.includes('xl:flex-row'), true);
     assert.equal(
       pageSrc.includes('export async function generateMetadata'),
