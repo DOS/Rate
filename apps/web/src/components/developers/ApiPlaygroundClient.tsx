@@ -717,7 +717,7 @@ function isLosslessBoundedJsonSource(
   return true;
 }
 
-function isMarkdownPlaygroundPath(safePath: string): boolean {
+export function isMarkdownPlaygroundPath(safePath: string): boolean {
   try {
     const parsed = new URL(safePath, 'https://rate.vn');
     if (parsed.pathname === '/api/v1/rate/markdown') return true;
@@ -2922,6 +2922,13 @@ export default function ApiPlaygroundClient({
           title: t('pgPreset20Title'),
           path: '/api/v1/rate/ai-digest?format=markdown&category=smartphones&limit=5&locale=en',
           description: t('pgPreset20Desc'),
+        },
+        {
+          id: 'ai-digest-shorts',
+          method: 'GET',
+          title: t('pgPreset31Title'),
+          path: '/api/v1/rate/ai-digest?format=shorts&limit=3&locale=vi',
+          description: t('pgPreset31Desc'),
         },
         {
           id: 'intent-parse',

@@ -293,14 +293,15 @@ describe('refresh-google-place-ids Wave 189 hardening (DOS/Rate#5922)', () => {
         '[REDACTED][REDACTED]'
       );
 
-      // Repetitive 4,000-char secret against 150k-char input runs in strictly linear time
-      const repeatSecret = 'a'.repeat(4000);
+      // 16 periodic 4 KiB candidate secrets against 256 KiB input run in strictly linear time (#5927)
+      const haystack = 'a'.repeat(256 * 1024);
+      const periodicCandidates = Array.from({ length: 16 }, (_, idx) => 'a'.repeat(4096 - idx));
       const start = performance.now();
-      const repeatOut = redactSecrets('a'.repeat(150_000), [repeatSecret]);
+      const repeatOut = redactSecrets(haystack, periodicCandidates);
       const elapsed = performance.now() - start;
       assert.ok(
         elapsed < LINEAR_TIME_CI_MAX_MS,
-        `self-overlapping KMP took ${elapsed.toFixed(1)} ms (expected < ${LINEAR_TIME_CI_MAX_MS} ms)`
+        `expected KMP candidate scan < ${LINEAR_TIME_CI_MAX_MS} ms on 16x4KiB periodic candidates over 256 KiB, took ${elapsed.toFixed(2)} ms`
       );
       assert.equal(repeatOut, '[REDACTED]');
     });
