@@ -6,7 +6,8 @@
 //
 //   node scripts/ops/daily-shorts.mjs [--base-url https://rate.vn]
 //     [--locale vi|en] [--category <slug>] [--limit 1..20]
-//     [--out-format md|json] [--timeout 20] [--out <path>] [--dry-run]
+//     [--min-scripts 0..20] [--out-format md|json] [--timeout 20]
+//     [--out <path>] [--dry-run]
 //
 // Safety:
 // - Read-only plain GET request only, redirect: 'manual', credentials omitted.
@@ -49,6 +50,9 @@ export const DEFAULT_TIMEOUT_S = 20;
 export const MAX_TIMEOUT_S = 120;
 export const MIN_LIMIT = 1;
 export const MAX_LIMIT = 20;
+export const DEFAULT_MIN_SCRIPTS = 0;
+export const MIN_MIN_SCRIPTS = 0;
+export const MAX_MIN_SCRIPTS = MAX_LIMIT;
 export const MIN_DURATION_SEC = 30;
 export const MAX_DURATION_SEC = 45;
 export const MAX_CATEGORY_LENGTH = 64;
@@ -161,22 +165,23 @@ function isValidIsoDate(value) {
   return Number.isFinite(Date.parse(value));
 }
 
-function isSafeCanonicalUrl(raw, allowedOrigin) {
-  if (!isNonEmptyCleanString(raw) || /\s/.test(raw)) return false;
+function normalizeSafeCanonicalUrl(raw, allowedOrigin) {
+  if (!isNonEmptyCleanString(raw) || /\s/.test(raw)) return null;
   let parsed;
   try {
     parsed = new URL(raw);
   } catch {
-    return false;
+    return null;
   }
-  if (parsed.username || parsed.password) return false;
+  if (parsed.username || parsed.password) return null;
   if (parsed.origin === CANONICAL_RATE_ORIGIN && parsed.protocol === 'https:') {
-    return true;
+    return parsed.href;
   }
   if (allowedOrigin && parsed.origin === allowedOrigin) {
-    return parseBaseUrl(parsed.href) !== null;
+    const safe = parseBaseUrl(parsed.href);
+    return safe ? safe.href : null;
   }
-  return false;
+  return null;
 }
 
 function findUnsafePrototypeKey(value, path = '$', seen = new WeakSet()) {
@@ -479,6 +484,16 @@ export function validateDailyShortsPack(payload, options = {}) {
     };
   }
 
+  const hasExpectedLocale =
+    options?.expectedLocale !== undefined && options?.expectedLocale !== null;
+  if (
+    hasExpectedLocale &&
+    (typeof options.expectedLocale !== 'string' ||
+      !ALLOWED_LOCALE_SET.has(options.expectedLocale))
+  ) {
+    errors.push('expectedLocale must be "vi" or "en" when provided');
+  }
+
   if (payload.format !== 'shorts') {
     errors.push('format must equal "shorts"');
   }
@@ -490,6 +505,14 @@ export function validateDailyShortsPack(payload, options = {}) {
     !ALLOWED_LOCALE_SET.has(payload.locale)
   ) {
     errors.push('locale must be "vi" or "en"');
+  } else if (
+    hasExpectedLocale &&
+    ALLOWED_LOCALE_SET.has(options.expectedLocale) &&
+    payload.locale !== options.expectedLocale
+  ) {
+    errors.push(
+      `locale mismatch: expected "${options.expectedLocale}", got "${payload.locale}"`
+    );
   }
   if (payload.schemaVersion !== undefined) {
     if (!isNonEmptyCleanString(payload.schemaVersion)) {
@@ -512,11 +535,17 @@ export function validateDailyShortsPack(payload, options = {}) {
       checkNoEmEnDash(payload.comparisonScope, 'comparisonScope', errors);
     }
   }
-  if (
-    payload.canonicalUrl !== undefined &&
-    !isSafeCanonicalUrl(payload.canonicalUrl, rawAllowedOrigin)
-  ) {
-    errors.push('canonicalUrl must be a valid https://rate.vn URL');
+  let normalizedPackCanonicalUrl = `${CANONICAL_RATE_ORIGIN}/deals`;
+  if (payload.canonicalUrl !== undefined) {
+    const checkedPackUrl = normalizeSafeCanonicalUrl(
+      payload.canonicalUrl,
+      rawAllowedOrigin
+    );
+    if (!checkedPackUrl) {
+      errors.push('canonicalUrl must be a valid https://rate.vn URL');
+    } else {
+      normalizedPackCanonicalUrl = checkedPackUrl;
+    }
   }
 
   if (!Array.isArray(payload.scripts)) {
@@ -581,7 +610,11 @@ export function validateDailyShortsPack(payload, options = {}) {
       }
     }
 
-    if (!isSafeCanonicalUrl(script.canonicalUrl, rawAllowedOrigin)) {
+    const normalizedScriptCanonicalUrl = normalizeSafeCanonicalUrl(
+      script.canonicalUrl,
+      rawAllowedOrigin
+    );
+    if (!normalizedScriptCanonicalUrl) {
       scriptErrors.push(
         `${prefix}.canonicalUrl must be a valid https://rate.vn URL`
       );
@@ -675,7 +708,7 @@ export function validateDailyShortsPack(payload, options = {}) {
       hashtags: normalizedHashtags,
       productSlug:
         typeof script.productSlug === 'string' ? script.productSlug.trim() : '',
-      canonicalUrl: script.canonicalUrl,
+      canonicalUrl: normalizedScriptCanonicalUrl,
       observedAt:
         script.observedAt === undefined ? null : script.observedAt,
     });
@@ -708,10 +741,7 @@ export function validateDailyShortsPack(payload, options = {}) {
       typeof payload.comparisonScope === 'string'
         ? payload.comparisonScope.trim()
         : 'current_market_offers',
-    canonicalUrl:
-      typeof payload.canonicalUrl === 'string'
-        ? payload.canonicalUrl
-        : `${CANONICAL_RATE_ORIGIN}/deals`,
+    canonicalUrl: normalizedPackCanonicalUrl,
     scripts: normalizedScripts,
   };
 
@@ -741,7 +771,7 @@ export function formatDailyShortsMarkdown(pack) {
     lines.push(
       isEn
         ? 'No daily short scripts available for the selected filters.'
-        : 'Chua co kich ban short nao phu hop voi bo loc hien tai.'
+        : 'Không có kịch bản ngắn nào phù hợp.'
     );
     lines.push('');
     return lines.join('\n');
@@ -795,6 +825,7 @@ export function parseCliArgs(argv, deps = {}) {
         locale: { type: 'string', default: DEFAULT_LOCALE },
         category: { type: 'string' },
         limit: { type: 'string' },
+        'min-scripts': { type: 'string', default: String(DEFAULT_MIN_SCRIPTS) },
         'out-format': { type: 'string', default: DEFAULT_OUT_FORMAT },
         timeout: { type: 'string', default: String(DEFAULT_TIMEOUT_S) },
         out: { type: 'string' },
@@ -843,6 +874,18 @@ export function parseCliArgs(argv, deps = {}) {
     limit = parsedLimit;
   }
 
+  const minScripts = parseBoundedInt(
+    values['min-scripts'],
+    MIN_MIN_SCRIPTS,
+    MAX_MIN_SCRIPTS
+  );
+  if (minScripts === null) {
+    return {
+      ok: false,
+      error: `--min-scripts must be an integer from ${MIN_MIN_SCRIPTS} to ${MAX_MIN_SCRIPTS}`,
+    };
+  }
+
   if (!ALLOWED_OUT_FORMAT_SET.has(values['out-format'])) {
     return {
       ok: false,
@@ -874,6 +917,7 @@ export function parseCliArgs(argv, deps = {}) {
       locale: values.locale,
       category,
       limit,
+      minScripts,
       outFormat: values['out-format'],
       timeoutS,
       out,
@@ -891,13 +935,14 @@ export async function runDailyShorts(options, deps = {}) {
     typeof deps.fetchImpl === 'function' ? deps.fetchImpl : fetch;
   const cwd = typeof deps.cwd === 'string' ? deps.cwd : process.cwd();
 
+  const locale = options?.locale ?? DEFAULT_LOCALE;
   let url;
   let baseOrigin;
   try {
     baseOrigin = parseOrigin(options?.baseUrl ?? DEFAULT_BASE_URL)?.origin;
     url = buildShortsRequestUrl({
       baseUrl: options?.baseUrl ?? DEFAULT_BASE_URL,
-      locale: options?.locale ?? DEFAULT_LOCALE,
+      locale,
       category: options?.category,
       limit: options?.limit,
     });
@@ -906,6 +951,22 @@ export async function runDailyShorts(options, deps = {}) {
       exitCode: 2,
       error: sanitizeText(err?.message ?? String(err)),
     };
+  }
+
+  let minScripts = DEFAULT_MIN_SCRIPTS;
+  if (options?.minScripts !== undefined && options?.minScripts !== null) {
+    const parsedMinScripts = parseBoundedInt(
+      options.minScripts,
+      MIN_MIN_SCRIPTS,
+      MAX_MIN_SCRIPTS
+    );
+    if (parsedMinScripts === null) {
+      return {
+        exitCode: 2,
+        error: `--min-scripts must be an integer from ${MIN_MIN_SCRIPTS} to ${MAX_MIN_SCRIPTS}`,
+      };
+    }
+    minScripts = parsedMinScripts;
   }
 
   const outFormat = options?.outFormat ?? DEFAULT_OUT_FORMAT;
@@ -936,6 +997,7 @@ export async function runDailyShorts(options, deps = {}) {
       locale: options.locale ?? DEFAULT_LOCALE,
       ...(options.category !== undefined ? { category: options.category } : {}),
       ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      minScripts,
       outFormat,
       timeoutS: Math.round(timeoutMs / 1000),
       ...(options.out !== undefined ? { out: options.out } : {}),
@@ -1052,12 +1114,24 @@ export async function runDailyShorts(options, deps = {}) {
 
   const validation = validateDailyShortsPack(parsed, {
     allowedOrigin: baseOrigin,
+    expectedLocale: locale,
   });
   if (!validation.ok) {
     return {
       exitCode: 1,
       url,
       error: `invalid AiDailyShortsPack payload: ${validation.errors.join('; ')}`,
+    };
+  }
+
+  if (validation.pack.scripts.length < minScripts) {
+    return {
+      exitCode: 1,
+      url,
+      error: `expected at least ${minScripts} validated script(s), got ${validation.pack.scripts.length}`,
+      ...(validation.warnings.length > 0
+        ? { warnings: validation.warnings }
+        : {}),
     };
   }
 
@@ -1130,7 +1204,7 @@ async function readBoundedBodyText(res, maxBytes) {
 function usage(message) {
   console.error(message);
   console.error(
-    'usage: node scripts/ops/daily-shorts.mjs [--base-url https://rate.vn] [--locale vi|en] [--category <slug>] [--limit 1..20] [--out-format md|json] [--timeout 20] [--out <path>] [--dry-run]'
+    'usage: node scripts/ops/daily-shorts.mjs [--base-url https://rate.vn] [--locale vi|en] [--category <slug>] [--limit 1..20] [--min-scripts 0..20] [--out-format md|json] [--timeout 20] [--out <path>] [--dry-run]'
   );
   process.exitCode = 2;
 }
@@ -1144,6 +1218,11 @@ async function main() {
 
   const result = await runDailyShorts(parsed.options);
   if (result.exitCode !== 0) {
+    if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+      for (const warning of result.warnings) {
+        console.error(warning);
+      }
+    }
     console.error(result.error);
     process.exitCode = result.exitCode;
     return;

@@ -347,6 +347,7 @@ test('runDailyShorts supports --dry-run without fetching or writing files', asyn
   assert.equal(parsed.dryRun, true);
   assert.equal(parsed.outFormat, 'json');
   assert.equal(parsed.limit, 3);
+  assert.equal(parsed.minScripts, 0);
 });
 
 test('runDailyShorts sends safe GET with manual redirect and omitted credentials', async () => {
@@ -676,5 +677,205 @@ test('validateDailyShortsPack and CLI skip standalone N/10 sibling script with s
     assert.match(child.stderr, /standalone \/10/);
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
+  }
+});
+
+test('validateDailyShortsPack normalizes canonicalUrl via new URL().href for pack and scripts', () => {
+  const pack = makeValidPack({
+    canonicalUrl: 'HTTPS://RATE.VN:443/deals?tag=đẹp',
+  });
+  pack.scripts[0].canonicalUrl = 'HTTPS://RATE.VN:443/earbuds/tai-nghe-đẹp?utm=tốt';
+
+  const res = validateDailyShortsPack(pack);
+  assert.equal(res.ok, true);
+  assert.equal(
+    res.pack.canonicalUrl,
+    'https://rate.vn/deals?tag=%C4%91%E1%BA%B9p'
+  );
+  assert.equal(
+    res.pack.scripts[0].canonicalUrl,
+    'https://rate.vn/earbuds/tai-nghe-%C4%91%E1%BA%B9p?utm=t%E1%BB%91t'
+  );
+
+  const md = formatDailyShortsMarkdown(res.pack);
+  assert.ok(md.includes('- Canonical URL: https://rate.vn/deals?tag=%C4%91%E1%BA%B9p'));
+  assert.ok(
+    md.includes('- URL: https://rate.vn/earbuds/tai-nghe-%C4%91%E1%BA%B9p?utm=t%E1%BB%91t')
+  );
+});
+
+test('validateDailyShortsPack and runDailyShorts reject locale mismatches when expectedLocale is set', async () => {
+  // Backwards compatible when expectedLocale is omitted
+  const omitted = validateDailyShortsPack(makeValidPack({ locale: 'en' }));
+  assert.equal(omitted.ok, true);
+
+  // Matching expectedLocale succeeds
+  const matched = validateDailyShortsPack(makeValidPack({ locale: 'en' }), {
+    expectedLocale: 'en',
+  });
+  assert.equal(matched.ok, true);
+
+  // Mismatched expectedLocale fails hard
+  const mismatched = validateDailyShortsPack(makeValidPack({ locale: 'en' }), {
+    expectedLocale: 'vi',
+  });
+  assert.equal(mismatched.ok, false);
+  assert.match(mismatched.errors.join('; '), /locale mismatch/i);
+
+  // Invalid expectedLocale fails hard
+  const invalidExpected = validateDailyShortsPack(makeValidPack({ locale: 'vi' }), {
+    expectedLocale: 'fr',
+  });
+  assert.equal(invalidExpected.ok, false);
+  assert.match(invalidExpected.errors.join('; '), /expectedLocale/i);
+
+  // runDailyShorts rejects mismatch with exitCode 1 and leaves --out untouched
+  const root = mkdtempSync(join(tmpdir(), 'rate-daily-shorts-locale-'));
+  try {
+    const outFile = join(root, 'out.json');
+    writeFileSync(outFile, '{"keep":"locale"}\n', 'utf8');
+    const res = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'json',
+        timeoutS: 10,
+        out: 'out.json',
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => makeJsonResponse(makeValidPack({ locale: 'en' })),
+      }
+    );
+    assert.equal(res.exitCode, 1);
+    assert.match(res.error, /locale mismatch/i);
+    assert.equal(readFileSync(outFile, 'utf8'), '{"keep":"locale"}\n');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('formatDailyShortsMarkdown uses full Vietnamese diacritics for empty VI packs', () => {
+  const emptyVi = formatDailyShortsMarkdown(
+    makeValidPack({ locale: 'vi', scripts: [] })
+  );
+  assert.ok(emptyVi.includes('# Rate Daily Shorts (VI)'));
+  assert.ok(emptyVi.includes('Không có kịch bản ngắn nào phù hợp.'));
+  assert.ok(!/[\u2013\u2014]/.test(emptyVi));
+});
+
+test('--min-scripts validates bounds, reports in --dry-run, and enforces minimum without overwriting --out', async () => {
+  // Default and valid bounds
+  const parsedDefault = parseCliArgs([]);
+  assert.equal(parsedDefault.ok, true);
+  assert.equal(parsedDefault.options.minScripts, 0);
+
+  const parsedZero = parseCliArgs(['--min-scripts', '0']);
+  assert.equal(parsedZero.ok, true);
+  assert.equal(parsedZero.options.minScripts, 0);
+
+  const parsedMax = parseCliArgs(['--min-scripts', '20']);
+  assert.equal(parsedMax.ok, true);
+  assert.equal(parsedMax.options.minScripts, 20);
+
+  // Invalid bounds rejected
+  for (const bad of ['-1', '21', '1.5', 'abc', '']) {
+    assert.equal(parseCliArgs(['--min-scripts', bad]).ok, false, `expected reject for ${bad}`);
+  }
+
+  // CLI exits 2 on invalid --min-scripts
+  let invalidExit = 0;
+  try {
+    execFileSync(process.execPath, [SCRIPT_PATH, '--min-scripts', '21'], {
+      stdio: 'pipe',
+    });
+  } catch (err) {
+    invalidExit = err.status;
+  }
+  assert.equal(invalidExit, 2);
+
+  // CLI --dry-run includes minScripts
+  const dryOut = execFileSync(
+    process.execPath,
+    [SCRIPT_PATH, '--dry-run', '--locale', 'vi', '--min-scripts', '2'],
+    { encoding: 'utf8' }
+  );
+  assert.equal(JSON.parse(dryOut).minScripts, 2);
+
+  // runDailyShorts: 0 allows empty pack, met succeeds, unmet exits 1 without overwriting --out
+  const root = mkdtempSync(join(tmpdir(), 'rate-daily-shorts-min-'));
+  try {
+    const outFile = join(root, 'shorts.json');
+    writeFileSync(outFile, '{"keep":"min"}\n', 'utf8');
+
+    const emptyAllowed = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        minScripts: 0,
+        outFormat: 'json',
+        timeoutS: 10,
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => makeJsonResponse(makeValidPack({ scripts: [] })),
+      }
+    );
+    assert.equal(emptyAllowed.exitCode, 0);
+    assert.equal(JSON.parse(emptyAllowed.output).scripts.length, 0);
+
+    const unmet = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        minScripts: 2,
+        outFormat: 'json',
+        timeoutS: 10,
+        out: 'shorts.json',
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => makeJsonResponse(makeValidPack()),
+      }
+    );
+    assert.equal(unmet.exitCode, 1);
+    assert.match(unmet.error, /expected at least 2 validated script\(s\), got 1/i);
+    assert.equal(readFileSync(outFile, 'utf8'), '{"keep":"min"}\n');
+
+    const invalidDirect = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        minScripts: -1,
+        outFormat: 'json',
+        timeoutS: 10,
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => {
+          throw new Error('should not fetch');
+        },
+      }
+    );
+    assert.equal(invalidDirect.exitCode, 2);
+
+    const met = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        minScripts: 1,
+        outFormat: 'json',
+        timeoutS: 10,
+        out: 'shorts.json',
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => makeJsonResponse(makeValidPack()),
+      }
+    );
+    assert.equal(met.exitCode, 0);
+    assert.equal(JSON.parse(readFileSync(outFile, 'utf8')).scripts.length, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
