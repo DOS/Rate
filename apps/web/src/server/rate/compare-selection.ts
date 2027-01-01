@@ -1211,6 +1211,118 @@ export async function getRequestedComparisonStrict(
   return readRequestedComparison(tokens, params, true);
 }
 
+async function groupCatalogCandidates(
+  rawRows: MasterProduct[],
+  shouldGroup: boolean,
+  strictItemGrouping: boolean
+): Promise<ItemCatalogRow[]> {
+  // RATE_ITEM_MODEL on: collapse multiple storage variants of one Item in the
+  // picker and tokenless defaults while keeping each standing variant's own
+  // row fields for the 10-group matrix (#1820).
+  let rawGrouped: unknown;
+  if (!shouldGroup) {
+    rawGrouped = rawRows;
+  } else if (
+    strictItemGrouping &&
+    typeof groupCatalogRowsByItemWithStatus === 'function'
+  ) {
+    const groupedResult = await groupCatalogRowsByItemWithStatus(rawRows);
+    if (groupedResult.degraded && !isBuildOrUnconfiguredRateEnv()) {
+      throw new RateDataUnavailableError('compare item catalog grouping', {
+        message: 'item link lookup degraded during ISR revalidation',
+      });
+    }
+    rawGrouped = groupedResult.rows;
+  } else {
+    rawGrouped = await groupCatalogRowsByItem(rawRows);
+  }
+  const groupedCandidates: ItemCatalogRow[] =
+    rawGrouped === rawRows
+      ? rawRows
+      : denseArrayElements(rawGrouped).filter((row): row is ItemCatalogRow => {
+          if (!isPlainRecord(row)) return false;
+          const slug = ownProp(row, 'slug');
+          return (
+            typeof slug === 'string' &&
+            slug.length > 0 &&
+            !isUnsafeObjectKey(slug)
+          );
+        });
+  if (groupedCandidates === rawRows) {
+    return rawRows;
+  }
+  const variantById = new Map<string, MasterProduct>();
+  for (const row of rawRows) {
+    const rowId = ownProp(row as unknown as Record<string, unknown>, 'id');
+    if (typeof rowId === 'string' && rowId && !isUnsafeObjectKey(rowId)) {
+      variantById.set(rowId, row);
+    }
+  }
+  return groupedCandidates.map((row) => {
+    const rowRecord = row as unknown as Record<string, unknown>;
+    const rawId = ownProp(rowRecord, 'id');
+    const standing =
+      typeof rawId === 'string' && rawId && !isUnsafeObjectKey(rawId)
+        ? variantById.get(rawId)
+        : undefined;
+    if (!standing) return row;
+    const rawItemSlug = ownProp(rowRecord, 'item_slug');
+    return typeof rawItemSlug === 'string' &&
+      rawItemSlug &&
+      rawItemSlug.length <= MAX_ID_LENGTH &&
+      !hasLoneSurrogate(rawItemSlug) &&
+      !isUnsafeObjectKey(rawItemSlug)
+      ? cloneWithItemSlug(standing, rawItemSlug)
+      : standing;
+  });
+}
+
+function mergeCatalogRowsBySlugAndItem<T extends ItemCatalogRow>(
+  existing: readonly T[],
+  incoming: readonly T[],
+  dedupeByItem: boolean
+): T[] {
+  const seenSlugs = new Set<string>();
+  const seenItemSlugs = new Set<string>();
+  for (const row of existing) {
+    const rec = row as unknown as Record<string, unknown>;
+    const slug = ownProp(rec, 'slug');
+    if (typeof slug === 'string' && slug) {
+      seenSlugs.add(slug);
+    }
+    if (dedupeByItem) {
+      const itemSlug = ownProp(rec, 'item_slug');
+      if (typeof itemSlug === 'string' && itemSlug) {
+        seenItemSlugs.add(itemSlug);
+      }
+    }
+  }
+  const merged = [...existing];
+  for (const row of incoming) {
+    const rec = row as unknown as Record<string, unknown>;
+    const slug = ownProp(rec, 'slug');
+    if (typeof slug !== 'string' || !slug || seenSlugs.has(slug)) {
+      continue;
+    }
+    if (dedupeByItem) {
+      const itemSlug = ownProp(rec, 'item_slug');
+      if (
+        typeof itemSlug === 'string' &&
+        itemSlug &&
+        seenItemSlugs.has(itemSlug)
+      ) {
+        continue;
+      }
+      if (typeof itemSlug === 'string' && itemSlug) {
+        seenItemSlugs.add(itemSlug);
+      }
+    }
+    seenSlugs.add(slug);
+    merged.push(row);
+  }
+  return merged;
+}
+
 async function readComparePageSelection(
   params: CompareSearchParams,
   strictItemGrouping: boolean
@@ -1224,69 +1336,14 @@ async function readComparePageSelection(
       getCachedMasterProducts({ categorySlug: 'all', limit: 50 }),
       getRequestedComparison(tokens, params),
     ]);
-  const rawCatalogCandidates = filterSafeMasterProducts(
+  let allRawCatalogCandidates = filterSafeMasterProducts(
     fetchedCatalogCandidates
   );
-  // RATE_ITEM_MODEL on: collapse multiple storage variants of one Item in the
-  // picker and tokenless defaults while keeping each standing variant's own
-  // row fields for the 10-group matrix (#1820).
-  let rawGrouped: unknown;
-  if (resolvedSelection === null) {
-    rawGrouped = rawCatalogCandidates;
-  } else if (
-    strictItemGrouping &&
-    typeof groupCatalogRowsByItemWithStatus === 'function'
-  ) {
-    const groupedResult =
-      await groupCatalogRowsByItemWithStatus(rawCatalogCandidates);
-    if (groupedResult.degraded && !isBuildOrUnconfiguredRateEnv()) {
-      throw new RateDataUnavailableError('compare item catalog grouping', {
-        message: 'item link lookup degraded during ISR revalidation',
-      });
-    }
-    rawGrouped = groupedResult.rows;
-  } else {
-    rawGrouped = await groupCatalogRowsByItem(rawCatalogCandidates);
-  }
-  const groupedCandidates: ItemCatalogRow[] =
-    rawGrouped === rawCatalogCandidates
-      ? rawCatalogCandidates
-      : denseArrayElements(rawGrouped).filter((row): row is ItemCatalogRow => {
-          if (!isPlainRecord(row)) return false;
-          const slug = ownProp(row, 'slug');
-          return (
-            typeof slug === 'string' &&
-            slug.length > 0 &&
-            !isUnsafeObjectKey(slug)
-          );
-        });
-  const variantById = new Map<string, MasterProduct>();
-  for (const row of rawCatalogCandidates) {
-    const rowId = ownProp(row as unknown as Record<string, unknown>, 'id');
-    if (typeof rowId === 'string' && rowId && !isUnsafeObjectKey(rowId)) {
-      variantById.set(rowId, row);
-    }
-  }
-  const catalogCandidates: ItemCatalogRow[] =
-    groupedCandidates === rawCatalogCandidates
-      ? rawCatalogCandidates
-      : groupedCandidates.map((row) => {
-          const rowRecord = row as unknown as Record<string, unknown>;
-          const rawId = ownProp(rowRecord, 'id');
-          const standing =
-            typeof rawId === 'string' && rawId && !isUnsafeObjectKey(rawId)
-              ? variantById.get(rawId)
-              : undefined;
-          if (!standing) return row;
-          const rawItemSlug = ownProp(rowRecord, 'item_slug');
-          return typeof rawItemSlug === 'string' &&
-            rawItemSlug &&
-            rawItemSlug.length <= MAX_ID_LENGTH &&
-            !hasLoneSurrogate(rawItemSlug) &&
-            !isUnsafeObjectKey(rawItemSlug)
-            ? cloneWithItemSlug(standing, rawItemSlug)
-            : standing;
-        });
+  let catalogCandidates = await groupCatalogCandidates(
+    allRawCatalogCandidates,
+    resolvedSelection !== null,
+    strictItemGrouping
+  );
   const categoryParam = compareCategoryParam({
     category: readFirstOwnString(paramsMap.get('category')),
     cat: readFirstOwnString(paramsMap.get('cat')),
@@ -1308,9 +1365,45 @@ async function readComparePageSelection(
   } else if (hasExplicitEmpty) {
     initialProducts = [];
   } else {
-    const categoryDefaults = catalogCandidates
+    let categoryDefaults = catalogCandidates
       .filter((product) => safeProductCategorySlug(product) === activeCategory)
       .slice(0, 3);
+    // When the global top-50 catalog contains fewer than 3 rows for
+    // activeCategory (for example, bare /compare defaulting to smartphones when
+    // monitors fill the top-50 window), fetch the target category explicitly
+    // before falling back to catalogCandidates[0].
+    if (
+      categoryDefaults.length < 3 &&
+      isCanonicalCategorySlug(activeCategory)
+    ) {
+      const fetchedActiveCategory = await getCachedMasterProducts({
+        categorySlug: activeCategory,
+        limit: 50,
+      });
+      const rawActiveCategory = filterSafeMasterProducts(fetchedActiveCategory);
+      if (rawActiveCategory.length > 0) {
+        allRawCatalogCandidates = mergeCatalogRowsBySlugAndItem(
+          allRawCatalogCandidates,
+          rawActiveCategory,
+          false
+        );
+        const activeCategoryCandidates = await groupCatalogCandidates(
+          rawActiveCategory,
+          resolvedSelection !== null,
+          strictItemGrouping
+        );
+        catalogCandidates = mergeCatalogRowsBySlugAndItem(
+          catalogCandidates,
+          activeCategoryCandidates,
+          true
+        );
+        categoryDefaults = catalogCandidates
+          .filter(
+            (product) => safeProductCategorySlug(product) === activeCategory
+          )
+          .slice(0, 3);
+      }
+    }
     if (
       categoryDefaults.length === 0 &&
       !hasExplicitCategory &&
@@ -1329,7 +1422,7 @@ async function readComparePageSelection(
   }
   return {
     catalogCandidates,
-    rawCandidateSlugs: rawCatalogCandidates
+    rawCandidateSlugs: allRawCatalogCandidates
       .map((row) => ownProp(row as unknown as Record<string, unknown>, 'slug'))
       .filter((slug): slug is string => typeof slug === 'string'),
     activeCategory,

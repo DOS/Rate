@@ -862,3 +862,385 @@ test('explicit empty=1 preserves cleared state without auto-seeding while tokenl
   assert.equal(emptyCatalog.activeCategory, 'smartphones');
   assert.deepEqual(emptyCatalog.initialProducts, []);
 });
+
+test('bare /compare fetches target category defaults when global top-50 contains zero smartphones (DOS/Rate#7101)', async () => {
+  const monitors = [
+    {
+      ...master(
+        'gigabyte-gs25f14',
+        'gigabyte:gs25f14:standard',
+        'published',
+        'monitors'
+      ),
+      name: 'Gigabyte GS25F14',
+      category_id: 'cat-monitors',
+    },
+    {
+      ...master(
+        'hatek-ht3225s',
+        'hatek:ht3225s:standard',
+        'published',
+        'monitors'
+      ),
+      name: 'Hatek HT3225S',
+      category_id: 'cat-monitors',
+    },
+    {
+      ...master(
+        'gigabyte-g25f2a',
+        'gigabyte:g25f2a:standard',
+        'published',
+        'monitors'
+      ),
+      name: 'Gigabyte G25F2A',
+      category_id: 'cat-monitors',
+    },
+  ];
+  const smartphones = [
+    {
+      ...master('acme-256gb', 'brand:acme:256gb', 'published', 'smartphones'),
+      name: 'Acme Phone 256GB',
+      category_id: 'cat-smartphones',
+      item_id: 'acme-item',
+      variant_key: '256gb',
+      min_price: 24_990_000,
+      max_price: 26_990_000,
+      merchant_count: 3,
+    },
+    {
+      ...master('acme-128gb', 'brand:acme:128gb', 'published', 'smartphones'),
+      name: 'Acme Phone 128GB',
+      category_id: 'cat-smartphones',
+      item_id: 'acme-item',
+      variant_key: '128gb',
+      min_price: 19_990_000,
+      max_price: 20_990_000,
+      merchant_count: 2,
+    },
+    {
+      ...master('peer-128gb', 'brand:peer:128gb', 'published', 'smartphones'),
+      name: 'Peer Phone 128GB',
+      category_id: 'cat-smartphones',
+    },
+    {
+      ...master(
+        'last-phone',
+        'brand:last:standard',
+        'published',
+        'smartphones'
+      ),
+      name: 'Last Phone',
+      category_id: 'cat-smartphones',
+    },
+  ];
+  const tablets = [
+    {
+      ...master('tab-one', 'brand:tab-one:standard', 'published', 'tablets'),
+      name: 'Tab One',
+      category_id: 'cat-tablets',
+    },
+  ];
+  const itemsById = new Map([
+    [
+      'acme-item',
+      {
+        id: 'acme-item',
+        slug: 'acme',
+        default_variant_id: 'acme-128gb',
+        name: 'Acme Phone',
+      },
+    ],
+  ]);
+  const rpcCategoryCalls: Array<string | null> = [];
+
+  mock.restoreAll();
+  resetRateClientForTests();
+  mock.method(
+    globalThis,
+    'fetch',
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const query = url.searchParams;
+      if (url.pathname.endsWith('/categories')) {
+        const categories = [
+          { id: 'cat-monitors', slug: 'monitors' },
+          { id: 'cat-smartphones', slug: 'smartphones' },
+          { id: 'cat-tablets', slug: 'tablets' },
+        ];
+        const slugFilter = query.get('slug') ?? '';
+        if (slugFilter.startsWith('eq.')) {
+          const found = categories.find(
+            (cat) => cat.slug === slugFilter.slice(3)
+          );
+          return Response.json(found ?? null);
+        }
+        return Response.json(categories);
+      }
+      if (url.pathname.endsWith('/rpc/search_master_products')) {
+        let body: Record<string, unknown> = {};
+        if (typeof init?.body === 'string') {
+          body = JSON.parse(init.body) as Record<string, unknown>;
+        } else if (input instanceof Request) {
+          body = (await input.clone().json()) as Record<string, unknown>;
+        }
+        const categoryId =
+          typeof body.p_category_id === 'string' ? body.p_category_id : null;
+        rpcCategoryCalls.push(categoryId);
+        if (categoryId === 'cat-smartphones') {
+          return Response.json(smartphones);
+        }
+        if (categoryId === 'cat-tablets') {
+          return Response.json(tablets);
+        }
+        // Simulate live top-50 global window filled exclusively with monitors.
+        return Response.json(monitors);
+      }
+      if (url.pathname.endsWith('/items')) {
+        const idFilter = query.get('id') ?? '';
+        const slugFilter = query.get('slug') ?? '';
+        const wantedIds = idFilter.startsWith('in.(')
+          ? idFilter
+              .slice(4, -1)
+              .split(',')
+              .map((s) => s.replace(/^"|"$/g, ''))
+          : idFilter.startsWith('eq.')
+            ? [idFilter.slice(3)]
+            : [];
+        const rows = [...itemsById.values()].filter(
+          (item) =>
+            wantedIds.includes(item.id) ||
+            (slugFilter.startsWith('eq.') && item.slug === slugFilter.slice(3))
+        );
+        return Response.json(rows);
+      }
+      if (url.pathname === '/rest/v1/master_products') {
+        const allRows = [...monitors, ...smartphones, ...tablets];
+        if (query.get('select') === 'id,item_id') {
+          const idFilter = query.get('id') ?? '';
+          const wantedIds = new Set(
+            idFilter
+              .slice(4, -1)
+              .split(',')
+              .map((s) => s.replace(/^"|"$/g, ''))
+          );
+          return Response.json(
+            allRows
+              .filter((row) => wantedIds.has(String(row.id)))
+              .map((row) => ({
+                id: row.id,
+                item_id:
+                  'item_id' in row && typeof row.item_id === 'string'
+                    ? row.item_id
+                    : null,
+              }))
+          );
+        }
+        const itemIdFilter = query.get('item_id') ?? '';
+        if (itemIdFilter.startsWith('eq.') || itemIdFilter.startsWith('in.(')) {
+          const wantedItems = itemIdFilter.startsWith('eq.')
+            ? new Set([itemIdFilter.slice(3)])
+            : new Set(
+                itemIdFilter
+                  .slice(4, -1)
+                  .split(',')
+                  .map((s) => s.replace(/^"|"$/g, ''))
+              );
+          const variants = allRows.filter(
+            (row) =>
+              'item_id' in row &&
+              typeof row.item_id === 'string' &&
+              wantedItems.has(row.item_id)
+          );
+          return Response.json(Number(query.get('offset')) > 0 ? [] : variants);
+        }
+      }
+      return Response.json([]);
+    }
+  );
+
+  // Bare /compare must fetch smartphones instead of falling back to monitors.
+  const bareSelection = await getComparePageSelection({});
+  assert.equal(bareSelection.activeCategory, 'smartphones');
+  assert.deepEqual(rpcCategoryCalls, [null, 'cat-smartphones']);
+  assert.deepEqual(
+    bareSelection.initialProducts.map((row) => row.slug),
+    ['acme-128gb', 'peer-128gb', 'last-phone']
+  );
+  const standingAcme = bareSelection.initialProducts[0] as Record<
+    string,
+    unknown
+  >;
+  assert.equal(standingAcme.name, 'Acme Phone 128GB');
+  assert.equal(standingAcme.min_price, 19_990_000);
+  assert.equal(standingAcme.merchant_count, 2);
+  assert.equal(standingAcme.item_slug, 'acme');
+  assert.deepEqual(
+    bareSelection.catalogCandidates.map((row) => row.slug),
+    [
+      'gigabyte-gs25f14',
+      'hatek-ht3225s',
+      'gigabyte-g25f2a',
+      'acme-128gb',
+      'peer-128gb',
+      'last-phone',
+    ]
+  );
+  assert.ok(bareSelection.rawCandidateSlugs.includes('acme-256gb'));
+  assert.ok(bareSelection.rawCandidateSlugs.includes('acme-128gb'));
+  assert.equal(
+    new Set(bareSelection.rawCandidateSlugs).size,
+    bareSelection.rawCandidateSlugs.length
+  );
+
+  // Explicit category param also fetches its target category when absent from top-50.
+  rpcCategoryCalls.length = 0;
+  const tabletSelection = await getComparePageSelection({
+    category: 'tablets',
+  });
+  assert.equal(tabletSelection.activeCategory, 'tablets');
+  assert.deepEqual(rpcCategoryCalls, [null, 'cat-tablets']);
+  assert.deepEqual(
+    tabletSelection.initialProducts.map((row) => row.slug),
+    ['tab-one']
+  );
+});
+
+test('bare /compare tops up when global top-50 has fewer than 3 smartphones and dedupes by item_slug (DOS/Rate#7101)', async () => {
+  const top50WithOnePhone = [
+    {
+      ...master(
+        'gigabyte-gs25f14',
+        'gigabyte:gs25f14:standard',
+        'published',
+        'monitors'
+      ),
+      name: 'Gigabyte GS25F14',
+      category_id: 'cat-monitors',
+    },
+    {
+      ...master('acme-256gb', 'brand:acme:256gb', 'published', 'smartphones'),
+      name: 'Acme Phone 256GB',
+      category_id: 'cat-smartphones',
+      item_id: 'acme-item',
+      variant_key: '256gb',
+    },
+  ];
+  const smartphones = [
+    {
+      ...master('acme-128gb', 'brand:acme:128gb', 'published', 'smartphones'),
+      name: 'Acme Phone 128GB',
+      category_id: 'cat-smartphones',
+      item_id: 'acme-item',
+      variant_key: '128gb',
+    },
+    {
+      ...master('peer-128gb', 'brand:peer:128gb', 'published', 'smartphones'),
+      name: 'Peer Phone 128GB',
+      category_id: 'cat-smartphones',
+    },
+    {
+      ...master(
+        'last-phone',
+        'brand:last:standard',
+        'published',
+        'smartphones'
+      ),
+      name: 'Last Phone',
+      category_id: 'cat-smartphones',
+    },
+  ];
+  const rpcCategoryCalls: Array<string | null> = [];
+
+  mock.restoreAll();
+  resetRateClientForTests();
+  mock.method(
+    globalThis,
+    'fetch',
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const query = url.searchParams;
+      if (url.pathname.endsWith('/categories')) {
+        const categories = [
+          { id: 'cat-monitors', slug: 'monitors' },
+          { id: 'cat-smartphones', slug: 'smartphones' },
+        ];
+        const slugFilter = query.get('slug') ?? '';
+        if (slugFilter.startsWith('eq.')) {
+          return Response.json(
+            categories.find((cat) => cat.slug === slugFilter.slice(3)) ?? null
+          );
+        }
+        return Response.json(categories);
+      }
+      if (url.pathname.endsWith('/rpc/search_master_products')) {
+        let body: Record<string, unknown> = {};
+        if (typeof init?.body === 'string') {
+          body = JSON.parse(init.body) as Record<string, unknown>;
+        } else if (input instanceof Request) {
+          body = (await input.clone().json()) as Record<string, unknown>;
+        }
+        const categoryId =
+          typeof body.p_category_id === 'string' ? body.p_category_id : null;
+        rpcCategoryCalls.push(categoryId);
+        return Response.json(
+          categoryId === 'cat-smartphones' ? smartphones : top50WithOnePhone
+        );
+      }
+      if (url.pathname.endsWith('/items')) {
+        return Response.json([
+          {
+            id: 'acme-item',
+            slug: 'acme',
+            default_variant_id: 'acme-128gb',
+            name: 'Acme Phone',
+          },
+        ]);
+      }
+      if (url.pathname === '/rest/v1/master_products') {
+        const allRows = [...top50WithOnePhone, ...smartphones];
+        if (query.get('select') === 'id,item_id') {
+          const idFilter = query.get('id') ?? '';
+          const wantedIds = new Set(
+            idFilter
+              .slice(4, -1)
+              .split(',')
+              .map((s) => s.replace(/^"|"$/g, ''))
+          );
+          return Response.json(
+            allRows
+              .filter((row) => wantedIds.has(String(row.id)))
+              .map((row) => ({
+                id: row.id,
+                item_id:
+                  'item_id' in row && typeof row.item_id === 'string'
+                    ? row.item_id
+                    : null,
+              }))
+          );
+        }
+        return Response.json(
+          Number(query.get('offset')) > 0
+            ? []
+            : allRows.filter(
+                (row) => 'item_id' in row && row.item_id === 'acme-item'
+              )
+        );
+      }
+      return Response.json([]);
+    }
+  );
+
+  const selection = await getComparePageSelection({});
+  assert.equal(selection.activeCategory, 'smartphones');
+  assert.deepEqual(rpcCategoryCalls, [null, 'cat-smartphones']);
+  // acme-256gb (standing from top-50) wins, acme-128gb (same item_slug 'acme')
+  // is deduplicated, and peer-128gb + last-phone top the defaults up to 3.
+  assert.deepEqual(
+    selection.initialProducts.map((row) => row.slug),
+    ['acme-256gb', 'peer-128gb', 'last-phone']
+  );
+  assert.deepEqual(
+    selection.catalogCandidates.map((row) => row.slug),
+    ['gigabyte-gs25f14', 'acme-256gb', 'peer-128gb', 'last-phone']
+  );
+});
