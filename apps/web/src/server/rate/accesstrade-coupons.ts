@@ -451,12 +451,13 @@ function parseAccesstradeCouponsWithExpiry(
     affiliateEnv?: AffiliateEnvConfig;
   } = {}
 ): {
+  readonly valid: boolean;
   readonly coupons: LiveCouponItem[];
   readonly expiresAtMsById: Map<string, number>;
 } {
   const emptyExpiry = new Map<string, number>();
   if (!isStrictPlainRecord(payload)) {
-    return { coupons: [], expiresAtMsById: emptyExpiry };
+    return { valid: false, coupons: [], expiresAtMsById: emptyExpiry };
   }
 
   let now = new Date();
@@ -465,18 +466,18 @@ function parseAccesstradeCouponsWithExpiry(
 
   if (options !== undefined) {
     if (!isStrictPlainRecord(options)) {
-      return { coupons: [], expiresAtMsById: emptyExpiry };
+      return { valid: false, coupons: [], expiresAtMsById: emptyExpiry };
     }
     const nowProp = readStrictOwnProperty(options, 'now');
     const limitProp = readStrictOwnProperty(options, 'limit');
     const envProp = readStrictOwnProperty(options, 'affiliateEnv');
     if (!nowProp.ok || !limitProp.ok || !envProp.ok) {
-      return { coupons: [], expiresAtMsById: emptyExpiry };
+      return { valid: false, coupons: [], expiresAtMsById: emptyExpiry };
     }
 
     if (nowProp.present && nowProp.value !== undefined) {
       if (!isValidDateInstance(nowProp.value)) {
-        return { coupons: [], expiresAtMsById: emptyExpiry };
+        return { valid: false, coupons: [], expiresAtMsById: emptyExpiry };
       }
       now = nowProp.value;
     }
@@ -486,7 +487,7 @@ function parseAccesstradeCouponsWithExpiry(
     if (envProp.present && envProp.value !== undefined) {
       const sanitizedEnv = sanitizeAffiliateEnv(envProp.value);
       if (!sanitizedEnv.ok) {
-        return { coupons: [], expiresAtMsById: emptyExpiry };
+        return { valid: false, coupons: [], expiresAtMsById: emptyExpiry };
       }
       affiliateEnv = sanitizedEnv.value;
     }
@@ -494,16 +495,19 @@ function parseAccesstradeCouponsWithExpiry(
 
   const dataProp = readStrictOwnProperty(payload, 'data');
   if (!dataProp.ok || !dataProp.present) {
-    return { coupons: [], expiresAtMsById: emptyExpiry };
+    return { valid: false, coupons: [], expiresAtMsById: emptyExpiry };
   }
   const rawList = dataProp.value;
   if (!isStrictPlainArray(rawList)) {
-    return { coupons: [], expiresAtMsById: emptyExpiry };
+    return { valid: false, coupons: [], expiresAtMsById: emptyExpiry };
   }
 
   const dataLen = readSafeArrayLength(rawList);
-  if (dataLen === null || dataLen === 0) {
-    return { coupons: [], expiresAtMsById: emptyExpiry };
+  if (dataLen === null) {
+    return { valid: false, coupons: [], expiresAtMsById: emptyExpiry };
+  }
+  if (dataLen === 0) {
+    return { valid: true, coupons: [], expiresAtMsById: emptyExpiry };
   }
   const offerScanLimit = Math.min(dataLen, MAX_ACCESSTRADE_OFFER_ENTRIES);
 
@@ -641,7 +645,7 @@ function parseAccesstradeCouponsWithExpiry(
     }
   }
 
-  return { coupons: results, expiresAtMsById };
+  return { valid: true, coupons: results, expiresAtMsById };
 }
 
 export function parseAccesstradeCouponsPayload(
@@ -940,6 +944,9 @@ async function fetchSingleOffersUrl(
       limit: config.limit,
       affiliateEnv: config.affiliateEnv,
     });
+    if (!parsed.valid) {
+      return { coupons: [], degraded: true };
+    }
     return {
       coupons: parsed.coupons,
       degraded: false,

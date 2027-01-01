@@ -263,6 +263,98 @@ async function runTests(): Promise<void> {
   assert.deepEqual(malformedJsonStatus.coupons, []);
   assert.equal(malformedJsonStatus.degraded, true);
 
+  // HTTP 200 payloads with missing, non-array, top-level-array, primitive, or
+  // own-__proto__ payloads must report degraded: true so the 6h last-good
+  // fallback activates instead of caching an empty list (DOS/Rate#7091).
+  const malformedPayloadBodies = [
+    '{}',
+    '{"data":null}',
+    '{"data":{}}',
+    '{"data":"oops"}',
+    '{"data":123}',
+    '{"data":true}',
+    '[]',
+    'null',
+    '"ok"',
+    '{"__proto__":{"polluted":true},"data":[]}',
+  ];
+  for (const body of malformedPayloadBodies) {
+    const status = await getCachedLiveCouponsWithStatus({
+      apiKey: 'TestKey123',
+      fetchFn: async () =>
+        new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    assert.deepEqual(
+      status.coupons,
+      [],
+      `Expected empty coupons for malformed body ${body}`
+    );
+    assert.equal(
+      status.degraded,
+      true,
+      `Expected degraded: true for malformed body ${body}`
+    );
+  }
+
+  // Partial malformed 200 + healthy empty 200 must still report degraded: true.
+  const partialMalformedAndEmptyStatus = await getCachedLiveCouponsWithStatus({
+    apiKey: 'TestKey123',
+    fetchFn: async (input) => {
+      if (String(input).includes('domain=tiki.vn')) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ data: { notAnArray: true } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  assert.deepEqual(partialMalformedAndEmptyStatus.coupons, []);
+  assert.equal(partialMalformedAndEmptyStatus.degraded, true);
+
+  // Partial malformed 200 + healthy non-empty 200 returns the healthy coupons.
+  const partialMalformedAndHealthyStatus = await getCachedLiveCouponsWithStatus(
+    {
+      apiKey: 'TestKey123',
+      limit: 6,
+      affiliateEnv: AFF_ENV,
+      fetchFn: async (input) => {
+        if (String(input).includes('domain=tiki.vn')) {
+          return new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'shopee-after-malformed-1',
+                domain: 'shopee.vn',
+                content: 'Giam 25K',
+                link: 'https://shopee.vn/sale',
+                end_time: '2099-12-31',
+                coupons: [
+                  { coupon_code: 'SHOPEE25K', coupon_desc: 'Giam 25K' },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+    }
+  );
+  assert.equal(partialMalformedAndHealthyStatus.degraded, false);
+  assert.equal(partialMalformedAndHealthyStatus.coupons.length, 1);
+  assert.equal(partialMalformedAndHealthyStatus.coupons[0]?.code, 'SHOPEE25K');
+
   const partialHealthyStatus = await getCachedLiveCouponsWithStatus({
     apiKey: 'TestKey123',
     limit: 6,

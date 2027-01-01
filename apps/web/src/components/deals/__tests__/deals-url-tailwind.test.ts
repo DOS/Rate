@@ -35,6 +35,7 @@ import DealFinderWorkspace, {
   mergeDealRadarPayloads,
   mergeUniqueDealProducts,
   resolveCategoryFetchState,
+  resolveCategoryRadarFailedKey,
   resolveDealsResetState,
 } from '../DealFinderWorkspace';
 
@@ -1138,7 +1139,7 @@ function testCategoryDeepLinkMerging() {
   >();
   const key = 'vi:air-purifiers';
 
-  // Case 1: rows OK + radar 503 -> rows cached, radar untouched, no rows error.
+  // Case 1: rows OK + radar 503 -> rows cached, radar untouched, no rows error, radarFailed=true.
   const rowsOkRadarFail = resolveCategoryFetchState(
     key,
     emptyRowsCache,
@@ -1147,11 +1148,12 @@ function testCategoryDeepLinkMerging() {
     { ok: false, radar: null, cacheable: false }
   );
   assert.equal(rowsOkRadarFail.rowsFailed, false);
+  assert.equal(rowsOkRadarFail.radarFailed, true);
   assert.equal(rowsOkRadarFail.rowsCache.get(key)?.length, 1);
   assert.equal(rowsOkRadarFail.radarCache.has(key), false);
   assert.equal(rowsOkRadarFail.transientRadar, null);
 
-  // Case 2: rows 503 + radar OK -> radar cached, rows NOT cached, rowsFailed=true.
+  // Case 2: rows 503 + radar OK -> radar cached, rows NOT cached, rowsFailed=true, radarFailed=false.
   const rowsFailRadarOk = resolveCategoryFetchState(
     key,
     emptyRowsCache,
@@ -1160,10 +1162,11 @@ function testCategoryDeepLinkMerging() {
     { ok: true, radar: catRadar, cacheable: true }
   );
   assert.equal(rowsFailRadarOk.rowsFailed, true);
+  assert.equal(rowsFailRadarOk.radarFailed, false);
   assert.equal(rowsFailRadarOk.rowsCache.has(key), false);
   assert.equal(rowsFailRadarOk.radarCache.get(key), catRadar);
 
-  // Case 3: rows OK + radar 200 degraded (no-store) -> radar applied transiently, not cached.
+  // Case 3: rows OK + radar 200 degraded (no-store) -> radar applied transiently, not cached, radarFailed=false.
   const degradedRadarState = resolveCategoryFetchState(
     key,
     emptyRowsCache,
@@ -1172,11 +1175,12 @@ function testCategoryDeepLinkMerging() {
     { ok: true, radar: catRadar, cacheable: false }
   );
   assert.equal(degradedRadarState.rowsFailed, false);
+  assert.equal(degradedRadarState.radarFailed, false);
   assert.equal(degradedRadarState.rowsCache.get(key)?.length, 1);
   assert.equal(degradedRadarState.radarCache.has(key), false);
   assert.equal(degradedRadarState.transientRadar, catRadar);
 
-  // Case 4: rows OK + radar 200 cacheable -> both cached.
+  // Case 4: rows OK + radar 200 cacheable -> both cached, neither failed.
   const bothOk = resolveCategoryFetchState(
     key,
     emptyRowsCache,
@@ -1185,9 +1189,76 @@ function testCategoryDeepLinkMerging() {
     { ok: true, radar: catRadar, cacheable: true }
   );
   assert.equal(bothOk.rowsFailed, false);
+  assert.equal(bothOk.radarFailed, false);
   assert.equal(bothOk.rowsCache.get(key)?.length, 1);
   assert.equal(bothOk.radarCache.get(key), catRadar);
   assert.equal(bothOk.transientRadar, null);
+
+  // Case 5: radar ok=true with null payload marks radarFailed=true without touching rows cache.
+  const nullRadarPayload = resolveCategoryFetchState(
+    key,
+    rowsOkRadarFail.rowsCache,
+    emptyRadarCache,
+    null,
+    { ok: true, radar: null, cacheable: false }
+  );
+  assert.equal(nullRadarPayload.radarFailed, true);
+  assert.equal(nullRadarPayload.rowsFailed, false);
+  assert.equal(nullRadarPayload.rowsCache.get(key)?.length, 1);
+
+  // Behavioral tests for categoryRadarFailedKey transitions (DOS/Rate#7091).
+  assert.equal(
+    resolveCategoryRadarFailedKey(null, 'vi:air-purifiers', {
+      type: 'fetch_failure',
+    }),
+    'vi:air-purifiers'
+  );
+  assert.equal(
+    resolveCategoryRadarFailedKey(null, '', { type: 'fetch_failure' }),
+    null
+  );
+  assert.equal(
+    resolveCategoryRadarFailedKey('vi:air-purifiers', 'vi:air-purifiers', {
+      type: 'category_change',
+    }),
+    'vi:air-purifiers'
+  );
+  assert.equal(
+    resolveCategoryRadarFailedKey('vi:air-purifiers', 'vi:laptops', {
+      type: 'category_change',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCategoryRadarFailedKey('vi:air-purifiers', '', {
+      type: 'category_change',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCategoryRadarFailedKey('vi:air-purifiers', 'vi:air-purifiers', {
+      type: 'retry',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCategoryRadarFailedKey('vi:air-purifiers', 'vi:air-purifiers', {
+      type: 'fetch_start',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCategoryRadarFailedKey('vi:air-purifiers', 'vi:air-purifiers', {
+      type: 'fetch_success',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCategoryRadarFailedKey('vi:laptops', 'vi:air-purifiers', {
+      type: 'fetch_success',
+    }),
+    'vi:laptops'
+  );
 
   const workspaceSrc = readFileSync(
     path.join(webSrcDir, 'components/deals/DealFinderWorkspace.tsx'),
@@ -1209,6 +1280,29 @@ function testCategoryDeepLinkMerging() {
     workspaceSrc.includes('data-testid="deals-category-error"'),
     'DealFinderWorkspace must render a retryable error state when category rows fail'
   );
+  assert.ok(
+    workspaceSrc.includes('categoryRadarFailedKey'),
+    'DealFinderWorkspace must track categoryRadarFailedKey independently'
+  );
+  assert.ok(
+    workspaceSrc.includes('data-testid="deals-category-radar-error"'),
+    'DealFinderWorkspace must render a retryable error state when category radar fails'
+  );
+  assert.ok(
+    workspaceSrc.includes('categoryRadarRetryNonce'),
+    'DealFinderWorkspace must support retrying category radar without refetching rows'
+  );
+  const rowsEffectMatch = workspaceSrc.match(
+    /fetch\(`\/api\/deals-rows\?category=[\s\S]*?\n\s*\}, \[([\s\S]*?)\]\);/
+  );
+  assert.ok(rowsEffectMatch, 'Rows fetch useEffect must exist');
+  assert.doesNotMatch(rowsEffectMatch[1]!, /categoryRadarFailedKey/);
+  assert.doesNotMatch(rowsEffectMatch[1]!, /categoryRadarRetryNonce/);
+  const radarEffectMatch = workspaceSrc.match(
+    /fetchDealRadarForCategory\([\s\S]*?\n\s*\}, \[([\s\S]*?)\]\);/
+  );
+  assert.ok(radarEffectMatch, 'Radar fetch useEffect must exist');
+  assert.doesNotMatch(radarEffectMatch[1]!, /categoryRadarFailedKey/);
 }
 
 function main() {
