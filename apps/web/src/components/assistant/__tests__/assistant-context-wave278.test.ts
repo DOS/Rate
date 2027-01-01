@@ -419,6 +419,96 @@ describe('Wave 278: State-aware Ask Rate AI quick prompts for home and compare',
     assert.match(slugWins[0], /LG OLED C4/);
     assert.match(slugWins[0], /Samsung QLED S90D/);
     assert.doesNotMatch(slugWins[0], /iPhone 16|Galaxy S25/);
+
+    // Shared ?slugs= / ?ids= URL must win over a stale saved tray.
+    const urlSlugsBeatTray = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/compare',
+        search: '?cat=laptops&slugs=macbook-air-m4,thinkpad-x1',
+        traySlugs: ['iphone-16', 'galaxy-s25'],
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(urlSlugsBeatTray, 'en/compare/url-slugs-beat-tray');
+    for (const prompt of urlSlugsBeatTray) {
+      assert.match(prompt, /MacBook Air M4/);
+      assert.match(prompt, /Thinkpad X1/);
+      assert.doesNotMatch(prompt, /iPhone 16|Galaxy S25/);
+    }
+
+    const urlIdsBeatTray = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/vi/compare',
+        search: '?ids=dell-xps-13,asus-zenbook-14',
+        traySlugs: ['iphone-16', 'galaxy-s25'],
+        locale: 'vi',
+      })
+    );
+    assertPromptHygiene(urlIdsBeatTray, 'vi/compare/url-ids-beat-tray');
+    assert.match(urlIdsBeatTray[0], /Dell Xps 13/);
+    assert.match(urlIdsBeatTray[0], /Asus Zenbook 14/);
+    assert.doesNotMatch(urlIdsBeatTray.join(' '), /iPhone 16|Galaxy S25/);
+
+    // Single valid URL slug blocks fallback to an unrelated 2-item saved tray.
+    const singleUrlBlocksTray = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/compare',
+        search: '?cat=laptops&slugs=macbook-air-m4',
+        traySlugs: ['iphone-16', 'galaxy-s25'],
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(singleUrlBlocksTray, 'en/compare/single-url-blocks-tray');
+    assert.doesNotMatch(singleUrlBlocksTray.join(' '), /iPhone 16|Galaxy S25/);
+
+    // Unparseable /compare/[versus] slug falls back to generic prompts, never tray.
+    const genericEnCompare = getAssistantQuickPrompts({
+      pageType: 'compare',
+      locale: 'en',
+      pathname: '/compare',
+    });
+    const unparseableRouteWithTray = getAssistantQuickPrompts({
+      pageType: 'compare',
+      locale: 'en',
+      pathname: '/compare/iphone-16-vs-iphone_16',
+      slug: 'iphone-16-vs-iphone_16',
+      traySlugs: ['macbook-air-m4', 'thinkpad-x1'],
+    });
+    assert.deepEqual(unparseableRouteWithTray, genericEnCompare);
+    assert.doesNotMatch(
+      unparseableRouteWithTray.join(' '),
+      /MacBook Air M4|Thinkpad X1/
+    );
+
+    const overlongSideWithTray = getAssistantQuickPrompts({
+      pageType: 'compare',
+      locale: 'en',
+      pathname: `/compare/${'a'.repeat(105)}-vs-galaxy-s25`,
+      slug: `${'a'.repeat(105)}-vs-galaxy-s25`,
+      traySlugs: ['macbook-air-m4', 'thinkpad-x1'],
+    });
+    assert.deepEqual(overlongSideWithTray, genericEnCompare);
+
+    // Parseable retail /compare/[versus] route with NO category must not inherit
+    // non-retail tone or labels from a saved non-retail tray.
+    const retailRouteNonRetailTray = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/compare/iphone-16-vs-galaxy-s25',
+        traySlugs: ['nha-khoa-kim', 'nha-khoa-paris'],
+        locale: 'en',
+      })
+    );
+    assertPromptHygiene(
+      retailRouteNonRetailTray,
+      'en/compare/retail-route-non-retail-tray'
+    );
+    assert.match(retailRouteNonRetailTray[0], /iPhone 16/);
+    assert.match(retailRouteNonRetailTray[0], /Galaxy S25/);
+    assert.match(retailRouteNonRetailTray[0], /better value/i);
+    assert.doesNotMatch(
+      retailRouteNonRetailTray.join(' '),
+      /Nha Khoa|trust/i
+    );
   });
 
   it('detects non-retail cues on compare from ids/slugs/traySlugs when ?cat= is absent', () => {

@@ -1133,17 +1133,21 @@ function extractDistinctSafeFilterSlugs(ctx: AssistantPageContext): string[] {
 }
 
 function resolvePromptCompareSlugs(ctx: AssistantPageContext): string[] {
-  const traySlugs = extractDistinctSafeTraySlugs(ctx);
-  if (traySlugs.length >= 2) {
-    return traySlugs;
-  }
   if (ctx.pageType === 'compare') {
-    const filterSlugs = extractDistinctSafeFilterSlugs(ctx);
-    if (filterSlugs.length >= 2) {
-      return filterSlugs;
+    // Route-level /compare/[versus] owns the comparison; never mix in tray or
+    // query slugs when a versus route slug is present.
+    if (ctx.slug) {
+      return [];
     }
+    const filterSlugs = extractDistinctSafeFilterSlugs(ctx);
+    if (filterSlugs.length > 0) {
+      return filterSlugs.length >= 2 ? filterSlugs : [];
+    }
+    const traySlugs = extractDistinctSafeTraySlugs(ctx);
+    return traySlugs.length >= 2 ? traySlugs : [];
   }
-  return [];
+  const traySlugs = extractDistinctSafeTraySlugs(ctx);
+  return traySlugs.length >= 2 ? traySlugs : [];
 }
 
 function boundQuickPrompt(text: string): string {
