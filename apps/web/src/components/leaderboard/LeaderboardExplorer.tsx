@@ -4025,7 +4025,7 @@ export default function LeaderboardExplorer({
                 {copy.chooseCriterion}
               </div>
               <div
-                className="flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                className="flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                 role="group"
                 aria-labelledby="leaderboard-criterion-label"
               >
@@ -4119,7 +4119,7 @@ export default function LeaderboardExplorer({
               {!activeEntityFlags.isNonRetail && (
                 <div className="lg:col-span-5">
                   <div
-                    className="flex flex-nowrap gap-[6px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                    className="flex flex-nowrap gap-[6px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                     role="group"
                     aria-label={copy.priceSegmentAria}
                   >

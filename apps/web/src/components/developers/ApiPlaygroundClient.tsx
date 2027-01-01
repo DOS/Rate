@@ -3657,7 +3657,7 @@ export default function ApiPlaygroundClient({
               scrollStyles.scrollFadeX,
               scrollStyles.scrollFadeRail,
               'flex flex-nowrap gap-[8px] overflow-x-auto pb-[6px]',
-              'max-w-full min-w-0 snap-x snap-proximity [scrollbar-width:thin]'
+              'max-w-full min-w-0 snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
             )}
             role="group"
             aria-labelledby={`${fieldId}-presets`}
@@ -3787,7 +3787,7 @@ export default function ApiPlaygroundClient({
                     {t('pgCodeLabel')}
                   </span>
                   <div
-                    className="inline-flex max-w-full min-w-0 flex-nowrap gap-[4px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+                    className="inline-flex max-w-full min-w-0 flex-nowrap gap-[4px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                     role="group"
                     aria-labelledby={`${fieldId}-code`}
                   >
