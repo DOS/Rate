@@ -24,6 +24,7 @@ type DealsModule = typeof import('../deals');
 type ServerRateIndexModule = typeof import('../index');
 type CompareSelectionModule = typeof import('../compare-selection');
 type BusinessClaimModule = typeof import('../business-claim');
+type PlacePhotosModule = typeof import('../place-photos');
 type ItemApiModule = typeof import('../item-api');
 type RewardsHubModule = typeof import('../rewards-hub');
 
@@ -33,6 +34,7 @@ let deals!: DealsModule;
 let serverRate!: ServerRateIndexModule;
 let compareSelection!: CompareSelectionModule;
 let businessClaim!: BusinessClaimModule;
+let placePhotos!: PlacePhotosModule;
 let itemApi!: ItemApiModule;
 let rewardsHub!: RewardsHubModule;
 
@@ -43,6 +45,7 @@ before(async () => {
   serverRate = await import('../index');
   compareSelection = await import('../compare-selection');
   businessClaim = await import('../business-claim');
+  placePhotos = await import('../place-photos');
   itemApi = await import('../item-api');
   rewardsHub = await import('../rewards-hub');
 });
@@ -50,6 +53,7 @@ before(async () => {
 afterEach(() => {
   rateApi.setRateClientForTests(null);
   rateApi.resetRateClientForTests();
+  placePhotos.resetPlacePhotosTestOverrides();
 });
 
 const MASTER_ID = '11111111-1111-4111-8111-111111115064';
@@ -795,11 +799,25 @@ describe('Wave 125: HTTP 204, status 0, and malformed envelope parity across 6 c
 
   describe('4. business-claim.ts', () => {
     it('throws RateDataUnavailableError on 204, 0, error-less 4xx, invalid statuses, and throwing getters without caching null', async () => {
+      const claimId = '71487148-7148-4148-8148-714871487148';
+      const validAdmin = makeUniversalClient(() => ({
+        data: [
+          {
+            id: claimId,
+            status: 'verified',
+            verified_at: '2026-12-25T00:00:00Z',
+            updated_at: '2026-12-26T00:00:00Z',
+          },
+        ],
+        error: null,
+        status: 200,
+      }));
       for (const [label, buildEnvelope] of buildPoisoningEnvelopes()) {
         const client = makeUniversalClient(() => buildEnvelope());
         await assert.rejects(
           () =>
             businessClaim.readMerchantBusinessClaimUncached(MERCHANT_ID, {
+              adminClient: validAdmin,
               client,
             }),
           rateApi.RateDataUnavailableError,
@@ -811,31 +829,43 @@ describe('Wave 125: HTTP 204, status 0, and malformed envelope parity across 6 c
       // WITHOUT populating withRateDataCache on 204 or 0, then recovers on 200.
       await withSupabaseEnvConfigured(async () => {
         await withStubIncrementalCache(async (trace) => {
-          for (const outage of [
-            { data: [], error: null, status: 204 },
-            { data: [], error: null, status: '204' },
-            { data: [], error: null, status: 0 },
-            { data: [], error: null, status: 429 },
-            { data: [], error: null, status: 999 },
-            makeThrowingProp('status'),
-          ]) {
-            rateApi.setRateClientForTests(makeUniversalClient(() => outage));
-            const status =
-              await businessClaim.getMerchantBusinessClaimStatus(MERCHANT_ID);
-            assert.equal(status, null);
-            assert.equal(
-              trace.sets.length,
-              0,
-              'business-claim Data Cache must not cache null on outage'
-            );
-          }
+          placePhotos.setPlacePhotosTestOverrides({
+            adminClient: {
+              schema(name: string) {
+                assert.equal(name, 'rate');
+                return validAdmin;
+              },
+            } as unknown as import('../place-photos').PlacePhotosAdminClient,
+          });
+          await withQuietConsole(async () => {
+            for (const outage of [
+              { data: [], error: null, status: 204 },
+              { data: [], error: null, status: '204' },
+              { data: [], error: null, status: 0 },
+              { data: [], error: null, status: 429 },
+              { data: [], error: null, status: 999 },
+              makeThrowingProp('status'),
+            ]) {
+              rateApi.setRateClientForTests(makeUniversalClient(() => outage));
+              const status =
+                await businessClaim.getMerchantBusinessClaimStatus(MERCHANT_ID);
+              assert.equal(status, null);
+              assert.equal(
+                trace.sets.length,
+                0,
+                'business-claim Data Cache must not cache null on outage'
+              );
+            }
+          });
 
           rateApi.setRateClientForTests(
             makeUniversalClient(() => ({
               data: [
                 {
+                  claim_id: claimId,
                   status: 'active',
-                  plan_tier: 'pro',
+                  tier: 'pro',
+                  verified_badge: true,
                   updated_at: '2026-12-26T00:00:00Z',
                 },
               ],

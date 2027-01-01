@@ -755,10 +755,27 @@ describe('Wave 122: business-claim.ts strict PostgREST envelope validation (DOS/
       ['missing data key', { error: null, status: 200 }],
     ];
 
+    const validAdmin = makeUniversalChainClient(() => ({
+      data: [
+        {
+          id: '71487148-7148-4148-8148-714871487148',
+          status: 'verified',
+          verified_at: '2026-12-25T00:00:00Z',
+          updated_at: '2026-12-26T00:00:00Z',
+        },
+      ],
+      error: null,
+      status: 200,
+    }));
+
     for (const [label, envelope] of badEnvelopes) {
       const client = makeUniversalChainClient(() => envelope);
       await assert.rejects(
-        () => readMerchantBusinessClaimUncached(MERCHANT_ID, { client }),
+        () =>
+          readMerchantBusinessClaimUncached(MERCHANT_ID, {
+            adminClient: validAdmin,
+            client,
+          }),
         RateDataUnavailableError,
         `business-claim.ts must throw RateDataUnavailableError for ${label}`
       );
@@ -770,9 +787,13 @@ describe('Wave 122: business-claim.ts strict PostgREST envelope validation (DOS/
       { data: [], error: null, status: 200 },
       { data: [], error: null, status: '200' },
     ]) {
+      const adminClient = makeUniversalChainClient(() => validEmpty);
       const client = makeUniversalChainClient(() => validEmpty);
       assert.equal(
-        await readMerchantBusinessClaimUncached(MERCHANT_ID, { client }),
+        await readMerchantBusinessClaimUncached(MERCHANT_ID, {
+          adminClient,
+          client,
+        }),
         null
       );
     }
@@ -780,8 +801,10 @@ describe('Wave 122: business-claim.ts strict PostgREST envelope validation (DOS/
     const claimedClient = makeUniversalChainClient(() => ({
       data: [
         {
+          claim_id: '71487148-7148-4148-8148-714871487148',
           status: 'active',
-          plan_tier: 'pro',
+          tier: 'pro',
+          verified_badge: true,
           updated_at: '2026-12-26T00:00:00Z',
         },
       ],
@@ -790,6 +813,7 @@ describe('Wave 122: business-claim.ts strict PostgREST envelope validation (DOS/
     }));
     assert.deepEqual(
       await readMerchantBusinessClaimUncached(MERCHANT_ID, {
+        adminClient: validAdmin,
         client: claimedClient,
       }),
       {

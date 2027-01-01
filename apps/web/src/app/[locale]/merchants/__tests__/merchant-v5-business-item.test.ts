@@ -258,6 +258,8 @@ test('merchant v5.3 business item: pagination, pros/cons, seller reply, claim ca
     assert.ok(page1.includes('Thank you for shopping with us!'));
     assert.ok(page1.includes('data-testid="merchant-claim-business-card"'));
     assert.ok(page1.includes(viMessages.merchants.claimTitle));
+    assert.ok(page1.includes(viMessages.merchants.unclaimedBusinessBadge));
+    assert.ok(!page1.includes(viMessages.merchants.verifiedBusinessBadge));
     assert.ok(page1.includes('data-testid="merchant-sidebar-top-deals"'));
     assert.ok(page1.includes('class="imgFb"'));
     assert.ok(
