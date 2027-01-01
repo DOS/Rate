@@ -277,7 +277,9 @@ interface QueryLog {
   table: string;
   selectCols: string;
   eqs: Array<[string, unknown]>;
+  ins: Array<[string, unknown[]]>;
   isFilters: Array<[string, unknown]>;
+  orders: Array<[string, { ascending?: boolean; nullsFirst?: boolean }?]>;
   limitValue: number | null;
 }
 
@@ -291,7 +293,9 @@ function makeSchemaClient(
         table,
         selectCols: '',
         eqs: [],
+        ins: [],
         isFilters: [],
+        orders: [],
         limitValue: null,
       };
       const chain = {
@@ -307,11 +311,20 @@ function makeSchemaClient(
         },
         in(col: string, vals: unknown[]) {
           assertSchemaCompliantQuery(table, 'in', col, vals);
+          q.ins.push([col, vals]);
           return chain;
         },
         is(col: string, val: unknown) {
           assertSchemaCompliantQuery(table, 'is', col, val);
           q.isFilters.push([col, val]);
+          return chain;
+        },
+        order(
+          col: string,
+          opts?: { ascending?: boolean; nullsFirst?: boolean }
+        ) {
+          assertSchemaCompliantQuery(table, 'order', col);
+          q.orders.push([col, opts]);
           return chain;
         },
         limit(n: number) {
@@ -424,18 +437,214 @@ describe('Wave 147 / DOS/Rate#7148: business-claim real-schema lookup, privacy, 
         ['status', 'verified'],
       ]);
       assert.deepEqual(queries[0]!.isFilters, [['revoked_at', null]]);
-      assert.equal(queries[0]!.limitValue, 1);
+      assert.deepEqual(queries[0]!.orders, [
+        ['verified_at', { ascending: false, nullsFirst: false }],
+        ['updated_at', { ascending: false, nullsFirst: false }],
+        ['id', { ascending: true }],
+      ]);
+      assert.equal(queries[0]!.limitValue, 20);
 
       assert.equal(queries[1]!.table, 'business_subscriptions');
       assert.equal(
         queries[1]!.selectCols,
         'claim_id, tier, status, verified_badge, updated_at'
       );
-      assert.deepEqual(queries[1]!.eqs, [
-        ['claim_id', CLAIM_ID],
-        ['status', 'active'],
+      assert.deepEqual(queries[1]!.ins, [['claim_id', [CLAIM_ID]]]);
+      assert.deepEqual(queries[1]!.eqs, [['status', 'active']]);
+      assert.equal(queries[1]!.limitValue, 100);
+    });
+
+    it('deterministically picks the highest active tier across multiple verified claims (enterprise > pro > free > null)', async () => {
+      const THIRD_CLAIM_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const claimQueries: QueryLog[] = [];
+      const subQueries: QueryLog[] = [];
+
+      // Case 1: newest claim has no subscription, older sibling has pro -> pro wins
+      const adminTwoClaims = makeSchemaClient(
+        () => ({
+          data: [
+            makeValidClaimRow({
+              id: CLAIM_ID,
+              verified_at: '2026-12-28T00:00:00Z',
+            }),
+            makeValidClaimRow({
+              id: OTHER_CLAIM_ID,
+              verified_at: '2026-12-20T00:00:00Z',
+            }),
+          ],
+          error: null,
+          status: 200,
+        }),
+        (q) => claimQueries.push(q)
+      );
+      const clientProSibling = makeSchemaClient(
+        () => ({
+          data: [
+            makeValidSubRow({
+              claim_id: OTHER_CLAIM_ID,
+              tier: 'pro',
+              updated_at: '2026-12-21T00:00:00Z',
+            }),
+          ],
+          error: null,
+          status: 200,
+        }),
+        (q) => subQueries.push(q)
+      );
+      assert.deepEqual(
+        await businessClaim.readMerchantBusinessClaimUncached(MERCHANT_ID, {
+          adminClient: adminTwoClaims,
+          client: clientProSibling,
+        }),
+        {
+          claimed: true,
+          tier: 'pro',
+          updatedAt: '2026-12-21T00:00:00Z',
+        }
+      );
+      assert.deepEqual(subQueries[0]!.ins, [
+        ['claim_id', [CLAIM_ID, OTHER_CLAIM_ID]],
       ]);
-      assert.equal(queries[1]!.limitValue, 1);
+
+      // Case 2: pro sibling loses to enterprise sibling even when pro is newer
+      const adminThreeClaims = makeSchemaClient(() => ({
+        data: [
+          makeValidClaimRow({ id: CLAIM_ID }),
+          makeValidClaimRow({ id: OTHER_CLAIM_ID }),
+          makeValidClaimRow({ id: THIRD_CLAIM_ID }),
+        ],
+        error: null,
+        status: 200,
+      }));
+      const clientMixedTiers = makeSchemaClient(() => ({
+        data: [
+          makeValidSubRow({
+            claim_id: CLAIM_ID,
+            tier: null,
+            updated_at: '2026-12-30T00:00:00Z',
+          }),
+          makeValidSubRow({
+            claim_id: OTHER_CLAIM_ID,
+            tier: 'free',
+            updated_at: '2026-12-29T00:00:00Z',
+          }),
+          makeValidSubRow({
+            claim_id: THIRD_CLAIM_ID,
+            tier: 'enterprise',
+            updated_at: '2026-12-15T00:00:00Z',
+          }),
+          makeValidSubRow({
+            claim_id: CLAIM_ID,
+            tier: 'pro',
+            updated_at: '2026-12-28T00:00:00Z',
+          }),
+        ],
+        error: null,
+        status: 200,
+      }));
+      assert.deepEqual(
+        await businessClaim.readMerchantBusinessClaimUncached(MERCHANT_ID, {
+          adminClient: adminThreeClaims,
+          client: clientMixedTiers,
+        }),
+        {
+          claimed: true,
+          tier: 'enterprise',
+          updatedAt: '2026-12-15T00:00:00Z',
+        }
+      );
+
+      // Case 3: tie on tier breaks deterministically on latest updated_at, then claim_id asc
+      const clientTieUpdatedAt = makeSchemaClient(() => ({
+        data: [
+          makeValidSubRow({
+            claim_id: CLAIM_ID,
+            tier: 'pro',
+            updated_at: '2026-12-24T00:00:00Z',
+          }),
+          makeValidSubRow({
+            claim_id: OTHER_CLAIM_ID,
+            tier: 'pro',
+            updated_at: '2026-12-27T00:00:00Z',
+          }),
+        ],
+        error: null,
+        status: 200,
+      }));
+      assert.deepEqual(
+        await businessClaim.readMerchantBusinessClaimUncached(MERCHANT_ID, {
+          adminClient: adminTwoClaims,
+          client: clientTieUpdatedAt,
+        }),
+        {
+          claimed: true,
+          tier: 'pro',
+          updatedAt: '2026-12-27T00:00:00Z',
+        }
+      );
+
+      // Case 4: full tie on tier and updated_at selects lowest claim_id asc (fallback updatedAt verified)
+      const adminEqualClaimTimes = makeSchemaClient(() => ({
+        data: [
+          makeValidClaimRow({
+            id: OTHER_CLAIM_ID,
+            verified_at: '2026-12-25T00:00:00Z',
+          }),
+          makeValidClaimRow({
+            id: CLAIM_ID,
+            verified_at: '2026-12-25T00:00:00Z',
+          }),
+        ],
+        error: null,
+        status: 200,
+      }));
+      const clientEqualSubs = makeSchemaClient(() => ({
+        data: [
+          makeValidSubRow({
+            claim_id: OTHER_CLAIM_ID,
+            tier: 'pro',
+            updated_at: null,
+          }),
+          makeValidSubRow({
+            claim_id: CLAIM_ID,
+            tier: 'pro',
+            updated_at: null,
+          }),
+        ],
+        error: null,
+        status: 200,
+      }));
+      assert.deepEqual(
+        await businessClaim.readMerchantBusinessClaimUncached(MERCHANT_ID, {
+          adminClient: adminEqualClaimTimes,
+          client: clientEqualSubs,
+        }),
+        {
+          claimed: true,
+          tier: 'pro',
+          updatedAt: '2026-12-25T00:00:00Z',
+        }
+      );
+
+      // Case 5: duplicate claim rows returned by business_claims are deduped in .in('claim_id', ...)
+      const dupSubQueries: QueryLog[] = [];
+      const adminDupClaims = makeSchemaClient(() => ({
+        data: [
+          makeValidClaimRow({ id: CLAIM_ID }),
+          makeValidClaimRow({ id: CLAIM_ID.toUpperCase() }),
+        ],
+        error: null,
+        status: 200,
+      }));
+      await businessClaim.readMerchantBusinessClaimUncached(MERCHANT_ID, {
+        adminClient: adminDupClaims,
+        client: makeSchemaClient(
+          () => ({ data: [], error: null, status: 200 }),
+          (q) => dupSubQueries.push(q)
+        ),
+      });
+      assert.deepEqual(dupSubQueries[0]!.ins, [['claim_id', [CLAIM_ID]]]);
+      assert.equal(claimQueries[0]!.limitValue, 20);
     });
 
     it('returns null without querying business_subscriptions when merchant has no verified non-revoked claim', async () => {
@@ -812,7 +1021,10 @@ describe('Wave 147 / DOS/Rate#7148: business-claim real-schema lookup, privacy, 
 
       const badArrays: Array<[string, unknown]> = [
         ['sparse new Array(1)', new Array(1)],
-        ['extra rows (length 2)', [makeValidSubRow(), makeValidSubRow()]],
+        [
+          'extra subscription rows (>100)',
+          Array.from({ length: 101 }, () => makeValidSubRow()),
+        ],
         ['array subclass', subArr],
         ['non-enumerable index 0', nonEnumArr],
         ['array with own __proto__', protoArr],
@@ -838,6 +1050,25 @@ describe('Wave 147 / DOS/Rate#7148: business-claim real-schema lookup, privacy, 
           `must reject ${label}`
         );
       }
+
+      // Also reject >20 verified business_claims rows
+      await assert.rejects(
+        () =>
+          businessClaim.readMerchantBusinessClaimUncached(MERCHANT_ID, {
+            adminClient: makeSchemaClient(() => ({
+              data: Array.from({ length: 21 }, () => makeValidClaimRow()),
+              error: null,
+              status: 200,
+            })),
+            client: makeSchemaClient(() => ({
+              data: [],
+              error: null,
+              status: 200,
+            })),
+          }),
+        rateApi.RateDataUnavailableError,
+        'must reject >20 business_claims rows'
+      );
     });
 
     it('rejects unverified business_claims rows and invalid business_subscriptions statuses, tiers, claim_ids, and verified_badge values', async () => {

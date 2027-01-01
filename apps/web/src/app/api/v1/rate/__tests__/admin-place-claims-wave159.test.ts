@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { NextRequest } from 'next/server';
@@ -7,8 +8,10 @@ import {
   resetPlaceClaimsRateLimitersForTests,
   resetPlaceClaimsTestOverrides,
   setPlaceClaimsTestOverrides,
+  verifyOwnPendingDnsTxtClaim,
   type PlaceClaimsAdminClient,
 } from '@/server/rate/place-claims';
+import { merchantCacheTag } from '@/server/rate/cache-tags';
 import * as adminPlaceClaimsRoute from '../admin/place-claims/route';
 
 const { GET, OPTIONS, PATCH } = adminPlaceClaimsRoute;
@@ -1204,6 +1207,492 @@ describe('Wave 159: admin/place-claims route hardening (DOS/Rate#5519)', () => {
         ((await patchRes.json()) as { code: string }).code,
         'QUERY_FAILED'
       );
+    });
+  });
+
+  describe('Wave 275 / DOS/Rate#7164: merchant_id lookup & cache revalidation', () => {
+    const MERCHANT_A = '11111111-1111-4111-8111-111111117164';
+    const MERCHANT_B = '22222222-2222-4222-8222-222222227164';
+
+    it('invalidates merchantCacheTag with expire:0 on verify and revoke, dedupes identical IDs, and swallows revalidateTag errors', async () => {
+      const revalidated: Array<[string, unknown]> = [];
+
+      // 1. Verify claim with pre-existing merchant_id -> revalidates tag once
+      setPlaceClaimsTestOverrides({
+        revalidateTag: (tag, profile) => {
+          revalidated.push([tag, profile]);
+        },
+        adminClient: createCapturingAdminClient((q) => {
+          if (q.table === 'business_claims' && q.op === 'select') {
+            if (q.eqFilters.get('id') === CLAIM_ID) {
+              return {
+                data: makeHealthyClaimRow({
+                  status: 'pending',
+                  merchant_id: MERCHANT_A,
+                }),
+                error: null,
+                status: 200,
+              };
+            }
+            return { data: [], error: null, status: 200 };
+          }
+          if (q.table === 'business_claims' && q.op === 'update') {
+            return {
+              data: makeHealthyClaimRow({
+                status: 'verified',
+                merchant_id: MERCHANT_A,
+                verified_at: FIXED_ISO,
+              }),
+              error: null,
+              status: 200,
+            };
+          }
+          return { data: [], error: null, status: 200 };
+        }),
+      });
+
+      const verifyRes = await PATCH(
+        makeAuthorizedPatch({ claim_id: CLAIM_ID, status: 'verified' })
+      );
+      assert.equal(verifyRes.status, 200);
+      assert.deepEqual(revalidated, [
+        [merchantCacheTag(MERCHANT_A), { expire: 0 }],
+      ]);
+
+      // 2. Revoke claim whose pre-update and post-update merchant_id differ -> both invalidated
+      revalidated.length = 0;
+      setPlaceClaimsTestOverrides({
+        revalidateTag: (tag, profile) => {
+          revalidated.push([tag, profile]);
+        },
+        adminClient: createCapturingAdminClient((q) => {
+          if (q.table === 'business_claims' && q.op === 'select') {
+            return {
+              data: makeHealthyClaimRow({
+                status: 'verified',
+                merchant_id: MERCHANT_A,
+              }),
+              error: null,
+              status: 200,
+            };
+          }
+          if (q.table === 'business_claims' && q.op === 'update') {
+            return {
+              data: makeHealthyClaimRow({
+                status: 'revoked',
+                merchant_id: MERCHANT_B,
+                revoked_at: FIXED_ISO,
+              }),
+              error: null,
+              status: 200,
+            };
+          }
+          return { data: [], error: null, status: 200 };
+        }),
+      });
+
+      const revokeRes = await PATCH(
+        makeAuthorizedPatch({ claim_id: CLAIM_ID, status: 'revoked' })
+      );
+      assert.equal(revokeRes.status, 200);
+      assert.deepEqual(revalidated, [
+        [merchantCacheTag(MERCHANT_A), { expire: 0 }],
+        [merchantCacheTag(MERCHANT_B), { expire: 0 }],
+      ]);
+
+      // 3. Throwing revalidateTag never turns a committed update into 500
+      setPlaceClaimsTestOverrides({
+        revalidateTag: () => {
+          throw new Error('static generation store missing');
+        },
+        adminClient: createCapturingAdminClient((q) => {
+          if (q.table === 'business_claims' && q.op === 'select') {
+            return {
+              data: makeHealthyClaimRow({
+                status: 'verified',
+                merchant_id: MERCHANT_A,
+              }),
+              error: null,
+              status: 200,
+            };
+          }
+          return {
+            data: makeHealthyClaimRow({
+              status: 'revoked',
+              merchant_id: MERCHANT_A,
+              revoked_at: FIXED_ISO,
+            }),
+            error: null,
+            status: 200,
+          };
+        }),
+      });
+
+      const throwingRes = await PATCH(
+        makeAuthorizedPatch({ claim_id: CLAIM_ID, status: 'revoked' })
+      );
+      assert.equal(throwingRes.status, 200);
+    });
+
+    it('resolves merchant_id from unique rate.merchants row on verify, ignores claimant input, and skips ambiguous/missing/error lookups', async () => {
+      const revalidated: Array<[string, unknown]> = [];
+      const captured: CapturedQuery[] = [];
+
+      // Case 1: unique valid UUID match sets updateFields.merchant_id and revalidates tag
+      setPlaceClaimsTestOverrides({
+        revalidateTag: (tag, profile) => {
+          revalidated.push([tag, profile]);
+        },
+        adminClient: createCapturingAdminClient((q) => {
+          if (q.table === 'business_claims' && q.op === 'select') {
+            if (q.eqFilters.get('id') === CLAIM_ID) {
+              return {
+                data: makeHealthyClaimRow({
+                  status: 'pending',
+                  merchant_id: null,
+                  item_id: ITEM_ID,
+                }),
+                error: null,
+                status: 200,
+              };
+            }
+            return { data: [], error: null, status: 200 };
+          }
+          if (q.table === 'merchants' && q.op === 'select') {
+            return {
+              data: [{ id: MERCHANT_A }],
+              error: null,
+              status: 200,
+            };
+          }
+          if (q.table === 'business_claims' && q.op === 'update') {
+            return {
+              data: makeHealthyClaimRow({
+                status: 'verified',
+                merchant_id: q.updatePayload?.merchant_id ?? null,
+                verified_at: FIXED_ISO,
+              }),
+              error: null,
+              status: 200,
+            };
+          }
+          return { data: [], error: null, status: 200 };
+        }, captured),
+      });
+
+      // Pass a spoofed merchant_id in PATCH body to confirm it is never trusted
+      const uniqueRes = await PATCH(
+        makeAuthorizedPatch({
+          claim_id: CLAIM_ID,
+          status: 'verified',
+          merchant_id: MERCHANT_B,
+        })
+      );
+      assert.equal(uniqueRes.status, 200);
+      const merchantQuery = captured.find((q) => q.table === 'merchants');
+      assert.ok(merchantQuery);
+      assert.equal(merchantQuery.eqFilters.get('item_id'), ITEM_ID);
+      assert.equal(merchantQuery.limitValue, 2);
+      const updateQuery = captured.find((q) => q.op === 'update');
+      assert.equal(updateQuery?.updatePayload?.merchant_id, MERCHANT_A);
+      assert.deepEqual(revalidated, [
+        [merchantCacheTag(MERCHANT_A), { expire: 0 }],
+      ]);
+
+      // Case 2: ambiguous (2 rows), missing (0 rows), invalid UUID, and missing column (42703) all proceed unlinked with 200
+      const nonUniqueResponses: Array<[string, () => unknown]> = [
+        [
+          'ambiguous 2 rows',
+          () => ({
+            data: [{ id: MERCHANT_A }, { id: MERCHANT_B }],
+            error: null,
+            status: 200,
+          }),
+        ],
+        ['missing 0 rows', () => ({ data: [], error: null, status: 200 })],
+        [
+          'invalid UUID',
+          () => ({ data: [{ id: 'not-a-uuid' }], error: null, status: 200 }),
+        ],
+        [
+          'DB missing column error (42703)',
+          () => ({
+            data: null,
+            error: { code: '42703', message: 'column item_id does not exist' },
+            status: 400,
+          }),
+        ],
+      ];
+
+      for (const [label, merchantHandler] of nonUniqueResponses) {
+        const innerCaptured: CapturedQuery[] = [];
+        revalidated.length = 0;
+        setPlaceClaimsTestOverrides({
+          revalidateTag: (tag, profile) => {
+            revalidated.push([tag, profile]);
+          },
+          adminClient: createCapturingAdminClient((q) => {
+            if (q.table === 'business_claims' && q.op === 'select') {
+              if (q.eqFilters.get('id') === CLAIM_ID) {
+                return {
+                  data: makeHealthyClaimRow({
+                    status: 'pending',
+                    merchant_id: null,
+                    item_id: ITEM_ID,
+                  }),
+                  error: null,
+                  status: 200,
+                };
+              }
+              return { data: [], error: null, status: 200 };
+            }
+            if (q.table === 'merchants' && q.op === 'select') {
+              return merchantHandler();
+            }
+            if (q.table === 'business_claims' && q.op === 'update') {
+              return {
+                data: makeHealthyClaimRow({
+                  status: 'verified',
+                  merchant_id: null,
+                  verified_at: FIXED_ISO,
+                }),
+                error: null,
+                status: 200,
+              };
+            }
+            return { data: [], error: null, status: 200 };
+          }, innerCaptured),
+        });
+
+        const res = await PATCH(
+          makeAuthorizedPatch({
+            claim_id: CLAIM_ID,
+            status: 'verified',
+            merchant_id: MERCHANT_B,
+          })
+        );
+        assert.equal(res.status, 200, `${label}: verification must succeed`);
+        const innerUpdate = innerCaptured.find((q) => q.op === 'update');
+        assert.equal(
+          Object.hasOwn(innerUpdate?.updatePayload ?? {}, 'merchant_id'),
+          false,
+          `${label}: must not set merchant_id`
+        );
+        assert.deepEqual(revalidated, [], `${label}: no merchant tag to purge`);
+      }
+
+      // Case 3: transient failures (503, thrown network error) return retryable 503 WITHOUT executing update
+      const transientResponses: Array<[string, () => unknown]> = [
+        [
+          'HTTP 503 error',
+          () => ({
+            data: null,
+            error: { message: 'upstream unavailable' },
+            status: 503,
+          }),
+        ],
+        [
+          'thrown network error',
+          () => {
+            throw new Error('merchants lookup reset');
+          },
+        ],
+      ];
+
+      for (const [label, merchantHandler] of transientResponses) {
+        const innerCaptured: CapturedQuery[] = [];
+        revalidated.length = 0;
+        setPlaceClaimsTestOverrides({
+          revalidateTag: (tag, profile) => {
+            revalidated.push([tag, profile]);
+          },
+          adminClient: createCapturingAdminClient((q) => {
+            if (q.table === 'business_claims' && q.op === 'select') {
+              if (q.eqFilters.get('id') === CLAIM_ID) {
+                return {
+                  data: makeHealthyClaimRow({
+                    status: 'pending',
+                    merchant_id: null,
+                    item_id: ITEM_ID,
+                  }),
+                  error: null,
+                  status: 200,
+                };
+              }
+              return { data: [], error: null, status: 200 };
+            }
+            if (q.table === 'merchants' && q.op === 'select') {
+              return merchantHandler();
+            }
+            return { data: [], error: null, status: 200 };
+          }, innerCaptured),
+        });
+
+        const res = await PATCH(
+          makeAuthorizedPatch({
+            claim_id: CLAIM_ID,
+            status: 'verified',
+          })
+        );
+        assert.equal(
+          res.status,
+          503,
+          `${label}: must return retryable 503 before updating claim`
+        );
+        assert.equal(
+          ((await res.json()) as { code: string }).code,
+          'QUERY_FAILED'
+        );
+        assert.equal(
+          innerCaptured.some((q) => q.op === 'update'),
+          false,
+          `${label}: must not update claim when merchant lookup fails transiently`
+        );
+        assert.deepEqual(revalidated, [], `${label}: no merchant tag to purge`);
+      }
+    });
+
+    it('resolves merchant_id and invalidates cache tag in verifyOwnPendingDnsTxtClaim, and returns 503 on transient lookup error', async () => {
+      const PLACE_ID = '33333333-3333-4333-8333-333333337164';
+      const DNS_TOKEN = 'wave275dnstoken0123456789abcdef';
+      const DNS_TOKEN_HASH = createHash('sha256')
+        .update(DNS_TOKEN)
+        .digest('hex');
+
+      const revalidated: Array<[string, unknown]> = [];
+      const captured: CapturedQuery[] = [];
+      const dnsClient = createCapturingAdminClient((q) => {
+        if (q.table === 'place_details') {
+          return {
+            data: { master_id: PLACE_ID, website: 'https://phohanoi.vn' },
+            error: null,
+            status: 200,
+          };
+        }
+        if (q.table === 'master_products') {
+          return {
+            data: { id: PLACE_ID, item_id: ITEM_ID },
+            error: null,
+            status: 200,
+          };
+        }
+        if (q.table === 'business_claims' && q.op === 'select') {
+          if (q.eqFilters.get('verification_method') === 'dns_txt') {
+            return {
+              data: [
+                makeHealthyClaimRow({
+                  status: 'pending',
+                  merchant_id: null,
+                  verification_method: 'dns_txt',
+                  verification_token_hash: DNS_TOKEN_HASH,
+                  metadata: { dns_txt_host: 'phohanoi.vn' },
+                }),
+              ],
+              error: null,
+              status: 200,
+            };
+          }
+          return { data: [], error: null, status: 200 };
+        }
+        if (q.table === 'merchants' && q.op === 'select') {
+          return { data: [{ id: MERCHANT_A }], error: null, status: 200 };
+        }
+        if (q.table === 'business_claims' && q.op === 'update') {
+          return {
+            data: makeHealthyClaimRow({
+              status: 'verified',
+              merchant_id: q.updatePayload?.merchant_id ?? null,
+              verification_method: 'dns_txt',
+              verified_at: FIXED_ISO,
+            }),
+            error: null,
+            status: 200,
+          };
+        }
+        return { data: [], error: null, status: 200 };
+      }, captured);
+
+      setPlaceClaimsTestOverrides({
+        resolveTxt: async () => [[`rate-verify=${DNS_TOKEN}`]],
+        revalidateTag: (tag, profile) => {
+          revalidated.push([tag, profile]);
+        },
+      });
+
+      const okOutcome = await verifyOwnPendingDnsTxtClaim(dnsClient, {
+        placeId: PLACE_ID,
+        userId: USER_ID,
+      });
+      assert.equal(okOutcome.ok, true);
+      if (okOutcome.ok) {
+        assert.equal(okOutcome.claim.merchant_id, MERCHANT_A);
+      }
+      const updateQuery = captured.find((q) => q.op === 'update');
+      assert.equal(updateQuery?.updatePayload?.merchant_id, MERCHANT_A);
+      assert.deepEqual(revalidated, [
+        [merchantCacheTag(MERCHANT_A), { expire: 0 }],
+      ]);
+
+      // Transient error on merchants lookup returns retryable 503 without updating claim
+      const errCaptured: CapturedQuery[] = [];
+      revalidated.length = 0;
+      const errDnsClient = createCapturingAdminClient((q) => {
+        if (q.table === 'place_details') {
+          return {
+            data: { master_id: PLACE_ID, website: 'https://phohanoi.vn' },
+            error: null,
+            status: 200,
+          };
+        }
+        if (q.table === 'master_products') {
+          return {
+            data: { id: PLACE_ID, item_id: ITEM_ID },
+            error: null,
+            status: 200,
+          };
+        }
+        if (q.table === 'business_claims' && q.op === 'select') {
+          if (q.eqFilters.get('verification_method') === 'dns_txt') {
+            return {
+              data: [
+                makeHealthyClaimRow({
+                  status: 'pending',
+                  merchant_id: null,
+                  verification_method: 'dns_txt',
+                  verification_token_hash: DNS_TOKEN_HASH,
+                  metadata: { dns_txt_host: 'phohanoi.vn' },
+                }),
+              ],
+              error: null,
+              status: 200,
+            };
+          }
+          return { data: [], error: null, status: 200 };
+        }
+        if (q.table === 'merchants' && q.op === 'select') {
+          return {
+            data: null,
+            error: { message: 'upstream unavailable' },
+            status: 503,
+          };
+        }
+        return { data: [], error: null, status: 200 };
+      }, errCaptured);
+
+      const errOutcome = await verifyOwnPendingDnsTxtClaim(errDnsClient, {
+        placeId: PLACE_ID,
+        userId: USER_ID,
+      });
+      assert.equal(errOutcome.ok, false);
+      if (!errOutcome.ok) {
+        assert.equal(errOutcome.status, 503);
+        assert.equal(errOutcome.code, 'QUERY_FAILED');
+      }
+      assert.equal(
+        errCaptured.some((q) => q.op === 'update'),
+        false
+      );
+      assert.deepEqual(revalidated, []);
     });
   });
 });
