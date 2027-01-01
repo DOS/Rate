@@ -66,9 +66,13 @@ const ALLOWED_LOCALE_SET = new Set(ALLOWED_LOCALES);
 const ALLOWED_OUT_FORMAT_SET = new Set(ALLOWED_OUT_FORMATS);
 const ALLOWED_VERDICT_TYPE_SET = new Set(ALLOWED_VERDICT_TYPES);
 const CATEGORY_SLUG_RE = /^[a-z0-9-]+$/;
-const TEN_SCALE_RE = /\/\s?10(?![\d])/;
-const THANG_TEN_RE = /\bthang\s+10\b/i;
+const LABELED_RATING_OUT_OF_10_RE =
+  /(?<![\p{L}\p{N}_])(?:rating|score|rated|diem|\u0111i\u1ec3m)(?:\s*[:=-]\s*|\s+)(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0+)?(?![\w/])/iu;
+const UNLABELED_RATING_OUT_OF_10_RE =
+  /(?<![\w/.,-])(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)\s*\/\s*10(?:[.,]0+)?(?![\w/])/u;
+const THANG_TEN_RE = /\bthang\s+(?:(?:\u0111i\u1ec3m|diem)\s+)?10\b/i;
 const EM_EN_DASH_RE = /[\u2013\u2014]/;
+const MARKDOWN_ESCAPE_RE = /[\\[\]()*_`#|<>]/g;
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001F\u007F-\u009F]/g;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -199,16 +203,34 @@ function findUnsafePrototypeKey(value, path = '$', seen = new WeakSet()) {
   return null;
 }
 
+function checkNoEmEnDash(text, fieldPath, errors) {
+  if (EM_EN_DASH_RE.test(text)) {
+    errors.push(`${fieldPath} must not contain Unicode en/em-dash characters`);
+  }
+}
+
 function checkProseRules(text, fieldPath, errors) {
-  if (TEN_SCALE_RE.test(text)) {
+  if (
+    LABELED_RATING_OUT_OF_10_RE.test(text) ||
+    UNLABELED_RATING_OUT_OF_10_RE.test(text)
+  ) {
     errors.push(`${fieldPath} must not contain /10 rating scale text`);
   }
   if (THANG_TEN_RE.test(text)) {
     errors.push(`${fieldPath} must not contain "thang 10" rating scale text`);
   }
-  if (EM_EN_DASH_RE.test(text)) {
-    errors.push(`${fieldPath} must not contain Unicode en/em-dash characters`);
+  checkNoEmEnDash(text, fieldPath, errors);
+}
+
+function escapeMarkdown(value) {
+  return String(value).replace(MARKDOWN_ESCAPE_RE, '\\$&');
+}
+
+function escapeMarkdownHashtag(tag) {
+  if (tag.startsWith('#')) {
+    return `#${escapeMarkdown(tag.slice(1))}`;
   }
+  return escapeMarkdown(tag);
 }
 
 function isContainedInDir(parentDir, targetPath) {
@@ -466,11 +488,12 @@ export function validateDailyShortsPack(payload, options = {}) {
   ) {
     errors.push('locale must be "vi" or "en"');
   }
-  if (
-    payload.schemaVersion !== undefined &&
-    !isNonEmptyCleanString(payload.schemaVersion)
-  ) {
-    errors.push('schemaVersion must be a non-empty string when present');
+  if (payload.schemaVersion !== undefined) {
+    if (!isNonEmptyCleanString(payload.schemaVersion)) {
+      errors.push('schemaVersion must be a non-empty string when present');
+    } else {
+      checkNoEmEnDash(payload.schemaVersion, 'schemaVersion', errors);
+    }
   }
   if (
     payload.generatedAt !== undefined &&
@@ -479,11 +502,12 @@ export function validateDailyShortsPack(payload, options = {}) {
   ) {
     errors.push('generatedAt must be null or a valid ISO timestamp string');
   }
-  if (
-    payload.comparisonScope !== undefined &&
-    !isNonEmptyCleanString(payload.comparisonScope)
-  ) {
-    errors.push('comparisonScope must be a non-empty string when present');
+  if (payload.comparisonScope !== undefined) {
+    if (!isNonEmptyCleanString(payload.comparisonScope)) {
+      errors.push('comparisonScope must be a non-empty string when present');
+    } else {
+      checkNoEmEnDash(payload.comparisonScope, 'comparisonScope', errors);
+    }
   }
   if (
     payload.canonicalUrl !== undefined &&
@@ -506,11 +530,12 @@ export function validateDailyShortsPack(payload, options = {}) {
       continue;
     }
 
-    if (
-      script.id !== undefined &&
-      !isNonEmptyCleanString(script.id)
-    ) {
-      errors.push(`${prefix}.id must be a non-empty string when present`);
+    if (script.id !== undefined) {
+      if (!isNonEmptyCleanString(script.id)) {
+        errors.push(`${prefix}.id must be a non-empty string when present`);
+      } else {
+        checkNoEmEnDash(script.id, `${prefix}.id`, errors);
+      }
     }
 
     if (
@@ -537,7 +562,9 @@ export function validateDailyShortsPack(payload, options = {}) {
     for (const field of ['title', 'hook', 'cta', 'productSlug']) {
       if (!isNonEmptyCleanString(script[field])) {
         errors.push(`${prefix}.${field} must be a non-empty string`);
-      } else if (field !== 'productSlug') {
+      } else if (field === 'productSlug') {
+        checkNoEmEnDash(script[field], `${prefix}.${field}`, errors);
+      } else {
         checkProseRules(script[field], `${prefix}.${field}`, errors);
       }
     }
@@ -571,6 +598,8 @@ export function validateDailyShortsPack(payload, options = {}) {
         }
         if (!isNonEmptyCleanString(beat.timeRange)) {
           errors.push(`${beatPrefix}.timeRange must be a non-empty string`);
+        } else {
+          checkNoEmEnDash(beat.timeRange, `${beatPrefix}.timeRange`, errors);
         }
         if (!isNonEmptyCleanString(beat.text)) {
           errors.push(`${beatPrefix}.text must be a non-empty string`);
@@ -598,6 +627,7 @@ export function validateDailyShortsPack(payload, options = {}) {
         if (!isNonEmptyCleanString(tag)) {
           errors.push(`${prefix}.hashtags[${j}] must be a non-empty string`);
         } else {
+          checkNoEmEnDash(tag, `${prefix}.hashtags[${j}]`, errors);
           normalizedHashtags.push(tag.trim());
         }
       }
@@ -659,8 +689,8 @@ export function formatDailyShortsMarkdown(pack) {
     `- Format: ${pack.format}`,
     `- Locale: ${pack.locale}`,
     `- Rating scale: ${pack.ratingScale}`,
-    `- Comparison scope: ${pack.comparisonScope}`,
-    `- Generated at: ${pack.generatedAt ?? 'n/a'}`,
+    `- Comparison scope: ${escapeMarkdown(pack.comparisonScope)}`,
+    `- Generated at: ${escapeMarkdown(pack.generatedAt ?? 'n/a')}`,
     `- Canonical URL: ${pack.canonicalUrl}`,
     `- Scripts: ${pack.scripts.length}`,
     '',
@@ -678,28 +708,28 @@ export function formatDailyShortsMarkdown(pack) {
 
   for (let i = 0; i < pack.scripts.length; i += 1) {
     const s = pack.scripts[i];
-    lines.push(`## ${i + 1}. ${s.title}`);
+    lines.push(`## ${i + 1}. ${escapeMarkdown(s.title)}`);
     lines.push('');
-    lines.push(`- ID: ${s.id}`);
+    lines.push(`- ID: ${escapeMarkdown(s.id)}`);
     lines.push(`- Verdict: ${s.verdictType}`);
     lines.push(`- Duration: ${s.durationSec}s`);
-    lines.push(`- Product: ${s.productSlug}`);
+    lines.push(`- Product: ${escapeMarkdown(s.productSlug)}`);
     lines.push(`- URL: ${s.canonicalUrl}`);
     if (s.observedAt) {
-      lines.push(`- Observed at: ${s.observedAt}`);
+      lines.push(`- Observed at: ${escapeMarkdown(s.observedAt)}`);
     }
     lines.push('');
-    lines.push(`**Hook:** ${s.hook}`);
+    lines.push(`**Hook:** ${escapeMarkdown(s.hook)}`);
     lines.push('');
     lines.push('**Beats:**');
     for (const beat of s.beats) {
-      lines.push(`- [${beat.timeRange}] ${beat.text}`);
+      lines.push(`- [${escapeMarkdown(beat.timeRange)}] ${escapeMarkdown(beat.text)}`);
     }
     lines.push('');
-    lines.push(`**CTA:** ${s.cta}`);
+    lines.push(`**CTA:** ${escapeMarkdown(s.cta)}`);
     if (s.hashtags.length > 0) {
       lines.push('');
-      lines.push(`**Hashtags:** ${s.hashtags.join(' ')}`);
+      lines.push(`**Hashtags:** ${s.hashtags.map(escapeMarkdownHashtag).join(' ')}`);
     }
     lines.push('');
   }
@@ -940,12 +970,16 @@ export async function runDailyShorts(options, deps = {}) {
 
   let bodyText;
   try {
-    bodyText = await res.text();
+    bodyText = await readBoundedBodyText(res, MAX_RESPONSE_BYTES);
   } catch (err) {
+    const msg = sanitizeText(err?.message ?? String(err));
+    if (msg.startsWith('response body exceeds maximum allowed size')) {
+      return { exitCode: 1, url, error: msg };
+    }
     return {
       exitCode: 1,
       url,
-      error: `failed to read response body: ${sanitizeText(err?.message ?? String(err))}`,
+      error: `failed to read response body: ${msg}`,
     };
   }
 
@@ -1016,6 +1050,37 @@ export async function runDailyShorts(options, deps = {}) {
     output,
     ...(outPath ? { outPath } : {}),
   };
+}
+
+async function readBoundedBodyText(res, maxBytes) {
+  const body = res?.body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk =
+          value instanceof Uint8Array
+            ? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+            : Buffer.from(String(value), 'utf8');
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(
+            `response body exceeds maximum allowed size (${maxBytes} bytes)`
+          );
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks, totalBytes).toString('utf8');
+  }
+  return res.text();
 }
 
 function usage(message) {

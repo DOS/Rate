@@ -182,12 +182,36 @@ test('validateDailyShortsPack rejects /10, thang 10, en/em-dashes, invalid bound
   withThang10.scripts[0].cta = 'Xem diem tren thang 10 ngay.';
   assert.equal(validateDailyShortsPack(withThang10).ok, false);
 
+  const withThangDiem10 = makeValidPack();
+  withThangDiem10.scripts[0].hook = 'Cham diem tren thang điểm 10.';
+  assert.equal(validateDailyShortsPack(withThangDiem10).ok, false);
+
+  const withThangDiem10Ascii = makeValidPack();
+  withThangDiem10Ascii.scripts[0].hook = 'Cham diem tren thang diem 10.';
+  assert.equal(validateDailyShortsPack(withThangDiem10Ascii).ok, false);
+
+  const withLabeledHyphen10 = makeValidPack();
+  withLabeledHyphen10.scripts[0].beats[0].text = 'Review rating-8/10 today.';
+  assert.equal(validateDailyShortsPack(withLabeledHyphen10).ok, false);
+
+  // Model numbers containing /10 must be accepted, while appended scores fail
+  const modelNumberPack = makeValidPack();
+  modelNumberPack.scripts[0].title = 'Deal giam that: Philips AC0650/10';
+  modelNumberPack.scripts[0].hook = 'Philips AC0650/10 dang giam gia manh.';
+  modelNumberPack.scripts[0].beats[0].text = 'Check gia Philips AC0650/10 hom nay.';
+  modelNumberPack.scripts[0].cta = 'Xem Philips AC0650/10 tren Rate.';
+  assert.equal(validateDailyShortsPack(modelNumberPack).ok, true);
+
+  const modelNumberWithScore = makeValidPack();
+  modelNumberWithScore.scripts[0].title = 'Philips AC0650/10 9/10';
+  assert.equal(validateDailyShortsPack(modelNumberWithScore).ok, false);
+
   // Dates like 20/100 are not /10 ratings
   const withSlash100 = makeValidPack();
   withSlash100.scripts[0].beats[1].text = 'Only 20/100 units left at this price.';
   assert.equal(validateDailyShortsPack(withSlash100).ok, true);
 
-  // Em-dash and en-dash rejected
+  // Em-dash and en-dash rejected across prose and rendered metadata fields
   const withEmDash = makeValidPack();
   withEmDash.scripts[0].title = 'Great deal \u2014 buy now';
   assert.equal(validateDailyShortsPack(withEmDash).ok, false);
@@ -195,6 +219,22 @@ test('validateDailyShortsPack rejects /10, thang 10, en/em-dashes, invalid bound
   const withEnDash = makeValidPack();
   withEnDash.scripts[0].beats[0].text = 'Save 10\u201320% today';
   assert.equal(validateDailyShortsPack(withEnDash).ok, false);
+
+  const withDashTimeRange = makeValidPack();
+  withDashTimeRange.scripts[0].beats[0].timeRange = '0\u20135s';
+  assert.equal(validateDailyShortsPack(withDashTimeRange).ok, false);
+
+  const withDashHashtag = makeValidPack();
+  withDashHashtag.scripts[0].hashtags = ['#Rate\u2014Deals'];
+  assert.equal(validateDailyShortsPack(withDashHashtag).ok, false);
+
+  const withDashId = makeValidPack();
+  withDashId.scripts[0].id = 'short\u20131';
+  assert.equal(validateDailyShortsPack(withDashId).ok, false);
+
+  const withDashSlug = makeValidPack();
+  withDashSlug.scripts[0].productSlug = 'prod\u20141';
+  assert.equal(validateDailyShortsPack(withDashSlug).ok, false);
 
   // Duration bounds and verdictType
   const badDurationLow = makeValidPack();
@@ -263,6 +303,16 @@ test('formatDailyShortsMarkdown renders deterministic ASCII-hyphen Markdown for 
   );
   assert.ok(emptyEn.includes('# Rate Daily Shorts (EN)'));
   assert.ok(emptyEn.includes('No daily short scripts available'));
+
+  // Untrusted Markdown/HTML syntax is escaped while leading hashtag '#' stays intact
+  const injectedPack = makeValidPack();
+  injectedPack.scripts[0].title = 'Deal [click](https://evil.example) <script>';
+  injectedPack.scripts[0].hook = 'Watch *this* | now';
+  injectedPack.scripts[0].hashtags = ['#Rate', '#Deal[bad](https://evil.example)'];
+  const escapedMd = formatDailyShortsMarkdown(injectedPack);
+  assert.ok(escapedMd.includes('\\[click\\]\\(https://evil.example\\) \\<script\\>'));
+  assert.ok(escapedMd.includes('\\*this\\* \\| now'));
+  assert.ok(escapedMd.includes('#Rate #Deal\\[bad\\]\\(https://evil.example\\)'));
 });
 
 test('runDailyShorts supports --dry-run without fetching or writing files', async () => {
@@ -380,6 +430,27 @@ test('runDailyShorts rejects HTTP 500, redirects, non-JSON, invalid JSON, and in
   });
   assert.equal(rejected.exitCode, 1);
   assert.match(rejected.error, /\/10/);
+
+  // Streaming body exceeding MAX_RESPONSE_BYTES without content-length is cancelled & rejected
+  let cancelled = false;
+  const oversizedStream = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(1024 * 1024));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const oversized = await runDailyShorts(baseOpts, {
+    fetchImpl: async () =>
+      new Response(oversizedStream, {
+        status: 200,
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+      }),
+  });
+  assert.equal(oversized.exitCode, 1);
+  assert.equal(cancelled, true);
+  assert.match(oversized.error, /maximum allowed size/i);
 });
 
 test('resolveSafeOutputPath and --out write safely inside cwd and reject traversal or symlink escapes', async () => {
