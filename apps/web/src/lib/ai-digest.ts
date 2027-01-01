@@ -1118,6 +1118,8 @@ export function buildAiDigestPayload(
   );
 
   const generatedAt = normalizeIsoTimestamp(radar?.generatedAt);
+  // Intentionally preserved (DOS/Rate#7093): no /deals/<category> route exists,
+  // and public API + MCP contract tests mandate /deals?cat=<category>.
   const canonicalUrl =
     category === 'all'
       ? `${AI_DIGEST_CANONICAL_ORIGIN}/deals`

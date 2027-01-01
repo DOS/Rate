@@ -1500,6 +1500,8 @@ async function main() {
       '/compare?*&slugs=',
       '/compare?cat=',
       '/compare?*&cat=',
+      '/compare?category=',
+      '/compare?*&category=',
       '/deals?cat=',
       '/deals?*&cat=',
       '/deals?platform=',
