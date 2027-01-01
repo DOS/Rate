@@ -14,8 +14,10 @@ import CompareHubSsrFacade, {
 } from '../CompareHubSsrFacade';
 import LazyCompareHubWorkspace, {
   type CompareHubFacadeControlDescriptor,
+  type CompareHubUrlMountRefs,
   CompareHubErrorBoundary,
   canRestoreCompareHubTray,
+  claimCompareHubUrlMount,
   clearPendingCompareHubInteraction,
   commitCompareHubPendingInteraction,
   createEmptyPendingCompareHubInteraction,
@@ -24,10 +26,12 @@ import LazyCompareHubWorkspace, {
   hasCompareHubUrlParams,
   hasNonDefaultCompareHubProps,
   hasSavedCompareTray,
+  normalizeCompareUrlSearchKey,
   observeCompareBeforePrintMount,
   observeCompareHubFacadeInteraction,
   observeComparePopStateMount,
   observeCompareScrollStickyMount,
+  releaseFailedCompareHubUrlMount,
   replayPendingCompareHubInteraction,
 } from '../LazyCompareHubWorkspace';
 
@@ -1280,10 +1284,12 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
   it('activates on popstate with compare params and on beforeprint, cleaning up listeners cleanly', () => {
     withMockWindow('', (win) => {
       let popMounts = 0;
+      const popSearchKeys: string[] = [];
       let printMounts = 0;
 
-      const stopPop = observeComparePopStateMount(() => {
+      const stopPop = observeComparePopStateMount((searchKey) => {
         popMounts += 1;
+        popSearchKeys.push(searchKey);
       });
       const stopPrint = observeCompareBeforePrintMount(() => {
         printMounts += 1;
@@ -1297,10 +1303,11 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
       win.dispatchWindow('popstate');
       assert.equal(popMounts, 0);
 
-      // popstate with slugs activates immediately.
+      // popstate with slugs activates immediately and forwards searchKey.
       win.setSearch('?slugs=iphone-16,galaxy-s25');
       win.dispatchWindow('popstate');
       assert.equal(popMounts, 1);
+      assert.deepEqual(popSearchKeys, ['?slugs=iphone-16,galaxy-s25']);
 
       // beforeprint activates immediately.
       win.dispatchWindow('beforeprint');
@@ -1672,8 +1679,9 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
     assert.match(lazySrc, /observeComparePopStateMount\(requestUrlMount\)/);
     assert.match(
       lazySrc,
-      /if \(hasNonDefaultInitial \|\| hasCompareHubUrlParams\(search\)\) \{\s*requestUrlMount\(\);/
+      /if \(hasNonDefaultInitial \|\| hasCompareHubUrlParams\(search\)\) \{\s*requestUrlMount\(search\);/
     );
+    assert.match(lazySrc, /lastHandledUrlSearchKeyRef/);
     assert.match(
       lazySrc,
       /canRestoreCompareHubTray\(\s*\{ hasExplicitSlugs, hasExplicitEmpty \},\s*search\s*\)/
@@ -1999,5 +2007,126 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
         (globalThis as Record<string, unknown>).document = prevDocument;
       }
     }
+  });
+
+  it('deduplicates same-URL requestUrlMount, clears on genuine URL changes, and resets on chunk error (DOS/Rate#7115)', () => {
+    // Normalization aligns window.location.search with useSearchParams().toString().
+    assert.equal(normalizeCompareUrlSearchKey(''), '');
+    assert.equal(normalizeCompareUrlSearchKey('?'), '');
+    assert.equal(normalizeCompareUrlSearchKey(undefined), '');
+    assert.equal(
+      normalizeCompareUrlSearchKey('?slugs=iphone-16,galaxy-s25'),
+      'slugs=iphone-16%2Cgalaxy-s25'
+    );
+    assert.equal(
+      normalizeCompareUrlSearchKey('slugs=iphone-16%2Cgalaxy-s25'),
+      'slugs=iphone-16%2Cgalaxy-s25'
+    );
+
+    const refs: CompareHubUrlMountRefs = {
+      lastHandledUrlSearchKeyRef: { current: null },
+      urlMountGenRef: { current: 0 },
+      suppressReplayRef: { current: false },
+    };
+    const pending = createEmptyPendingCompareHubInteraction();
+    pending.searchQuery = 'pre-url stale';
+    pending.clickedControl = {
+      kind: 'remove-product',
+      ariaLabel: 'Remove iPhone 16',
+      surface: 'desktop',
+    };
+
+    // Initial deep-link mount effect claims the key and clears pre-URL state.
+    const gen1 = claimCompareHubUrlMount(
+      refs,
+      pending,
+      '?slugs=iphone-16,galaxy-s25'
+    );
+    assert.equal(gen1, 1);
+    assert.equal(
+      refs.lastHandledUrlSearchKeyRef.current,
+      'slugs=iphone-16%2Cgalaxy-s25'
+    );
+    assert.equal(refs.urlMountGenRef.current, 1);
+    assert.equal(refs.suppressReplayRef.current, true);
+    assert.deepEqual(pending, createEmptyPendingCompareHubInteraction());
+
+    // User types and toggles before CompareHubUrlParamsObserver fires.
+    pending.searchQuery = 'pixel 9 pro';
+    pending.selectionStart = 2;
+    pending.selectionEnd = 5;
+    pending.diffOnlyChecked = true;
+    pending.focusControl = { kind: 'search' };
+
+    // Duplicate same-URL call from CompareHubUrlParamsObserver must be a no-op
+    // and preserve all typing/toggles captured after the first URL mount request.
+    const dupGen = claimCompareHubUrlMount(
+      refs,
+      pending,
+      'slugs=iphone-16%2Cgalaxy-s25'
+    );
+    assert.equal(dupGen, null);
+    assert.equal(refs.urlMountGenRef.current, 1);
+    assert.equal(refs.suppressReplayRef.current, true);
+    assert.equal(pending.searchQuery, 'pixel 9 pro');
+    assert.equal(pending.selectionStart, 2);
+    assert.equal(pending.selectionEnd, 5);
+    assert.equal(pending.diffOnlyChecked, true);
+    assert.deepEqual(pending.focusControl, { kind: 'search' });
+
+    // Genuine URL change clears stale pending facade state and advances generation.
+    pending.clickedControl = {
+      kind: 'replace-slot',
+      index: 0,
+      ariaLabel: 'Replace slot 1',
+      surface: 'desktop',
+    };
+    const gen2 = claimCompareHubUrlMount(
+      refs,
+      pending,
+      '?slugs=xiaomi-15,oppo-find-x8'
+    );
+    assert.equal(gen2, 2);
+    assert.equal(
+      refs.lastHandledUrlSearchKeyRef.current,
+      'slugs=xiaomi-15%2Coppo-find-x8'
+    );
+    assert.equal(refs.urlMountGenRef.current, 2);
+    assert.equal(refs.suppressReplayRef.current, true);
+    assert.deepEqual(pending, createEmptyPendingCompareHubInteraction());
+
+    // Stale error from gen1 must not reset gen2's dedupe key or suppression flag.
+    releaseFailedCompareHubUrlMount(refs, gen1!, false);
+    assert.equal(
+      refs.lastHandledUrlSearchKeyRef.current,
+      'slugs=xiaomi-15%2Coppo-find-x8'
+    );
+    assert.equal(refs.suppressReplayRef.current, true);
+
+    // Chunk-load error on the active uncommitted generation resets both so retry works.
+    releaseFailedCompareHubUrlMount(refs, gen2!, false);
+    assert.equal(refs.lastHandledUrlSearchKeyRef.current, null);
+    assert.equal(refs.suppressReplayRef.current, false);
+
+    // Retry for the same URL succeeds cleanly.
+    const gen3 = claimCompareHubUrlMount(
+      refs,
+      pending,
+      '?slugs=xiaomi-15,oppo-find-x8'
+    );
+    assert.equal(gen3, 3);
+    assert.equal(refs.suppressReplayRef.current, true);
+    assert.equal(
+      refs.lastHandledUrlSearchKeyRef.current,
+      'slugs=xiaomi-15%2Coppo-find-x8'
+    );
+
+    // Error after commit must not clear committed state.
+    releaseFailedCompareHubUrlMount(refs, gen3!, true);
+    assert.equal(
+      refs.lastHandledUrlSearchKeyRef.current,
+      'slugs=xiaomi-15%2Coppo-find-x8'
+    );
+    assert.equal(refs.suppressReplayRef.current, true);
   });
 });
