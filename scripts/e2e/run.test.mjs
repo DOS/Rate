@@ -361,6 +361,7 @@ test('quoteForCmd, sanitizeLogText, countMissingMessages, buildNextEnv, and sign
     itemModel: false,
   });
   assert.equal(new URL(defaultEnv.SUPABASE_URL).port, '54321');
+  assert.equal(defaultEnv.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED, 'true');
   assert.equal(Object.hasOwn(defaultEnv, 'RATE_ITEM_MODEL'), false);
 
   const itemEnv = buildNextEnv({

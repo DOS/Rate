@@ -431,7 +431,6 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
       'lookupOfficialStatLabel',
       'lookupSafeStatLabel',
       'lookupHighlightsTitle',
-      'lookupHighlightsSubtitle',
       'lookupResultsTitle',
       'lookupRiskWatchlistBtn',
       'lookupBrowseAllBtn',

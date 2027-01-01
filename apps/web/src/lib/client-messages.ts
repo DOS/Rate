@@ -423,7 +423,6 @@ export function pickClientMessages(
 export const DEALS_SERVER_ONLY_KEYS: ReadonlySet<string> = new Set([
   'metaTitle',
   'metaDescription',
-  'pageEyebrow',
   'pageTitle',
   'pageSubtitle',
   'breadcrumbAriaLabel',
@@ -759,7 +758,6 @@ export const MERCHANTS_DIRECTORY_CLIENT_KEYS: ReadonlySet<string> = new Set([
   'lookupBrowseAllBtn',
   'lookupCollapsePreviewBtn',
   'lookupFiltersToggle',
-  'lookupHighlightsSubtitle',
   'lookupHighlightsTitle',
   'lookupInspectPastedUrlCta',
   'lookupResultsTitle',

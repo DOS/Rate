@@ -212,7 +212,8 @@ export function AssistantTrigger({
     <button
       type="button"
       data-testid="assistant-trigger-btn"
-      aria-label={t('btnAria')}
+      aria-label={t('btn')}
+      title={t('btnAria')}
       aria-controls={ASSISTANT_SIDEBAR_ID}
       aria-expanded={open}
       onClick={handleClick}

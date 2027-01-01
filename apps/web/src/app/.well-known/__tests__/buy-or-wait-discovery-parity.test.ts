@@ -18,12 +18,18 @@ import type * as BuyOrWaitRouteModule from '../../api/v1/rate/buy-or-wait/route'
 const BUY_OR_WAIT_PATH = '/api/v1/rate/buy-or-wait';
 const BUY_OR_WAIT_URL = `https://rate.vn${BUY_OR_WAIT_PATH}`;
 const SAMPLE_SLUG = 'apple-iphone-16-128gb';
-const EM_EN_DASH_RE = /[\u2013\u2014]/;
+const EM_EN_DASH_RE = /[\u2013\u2014]|&[mn]dash;/i;
 const RATING_OUT_OF_10_RE = /\b\d+(?:\.\d+)?\s*\/\s*10\b/i;
-const THANG_10_RE = /\bthang\s*10\b/i;
+const THANG_10_RE =
+  /\b(?:thang\s+(?:\u0111i\u1ec3m\s+)?10|out\s+of\s+10|10-point)\b/i;
 const EXPECTED_CONTENT_SIGNAL = 'ai-train=yes, search=yes, ai-input=yes';
 const REF_NOW_MS = Date.parse('2026-12-31T08:00:00.000Z');
 const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
+const REF_OBSERVED_AT = new Date(REF_NOW_MS - 5 * MINUTE_MS).toISOString();
+const REF_OLDER_OBSERVED_AT = new Date(
+  REF_NOW_MS - 10 * MINUTE_MS
+).toISOString();
 
 function buildMockHistoryPoints() {
   const points: Array<{
@@ -66,7 +72,7 @@ function buildMockBuyOrWaitResult(
         price_original: 22_990_000,
         currency: 'VND',
         availability: 'in_stock',
-        observed_at: '2026-12-31T07:55:00.000Z',
+        observed_at: REF_OBSERVED_AT,
         is_official: true,
         merchant: {
           is_official: true,
@@ -81,7 +87,7 @@ function buildMockBuyOrWaitResult(
         price_original: 22_990_000,
         currency: 'VND',
         availability: 'in_stock',
-        observed_at: '2026-12-31T07:50:00.000Z',
+        observed_at: REF_OLDER_OBSERVED_AT,
         is_official: true,
         merchant: {
           is_official: true,
@@ -99,7 +105,7 @@ function buildMockBuyOrWaitResult(
     },
     windowTruncated: options?.degraded === true,
     referenceTimestampMs: REF_NOW_MS,
-    observedAt: '2026-12-31T07:55:00.000Z',
+    observedAt: REF_OBSERVED_AT,
   });
 
   if (options?.injectDashesInReason) {
@@ -466,21 +472,17 @@ describe('buy-or-wait OpenAPI, llms.txt, and content-negotiation parity (DOS/Rat
       }
       assert.equal(params.get('slug'), '<slug>', `${label} slug spec`);
       assert.equal(params.get('locale'), 'vi|en', `${label} locale spec`);
-
-      // Resilient check: passes before and after the companion llms.txt PR adds `format=json|markdown`.
-      if (params.has('format')) {
-        assert.equal(
-          params.get('format'),
-          'json|markdown',
-          `${label} format spec`
+      assert.equal(
+        params.get('format'),
+        'json|markdown',
+        `${label} format spec`
+      );
+      for (const value of (params.get('format') ?? '').split('|')) {
+        assert.notEqual(
+          parseBuyOrWaitFormatStrict(value),
+          null,
+          `${label} format value "${value}" must be accepted by parser`
         );
-        for (const value of (params.get('format') ?? '').split('|')) {
-          assert.notEqual(
-            parseBuyOrWaitFormatStrict(value),
-            null,
-            `${label} format value "${value}" must be accepted by parser`
-          );
-        }
       }
     }
   });
@@ -607,6 +609,16 @@ describe('buy-or-wait OpenAPI, llms.txt, and content-negotiation parity (DOS/Rat
             'nosniff',
             `${testCase.label}: X-Content-Type-Options must be nosniff`
           );
+          assert.equal(
+            res.headers.get('x-rate-data-freshness'),
+            REF_OBSERVED_AT,
+            `${testCase.label}: X-Rate-Data-Freshness must match observedAt`
+          );
+          assert.equal(
+            res.headers.get('cache-control'),
+            'public, s-maxage=120, stale-while-revalidate=300',
+            `${testCase.label}: Cache-Control mismatch`
+          );
 
           const bodyText = await res.text();
           assertZeroRatingOutOf10Leaks(bodyText, testCase.label);
@@ -683,8 +695,39 @@ describe('buy-or-wait OpenAPI, llms.txt, and content-negotiation parity (DOS/Rat
         assert.equal(badFormatBody.ok, false);
         assert.equal(badFormatBody.code, 'INVALID_FORMAT');
         assert.equal(badFormatRes.headers.get('cache-control'), 'no-store');
+        assert.equal(
+          badFormatRes.headers.get('x-content-type-options'),
+          'nosniff'
+        );
+        assert.equal(
+          badFormatRes.headers.get('x-rate-data-freshness'),
+          'unknown'
+        );
       }
     );
+
+    await withStubbedBuyOrWaitRoute({ notFound: true }, async (route) => {
+      const notFoundRes = await route.GET(
+        new NextRequest(`${baseUrl}&format=markdown`, {
+          headers: nextHeaders('text/markdown'),
+        })
+      );
+      assert.equal(notFoundRes.status, 404);
+      const notFoundText = await notFoundRes.text();
+      assert.equal(EM_EN_DASH_RE.test(notFoundText), false);
+      const notFoundBody = JSON.parse(notFoundText) as {
+        ok: boolean;
+        code: string;
+      };
+      assert.equal(notFoundBody.ok, false);
+      assert.equal(notFoundBody.code, 'NOT_FOUND');
+      assert.equal(notFoundRes.headers.get('cache-control'), 'no-store');
+      assert.equal(
+        notFoundRes.headers.get('x-content-type-options'),
+        'nosniff'
+      );
+      assert.equal(notFoundRes.headers.get('x-rate-data-freshness'), 'unknown');
+    });
 
     await withStubbedBuyOrWaitRoute({}, async (route) => {
       const cleanJsonRes = await route.GET(
@@ -711,6 +754,8 @@ describe('buy-or-wait OpenAPI, llms.txt, and content-negotiation parity (DOS/Rat
         optionsRes.headers.get('access-control-expose-headers'),
         PUBLIC_API_MARKDOWN_EXPOSE_HEADERS
       );
+      assert.equal(optionsRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(optionsRes.headers.get('x-rate-data-freshness'), 'unknown');
     });
 
     await withStubbedBuyOrWaitRoute({ degraded: true }, async (route) => {
@@ -719,15 +764,17 @@ describe('buy-or-wait OpenAPI, llms.txt, and content-negotiation parity (DOS/Rat
           label: 'degraded JSON response',
           url: `${baseUrl}&format=json`,
           accept: 'text/markdown',
+          kind: 'json',
           contentTypeRe: /^application\/json\b/i,
         },
         {
           label: 'degraded Markdown response',
           url: baseUrl,
           accept: 'text/markdown',
+          kind: 'markdown',
           contentTypeRe: /^text\/markdown\b/i,
         },
-      ]) {
+      ] as const) {
         const res = await route.GET(
           new NextRequest(req.url, { headers: nextHeaders(req.accept) })
         );
@@ -744,6 +791,33 @@ describe('buy-or-wait OpenAPI, llms.txt, and content-negotiation parity (DOS/Rat
           EXPECTED_CONTENT_SIGNAL,
           `${req.label}: degraded response must keep Content-Signal`
         );
+        assert.equal(
+          res.headers.get('x-content-type-options'),
+          'nosniff',
+          `${req.label}: degraded response must set nosniff`
+        );
+        assert.equal(
+          res.headers.get('x-rate-data-freshness'),
+          REF_OBSERVED_AT,
+          `${req.label}: degraded response freshness mismatch`
+        );
+        const bodyText = await res.text();
+        assert.equal(
+          EM_EN_DASH_RE.test(bodyText),
+          false,
+          `${req.label}: degraded body must contain zero em/en-dashes`
+        );
+        assertZeroRatingOutOf10Leaks(bodyText, req.label);
+        if (req.kind === 'markdown') {
+          const tokenHeader = res.headers.get('x-markdown-tokens');
+          assert.ok(
+            tokenHeader && /^[1-9]\d*$/.test(tokenHeader),
+            `${req.label}: expected positive integer X-Markdown-Tokens, got ${String(tokenHeader)}`
+          );
+          assert.equal(res.headers.get('x-robots-tag'), 'noindex');
+        } else {
+          assert.equal(res.headers.get('x-markdown-tokens'), null);
+        }
       }
     });
   });

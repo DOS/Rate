@@ -652,7 +652,6 @@ export default function LiveCouponsSection({
     >
       <div className="mb-[16px] flex flex-wrap items-end justify-between gap-[12px]">
         <div>
-          <div className="rate-eyebrow mb-[6px]">{t('couponsEyebrow')}</div>
           <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
             {t('couponsTitle', { count: normalizedCoupons.length })}
           </h2>

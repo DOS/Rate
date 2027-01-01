@@ -179,6 +179,9 @@ function testFeatureFlagAndLazyBoundary(): void {
       React.createElement(AssistantTrigger)
     );
     assert.match(triggerHtml, /data-testid="assistant-trigger-btn"/);
+    // Keep non-compact accessible name aligned with visible label (WCAG 2.2 AA label-content-name-mismatch).
+    assert.match(triggerHtml, /aria-label="Hỏi Rate AI"/);
+    assert.match(triggerHtml, /title="Mở Rate AI \(Cmd\+J\)"/);
     assert.match(
       triggerHtml,
       new RegExp(`aria-controls="${ASSISTANT_SIDEBAR_ID}"`)
@@ -200,6 +203,7 @@ function testFeatureFlagAndLazyBoundary(): void {
       React.createElement(AssistantTrigger, { compact: true })
     );
     assert.match(compactHtml, /data-testid="assistant-trigger-btn"/);
+    assert.match(compactHtml, /aria-label="Open Rate AI assistant \(Cmd\+J\)"/);
     assert.doesNotMatch(compactHtml, /Ask Rate AI/);
     assert.ok(
       compactHtml.includes('href="/img/icons.svg?v=5#rate-icon-starFill"'),
