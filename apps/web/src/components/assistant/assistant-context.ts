@@ -90,6 +90,9 @@ const ALLOWED_FILTER_KEYS: ReadonlySet<string> = new Set([
   'ram',
   'sector',
   'type',
+  'role',
+  'roles',
+  'platform',
   'q',
   'ids',
   'slugs',
@@ -1029,15 +1032,126 @@ function extractDistinctSafeWatchlistItems(
   return out;
 }
 
+const PROMPT_BUSINESS_ROLE_LABELS: Readonly<
+  Record<AssistantLocale, Readonly<Record<string, string>>>
+> = {
+  vi: {
+    manufacturer_brand: 'nhà sản xuất',
+    seller_distributor: 'nhà bán lẻ',
+    service_provider: 'nhà cung cấp dịch vụ',
+    place_operator: 'đơn vị vận hành địa điểm',
+    developer_contractor: 'chủ đầu tư & nhà thầu',
+  },
+  en: {
+    manufacturer_brand: 'manufacturers',
+    seller_distributor: 'retailers',
+    service_provider: 'service providers',
+    place_operator: 'place operators',
+    developer_contractor: 'developers & contractors',
+  },
+};
+
+const PROMPT_BUSINESS_ROLE_ALIASES: Readonly<Record<string, string>> = {
+  manufacturer_brand: 'manufacturer_brand',
+  manufacturer: 'manufacturer_brand',
+  brand: 'manufacturer_brand',
+  seller_distributor: 'seller_distributor',
+  seller: 'seller_distributor',
+  distributor: 'seller_distributor',
+  service_provider: 'service_provider',
+  place_operator: 'place_operator',
+  developer_contractor: 'developer_contractor',
+};
+
+const PROMPT_MERCHANT_PLATFORM_LABELS: Readonly<Record<string, string>> = {
+  shopee: 'Shopee',
+  lazada: 'Lazada',
+  tiki: 'Tiki',
+  tiktok: 'TikTok Shop',
+  tiktok_shop: 'TikTok Shop',
+  'tiktok-shop': 'TikTok Shop',
+  sendo: 'Sendo',
+  dienmayxanh: 'Dien May Xanh',
+  thegioididong: 'The Gioi Di Dong',
+  cellphones: 'CellphoneS',
+  fptshop: 'FPT Shop',
+};
+
+const UNSAFE_PLATFORM_SENTINELS: ReadonlySet<string> = new Set([
+  'all',
+  'null',
+  'undefined',
+  'nan',
+  'infinity',
+  '-infinity',
+  'true',
+  'false',
+]);
+
+function formatMerchantPlatformFilter(
+  filters: Readonly<Record<string, string>> | undefined
+): string | undefined {
+  const raw = readSafeFilter(filters, 'platform');
+  if (!raw) return undefined;
+  const lower = raw.toLowerCase();
+  if (
+    UNSAFE_PLATFORM_SENTINELS.has(lower) ||
+    UNSAFE_OBJECT_KEYS.has(lower) ||
+    /^0+$/.test(lower) ||
+    isUrlOrDomainTerm(raw)
+  ) {
+    return undefined;
+  }
+  if (Object.hasOwn(PROMPT_MERCHANT_PLATFORM_LABELS, lower)) {
+    return PROMPT_MERCHANT_PLATFORM_LABELS[lower]!;
+  }
+  return formatFilterEntityLabel(raw);
+}
+
+function formatBusinessRoleFilter(
+  filters: Readonly<Record<string, string>> | undefined,
+  locale: AssistantLocale
+): string | undefined {
+  const raw =
+    readSafeFilter(filters, 'role') ?? readSafeFilter(filters, 'roles');
+  if (!raw) return undefined;
+  const seen = new Set<string>();
+  let firstLabel: string | undefined;
+  for (const part of raw.split(',')) {
+    const token = part.trim().toLowerCase();
+    if (!token || token === 'all') continue;
+    if (!Object.hasOwn(PROMPT_BUSINESS_ROLE_ALIASES, token)) continue;
+    const canonical = PROMPT_BUSINESS_ROLE_ALIASES[token]!;
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    if (!firstLabel) {
+      firstLabel = PROMPT_BUSINESS_ROLE_LABELS[locale][canonical];
+    }
+  }
+  if (!firstLabel) return undefined;
+  return seen.size > 1 ? `${firstLabel} +${seen.size - 1}` : firstLabel;
+}
+
 function buildDirectoryTarget(
   locale: AssistantLocale,
   kind: 'merchant' | 'business',
   catLabel: string | undefined,
   pf: ResolvedPromptFilters,
   sector: string | undefined,
-  type: string | undefined
+  type: string | undefined,
+  roleLabel: string | undefined,
+  platformLabel: string | undefined
 ): string | null {
-  if (!catLabel && !pf.brand && !pf.location && !pf.q && !sector && !type) {
+  if (
+    !catLabel &&
+    !pf.brand &&
+    !pf.location &&
+    !pf.q &&
+    !sector &&
+    !type &&
+    !roleLabel &&
+    !platformLabel
+  ) {
     return null;
   }
   let subject: string;
@@ -1084,6 +1198,11 @@ function buildDirectoryTarget(
       acc = candidate;
     }
   };
+  if (kind === 'merchant' && platformLabel) {
+    appendPart(
+      locale === 'en' ? `on ${platformLabel}` : `trên ${platformLabel}`
+    );
+  }
   if (pf.location) {
     appendPart(locale === 'en' ? `in ${pf.location}` : `tại ${pf.location}`);
   }
@@ -1093,10 +1212,16 @@ function buildDirectoryTarget(
   if (pf.q) {
     appendPart(locale === 'en' ? `matching "${pf.q}"` : `khớp "${pf.q}"`);
   }
-  if (type && type.toLowerCase() !== sector?.toLowerCase()) {
-    const withType = `${acc} (${type})`;
-    if (parts.length === 0 || withType.length <= maxTargetLen) {
-      acc = withType;
+  const parenLabel =
+    kind === 'business' && roleLabel
+      ? roleLabel
+      : type && type.toLowerCase() !== sector?.toLowerCase()
+        ? type
+        : undefined;
+  if (parenLabel) {
+    const withParen = `${acc} (${parenLabel})`;
+    if (parts.length === 0 || withParen.length <= maxTargetLen) {
+      acc = withParen;
     }
   }
   return acc;
@@ -2209,23 +2334,30 @@ export function getAssistantQuickPrompts(
     ctx.pageType === 'merchant' || ctx.pageType === 'business'
       ? formatFilterEntityLabel(readSafeFilter(ctx.filters, 'type'))
       : undefined;
+  const dirRole =
+    ctx.pageType === 'business'
+      ? formatBusinessRoleFilter(ctx.filters, ctx.locale)
+      : undefined;
+  const dirPlatform =
+    ctx.pageType === 'merchant'
+      ? formatMerchantPlatformFilter(ctx.filters)
+      : undefined;
   const merchantDirNonRetail =
     ctx.pageType === 'merchant' &&
     (isNonRetail ||
       (!effectiveCategory &&
-        Boolean(
-          (dirSector || dirType) &&
-          hasNonRetailTextCue([dirSector ?? '', dirType ?? ''])
-        )));
+        hasNonRetailTextCue([dirSector ?? '', dirType ?? '', pf.q ?? ''])));
   const directoryTarget =
-    (ctx.pageType === 'merchant' || ctx.pageType === 'business') && !entity
+    (ctx.pageType === 'merchant' || ctx.pageType === 'business') && !ctx.slug
       ? buildDirectoryTarget(
           ctx.locale,
           ctx.pageType,
           catLabel,
           pf,
           dirSector,
-          dirType
+          dirType,
+          dirRole,
+          dirPlatform
         )
       : null;
   const hasScopedFilters = Boolean(
@@ -2616,7 +2748,7 @@ export function getAssistantQuickPrompts(
         }
         return base;
       case 'business':
-        if (entity) {
+        if (ctx.slug && entity) {
           return [
             boundQuickPrompt(
               `Assess the trustworthiness and risk profile of ${entity}`
@@ -2638,7 +2770,7 @@ export function getAssistantQuickPrompts(
         }
         return base;
       case 'merchant':
-        if (entity) {
+        if (ctx.slug && entity) {
           return [
             boundQuickPrompt(
               `Is ${entity} trustworthy and how authentic are its reviews?`
@@ -3112,7 +3244,7 @@ export function getAssistantQuickPrompts(
       }
       return base;
     case 'business':
-      if (entity) {
+      if (ctx.slug && entity) {
         return [
           boundQuickPrompt(`Đánh giá độ uy tín và rủi ro của ${entity}`),
           boundQuickPrompt(
@@ -3132,7 +3264,7 @@ export function getAssistantQuickPrompts(
       }
       return base;
     case 'merchant':
-      if (entity) {
+      if (ctx.slug && entity) {
         return [
           boundQuickPrompt(
             `${entity} có uy tín không, tỉ lệ review thật bao nhiêu?`

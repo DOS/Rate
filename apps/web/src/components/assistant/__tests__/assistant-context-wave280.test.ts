@@ -306,6 +306,72 @@ describe('Wave 280: State-aware watchlist items and directory quick prompts', ()
     );
     assert.match(viNonRetailSector[0], /Real Estate/i);
     assert.match(viNonRetailSector[0], /Hà Nội/i);
+
+    // Non-retail q= cue on /merchants suppresses retail wording even without sector/cat.
+    const enNonRetailQ = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/merchants',
+        search: '?q=nha+khoa+kim',
+        heading: 'Shop trust lookup',
+        locale: 'en',
+      })
+    );
+    assertNonRetailPrompts(enNonRetailQ, 'en', 'en/merchant/non-retail-q');
+    assert.match(enNonRetailQ[0], /nha khoa kim/i);
+    assert.doesNotMatch(enNonRetailQ.join(' '), /Shop trust lookup/i);
+
+    // Real browser directory headings with and without filters never trigger single-entity branch.
+    for (const locale of ['en', 'vi'] as const) {
+      const heading =
+        locale === 'en' ? 'Shop trust lookup' : 'Tra cứu độ uy tín gian hàng';
+      const base = getAssistantQuickPrompts({
+        pageType: 'merchant',
+        locale,
+        pathname: '/merchants',
+      });
+      const unfilteredWithHeading = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: `/${locale}/merchants`,
+          heading,
+          locale,
+        })
+      );
+      assert.deepEqual(unfilteredWithHeading, base);
+
+      const filteredWithHeading = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: `/${locale}/merchants`,
+          search: '?platform=shopee&q=CellphoneS',
+          heading,
+          locale,
+        })
+      );
+      assertPromptHygiene(
+        filteredWithHeading,
+        `${locale}/merchant/heading+platform+q`
+      );
+      assert.match(filteredWithHeading[0], /Shopee/);
+      assert.match(filteredWithHeading[0], /CellphoneS/);
+      assert.doesNotMatch(filteredWithHeading.join(' '), new RegExp(heading));
+    }
+
+    // Unsafe platform sentinels are ignored and return exact base.
+    const unsafePlatform = getAssistantQuickPrompts(
+      extractAssistantPageContext({
+        pathname: '/en/merchants',
+        search: '?platform=all',
+        heading: 'Shop trust lookup',
+        locale: 'en',
+      })
+    );
+    assert.deepEqual(
+      unsafePlatform,
+      getAssistantQuickPrompts({
+        pageType: 'merchant',
+        locale: 'en',
+        pathname: '/merchants',
+      })
+    );
   });
 
   it('tailors business directory prompts for active filters while leaving empty/unsafe and single-entity intact', () => {
@@ -321,11 +387,58 @@ describe('Wave 280: State-aware watchlist items and directory quick prompts', ()
         extractAssistantPageContext({
           pathname: `/${locale}/businesses`,
           search:
-            '?q=rate.vn&cat=unknown-cat&sector=https%3A%2F%2Fexample.com&type=__proto__',
+            '?q=rate.vn&cat=unknown-cat&sector=https%3A%2F%2Fexample.com&type=__proto__&role=all',
           locale,
         })
       );
       assert.deepEqual(unsafe, base);
+
+      // Real browser directory heading without slug uses base when unfiltered and directory prompts when filtered.
+      const heading =
+        locale === 'en' ? 'Business Directory' : 'Danh bạ doanh nghiệp';
+      const unfilteredWithHeading = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: `/${locale}/businesses`,
+          heading,
+          locale,
+        })
+      );
+      assert.deepEqual(unfilteredWithHeading, base);
+
+      const filteredWithHeading = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: `/${locale}/businesses`,
+          search: '?q=FPT&role=manufacturer_brand',
+          heading,
+          locale,
+        })
+      );
+      assertNonRetailPrompts(
+        filteredWithHeading,
+        locale,
+        `${locale}/business/heading+q+role`
+      );
+      assert.match(filteredWithHeading[0], /FPT/);
+      assert.match(
+        filteredWithHeading[0],
+        locale === 'en' ? /manufacturers/i : /nhà sản xuất/i
+      );
+      assert.doesNotMatch(filteredWithHeading.join(' '), new RegExp(heading));
+
+      const multiRole = getAssistantQuickPrompts(
+        extractAssistantPageContext({
+          pathname: `/${locale}/businesses`,
+          search: '?roles=service_provider,place_operator',
+          heading,
+          locale,
+        })
+      );
+      assertNonRetailPrompts(
+        multiRole,
+        locale,
+        `${locale}/business/multi-role`
+      );
+      assert.match(multiRole[0], /\+1/);
 
       const single = getAssistantQuickPrompts({
         pageType: 'business',
