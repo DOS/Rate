@@ -6,6 +6,7 @@ import {
   MAX_ACCESSTRADE_COUPON_URL_LENGTH,
   MAX_ACCESSTRADE_OFFER_ENTRIES,
   getCachedLiveCoupons,
+  getCachedLiveCouponsWithStatus,
   parseAccesstradeCouponsPayload,
 } from '../accesstrade-coupons';
 
@@ -1163,5 +1164,66 @@ describe('Wave 155: payload record/array/accessor/ID/text/URL hardening (DOS/Rat
     assert.equal(parsed[1]?.expiresDateLabel, null);
     assert.equal(parsed[2]?.code, 'ONGOING2');
     assert.equal(parsed[2]?.expiresDateLabel, null);
+  });
+
+  it('marks HTTP 200 responses with prototype-polluted or malformed own data as degraded (DOS/Rate#7091)', async () => {
+    const malformedBodies = [
+      '{"__proto__":{"isAdmin":true},"data":[]}',
+      '{}',
+      '{"data":null}',
+      '{"data":{"0":{},"length":1}}',
+      '{"data":"not-an-array"}',
+      '[]',
+    ];
+    for (const body of malformedBodies) {
+      const status = await getCachedLiveCouponsWithStatus({
+        apiKey: 'TestKey123',
+        fetchFn: async () =>
+          new Response(body, {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      });
+      assert.deepEqual(status.coupons, [], `Expected empty for ${body}`);
+      assert.equal(status.degraded, true, `Expected degraded for ${body}`);
+    }
+
+    // Positive control: a valid empty payload and a valid non-empty payload
+    // stay healthy (degraded: false) through readBoundedJsonResponse.
+    const validEmpty = await getCachedLiveCouponsWithStatus({
+      apiKey: 'TestKey123',
+      fetchFn: async () =>
+        new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    assert.deepEqual(validEmpty.coupons, []);
+    assert.equal(validEmpty.degraded, false);
+
+    const validPopulated = await getCachedLiveCouponsWithStatus({
+      apiKey: 'TestKey123',
+      affiliateEnv: AFF_ENV,
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              makeOffer({
+                end_time: '2099-12-31',
+                coupons: [
+                  { coupon_code: 'CTRL200', coupon_desc: 'Control coupon' },
+                ],
+              }),
+            ],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }
+        ),
+    });
+    assert.equal(validPopulated.degraded, false);
+    assert.equal(validPopulated.coupons.length, 1);
+    assert.equal(validPopulated.coupons[0]?.code, 'CTRL200');
   });
 });
