@@ -2625,7 +2625,7 @@ export default function WatchlistComboOptimizer({
 
         {selectedSlugs.length > 0 && (
           <div
-            className="mb-[16px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+            className="mb-[16px] flex max-w-full min-w-0 flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
             data-testid="combo-selected-chips"
           >
             {selectedSlugs.map((slug) => {
@@ -2722,7 +2722,7 @@ export default function WatchlistComboOptimizer({
               className={cn(
                 scrollStyles.scrollFadeX,
                 scrollStyles.scrollFadeRail,
-                'max-w-full min-w-0 snap-x snap-proximity [scrollbar-width:thin]',
+                'max-w-full min-w-0 snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
                 'flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px]'
               )}
               role="group"

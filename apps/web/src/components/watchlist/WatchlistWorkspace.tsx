@@ -5078,7 +5078,7 @@ export default function WatchlistWorkspace({
             data-testid="watchlist-controls-bar"
           >
             <div
-              className="flex max-w-full min-w-0 flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
+              className="flex max-w-full min-w-0 flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
               role="group"
               aria-label={controlsCopy.filterGroupLabel}
             >
