@@ -135,6 +135,7 @@ import CompareStickyHeader, {
 } from './CompareStickyHeader';
 import {
   computeCompareStickyState,
+  computeStickyDockTopOffset,
   computeSyncedScrollLeft,
   countCompareSummaryTiles,
   resolveCompareSummaryGridClass,
@@ -5383,31 +5384,25 @@ export default function CompareWorkspace({
 
     let rafId: number | null = null;
     const navEl = document.querySelector<HTMLElement>('[data-sticky-element]');
-    let cachedNavbarHeight: number | null = null;
-    const resolveNavbarHeight = () => {
-      if (cachedNavbarHeight !== null) return cachedNavbarHeight;
+    const resolveStickyTopOffset = () => {
       const targetNav =
         navEl && navEl.isConnected
           ? navEl
           : document.querySelector<HTMLElement>('[data-sticky-element]');
-      const measured = targetNav?.getBoundingClientRect().height ?? 0;
-      cachedNavbarHeight =
-        Number.isFinite(measured) && measured >= 44 && measured <= 120
-          ? Math.round(measured)
-          : window.innerWidth >= 992
-            ? 73
-            : 64;
-      return cachedNavbarHeight;
+      return computeStickyDockTopOffset({
+        navRect: targetNav?.getBoundingClientRect() ?? null,
+        viewportWidth: window.innerWidth,
+      });
     };
 
     const evaluateSticky = () => {
-      const navbarHeight = resolveNavbarHeight();
+      const navbarBottom = resolveStickyTopOffset();
       const headRect = theadEl.getBoundingClientRect();
       const matrixRect = matrixEl.getBoundingClientRect();
       const stickyState = computeCompareStickyState({
         headerSentinelBottom: headRect.bottom,
         matrixBottom: matrixRect.bottom,
-        navbarHeight,
+        navbarHeight: navbarBottom,
       });
       const ratio = Number((stickyState.progressPercent / 100).toFixed(4));
       stickyProgressRatioRef.current = ratio;
@@ -5415,7 +5410,7 @@ export default function CompareWorkspace({
         stickyProgressRef.current.style.transform = `scaleX(${ratio})`;
       }
       setStickyTopOffset((prev) =>
-        prev === navbarHeight ? prev : navbarHeight
+        prev === navbarBottom ? prev : navbarBottom
       );
       setStickyHeaderVisible((prev) =>
         prev === stickyState.visible ? prev : stickyState.visible
@@ -5433,11 +5428,6 @@ export default function CompareWorkspace({
       });
     };
 
-    const handleResize = () => {
-      cachedNavbarHeight = null;
-      scheduleEvaluate();
-    };
-
     evaluateSticky();
 
     let observer: IntersectionObserver | null = null;
@@ -5451,15 +5441,26 @@ export default function CompareWorkspace({
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(handleResize);
+      resizeObserver = new ResizeObserver(scheduleEvaluate);
       resizeObserver.observe(matrixEl);
       if (navEl) {
         resizeObserver.observe(navEl);
       }
     }
 
+    // Re-measure when NavbarDarkDynamic toggles `.header-fixed` (`top: -1px`)
+    // asynchronously after a scroll frame (DOS/Rate#7238).
+    let mutationObserver: MutationObserver | null = null;
+    if (navEl && typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver(scheduleEvaluate);
+      mutationObserver.observe(navEl, {
+        attributes: true,
+        attributeFilter: ['class', 'style'],
+      });
+    }
+
     window.addEventListener('scroll', scheduleEvaluate, { passive: true });
-    window.addEventListener('resize', handleResize, { passive: true });
+    window.addEventListener('resize', scheduleEvaluate, { passive: true });
 
     return () => {
       if (rafId !== null) {
@@ -5467,8 +5468,9 @@ export default function CompareWorkspace({
       }
       observer?.disconnect();
       resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
       window.removeEventListener('scroll', scheduleEvaluate);
-      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('resize', scheduleEvaluate);
     };
   }, [
     products.length,
