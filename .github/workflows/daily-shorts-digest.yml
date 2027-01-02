@@ -1,0 +1,95 @@
+name: Daily Shorts Digest
+
+# Scheduled and on-demand zero-secret workflow that runs scripts/ops/daily-shorts.mjs
+# for both vi and en locales in Markdown and JSON formats, summarizes the VI pack in
+# GITHUB_STEP_SUMMARY, and uploads the outputs as daily-shorts-pack (DOS/Rate#7216).
+# Schedule: 01:00 UTC = 08:00 Asia/Ho_Chi_Minh daily.
+on:
+  schedule:
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Maximum number of scripts per locale (1-20)
+        required: false
+        type: string
+        default: '5'
+      category:
+        description: Optional category slug filter (^[a-z0-9-]+$)
+        required: false
+        type: string
+        default: ''
+      min_scripts:
+        description: Minimum validated scripts required per locale (0-20)
+        required: false
+        type: string
+        default: '1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-shorts-digest
+  cancel-in-progress: true
+
+jobs:
+  daily-shorts-digest:
+    name: Generate Daily Shorts Pack (vi + en)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Generate daily shorts packs (vi + en, md + json)
+        env:
+          SHORTS_LIMIT: ${{ inputs.limit }}
+          SHORTS_CATEGORY: ${{ inputs.category }}
+          SHORTS_MIN_SCRIPTS: ${{ inputs.min_scripts }}
+        run: |
+          set -euo pipefail
+          SHORTS_LIMIT="${SHORTS_LIMIT:-5}"
+          SHORTS_MIN_SCRIPTS="${SHORTS_MIN_SCRIPTS:-1}"
+          mkdir -p daily-shorts-out
+
+          ARGS=(
+            "--base-url=https://rate.vn"
+            "--limit=${SHORTS_LIMIT}"
+            "--min-scripts=${SHORTS_MIN_SCRIPTS}"
+          )
+          if [ -n "${SHORTS_CATEGORY:-}" ]; then
+            ARGS+=("--category=${SHORTS_CATEGORY}")
+          fi
+
+          for locale in vi en; do
+            for out_format in md json; do
+              node scripts/ops/daily-shorts.mjs \
+                "${ARGS[@]}" \
+                "--locale=${locale}" \
+                "--out-format=${out_format}" \
+                "--out=daily-shorts-out/daily-shorts-${locale}.${out_format}"
+            done
+          done
+
+          {
+            echo "## Daily Shorts Digest (VI)"
+            echo ""
+            echo "Artifacts uploaded to \`daily-shorts-pack\` (\`daily-shorts-vi.md\`, \`daily-shorts-vi.json\`, \`daily-shorts-en.md\`, \`daily-shorts-en.json\`)."
+            echo ""
+            cat daily-shorts-out/daily-shorts-vi.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload daily shorts pack
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daily-shorts-pack
+          path: daily-shorts-out/
+          retention-days: 14
+          if-no-files-found: error
