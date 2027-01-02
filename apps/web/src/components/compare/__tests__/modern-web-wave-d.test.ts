@@ -22,6 +22,7 @@ import CompareStickyHeader, {
 } from '../CompareStickyHeader';
 import {
   computeCompareStickyState,
+  computeStickyDockTopOffset,
   DEFAULT_STICKY_ELEVATION_THRESHOLD_PX,
 } from '../compare-v5-helpers';
 
@@ -269,6 +270,110 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
       }),
       { visible: false, elevated: false, progressPercent: 0 }
     );
+  });
+
+  it('aligns floating sticky dock flush to floored navbar bottom edge across mobile and desktop (DOS/Rate#7238)', () => {
+    // Mobile 375x812 with `.header-fixed` (`top: -1px !important`): height is 68px, bottom is 67px.
+    assert.equal(
+      computeStickyDockTopOffset({
+        navRect: { top: -1, bottom: 67, height: 68 },
+        viewportWidth: 375,
+      }),
+      67
+    );
+
+    // Fractional DPR / subpixel height floors downward to prevent a peeking row seam.
+    assert.equal(
+      computeStickyDockTopOffset({
+        navRect: { top: -1, bottom: 66.8, height: 67.8 },
+        viewportWidth: 375,
+      }),
+      66
+    );
+
+    // Mobile at scrollY=0 before `.header-fixed` is applied.
+    assert.equal(
+      computeStickyDockTopOffset({
+        navRect: { top: 0, bottom: 68, height: 68 },
+        viewportWidth: 375,
+      }),
+      68
+    );
+
+    // Desktop 1440x900 with `.header-fixed` (`top: -1px !important`): height is 73px, bottom is 72px.
+    assert.equal(
+      computeStickyDockTopOffset({
+        navRect: { top: -1, bottom: 72, height: 73 },
+        viewportWidth: 1440,
+      }),
+      72
+    );
+
+    // Unpinned desktop header scrolled halfway off-screen falls back to floored height.
+    assert.equal(
+      computeStickyDockTopOffset({
+        navRect: { top: -24, bottom: 49, height: 73.6 },
+        viewportWidth: 1440,
+      }),
+      73
+    );
+
+    // Missing or non-finite rect falls back by viewport breakpoint.
+    assert.equal(
+      computeStickyDockTopOffset({ navRect: null, viewportWidth: 375 }),
+      64
+    );
+    assert.equal(
+      computeStickyDockTopOffset({ navRect: null, viewportWidth: 1440 }),
+      73
+    );
+    assert.equal(
+      computeStickyDockTopOffset({
+        navRect: { top: Number.NaN, bottom: Number.NaN, height: Number.NaN },
+        viewportWidth: 375,
+      }),
+      64
+    );
+
+    // CompareStickyHeader floors fractional topOffsetPx instead of rounding upward.
+    const fractionalHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        {
+          locale: 'en',
+          timeZone: 'Asia/Ho_Chi_Minh',
+          messages: compareMessagesFor('en'),
+        },
+        React.createElement(CompareStickyHeader, {
+          visible: true,
+          elevated: true,
+          progressPercent: 25,
+          topOffsetPx: 66.8,
+          categoryLabel: 'Smartphones',
+          comparingCountLabel: 'Comparing 2 devices',
+          stickyHintLabel: 'Scroll to inspect specs',
+          ariaLabel: 'Sticky comparison header',
+          unratedLabel: 'Unrated',
+          removeTitle: 'Remove',
+          removeAriaLabel: (name) => `Remove ${name}`,
+          items: SAMPLE_STICKY_ITEMS,
+          onRemove: () => {},
+          scrollRef: { current: null },
+        })
+      )
+    );
+    assert.match(fractionalHtml, /style="top:66px"/);
+
+    // CompareWorkspace must measure live navRect.bottom via computeStickyDockTopOffset
+    // (no cachedNavbarHeight freeze across `.header-fixed` toggles) and observe class changes.
+    const workspaceSrc = readFileSync(
+      join(webSrcDir, 'components/compare/CompareWorkspace.tsx'),
+      'utf8'
+    );
+    assert.match(workspaceSrc, /computeStickyDockTopOffset\(/);
+    assert.doesNotMatch(workspaceSrc, /cachedNavbarHeight/);
+    assert.match(workspaceSrc, /new MutationObserver\(scheduleEvaluate\)/);
+    assert.match(workspaceSrc, /attributeFilter:\s*\['class',\s*'style'\]/);
   });
 
   it('renders CompareStickyHeader with elevation attr, mobile meta, progress hairline, and 5-star-only ratings', () => {
