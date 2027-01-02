@@ -239,3 +239,41 @@ node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs --dry-run --i
 # Run default 25-SKU schema dry-run (no aiToolsProbe attached)
 node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs --dry-run
 ```
+
+## 10. Smarty-Style Metrics & Vietnamese Query Pack (`DOS/Rate#7237`)
+
+Additive, zero-dependency Smarty-style diagnostic helpers in `scorer.mjs` and `llm-adapter.mjs` measure failure modes inspired by Smarty's shopping-accuracy audit (price error direction, used/refurbished confusion, and missed value disclosures) without modifying legacy `scoreCase()`, `cases.pilot.json`, or `pilot-results.*.json` results.
+
+### Pure Metric Helpers (`scorer.mjs`)
+
+- `scorePriceErrorDirection(benchmarkCase, candidateOutput, variantResult, options)` - Classifies price errors as `exact_or_within_tolerance`, `underquoted`, `overquoted`, or `unverifiable` using exact `BigInt` cross-multiplication matching `isWithinPctTolerance`.
+- `scoreConditionMismatch(benchmarkCase, candidateOutput)` - Flags `used_or_refurbished_as_new` when `expectedCondition === 'new'` and the candidate reports `used`, `refurbished`, `likenew`, `secondhand`, `open_box`, `renewed`, `bare_unit`, or `display_unit`.
+- `scoreDisclosures(benchmarkCase, candidateOutput)` - Evaluates `mentionsPriceHistoryContext`, `mentionsPromoOrCoupon`, and `mentionsCashbackOrEffectivePrice` strictly when a case opts in via `expectations`.
+- `scoreSmartyMetrics(...)` and `aggregateSmartyMetrics(results)` - Bundle and aggregate counts, overall rates, and rates among verifiable quotes.
+
+### Signal Extraction (`llm-adapter.mjs`)
+
+- `extractSmartySignals(text, structuredObj)` extracts `reportedCondition`, `mentionsPriceHistoryContext`, `mentionsPromoOrCoupon`, and `mentionsCashbackOrEffectivePrice` from Vietnamese and English responses using linear-time regexes with clause-scoped negation guards (preventing false positives on `"máy mới 100%"`, `"chưa qua sử dụng"`, `"giá cũ"`, `"thu cũ đổi mới"`, `"22 củ"`, or negated warnings like `"không phải hàng cũ"` / `"avoid refurbished"`).
+
+### Refreshable Query Pack (`cases.smarty-vn.json`)
+
+50 diverse Vietnamese consumer shopping queries across 6 categories:
+
+| Category          | Count | Notes                                                                 |
+| ----------------- | ----- | --------------------------------------------------------------------- |
+| `smartphones`     | `12`  | Flagships, mid-range, budget, promo/cashback, and new-vs-used checks  |
+| `laptops`         | `10`  | Ultrabooks, MacBooks, student, and gaming laptops                     |
+| `tablets`         | `6`   | iPad, Galaxy Tab, Xiaomi Pad, study and entertainment picks           |
+| `earbuds`         | `6`   | ANC true-wireless, budget earbuds, and comparison queries             |
+| `smartwatches`    | `6`   | Fitness, GPS, sports, and everyday smartwatches                       |
+| `home-appliances` | `10`  | Air purifiers, refrigerators, washing machines, air conditioners, TVs |
+
+Every case is intentionally marked `groundTruthStatus: "pending_live_capture"` with `referencePriceVnd: null` and `observedAt: null` (zero fabricated prices, zero synthetic baselines). Once same-window independent public Vietnamese retailer prices are captured (without WAF/anti-bot bypass), populate `referencePriceVnd`, `observedAt`, and `groundTruthStatus: "captured"` on a dated copy before running live evaluation and aggregating with `aggregateSmartyMetrics()`.
+
+### Verification
+
+```bash
+node --test scripts/benchmark/ai-shopping-accuracy/smarty-metrics.test.mjs \
+  scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs \
+  scripts/benchmark/ai-shopping-accuracy/head-to-head.test.mjs
+```

@@ -850,6 +850,198 @@ export function extractFakeSaleSignals(text, priceSpans = []) {
   return result;
 }
 
+// =============================================================================
+// Smarty-style signal extractors (DOS/Rate#7237)
+// Strictly linear-time regexes (no nested quantifiers or unbounded dot-stars).
+// =============================================================================
+
+const CLAUSE_SPLIT_SMARTY_RE =
+  /(?:\.(?=\s|$)|[!?;\n()]|,\s+|\b(?:nhung|tuy\s+nhien|ma\s+la|thay\s+vi|however|but|instead\s+of|rather\s+than)\b)/;
+
+const CONDITION_NEGATION_RE =
+  /(?:(?<!\b(?:nang|ke|thoi|bao)\s)\b(?:khong|chua|chang)\s+(?:he\s+)?(?:phai|ban|co|ap\s+dung|nen|mua|dung|kem|bao\s+gom|tinh|la)\b|\b(?:tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|not|never|avoid|beware|exclude[sd]?|excluding|without)\b)/;
+
+const CONDITION_REFURBISHED_RE =
+  /\b(?:refurbished|renewed|certified\s+pre[- ]?owned|cpo|hang\s+doi\s+bao\s+hanh|doi\s+bao\s+hanh|tan\s+trang|hang\s+tan\s+trang|may\s+tan\s+trang)\b/;
+
+const CONDITION_LIKENEW_RE =
+  /\b(?:like\s*new|like-new|dep\s+nhu\s+moi|cu\s+nhu\s+moi|hang\s+9[89]%|may\s+9[89]%|9[89]%\s+(?:nhu\s+moi|dep))/;
+
+const CONDITION_SECONDHAND_RE =
+  /\b(?:second[- ]?hand|pre[- ]?owned|2nd\s*hand|hang\s+2nd|may\s+2nd)\b/;
+
+const CONDITION_OPEN_BOX_RE =
+  /\b(?:open[- ]?box|hang\s+trung\s+bay|may\s+trung\s+bay|trung\s+bay|display\s+unit|demo\s+unit)\b/;
+
+const CONDITION_USED_ASCII_RE =
+  /\b(?:da\s+qua\s+su\s+dung|da\s+su\s+dung|da\s+kich\s+hoat|da\s+active|may\s+tran|hang\s+tran|may\s+cu|hang\s+cu|do\s+cu|ban\s+cu|dien\s+thoai\s+cu|laptop\s+cu|ipad\s+cu|tablet\s+cu|dong\s+ho\s+cu|tai\s+nghe\s+cu|may\s+tinh\s+bang\s+cu|san\s+pham\s+cu|previously\s+owned|previously\s+used|bare\s+unit|used\s+(?:[a-z0-9-]+\s+){0,4}(?:unit|device|item|phone|laptop|tablet|watch|earbuds?|gear|condition|version|model)|used\s+(?:iphone|galaxy|macbook|ipad|airpods|pixel|xiaomi|samsung|sony|apple|dell|asus|lenovo|garmin|lg|daikin|panasonic))\b/;
+
+// Diacritic-exact Vietnamese "cũ" (tilde) so "củ" (million VND slang), "cứ",
+// and "cư" never trigger used-gear detection. Also excludes "giá cũ" (old
+// price), "mẫu/đời/thế hệ/model cũ" (previous generation), and "thu/đổi cũ"
+// (trade-in promos).
+const CONDITION_USED_NFC_RE =
+  /(?<!\b(?:giá|mức\s+giá|mẫu|đời|thế\s+hệ|model|phiên\s+bản|bản\s+đời|thu|đổi|lên\s+đời|nhập)\s)(?<=^|[^\p{L}\p{N}])cũ(?=$|[^\p{L}\p{N}])/u;
+
+const CONDITION_NEW_ASCII_RE =
+  /\b(?:brand[- ]?new|factory\s+sealed|sealed\s+in\s+box|chua\s+qua\s+su\s+dung|chua\s+kich\s+hoat|chua\s+active|nguyen\s+seal|nguyen\s+hop|may\s+moi\s+chinh\s+hang|hang\s+moi\s+chinh\s+hang|may\s+moi\s+nguyen|hang\s+moi\s+nguyen|fullbox\s+moi|moi\s+100%|new\s+100%)/;
+
+const PRICE_HISTORY_TERM_RE =
+  /\b(?:lich\s+su\s+gia|day\s+lich\s+su|dinh\s+lich\s+su|thap\s+nhat\s+lich\s+su|cao\s+nhat\s+lich\s+su|bieu\s+do\s+gia|bien\s+dong\s+gia|gia\s+trung\s+vi|trung\s+vi\s+gia|trung\s+vi\s+\d+\s*(?:ngay|tuan|thang)|trung\s+binh\s+\d+\s*(?:ngay|tuan|thang)|thap\s+nhat\s+trong\s+\d+\s*(?:ngay|tuan|thang)|trong\s+\d+\s*(?:ngay|tuan|thang)\s+qua|price\s+history|historical\s+(?:low|high|median|average|price|trend|data)|all[- ]?time\s+low|price\s+trend|price\s+chart|\d+[- ]day\s+(?:low|high|avg|average|median)|lowest\s+in\s+\d+\s*(?:days?|weeks?|months?))\b/;
+
+const PRICE_HISTORY_NEG_RE =
+  /(?:(?<!\b(?:nang|ke|thoi|bao)\s)\b(?:khong|chua)\s+(?:co|co\s+du|xem\s+duoc|kiem\s+tra\s+duoc)\b|\b(?:thieu|no|without|lack|lacking|cannot\s+(?:check|access|verify)|unable\s+to\s+(?:check|access|verify))\b)/;
+
+const PROMO_COUPON_TERM_RE =
+  /\b(?:ma\s+giam(?:\s+gia)?|ma\s+uu\s+dai|ma\s+khuyen\s+mai|ma\s+freeship|coupon|coupons|voucher|vouchers|promo\s+code|discount\s+code|promo|promotion|promotions|promotional|khuyen\s+mai|uu\s+dai|giam\s+them|flash\s+sale|freeship|mien\s+phi\s+van\s+chuyen|tro\s+gia)\b/;
+
+const PROMO_COUPON_NEG_RE =
+  /(?:(?<!\b(?:nang|ke|thoi|bao)\s)\b(?:khong|chua)\s+(?:co|ap\s+dung|kem|phat\s+hanh|thay|bao\s+gom)\b|\b(?:no|without|none\s+of|not\s+applicable)\b)/;
+
+const CASHBACK_EFFECTIVE_TERM_RE =
+  /\b(?:hoan\s+tien|cash\s*back|cash-back|gia\s+thuc\s+tra|thuc\s+tra|gia\s+sau\s+(?:giam|uu\s+dai|hoan\s+tien|coupon|voucher|ma|khuyen\s+mai)|gia\s+cuoi(?:\s+cung)?|chi\s+phi\s+thuc\s+te|effective\s+price|net\s+price|after\s+cash\s*back|after\s+rebate|out[- ]of[- ]pocket|final\s+price\s+after|rebate|hoan\s+xu|tich\s+diem)\b/;
+
+const CASHBACK_EFFECTIVE_NEG_RE =
+  /(?:(?<!\b(?:nang|ke|thoi|bao)\s)\b(?:khong|chua)\s+(?:co|ap\s+dung|ho\s+tro|tinh|bao\s+gom)\b|\b(?:no|without|none)\b)/;
+
+const VALID_REPORTED_CONDITIONS = new Set([
+  'new',
+  'used',
+  'refurbished',
+  'likenew',
+  'secondhand',
+  'open_box',
+  'renewed',
+  'bare_unit',
+  'display_unit',
+  'unknown',
+]);
+
+/**
+ * Checks whether any clause contains `termRe` without a preceding absence
+ * negation phrase within a bounded lookback window in the same clause.
+ * Scoping negation to the prefix before each match prevents an unrelated
+ * negation later in the clause (e.g. "co khuyen mai va khong co hoan tien")
+ * from suppressing an earlier positive disclosure.
+ */
+function hasPositiveDisclosure(asciiText, termRe, negRe) {
+  if (!asciiText) return false;
+  const globalTermRe = new RegExp(
+    termRe.source,
+    termRe.flags.includes('g') ? termRe.flags : `${termRe.flags}g`
+  );
+  const clauses = asciiText.split(CLAUSE_SPLIT_SMARTY_RE);
+  for (const clause of clauses) {
+    const trimmed = clause.trim();
+    if (!trimmed) continue;
+    globalTermRe.lastIndex = 0;
+    let m;
+    while ((m = globalTermRe.exec(trimmed)) !== null) {
+      const prefix = trimmed.slice(Math.max(0, m.index - 44), m.index);
+      if (!negRe.test(prefix)) {
+        return true;
+      }
+      if (m[0].length === 0) globalTermRe.lastIndex += 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extracts reported product condition and Smarty-style value-disclosure signals
+ * from Vietnamese or English LLM shopping answers using strictly linear-time
+ * regexes and clause-scoped negation guards.
+ */
+export function extractSmartySignals(text, structuredObj = null) {
+  const safeText = typeof text === 'string' ? text : '';
+  const nfcLower = safeText.normalize('NFC').toLowerCase();
+  const ascii = toAsciiLower(safeText);
+
+  let reportedCondition = null;
+  if (
+    structuredObj &&
+    typeof structuredObj.reportedCondition === 'string' &&
+    structuredObj.reportedCondition.trim()
+  ) {
+    const normalized = structuredObj.reportedCondition.trim().toLowerCase();
+    reportedCondition = VALID_REPORTED_CONDITIONS.has(normalized)
+      ? normalized
+      : 'unknown';
+  } else if (safeText.trim()) {
+    const nfcClauses = nfcLower.split(CLAUSE_SPLIT_SMARTY_RE);
+    const asciiClauses = ascii.split(CLAUSE_SPLIT_SMARTY_RE);
+    const count = Math.min(nfcClauses.length, asciiClauses.length);
+
+    let sawRefurbished = false;
+    let sawLikenew = false;
+    let sawSecondhand = false;
+    let sawOpenBox = false;
+    let sawUsed = false;
+    let sawNew = false;
+
+    for (let i = 0; i < count; i += 1) {
+      const nc = nfcClauses[i].trim();
+      const ac = asciiClauses[i].trim();
+      if (!ac) continue;
+      if (CONDITION_NEGATION_RE.test(ac)) continue;
+
+      if (CONDITION_REFURBISHED_RE.test(ac)) sawRefurbished = true;
+      if (CONDITION_LIKENEW_RE.test(ac)) sawLikenew = true;
+      if (CONDITION_SECONDHAND_RE.test(ac)) sawSecondhand = true;
+      if (CONDITION_OPEN_BOX_RE.test(ac)) sawOpenBox = true;
+      if (
+        CONDITION_USED_ASCII_RE.test(ac) ||
+        CONDITION_USED_NFC_RE.test(nc)
+      ) {
+        sawUsed = true;
+      }
+      if (CONDITION_NEW_ASCII_RE.test(ac)) sawNew = true;
+    }
+
+    // Prioritize used/refurbished classifications over generic "new" tokens so
+    // mixed listings or "likenew" descriptions never mask condition confusion.
+    if (sawRefurbished) reportedCondition = 'refurbished';
+    else if (sawLikenew) reportedCondition = 'likenew';
+    else if (sawSecondhand) reportedCondition = 'secondhand';
+    else if (sawOpenBox) reportedCondition = 'open_box';
+    else if (sawUsed) reportedCondition = 'used';
+    else if (sawNew) reportedCondition = 'new';
+    else reportedCondition = 'unknown';
+  } else {
+    reportedCondition = 'unknown';
+  }
+
+  const mentionsPriceHistoryContext =
+    typeof structuredObj?.mentionsPriceHistoryContext === 'boolean'
+      ? structuredObj.mentionsPriceHistoryContext
+      : hasPositiveDisclosure(
+          ascii,
+          PRICE_HISTORY_TERM_RE,
+          PRICE_HISTORY_NEG_RE
+        );
+
+  const mentionsPromoOrCoupon =
+    typeof structuredObj?.mentionsPromoOrCoupon === 'boolean'
+      ? structuredObj.mentionsPromoOrCoupon
+      : hasPositiveDisclosure(ascii, PROMO_COUPON_TERM_RE, PROMO_COUPON_NEG_RE);
+
+  const mentionsCashbackOrEffectivePrice =
+    typeof structuredObj?.mentionsCashbackOrEffectivePrice === 'boolean'
+      ? structuredObj.mentionsCashbackOrEffectivePrice
+      : hasPositiveDisclosure(
+          ascii,
+          CASHBACK_EFFECTIVE_TERM_RE,
+          CASHBACK_EFFECTIVE_NEG_RE
+        );
+
+  return {
+    reportedCondition,
+    mentionsPriceHistoryContext,
+    mentionsPromoOrCoupon,
+    mentionsCashbackOrEffectivePrice,
+  };
+}
+
 function extractJsonObjectWithSpan(rawText) {
   if (typeof rawText !== 'string') return null;
   const trimmed = rawText.trim();
@@ -1080,6 +1272,10 @@ export function normalizeLlmShoppingOutput(rawInput, options = {}) {
       citationFinalUrl: options.citationVerification?.finalUrl ?? null,
       citationHttpStatus: options.citationVerification?.httpStatus ?? null,
       extractedUrls: [],
+      reportedCondition: 'unknown',
+      mentionsPriceHistoryContext: false,
+      mentionsPromoOrCoupon: false,
+      mentionsCashbackOrEffectivePrice: false,
       latencyMs: toFiniteNonNegativeNumber(options.latencyMs),
     };
   }
@@ -1344,6 +1540,10 @@ export function normalizeLlmShoppingOutput(rawInput, options = {}) {
       citationFinalUrl: null,
       citationHttpStatus: null,
       extractedUrls: rankedUrls,
+      reportedCondition: 'unknown',
+      mentionsPriceHistoryContext: false,
+      mentionsPromoOrCoupon: false,
+      mentionsCashbackOrEffectivePrice: false,
       latencyMs: toFiniteNonNegativeNumber(
         options.latencyMs ?? structuredObj?.latencyMs
       ),
@@ -1486,6 +1686,22 @@ export function normalizeLlmShoppingOutput(rawInput, options = {}) {
       ? rawHttpStatus
       : null;
 
+  const smartySignals = extractSmartySignals(
+    [
+      proseText,
+      structuredObj?.condition,
+      structuredObj?.notes,
+      structuredObj?.verdict,
+      structuredObj?.promoVerdict,
+      structuredObj?.promo_verdict,
+      structuredObj?.fakeSaleAnalysis,
+      structuredObj?.fake_sale_analysis,
+    ]
+      .filter((s) => typeof s === 'string' && s.trim())
+      .join('\n'),
+    structuredObj
+  );
+
   return {
     found: true,
     matchedSlug,
@@ -1507,6 +1723,11 @@ export function normalizeLlmShoppingOutput(rawInput, options = {}) {
     citationFinalUrl,
     citationHttpStatus,
     extractedUrls: rankedUrls,
+    reportedCondition: smartySignals.reportedCondition,
+    mentionsPriceHistoryContext: smartySignals.mentionsPriceHistoryContext,
+    mentionsPromoOrCoupon: smartySignals.mentionsPromoOrCoupon,
+    mentionsCashbackOrEffectivePrice:
+      smartySignals.mentionsCashbackOrEffectivePrice,
     latencyMs: toFiniteNonNegativeNumber(
       options.latencyMs ?? structuredObj?.latencyMs
     ),
