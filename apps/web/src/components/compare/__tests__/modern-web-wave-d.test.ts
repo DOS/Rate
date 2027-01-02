@@ -549,9 +549,10 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
     const reducedMotionMatch = compareCss.match(
       /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n {2}\}/
     );
-    assert.ok(reducedMotionMatch, 'reduced-motion media block must exist');
+    const reducedMotionBody = reducedMotionMatch?.[1];
+    assert.ok(reducedMotionBody, 'reduced-motion media block must exist');
     assert.match(
-      reducedMotionMatch[1],
+      reducedMotionBody,
       /\.floatingStickyInner\s*\{[^}]*animation:\s*none;/s,
       'floatingStickyInner must disable reveal animation under prefers-reduced-motion (DOS/Rate#7225)'
     );
