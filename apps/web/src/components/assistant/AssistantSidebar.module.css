@@ -1431,8 +1431,16 @@ dialog.dialog::backdrop {
     overflow-x: auto;
     max-width: 100%;
     scroll-snap-type: x proximity;
-    scrollbar-width: thin;
+    scrollbar-width: none;
     padding-bottom: 4px;
+  }
+
+  @supports not (scrollbar-width: none) {
+    .citationChips::-webkit-scrollbar,
+    .intentPreviewChips::-webkit-scrollbar,
+    .intentPreviewControls::-webkit-scrollbar {
+      display: none;
+    }
   }
 
   .citationChip,

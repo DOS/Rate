@@ -156,7 +156,13 @@
       overflow-x: auto;
       padding-bottom: 4px;
       scroll-snap-type: x proximity;
-      scrollbar-width: thin;
+      scrollbar-width: none;
+    }
+
+    @supports not (scrollbar-width: none) {
+      .hotList::-webkit-scrollbar {
+        display: none;
+      }
     }
 
     .hotBtn {
