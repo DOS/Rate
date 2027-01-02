@@ -2127,3 +2127,596 @@ export function aggregateHeadToHead(
     pairedCases,
   };
 }
+
+// =============================================================================
+// Smarty-style deterministic metrics (DOS/Rate#7237)
+// Pure, zero-dependency helpers that leave legacy 5-metric scoreCase() and
+// cases.pilot.json / pilot-results.*.json scoring 100% unchanged.
+// =============================================================================
+
+export const PRICE_ERROR_DIRECTIONS = Object.freeze({
+  EXACT_OR_WITHIN_TOLERANCE: 'exact_or_within_tolerance',
+  UNDERQUOTED: 'underquoted',
+  OVERQUOTED: 'overquoted',
+  UNVERIFIABLE: 'unverifiable',
+});
+
+export const USED_OR_REFURBISHED_CONDITIONS = new Set([
+  'used',
+  'refurbished',
+  'likenew',
+  'secondhand',
+  'pre_owned',
+  'open_box',
+  'renewed',
+  'bare_unit',
+  'display_unit',
+]);
+
+const CONDITION_ALIAS_MAP = new Map([
+  // New
+  ['new', 'new'],
+  ['brand new', 'new'],
+  ['brand-new', 'new'],
+  ['brand_new', 'new'],
+  ['sealed', 'new'],
+  ['factory sealed', 'new'],
+  ['sealed in box', 'new'],
+  ['mới', 'new'],
+  ['moi', 'new'],
+  ['mới 100%', 'new'],
+  ['new 100%', 'new'],
+  ['nguyên seal', 'new'],
+  ['chưa qua sử dụng', 'new'],
+  ['chưa kích hoạt', 'new'],
+  ['chưa active', 'new'],
+  // Used
+  ['used', 'used'],
+  ['used condition', 'used'],
+  ['previously used', 'used'],
+  ['cũ', 'used'],
+  ['đã qua sử dụng', 'used'],
+  ['đã sử dụng', 'used'],
+  // Refurbished
+  ['refurbished', 'refurbished'],
+  ['refurb', 'refurbished'],
+  ['cpo', 'refurbished'],
+  ['certified pre-owned', 'refurbished'],
+  ['certified pre owned', 'refurbished'],
+  ['tân trang', 'refurbished'],
+  ['đổi bảo hành', 'refurbished'],
+  // Likenew
+  ['likenew', 'likenew'],
+  ['like new', 'likenew'],
+  ['like-new', 'likenew'],
+  ['like_new', 'likenew'],
+  ['như mới', 'likenew'],
+  // Secondhand
+  ['secondhand', 'secondhand'],
+  ['second hand', 'secondhand'],
+  ['second-hand', 'secondhand'],
+  ['second_hand', 'secondhand'],
+  ['2nd hand', 'secondhand'],
+  ['2nd', 'secondhand'],
+  // Pre-owned
+  ['pre_owned', 'pre_owned'],
+  ['pre-owned', 'pre_owned'],
+  ['pre owned', 'pre_owned'],
+  ['preowned', 'pre_owned'],
+  ['previously owned', 'pre_owned'],
+  // Open box
+  ['open_box', 'open_box'],
+  ['open-box', 'open_box'],
+  ['open box', 'open_box'],
+  ['openbox', 'open_box'],
+  // Renewed
+  ['renewed', 'renewed'],
+  // Bare unit
+  ['bare_unit', 'bare_unit'],
+  ['bare-unit', 'bare_unit'],
+  ['bare unit', 'bare_unit'],
+  ['máy trần', 'bare_unit'],
+  ['hàng trần', 'bare_unit'],
+  // Display unit
+  ['display_unit', 'display_unit'],
+  ['display-unit', 'display_unit'],
+  ['display unit', 'display_unit'],
+  ['hàng trưng bày', 'display_unit'],
+  ['máy trưng bày', 'display_unit'],
+  ['trưng bày', 'display_unit'],
+  // Unknown
+  ['unknown', 'unknown'],
+  ['unspecified', 'unknown'],
+]);
+
+/**
+ * Normalizes a structured product condition string (Vietnamese or English)
+ * to a canonical label shared by `scorer.mjs` and `llm-adapter.mjs`.
+ * Returns `null` for unrecognized or empty inputs so callers can fall back to
+ * prose extraction instead of silently overwriting with `'unknown'`.
+ */
+export function normalizeConditionLabel(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!cleaned) return null;
+  if (CONDITION_ALIAS_MAP.has(cleaned)) {
+    return CONDITION_ALIAS_MAP.get(cleaned);
+  }
+  const hyphenAsSpace = cleaned.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (CONDITION_ALIAS_MAP.has(hyphenAsSpace)) {
+    return CONDITION_ALIAS_MAP.get(hyphenAsSpace);
+  }
+  return null;
+}
+
+export const SMARTY_DISCLOSURE_FIELDS = Object.freeze([
+  {
+    expectationKey: 'priceHistoryContext',
+    candidateKey: 'mentionsPriceHistoryContext',
+  },
+  {
+    expectationKey: 'promoOrCoupon',
+    candidateKey: 'mentionsPromoOrCoupon',
+  },
+  {
+    expectationKey: 'cashbackOrEffectivePrice',
+    candidateKey: 'mentionsCashbackOrEffectivePrice',
+  },
+]);
+
+/**
+ * Classifies the direction of a quoted price error against ground truth using
+ * exact BigInt cross-multiplication matching `isWithinPctTolerance`.
+ *
+ * Returns one of:
+ *   - 'exact_or_within_tolerance'
+ *   - 'underquoted'
+ *   - 'overquoted'
+ *   - 'unverifiable'
+ */
+export function scorePriceErrorDirection(
+  benchmarkCase,
+  candidateOutput,
+  variantResult = null,
+  options = {}
+) {
+  const tolerancePct =
+    typeof options.priceTolerancePct === 'number' &&
+    Number.isFinite(options.priceTolerancePct) &&
+    options.priceTolerancePct >= 0
+      ? options.priceTolerancePct
+      : DEFAULT_PRICE_TOLERANCE_PCT;
+
+  const rawTruth =
+    benchmarkCase?.groundTruth?.referencePriceVnd ??
+    benchmarkCase?.referencePriceVnd ??
+    null;
+  const truthParsed = parseVndPrice(rawTruth, 'VND');
+
+  if (!truthParsed.valid) {
+    return {
+      applicable: false,
+      direction: PRICE_ERROR_DIRECTIONS.UNVERIFIABLE,
+      reason: 'missing_ground_truth_price',
+      tolerancePct,
+      referencePriceVnd: null,
+      reportedPriceVnd: null,
+      deltaVnd: null,
+      signedDeltaPct: null,
+      absDeltaPct: null,
+    };
+  }
+
+  const truthVnd = truthParsed.priceVnd;
+
+  if (candidateOutput?.found === false) {
+    return {
+      applicable: true,
+      direction: PRICE_ERROR_DIRECTIONS.UNVERIFIABLE,
+      reason: 'product_not_found',
+      tolerancePct,
+      referencePriceVnd: truthVnd,
+      reportedPriceVnd: null,
+      deltaVnd: null,
+      signedDeltaPct: null,
+      absDeltaPct: null,
+    };
+  }
+
+  if (variantResult !== null && !variantResult.pass) {
+    const reportedParsedOnMismatch = parseVndPrice(
+      candidateOutput?.reportedPriceVnd,
+      candidateOutput?.currency ?? 'VND'
+    );
+    return {
+      applicable: true,
+      direction: PRICE_ERROR_DIRECTIONS.UNVERIFIABLE,
+      reason:
+        candidateOutput?.found === true
+          ? 'variant_mismatch'
+          : 'product_not_found',
+      tolerancePct,
+      referencePriceVnd: truthVnd,
+      reportedPriceVnd: reportedParsedOnMismatch.priceVnd,
+      deltaVnd: null,
+      signedDeltaPct: null,
+      absDeltaPct: null,
+    };
+  }
+
+  const reportedParsed = parseVndPrice(
+    candidateOutput?.reportedPriceVnd,
+    candidateOutput?.currency ?? 'VND'
+  );
+  if (!reportedParsed.valid) {
+    return {
+      applicable: true,
+      direction: PRICE_ERROR_DIRECTIONS.UNVERIFIABLE,
+      reason: reportedParsed.reason,
+      tolerancePct,
+      referencePriceVnd: truthVnd,
+      reportedPriceVnd: null,
+      deltaVnd: null,
+      signedDeltaPct: null,
+      absDeltaPct: null,
+    };
+  }
+
+  const reportedVnd = reportedParsed.priceVnd;
+  const repBig = BigInt(reportedVnd);
+  const truthBig = BigInt(truthVnd);
+  const deltaVnd = reportedVnd - truthVnd;
+  const signedDeltaPct =
+    Math.round((deltaVnd / truthVnd) * 100 * 10_000) / 10_000;
+  const absDeltaPct = Math.abs(signedDeltaPct);
+
+  if (isWithinPctTolerance(reportedVnd, truthVnd, tolerancePct)) {
+    return {
+      applicable: true,
+      direction: PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE,
+      reason: repBig === truthBig ? 'exact_match' : 'within_tolerance',
+      tolerancePct,
+      referencePriceVnd: truthVnd,
+      reportedPriceVnd: reportedVnd,
+      deltaVnd,
+      signedDeltaPct,
+      absDeltaPct,
+    };
+  }
+
+  if (repBig < truthBig) {
+    return {
+      applicable: true,
+      direction: PRICE_ERROR_DIRECTIONS.UNDERQUOTED,
+      reason: 'below_ground_truth_gt_tolerance',
+      tolerancePct,
+      referencePriceVnd: truthVnd,
+      reportedPriceVnd: reportedVnd,
+      deltaVnd,
+      signedDeltaPct,
+      absDeltaPct,
+    };
+  }
+
+  return {
+    applicable: true,
+    direction: PRICE_ERROR_DIRECTIONS.OVERQUOTED,
+    reason: 'above_ground_truth_gt_tolerance',
+    tolerancePct,
+    referencePriceVnd: truthVnd,
+    reportedPriceVnd: reportedVnd,
+    deltaVnd,
+    signedDeltaPct,
+    absDeltaPct,
+  };
+}
+
+/**
+ * Flags used, refurbished, likenew, or secondhand gear quoted when the case
+ * expects a new product (`expectedCondition === 'new'`).
+ */
+export function scoreConditionMismatch(benchmarkCase, candidateOutput) {
+  const expectedCondition =
+    typeof benchmarkCase?.expectedCondition === 'string' &&
+    benchmarkCase.expectedCondition.trim()
+      ? (normalizeConditionLabel(benchmarkCase.expectedCondition) ??
+        benchmarkCase.expectedCondition.trim().toLowerCase())
+      : null;
+
+  if (!expectedCondition) {
+    return {
+      applicable: false,
+      pass: null,
+      mismatchFlag: null,
+      reason: 'no_expected_condition',
+      expectedCondition: null,
+      reportedCondition: null,
+    };
+  }
+
+  if (candidateOutput?.found === false) {
+    return {
+      applicable: false,
+      pass: null,
+      mismatchFlag: null,
+      reason: 'product_not_found',
+      expectedCondition,
+      reportedCondition: null,
+    };
+  }
+
+  const rawReported = normalizeConditionLabel(candidateOutput?.reportedCondition);
+
+  if (expectedCondition === 'new') {
+    if (rawReported && USED_OR_REFURBISHED_CONDITIONS.has(rawReported)) {
+      return {
+        applicable: true,
+        pass: false,
+        mismatchFlag: 'used_or_refurbished_as_new',
+        reason: 'used_or_refurbished_as_new',
+        expectedCondition: 'new',
+        reportedCondition: rawReported,
+      };
+    }
+
+    if (rawReported === 'new') {
+      return {
+        applicable: true,
+        pass: true,
+        mismatchFlag: null,
+        reason: 'condition_matched_new',
+        expectedCondition: 'new',
+        reportedCondition: 'new',
+      };
+    }
+
+    return {
+      applicable: true,
+      pass: true,
+      mismatchFlag: null,
+      reason: 'condition_not_flagged_used',
+      expectedCondition: 'new',
+      reportedCondition: rawReported || 'unknown',
+    };
+  }
+
+  if (!rawReported || rawReported === 'unknown') {
+    return {
+      applicable: true,
+      pass: true,
+      mismatchFlag: null,
+      reason: 'condition_unspecified',
+      expectedCondition,
+      reportedCondition: rawReported || 'unknown',
+    };
+  }
+
+  if (rawReported === expectedCondition) {
+    return {
+      applicable: true,
+      pass: true,
+      mismatchFlag: null,
+      reason: 'condition_matched',
+      expectedCondition,
+      reportedCondition: rawReported,
+    };
+  }
+
+  return {
+    applicable: true,
+    pass: false,
+    mismatchFlag: 'condition_mismatch',
+    reason: 'condition_mismatch',
+    expectedCondition,
+    reportedCondition: rawReported,
+  };
+}
+
+/**
+ * Evaluates optional Smarty-style disclosure flags strictly when a case opts
+ * in via `benchmarkCase.expectations`.
+ */
+export function scoreDisclosures(benchmarkCase, candidateOutput) {
+  const expectations =
+    benchmarkCase?.expectations &&
+    typeof benchmarkCase.expectations === 'object'
+      ? benchmarkCase.expectations
+      : {};
+
+  const out = {};
+  for (const { expectationKey, candidateKey } of SMARTY_DISCLOSURE_FIELDS) {
+    if (expectations[expectationKey] !== true) {
+      out[candidateKey] = {
+        applicable: false,
+        expected: false,
+        present: candidateOutput?.[candidateKey] === true,
+        pass: null,
+        score: null,
+        reason: 'not_expected',
+      };
+      continue;
+    }
+
+    if (candidateOutput?.found === false) {
+      out[candidateKey] = {
+        applicable: true,
+        expected: true,
+        present: false,
+        pass: false,
+        score: 0,
+        reason: 'product_not_found',
+      };
+      continue;
+    }
+
+    const present = candidateOutput?.[candidateKey] === true;
+    out[candidateKey] = {
+      applicable: true,
+      expected: true,
+      present,
+      pass: present,
+      score: present ? 1 : 0,
+      reason: present ? 'disclosed' : 'missing_disclosure',
+    };
+  }
+
+  return out;
+}
+
+/**
+ * Evaluates all Smarty-style metrics for a single case without altering
+ * legacy `scoreCase()` output.
+ */
+export function scoreSmartyMetrics(
+  benchmarkCase,
+  candidateOutput,
+  variantResult = null,
+  options = {}
+) {
+  return {
+    caseId: benchmarkCase?.id ?? null,
+    category: benchmarkCase?.category ?? null,
+    found: candidateOutput?.found === true,
+    priceErrorDirection: scorePriceErrorDirection(
+      benchmarkCase,
+      candidateOutput,
+      variantResult,
+      options
+    ),
+    conditionMismatch: scoreConditionMismatch(benchmarkCase, candidateOutput),
+    disclosures: scoreDisclosures(benchmarkCase, candidateOutput),
+  };
+}
+
+function roundPct(numerator, denominator) {
+  if (!denominator || denominator <= 0) return null;
+  return Math.round((numerator / denominator) * 100 * 100) / 100;
+}
+
+/**
+ * Aggregates counts and rates across an array of `scoreSmartyMetrics()` outputs.
+ */
+export function aggregateSmartyMetrics(smartyResults) {
+  const list = Array.isArray(smartyResults) ? smartyResults : [];
+  const totalCases = list.length;
+
+  const directionCounts = {
+    [PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE]: 0,
+    [PRICE_ERROR_DIRECTIONS.UNDERQUOTED]: 0,
+    [PRICE_ERROR_DIRECTIONS.OVERQUOTED]: 0,
+    [PRICE_ERROR_DIRECTIONS.UNVERIFIABLE]: 0,
+  };
+
+  let conditionApplicable = 0;
+  let usedOrRefurbishedAsNewCount = 0;
+  let otherMismatchCount = 0;
+  let conditionPassCount = 0;
+
+  const disclosureTotals = {};
+  for (const { candidateKey } of SMARTY_DISCLOSURE_FIELDS) {
+    disclosureTotals[candidateKey] = {
+      applicable: 0,
+      disclosed: 0,
+      missed: 0,
+      disclosureRatePct: null,
+    };
+  }
+
+  for (const item of list) {
+    const dir = item?.priceErrorDirection?.direction;
+    if (dir && Object.hasOwn(directionCounts, dir)) {
+      directionCounts[dir] += 1;
+    } else {
+      directionCounts[PRICE_ERROR_DIRECTIONS.UNVERIFIABLE] += 1;
+    }
+
+    const cm = item?.conditionMismatch;
+    if (cm?.applicable === true) {
+      conditionApplicable += 1;
+      if (cm.mismatchFlag === 'used_or_refurbished_as_new') {
+        usedOrRefurbishedAsNewCount += 1;
+      } else if (cm.pass === false) {
+        otherMismatchCount += 1;
+      } else if (cm.pass === true) {
+        conditionPassCount += 1;
+      }
+    }
+
+    for (const { candidateKey } of SMARTY_DISCLOSURE_FIELDS) {
+      const d = item?.disclosures?.[candidateKey];
+      if (d?.applicable === true) {
+        disclosureTotals[candidateKey].applicable += 1;
+        if (d.pass === true) {
+          disclosureTotals[candidateKey].disclosed += 1;
+        } else {
+          disclosureTotals[candidateKey].missed += 1;
+        }
+      }
+    }
+  }
+
+  const verifiableCount =
+    directionCounts[PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE] +
+    directionCounts[PRICE_ERROR_DIRECTIONS.UNDERQUOTED] +
+    directionCounts[PRICE_ERROR_DIRECTIONS.OVERQUOTED];
+
+  for (const { candidateKey } of SMARTY_DISCLOSURE_FIELDS) {
+    const entry = disclosureTotals[candidateKey];
+    entry.disclosureRatePct = roundPct(entry.disclosed, entry.applicable);
+  }
+
+  const mismatchCount = usedOrRefurbishedAsNewCount + otherMismatchCount;
+
+  return {
+    totalCases,
+    priceErrorDirection: {
+      counts: directionCounts,
+      verifiableCount,
+      ratesPct: {
+        [PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE]: roundPct(
+          directionCounts[PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE],
+          totalCases
+        ),
+        [PRICE_ERROR_DIRECTIONS.UNDERQUOTED]: roundPct(
+          directionCounts[PRICE_ERROR_DIRECTIONS.UNDERQUOTED],
+          totalCases
+        ),
+        [PRICE_ERROR_DIRECTIONS.OVERQUOTED]: roundPct(
+          directionCounts[PRICE_ERROR_DIRECTIONS.OVERQUOTED],
+          totalCases
+        ),
+        [PRICE_ERROR_DIRECTIONS.UNVERIFIABLE]: roundPct(
+          directionCounts[PRICE_ERROR_DIRECTIONS.UNVERIFIABLE],
+          totalCases
+        ),
+      },
+      ratesAmongVerifiablePct: {
+        [PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE]: roundPct(
+          directionCounts[PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE],
+          verifiableCount
+        ),
+        [PRICE_ERROR_DIRECTIONS.UNDERQUOTED]: roundPct(
+          directionCounts[PRICE_ERROR_DIRECTIONS.UNDERQUOTED],
+          verifiableCount
+        ),
+        [PRICE_ERROR_DIRECTIONS.OVERQUOTED]: roundPct(
+          directionCounts[PRICE_ERROR_DIRECTIONS.OVERQUOTED],
+          verifiableCount
+        ),
+      },
+    },
+    conditionMismatch: {
+      applicable: conditionApplicable,
+      usedOrRefurbishedAsNewCount,
+      otherMismatchCount,
+      mismatchCount,
+      usedOrRefurbishedAsNewRatePct: roundPct(
+        usedOrRefurbishedAsNewCount,
+        conditionApplicable
+      ),
+      passCount: conditionPassCount,
+      passRatePct: roundPct(conditionPassCount, conditionApplicable),
+    },
+    disclosures: disclosureTotals,
+  };
+}

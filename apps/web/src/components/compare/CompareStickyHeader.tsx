@@ -86,7 +86,7 @@ export default function CompareStickyHeader({
 
   const safeTop =
     Number.isFinite(topOffsetPx) && topOffsetPx >= 0
-      ? Math.round(topOffsetPx)
+      ? Math.floor(topOffsetPx)
       : 73;
 
   const clampedProgress =

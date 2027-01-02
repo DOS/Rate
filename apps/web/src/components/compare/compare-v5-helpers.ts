@@ -8,6 +8,64 @@
 export const INITIAL_VISIBLE_SPEC_ROWS = 8;
 export const DEFAULT_STICKY_MIN_VISIBLE_MATRIX_PX = 120;
 export const DEFAULT_STICKY_ELEVATION_THRESHOLD_PX = 24;
+export const DEFAULT_STICKY_NAV_MIN_HEIGHT_PX = 44;
+export const DEFAULT_STICKY_NAV_MAX_HEIGHT_PX = 120;
+export const DEFAULT_STICKY_NAV_MIN_TOP_PX = -8;
+export const DEFAULT_STICKY_NAV_MAX_TOP_PX = 1;
+
+export interface StickyNavbarRectLike {
+  readonly top: number;
+  readonly bottom: number;
+  readonly height: number;
+}
+
+/**
+ * Resolves the exact pixel `top` offset for the floating sticky comparison
+ * dock so it sits flush against the bottom edge of the pinned site navbar with
+ * zero subpixel or negative-offset gap (`.header-fixed` sets `top: -1px !important`,
+ * so `rect.bottom` is 1px less than `rect.height`, DOS/Rate#7238). Floors the
+ * measured value so fractional heights tuck beneath the higher-z-index navbar
+ * rather than exposing a seam of underlying table rows.
+ */
+export function computeStickyDockTopOffset(params: {
+  readonly navRect: StickyNavbarRectLike | null | undefined;
+  readonly viewportWidth: number;
+  readonly minHeightPx?: number;
+  readonly maxHeightPx?: number;
+}): number {
+  const {
+    navRect,
+    viewportWidth,
+    minHeightPx = DEFAULT_STICKY_NAV_MIN_HEIGHT_PX,
+    maxHeightPx = DEFAULT_STICKY_NAV_MAX_HEIGHT_PX,
+  } = params;
+  const fallback =
+    Number.isFinite(viewportWidth) && viewportWidth >= 992 ? 73 : 64;
+  if (!navRect) return fallback;
+
+  const { top, bottom, height } = navRect;
+  const isPinnedAtTop =
+    Number.isFinite(top) &&
+    Number.isFinite(bottom) &&
+    top >= DEFAULT_STICKY_NAV_MIN_TOP_PX &&
+    top <= DEFAULT_STICKY_NAV_MAX_TOP_PX &&
+    bottom >= minHeightPx &&
+    bottom <= maxHeightPx;
+
+  if (isPinnedAtTop) {
+    return Math.floor(bottom);
+  }
+
+  if (
+    Number.isFinite(height) &&
+    height >= minHeightPx &&
+    height <= maxHeightPx
+  ) {
+    return Math.floor(height);
+  }
+
+  return fallback;
+}
 
 export interface ProgressiveSpecGroupLike<TRow = unknown> {
   readonly rows: readonly TRow[];
@@ -221,12 +279,17 @@ export function computeSyncedScrollLeft(
  * count instead of leaving ~70% blank void when fewer than 4 winners exist
  * (DOS/Rate#6939).
  */
-export function countCompareSummaryTiles(summary: {
-  readonly bestRated?: unknown;
-  readonly highestMemory?: unknown;
-  readonly bestBattery?: unknown;
-  readonly lowestPrice?: unknown;
-} | null | undefined): number {
+export function countCompareSummaryTiles(
+  summary:
+    | {
+        readonly bestRated?: unknown;
+        readonly highestMemory?: unknown;
+        readonly bestBattery?: unknown;
+        readonly lowestPrice?: unknown;
+      }
+    | null
+    | undefined
+): number {
   if (!summary) return 0;
   let count = 0;
   if (summary.bestRated) count += 1;
