@@ -518,6 +518,44 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
     assert.match(compareCss, /scroll-snap-type: x proximity;/);
     assert.match(compareCss, /@media \(prefers-reduced-motion: reduce\)/);
 
+    const dockBlockMatch = compareCss.match(/\.floatingStickyDock\s*\{[^}]*\}/);
+    assert.ok(dockBlockMatch, 'floatingStickyDock block must exist');
+    assert.doesNotMatch(
+      dockBlockMatch[0],
+      /animation:\s*compareStickyReveal/,
+      'floatingStickyDock must stay immediately opaque without reveal animation (DOS/Rate#7225)'
+    );
+    assert.match(
+      dockBlockMatch[0],
+      /isolation:\s*isolate;/,
+      'floatingStickyDock must isolate its stacking context (DOS/Rate#7225)'
+    );
+    assert.match(
+      dockBlockMatch[0],
+      /background:\s*var\(--rate-bg-surface\);/,
+      'floatingStickyDock must keep its opaque surface background (DOS/Rate#7225)'
+    );
+
+    const innerBlockMatch = compareCss.match(
+      /\.floatingStickyInner\s*\{[^}]*\}/
+    );
+    assert.ok(innerBlockMatch, 'floatingStickyInner block must exist');
+    assert.match(
+      innerBlockMatch[0],
+      /animation:\s*compareStickyReveal\s+120ms\s+ease-out;/,
+      'floatingStickyInner must own the opacity-only reveal animation (DOS/Rate#7225)'
+    );
+
+    const reducedMotionMatch = compareCss.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n {2}\}/
+    );
+    assert.ok(reducedMotionMatch, 'reduced-motion media block must exist');
+    assert.match(
+      reducedMotionMatch[1],
+      /\.floatingStickyInner\s*\{[^}]*animation:\s*none;/s,
+      'floatingStickyInner must disable reveal animation under prefers-reduced-motion (DOS/Rate#7225)'
+    );
+
     const touchedPaths = [
       'components/ui/sheet.tsx',
       'app/[locale]/components/list-sidebar-one.tsx',
