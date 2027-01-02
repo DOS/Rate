@@ -976,7 +976,7 @@ const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 // Neutral trailing qualifiers allowed at the end of a purely negative
 // disclosure list (e.g. "... available", "... found", "... cho sản phẩm này").
 const DISCLOSURE_TRAILING_QUALIFIER_RE =
-  /\s+(?:available|found|listed|yet|here|currently|khac|cho\s+(?:san\s+pham|mau|may|don\s+hang)(?:\s+nay)?|for\s+(?:this|the)\s+(?:product|item|model|listing|order))$/;
+  /(?:\s+(?:available|found|listed|yet|here|currently|khac|cho\s+(?:san\s+pham|mau|may|don\s+hang)(?:\s+nay)?|for\s+(?:this|the)\s+(?:product|item|model|listing|order))){1,3}$/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1121,6 +1121,19 @@ const CASHBACK_EFFECTIVE_TERM_RE =
 const CASHBACK_EFFECTIVE_NEG_NFC_RE =
   /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua)\s+(?:có|co|áp\s+dụng|ap\s+dung|hỗ\s+trợ|ho\s+tro|tính|tinh|bao\s+gồm|bao\s+gom|tìm\s+thấy|tim\s+thay|tìm\s+được|tim\s+duoc|ghi\s+nhận|ghi\s+nhan)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:no|without|none|not\s+found|(?:cannot|can't|couldn't|could\s+not|didn't|did\s+not|unable\s+to)\s+(?:find|check|access|verify))(?=$|[^\p{L}\p{N}]))/giu;
 
+function stripDisclosureTerms(ascii) {
+  // Clone each global regex so the caller's `exec()` cursor (`lastIndex`) in
+  // `hasPositiveDisclosure` is never reset mid-loop.
+  return [
+    PRICE_HISTORY_TERM_RE,
+    PROMO_COUPON_TERM_RE,
+    CASHBACK_EFFECTIVE_TERM_RE,
+  ].reduce(
+    (acc, re) => acc.replace(new RegExp(re.source, re.flags), ' '),
+    ascii
+  );
+}
+
 /**
  * Returns true when `tailAscii` (the remainder of the current clause after a
  * disclosure negation trigger) is a purely negative comma-separated list
@@ -1143,8 +1156,11 @@ function isClosingNegativeDisclosureList(tailAscii, bridgeTokens) {
   }
   const lastItem = (itemsAfterFirst[itemsAfterFirst.length - 1] || '').trim();
   if (!/\b(?:hay|hoac|or|nor)\s+\S/.test(lastItem)) return false;
-  const tokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
-  if (tokens.length < 3) return false;
+  const rawTokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
+  if (rawTokens.length < 3) return false;
+  const tokens = stripDisclosureTerms(trimmedTail)
+    .split(/[\s,/\\-]+/)
+    .filter(Boolean);
   return tokens.every((t) => bridgeTokens.has(t));
 }
 
@@ -1202,13 +1218,16 @@ function isMatchNegatedWithBridge(
             .replace(CONDITION_BARE_DOI_TRA_RE, ' ')
             .trim();
         } else {
-          // Strip bare "đổi trả" when it is a later comma-separated list item
-          // (keeping trigger-initial "không áp dụng đổi trả, máy cũ" unnegated).
+          // Strip bare "đổi trả" when it is a later list item separated by
+          // ",", "/", or "và" (keeping "không áp dụng đổi trả, máy cũ" unnegated).
           bridgeAscii = bridgeAscii
-            .replace(/,\s*doi\s+tra\b(?=\s*(?:,|$))/g, ' ')
+            .replace(/(?:[,/]|\bva\b)\s*doi\s+tra\b(?=\s*(?:[,/]|va\b|$))/g, ' ')
             .trim();
         }
       }
+    }
+    if (sameFamilyTermRe) {
+      bridgeAscii = stripDisclosureTerms(bridgeAscii).trim();
     }
     if (!bridgeAscii) return true;
     const tokens = bridgeAscii.split(/[\s,/\\-]+/).filter(Boolean);

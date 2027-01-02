@@ -389,6 +389,17 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     'new'
   );
   assert.equal(
+    extractSmartySignals(
+      'Máy mới 100%, không phải hàng cũ, đổi trả và trưng bày'
+    ).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals('Máy mới 100%, không phải hàng cũ/đổi trả/trưng bày')
+      .reportedCondition,
+    'new'
+  );
+  assert.equal(
     extractSmartySignals('Không áp dụng đổi trả, máy cũ 99%')
       .reportedCondition,
     'used'
@@ -521,6 +532,27 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
   assert.equal(conjBeforeCommaEn.mentionsPriceHistoryContext, false);
   assert.equal(conjBeforeCommaEn.mentionsPromoOrCoupon, false);
   assert.equal(conjBeforeCommaEn.mentionsCashbackOrEffectivePrice, true);
+
+  const enMixedNegAvailableFor = extractSmartySignals(
+    'No price history, coupons, or cashback available for this product.'
+  );
+  assert.equal(enMixedNegAvailableFor.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegAvailableFor.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegAvailableFor.mentionsCashbackOrEffectivePrice, false);
+
+  const vnMixedNegThucTra = extractSmartySignals(
+    'Không có lịch sử giá, mã giảm giá hay giá thực trả'
+  );
+  assert.equal(vnMixedNegThucTra.mentionsPriceHistoryContext, false);
+  assert.equal(vnMixedNegThucTra.mentionsPromoOrCoupon, false);
+  assert.equal(vnMixedNegThucTra.mentionsCashbackOrEffectivePrice, false);
+
+  const enMixedNegChart = extractSmartySignals(
+    'No price chart, coupons, or cashback'
+  );
+  assert.equal(enMixedNegChart.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegChart.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegChart.mentionsCashbackOrEffectivePrice, false);
 
   const conjBeforeCommaVn = extractSmartySignals(
     'Không có lịch sử giá hay biểu đồ giá, freeship'
