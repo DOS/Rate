@@ -383,6 +383,12 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     'new'
   );
   assert.equal(
+    extractSmartySignals(
+      'Máy mới 100%, không phải hàng cũ, đổi trả, trưng bày hay likenew'
+    ).reportedCondition,
+    'new'
+  );
+  assert.equal(
     extractSmartySignals('Không áp dụng đổi trả, máy cũ 99%')
       .reportedCondition,
     'used'
@@ -507,6 +513,20 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
   );
   assert.equal(mixedNewPredicate.mentionsPriceHistoryContext, false);
   assert.equal(mixedNewPredicate.mentionsPromoOrCoupon, true);
+
+  // Conjunction before the comma must NOT negate a later cross-family item
+  const conjBeforeCommaEn = extractSmartySignals(
+    'No price history or coupons, cashback available'
+  );
+  assert.equal(conjBeforeCommaEn.mentionsPriceHistoryContext, false);
+  assert.equal(conjBeforeCommaEn.mentionsPromoOrCoupon, false);
+  assert.equal(conjBeforeCommaEn.mentionsCashbackOrEffectivePrice, true);
+
+  const conjBeforeCommaVn = extractSmartySignals(
+    'Không có lịch sử giá hay biểu đồ giá, freeship'
+  );
+  assert.equal(conjBeforeCommaVn.mentionsPriceHistoryContext, false);
+  assert.equal(conjBeforeCommaVn.mentionsPromoOrCoupon, true);
 
   // Wired through normalizeLlmShoppingOutput
   const normalized = normalizeLlmShoppingOutput(

@@ -973,13 +973,6 @@ const CONDITION_BRIDGE_PHRASES_RE =
 
 const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 
-const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
-  'hay',
-  'hoac',
-  'or',
-  'nor',
-]);
-
 // Neutral trailing qualifiers allowed at the end of a purely negative
 // disclosure list (e.g. "... available", "... found", "... cho sản phẩm này").
 const DISCLOSURE_TRAILING_QUALIFIER_RE =
@@ -1148,15 +1141,10 @@ function isClosingNegativeDisclosureList(tailAscii, bridgeTokens) {
   ) {
     return false;
   }
+  const lastItem = (itemsAfterFirst[itemsAfterFirst.length - 1] || '').trim();
+  if (!/\b(?:hay|hoac|or|nor)\s+\S/.test(lastItem)) return false;
   const tokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
   if (tokens.length < 3) return false;
-  let lastConjIdx = -1;
-  for (let i = 0; i < tokens.length; i += 1) {
-    if (DISCLOSURE_CLOSING_NEG_CONJUNCTIONS.has(tokens[i])) {
-      lastConjIdx = i;
-    }
-  }
-  if (lastConjIdx <= 0 || lastConjIdx >= tokens.length - 1) return false;
   return tokens.every((t) => bridgeTokens.has(t));
 }
 
@@ -1208,11 +1196,18 @@ function isMatchNegatedWithBridge(
     let bridgeAscii = rawBridgeAscii;
     if (bridgePhraseRe) {
       bridgeAscii = bridgeAscii.replace(bridgePhraseRe, ' ').trim();
-      if (
-        bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE &&
-        /\b(?:hay|hoac|or|nor)\b/.test(rawBridgeAscii)
-      ) {
-        bridgeAscii = bridgeAscii.replace(CONDITION_BARE_DOI_TRA_RE, ' ').trim();
+      if (bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE) {
+        if (/\b(?:hay|hoac|or|nor)\b/.test(rawBridgeAscii)) {
+          bridgeAscii = bridgeAscii
+            .replace(CONDITION_BARE_DOI_TRA_RE, ' ')
+            .trim();
+        } else {
+          // Strip bare "đổi trả" when it is a later comma-separated list item
+          // (keeping trigger-initial "không áp dụng đổi trả, máy cũ" unnegated).
+          bridgeAscii = bridgeAscii
+            .replace(/,\s*doi\s+tra\b(?=\s*(?:,|$))/g, ' ')
+            .trim();
+        }
       }
     }
     if (!bridgeAscii) return true;
