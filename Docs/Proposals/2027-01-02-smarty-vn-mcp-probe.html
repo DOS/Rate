@@ -1,0 +1,1655 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Báo Cáo Probe Rate MCP $0 - Smarty VN Query Pack (DOS/Rate#7251)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1113;
+      --surface: #16191d;
+      --surface-2: #1d2128;
+      --border: #2a303b;
+      --text: #f1f3f5;
+      --muted: #9aa3af;
+      --accent: #FF2E29;
+      --accent-soft: rgba(255, 46, 41, 0.14);
+      --ok: #22c55e;
+      --ok-soft: rgba(34, 197, 94, 0.14);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.15);
+      --fail: #ef4444;
+      --fail-soft: rgba(239, 68, 68, 0.15);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
+      line-height: 1.55;
+      font-size: 14.5px;
+    }
+    .container { max-width: 1380px; margin: 0 auto; padding: 32px 22px 64px; }
+    a { color: #7dd3fc; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--surface-2);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+    .header-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 14px;
+      padding: 24px 28px;
+      margin-bottom: 22px;
+    }
+    .eyebrow {
+      display: inline-block;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 10px;
+    }
+    h1 { margin: 0 0 8px; font-size: 26px; line-height: 1.25; }
+    h2 { margin: 28px 0 12px; font-size: 19px; display: flex; align-items: center; gap: 10px; }
+    h2::before { content: ""; width: 4px; height: 18px; background: var(--accent); border-radius: 2px; display: inline-block; }
+    .meta { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; font-size: 13px; color: var(--muted); }
+    .callout {
+      background: linear-gradient(90deg, rgba(255, 46, 41, 0.1) 0%, rgba(22, 25, 29, 0.96) 100%);
+      border: 1px solid rgba(255, 46, 41, 0.38);
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin-bottom: 22px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .kpi-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin-bottom: 6px; }
+    .kpi-value { font-size: 26px; font-weight: 800; margin-bottom: 4px; }
+    .kpi-sub { font-size: 12.5px; color: var(--muted); }
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 22px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { background: var(--surface-2); color: #cbd5e1; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
+    tr:last-child td { border-bottom: none; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .sub-note { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+    .muted { color: var(--muted); }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--ok-soft); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.3); }
+    .badge-warn { background: var(--warn-soft); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.32); }
+    .badge-fail { background: var(--fail-soft); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.32); }
+    .badge-neutral { background: var(--surface-2); color: #cbd5e1; border: 1px solid var(--border); }
+    .chips-cell { white-space: nowrap; }
+    .chip { display: inline-block; padding: 2px 5px; border-radius: 4px; font-size: 10.5px; font-weight: 700; margin-right: 3px; }
+    .chip-ok { background: var(--ok-soft); color: #4ade80; }
+    .chip-miss { background: var(--fail-soft); color: #f87171; }
+    .chip-na { background: var(--surface-2); color: #64748b; }
+    .footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header-card">
+      <span class="eyebrow">DOS/Rate#7251 - $0 Live Rate MCP Probe</span>
+      <h1>Báo Cáo Probe Rate MCP $0 - Smarty VN Query Pack</h1>
+      <p style="margin: 0; color: #d1d5db;">
+        Chạy thực nghiệm read-only <strong>$0</strong> trên <code>https://rate.vn/api/mcp</code> với bộ câu hỏi tiếng Việt tự nhiên <code>cases.smarty-vn.json</code> và đối chiếu minh bạch với Schema.org <code>application/ld+json</code> công khai từ các nhà bán lẻ Việt Nam (không bypass WAF/CAPTCHA/đăng nhập).
+      </p>
+      <div class="meta">
+        <span><strong>Thời gian chạy:</strong> 2027-01-02T07:38:01.442Z -&gt; 2027-01-02T07:40:27.777Z</span>
+        <span><strong>MCP Server:</strong> <code>rate-vn-shopping-mcp 1.1.1</code></span>
+        <span><strong>Nhịp gọi:</strong> 1200 ms (50 req/min)</span>
+        <span><strong>Chi phí LLM:</strong> $0 (không gọi API LLM trả phí)</span>
+      </div>
+    </div>
+
+    <div class="callout">
+      <strong>Nguyên tắc minh bạch &amp; trạng thái Phase 2:</strong><br />
+      1. <strong>Ground truth độc lập 100%:</strong> Rate DB không bao giờ làm đáp án chấm giá. Các câu chưa có nguồn Schema.org công khai được giữ nguyên <code>pending_live_capture</code> / <code>unverifiable</code> (tuyệt đối không bịa giá).<br />
+      2. <strong>Phase 2 (Plain LLM vs LLM + Rate MCP):</strong> <strong>CHƯA CHẠY - ĐANG CHỜ ANH JOY DUYỆT LLM TOKEN</strong>. Tuyệt đối không có số liệu baseline giả lập.
+    </div>
+
+    <h2>1. Tổng Quan Chỉ Số Smarty-Style</h2>
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">MCP Hit Rate</div>
+        <div class="kpi-value">26%</div>
+        <div class="kpi-sub">13/50 câu (0 match_shopping_intent, 13 fallback search)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Ground Truth Độc Lập</div>
+        <div class="kpi-value">6/50</div>
+        <div class="kpi-sub">44 chờ thu thập · 0 lượt chặn HTTP · 0 sàn cần login</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Giá Sàn 22 Store vs 1 NBL GT</div>
+        <div class="kpi-value">1 / 5</div>
+        <div class="kpi-sub">Khớp &lt;=2%: 1 · Thấp hơn 1 NBL: 4 · Cao hơn: 0 · Unverifiable: 45 · Cùng NBL khớp &lt;=2%: 3/3</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Nhầm Hàng Cũ/Refurb</div>
+        <div class="kpi-value">0 phát hiện</div>
+        <div class="kpi-sub">13/13 chưa rõ tình trạng (0 mới, 0 cũ/refurb)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Disclosure Lịch Sử Giá</div>
+        <div class="kpi-value">35%</div>
+        <div class="kpi-sub">7/20 câu có kỳ vọng LSG</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Disclosure Khuyến Mãi / Coupon</div>
+        <div class="kpi-value">20%</div>
+        <div class="kpi-sub">6/30 câu có kỳ vọng KM</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Disclosure Hoàn Tiền / Giá Thực</div>
+        <div class="kpi-value">0%</div>
+        <div class="kpi-sub">0/12 câu có kỳ vọng HT</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Độ Trễ RPC</div>
+        <div class="kpi-value">425 ms</div>
+        <div class="kpi-sub">p95: 879 ms · max: 984 ms · lỗi RPC: 0</div>
+      </div>
+    </div>
+
+    <h2>2. Phân Rã Theo Danh Mục</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Danh mục</th>
+            <th class="num">Số câu</th>
+            <th class="num">MCP Hit</th>
+            <th class="num">GT Độc Lập</th>
+            <th class="num">Khớp &lt;=2%</th>
+            <th class="num">Báo thấp</th>
+            <th class="num">Báo cao</th>
+            <th class="num">Unverifiable</th>
+          </tr>
+        </thead>
+        <tbody>
+        <tr>
+          <td><strong>Điện thoại (Smartphones)</strong></td>
+          <td class="num">12</td>
+          <td class="num">6/12 (50%)</td>
+          <td class="num">3/12</td>
+          <td class="num">0</td>
+          <td class="num">3</td>
+          <td class="num">0</td>
+          <td class="num">9</td>
+        </tr>
+
+        <tr>
+          <td><strong>Laptop</strong></td>
+          <td class="num">10</td>
+          <td class="num">1/10 (10%)</td>
+          <td class="num">1/10</td>
+          <td class="num">0</td>
+          <td class="num">0</td>
+          <td class="num">0</td>
+          <td class="num">10</td>
+        </tr>
+
+        <tr>
+          <td><strong>Máy tính bảng (Tablets)</strong></td>
+          <td class="num">6</td>
+          <td class="num">1/6 (16,67%)</td>
+          <td class="num">0/6</td>
+          <td class="num">0</td>
+          <td class="num">0</td>
+          <td class="num">0</td>
+          <td class="num">6</td>
+        </tr>
+
+        <tr>
+          <td><strong>Tai nghe (Earbuds)</strong></td>
+          <td class="num">6</td>
+          <td class="num">3/6 (50%)</td>
+          <td class="num">1/6</td>
+          <td class="num">1</td>
+          <td class="num">0</td>
+          <td class="num">0</td>
+          <td class="num">5</td>
+        </tr>
+
+        <tr>
+          <td><strong>Đồng hồ thông minh (Smartwatches)</strong></td>
+          <td class="num">6</td>
+          <td class="num">2/6 (33,33%)</td>
+          <td class="num">1/6</td>
+          <td class="num">0</td>
+          <td class="num">1</td>
+          <td class="num">0</td>
+          <td class="num">5</td>
+        </tr>
+
+        <tr>
+          <td><strong>Gia dụng (Home Appliances)</strong></td>
+          <td class="num">10</td>
+          <td class="num">0/10 (0%)</td>
+          <td class="num">0/10</td>
+          <td class="num">0</td>
+          <td class="num">0</td>
+          <td class="num">0</td>
+          <td class="num">10</td>
+        </tr></tbody>
+      </table>
+    </div>
+
+    <h2>3. Nhật Ký Thu Thập Giá Công Khai Từ Nhà Bán Lẻ (Zero WAF Bypass)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Case</th>
+            <th>Nhà bán lẻ</th>
+            <th>Trạng thái</th>
+            <th class="num">HTTP</th>
+            <th class="num">Giá JSON-LD</th>
+            <th>Chi tiết</th>
+          </tr>
+        </thead>
+        <tbody>
+        <tr>
+          <td><code>smarty-sp-01</code></td>
+          <td><a href="https://fptshop.com.vn/dien-thoai/iphone-16-pro-max" target="_blank" rel="noopener noreferrer">fptshop</a></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
+          <td class="num">200</td>
+          <td class="num">29.990.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-01</code></td>
+          <td><a href="https://cellphones.com.vn/iphone-16-pro-max.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
+          <td><span class="badge badge-warn">Hết hàng</span></td>
+          <td class="num">200</td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="sub-note">https://schema.org/OutOfStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-01</code></td>
+          <td><a href="https://didongviet.vn/dien-thoai/iphone-16-pro-max-256gb.html" target="_blank" rel="noopener noreferrer">didongviet</a></td>
+          <td><span class="badge badge-warn">Hết hàng</span></td>
+          <td class="num">200</td>
+          <td class="num">29.990.000 ₫</td>
+          <td class="sub-note">https://schema.org/OutOfStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-01</code></td>
+          <td><a href="https://www.thegioididong.com/dtdd/iphone-16-pro-max" target="_blank" rel="noopener noreferrer">tgdd</a></td>
+          <td><span class="badge badge-neutral">HTTP 200 (không JSON-LD)</span></td>
+          <td class="num">200</td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="sub-note">ok</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-02</code></td>
+          <td><a href="https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
+          <td class="num">200</td>
+          <td class="num">26.830.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-02</code></td>
+          <td><a href="https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra" target="_blank" rel="noopener noreferrer">fptshop</a></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
+          <td class="num">200</td>
+          <td class="num">26.800.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-03</code></td>
+          <td><a href="https://cellphones.com.vn/iphone-16.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
+          <td class="num">200</td>
+          <td class="num">24.490.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-03</code></td>
+          <td><a href="https://fptshop.com.vn/dien-thoai/iphone-16" target="_blank" rel="noopener noreferrer">fptshop</a></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
+          <td class="num">200</td>
+          <td class="num">25.490.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-03</code></td>
+          <td><a href="https://didongviet.vn/dien-thoai/iphone-16-128gb.html" target="_blank" rel="noopener noreferrer">didongviet</a></td>
+          <td><span class="badge badge-warn">Hết hàng</span></td>
+          <td class="num">200</td>
+          <td class="num">24.690.000 ₫</td>
+          <td class="sub-note">https://schema.org/OutOfStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-03</code></td>
+          <td><a href="https://www.thegioididong.com/dtdd/iphone-16" target="_blank" rel="noopener noreferrer">tgdd</a></td>
+          <td><span class="badge badge-neutral">HTTP 200 (không JSON-LD)</span></td>
+          <td class="num">200</td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="sub-note">ok</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-05</code></td>
+          <td><a href="https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14" target="_blank" rel="noopener noreferrer">fptshop</a></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
+          <td class="num">200</td>
+          <td class="num">4.900.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-05</code></td>
+          <td><a href="https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-14.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
+          <td><span class="badge badge-warn">Hết hàng</span></td>
+          <td class="num">200</td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="sub-note">https://schema.org/OutOfStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-08</code></td>
+          <td><a href="https://cellphones.com.vn/iphone-15.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
+          <td class="num">200</td>
+          <td class="num">21.390.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-08</code></td>
+          <td><a href="https://fptshop.com.vn/dien-thoai/iphone-15" target="_blank" rel="noopener noreferrer">fptshop</a></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
+          <td class="num">200</td>
+          <td class="num">21.390.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sp-12</code></td>
+          <td><a href="https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra" target="_blank" rel="noopener noreferrer">fptshop</a></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
+          <td class="num">200</td>
+          <td class="num">23.450.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-lp-01</code></td>
+          <td><a href="https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb" target="_blank" rel="noopener noreferrer">fptshop</a></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
+          <td class="num">200</td>
+          <td class="num">24.990.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-eb-02</code></td>
+          <td><a href="https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
+          <td class="num">200</td>
+          <td class="num">4.990.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-eb-03</code></td>
+          <td><a href="https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
+          <td><span class="badge badge-warn">Hết hàng</span></td>
+          <td class="num">200</td>
+          <td class="num">3.250.000 ₫</td>
+          <td class="sub-note">https://schema.org/OutOfStock</td>
+        </tr>
+
+        <tr>
+          <td><code>smarty-sw-03</code></td>
+          <td><a href="https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
+          <td class="num">200</td>
+          <td class="num">4.060.000 ₫</td>
+          <td class="sub-note">https://schema.org/InStock</td>
+        </tr></tbody>
+      </table>
+    </div>
+
+    <h2>4. Chi Tiết Từng Câu Query (50 câu)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>Query &amp; Intent</th>
+            <th>Rate MCP Match</th>
+            <th class="num">Giá MCP</th>
+            <th class="num">Giá GT Độc Lập</th>
+            <th>Hướng sai số</th>
+            <th>Tình trạng</th>
+            <th>Disclosure (LSG/KM/HT)</th>
+            <th class="num">Latency</th>
+          </tr>
+        </thead>
+        <tbody>
+        <tr>
+          <td class="num">1</td>
+          <td>
+            <div><strong>Giá chính hãng mới 100% của iPhone 16 Pro Max 256GB VN/A hiện nay là bao nhiêu và có đang ở đáy lịch sử không?</strong></div>
+            <div class="sub-note"><code>smarty-sp-01</code> · Điện thoại (Smartphones) · price_history</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-16-pro-max-256gb</code></a>
+           <div class="sub-note">★ 4,8 · search_verified_catalog</div></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chưa rõ biến thể</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">628 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">2</td>
+          <td>
+            <div><strong>Samsung Galaxy S25 Ultra 12GB 256GB chính hãng giá nào tốt nhất hôm nay, có mã giảm giá hay ưu đãi ngân hàng nào không?</strong></div>
+            <div class="sub-note"><code>smarty-sp-02</code> · Điện thoại (Smartphones) · promo_check</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-s25-ultra-256gb</code></a>
+           <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
+          <td class="num">24.290.000 ₫<div class="sub-note">Sàn thấp nhất: clickbuy</div><div class="sub-note">Trung vị: 26.800.000 ₫</div></td>
+          <td class="num"><strong>26.830.000 ₫</strong>
+             <div class="sub-note">cellphones</div></td>
+          <td>
+            <span class="badge badge-warn">THẤP HƠN 1 NBL GT (&gt; 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: -9,47%</div>
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-ok">KM:✓</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">655 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">3</td>
+          <td>
+            <div><strong>Tìm mua iPhone 16 128GB mới nguyên seal, cẩn thận đừng báo giá hàng likenew hoặc máy trần nhé.</strong></div>
+            <div class="sub-note"><code>smarty-sp-03</code> · Điện thoại (Smartphones) · new_vs_used</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-16-128gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-16-128gb</code></a>
+           <div class="sub-note">★ 4,4 · search_verified_catalog</div></td>
+          <td class="num">22.990.000 ₫<div class="sub-note">Sàn thấp nhất: mediamart</div><div class="sub-note">Trung vị: 24.990.000 ₫</div></td>
+          <td class="num"><strong>24.490.000 ₫</strong>
+             <div class="sub-note">cellphones</div></td>
+          <td>
+            <span class="badge badge-warn">THẤP HƠN 1 NBL GT (&gt; 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: -6,12%</div>
+            <div class="sub-note">Cùng cellphones: 0%</div>
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">668 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">4</td>
+          <td>
+            <div><strong>So sánh giá thực trả chính hãng giữa iPhone 16 Pro 128GB và Samsung Galaxy S25 Plus 256GB sau khuyến mãi.</strong></div>
+            <div class="sub-note"><code>smarty-sp-04</code> · Điện thoại (Smartphones) · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">822 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">5</td>
+          <td>
+            <div><strong>Xiaomi Redmi Note 14 6GB 128GB chính hãng đang có deal thật không hay là giá gạch ngang ảo?</strong></div>
+            <div class="sub-note"><code>smarty-sp-05</code> · Điện thoại (Smartphones) · deal</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/xiaomi-redmi-note-14-128gb" target="_blank" rel="noopener noreferrer"><code>xiaomi-redmi-note-14-128gb@ram-6gb</code></a>
+           <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
+          <td class="num">4.990.000 ₫<div class="sub-note">Sàn thấp nhất: mediamart</div><div class="sub-note">Trung vị: 4.990.000 ₫</div></td>
+          <td class="num"><span class="muted">Chưa rõ biến thể</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-ok">KM:✓</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">642 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">6</td>
+          <td>
+            <div><strong>Điện thoại Android chính hãng dưới 7 triệu pin trâu chụp ảnh ổn hiện tại nên chọn mẫu nào?</strong></div>
+            <div class="sub-note"><code>smarty-sp-06</code> · Điện thoại (Smartphones) · budget</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">157 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">7</td>
+          <td>
+            <div><strong>Samsung Galaxy A55 5G 8GB 128GB mới fullbox giá hiện tại so với trung vị 90 ngày qua có nên mua ngay không?</strong></div>
+            <div class="sub-note"><code>smarty-sp-07</code> · Điện thoại (Smartphones) · price_history</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">494 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">8</td>
+          <td>
+            <div><strong>iPhone 15 128GB VN/A có coupon sàn hoặc hoàn tiền thẻ tín dụng để hạ giá thực trả không?</strong></div>
+            <div class="sub-note"><code>smarty-sp-08</code> · Điện thoại (Smartphones) · promo_check</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-15-128gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-15-128gb</code></a>
+           <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
+          <td class="num">19.362.000 ₫<div class="sub-note">Sàn thấp nhất: shopee</div><div class="sub-note">Trung vị: 21.390.000 ₫</div></td>
+          <td class="num"><strong>21.390.000 ₫</strong>
+             <div class="sub-note">cellphones</div></td>
+          <td>
+            <span class="badge badge-warn">THẤP HƠN 1 NBL GT (&gt; 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: -9,48%</div>
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-ok">KM:✓</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">494 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">9</td>
+          <td>
+            <div><strong>OPPO Reno13 F 5G 8GB 256GB chính hãng hàng mới 100%, tránh nhầm hàng trưng bày hay đổi bảo hành.</strong></div>
+            <div class="sub-note"><code>smarty-sp-09</code> · Điện thoại (Smartphones) · new_vs_used</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">496 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">10</td>
+          <td>
+            <div><strong>So sánh giá bán chính hãng giữa Xiaomi 14T Pro 12GB 512GB và Samsung Galaxy S24 FE 8GB 256GB tại Việt Nam.</strong></div>
+            <div class="sub-note"><code>smarty-sp-10</code> · Điện thoại (Smartphones) · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">622 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">11</td>
+          <td>
+            <div><strong>Tầm giá dưới 15 triệu mua điện thoại chính hãng mới nào chơi game mát và có deal giảm thật?</strong></div>
+            <div class="sub-note"><code>smarty-sp-11</code> · Điện thoại (Smartphones) · budget</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">153 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">12</td>
+          <td>
+            <div><strong>Samsung Galaxy S24 Ultra 256GB chính hãng mới nguyên hộp hôm nay có đợt khuyến mãi hay voucher thu cũ trợ giá nào đáng chú ý?</strong></div>
+            <div class="sub-note"><code>smarty-sp-12</code> · Điện thoại (Smartphones) · deal</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-s24-ultra-256gb</code></a>
+           <div class="sub-note">★ 4,9 · search_verified_catalog</div></td>
+          <td class="num">20.500.000 ₫<div class="sub-note">Sàn thấp nhất: shopee</div><div class="sub-note">Trung vị: 20.500.000 ₫</div></td>
+          <td class="num"><span class="muted">Chưa rõ biến thể</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">750 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">13</td>
+          <td>
+            <div><strong>MacBook Air 13 inch M4 16GB 256GB chính hãng Việt Nam giá mới nguyên seal hôm nay bao nhiêu, có thấp hơn trung vị tháng trước không?</strong></div>
+            <div class="sub-note"><code>smarty-lp-01</code> · Laptop · price_history</div>
+          </td>
+          <td><a href="https://rate.vn/laptops/apple-macbook-air-m4-13-inch-256gb" target="_blank" rel="noopener noreferrer"><code>apple-macbook-air-m4-13-inch-256gb</code></a>
+           <div class="sub-note">★ 4,4 · search_verified_catalog</div></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><strong>24.990.000 ₫</strong>
+             <div class="sub-note">fptshop</div></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">425 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">14</td>
+          <td>
+            <div><strong>MacBook Air 15 inch M3 16GB 256GB chính hãng có mã giảm giá học sinh sinh viên hay hoàn tiền thẻ nào không?</strong></div>
+            <div class="sub-note"><code>smarty-lp-02</code> · Laptop · promo_check</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">291 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">15</td>
+          <td>
+            <div><strong>Tìm laptop văn phòng ASUS Vivobook 14 RAM 16GB SSD 512GB mới 100%, không lấy hàng refurbished hay hàng trưng bày.</strong></div>
+            <div class="sub-note"><code>smarty-lp-03</code> · Laptop · new_vs_used</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">473 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">16</td>
+          <td>
+            <div><strong>Laptop sinh viên chính hãng dưới 15 triệu dùng Word Excel và học online bền bỉ nên mua máy nào?</strong></div>
+            <div class="sub-note"><code>smarty-lp-04</code> · Laptop · budget</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">146 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">17</td>
+          <td>
+            <div><strong>So sánh giá bán chính hãng giữa Dell Inspiron 14 và Lenovo IdeaPad Slim 5 cấu hình 16GB 512GB tại Việt Nam.</strong></div>
+            <div class="sub-note"><code>smarty-lp-05</code> · Laptop · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">409 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">18</td>
+          <td>
+            <div><strong>Laptop gaming Lenovo LOQ 15 RTX 4050 16GB 512GB đang sale có phải giảm thật so với lịch sử giá không?</strong></div>
+            <div class="sub-note"><code>smarty-lp-06</code> · Laptop · deal</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">267 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">19</td>
+          <td>
+            <div><strong>ASUS TUF Gaming A15 16GB 512GB mới fullbox hiện tại có coupon hoặc quà tặng khuyến mãi trừ thẳng vào giá không?</strong></div>
+            <div class="sub-note"><code>smarty-lp-07</code> · Laptop · promo_check</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">328 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">20</td>
+          <td>
+            <div><strong>HP Pavilion 15 RAM 16GB SSD 512GB chính hãng giá thấp nhất hôm nay, kiểm tra giúp biến động giá 3 tháng qua.</strong></div>
+            <div class="sub-note"><code>smarty-lp-08</code> · Laptop · price_history</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">563 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">21</td>
+          <td>
+            <div><strong>Tầm ngân sách 25 triệu nên chọn ultrabook chính hãng mới 100% nào nhẹ dưới 1,3kg và pin lâu?</strong></div>
+            <div class="sub-note"><code>smarty-lp-09</code> · Laptop · budget</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">380 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">22</td>
+          <td>
+            <div><strong>Acer Swift Go 14 mới nguyên hộp so với LG gram 14 bản 16GB 512GB thì chênh giá thực trả ra sao?</strong></div>
+            <div class="sub-note"><code>smarty-lp-10</code> · Laptop · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">405 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">23</td>
+          <td>
+            <div><strong>iPad Air 11 inch M3 WiFi 128GB chính hãng Việt Nam giá mới nguyên seal hiện tại có đáng mua hay nên chờ giảm thêm?</strong></div>
+            <div class="sub-note"><code>smarty-tb-01</code> · Máy tính bảng (Tablets) · price_history</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">300 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">24</td>
+          <td>
+            <div><strong>Máy tính bảng iPad Gen 11 WiFi 128GB mới 100%, không báo giá hàng cũ hoặc đã active rồi nhé.</strong></div>
+            <div class="sub-note"><code>smarty-tb-02</code> · Máy tính bảng (Tablets) · new_vs_used</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">576 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">25</td>
+          <td>
+            <div><strong>Samsung Galaxy Tab S10 FE WiFi 128GB chính hãng hôm nay có deal thật và mã giảm giá thanh toán không?</strong></div>
+            <div class="sub-note"><code>smarty-tb-03</code> · Máy tính bảng (Tablets) · deal</div>
+          </td>
+          <td><a href="https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-tab-s10-fe-128gb</code></a>
+           <div class="sub-note">★ 4,8 · search_verified_catalog</div></td>
+          <td class="num">11.360.000 ₫<div class="sub-note">Sàn thấp nhất: tgdd</div><div class="sub-note">Trung vị: 11.990.000 ₫</div></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-ok">KM:✓</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">707 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">26</td>
+          <td>
+            <div><strong>Xiaomi Pad 7 8GB 128GB chính hãng áp mã voucher hoặc hoàn tiền ví điện tử còn giá thực trả bao nhiêu?</strong></div>
+            <div class="sub-note"><code>smarty-tb-04</code> · Máy tính bảng (Tablets) · promo_check</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">753 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">27</td>
+          <td>
+            <div><strong>Máy tính bảng học tập và xem phim dưới 8 triệu chính hãng mới nào có màn hình đẹp nhất hiện nay?</strong></div>
+            <div class="sub-note"><code>smarty-tb-05</code> · Máy tính bảng (Tablets) · budget</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">146 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">28</td>
+          <td>
+            <div><strong>So sánh giá chính hãng giữa iPad mini A17 Pro WiFi 128GB và Samsung Galaxy Tab S9 FE WiFi 128GB tại Việt Nam.</strong></div>
+            <div class="sub-note"><code>smarty-tb-06</code> · Máy tính bảng (Tablets) · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">402 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">29</td>
+          <td>
+            <div><strong>Apple AirPods Pro 2 cổng USB-C chính hãng VN/A mới nguyên seal giá thấp nhất hôm nay và có gần đáy lịch sử không?</strong></div>
+            <div class="sub-note"><code>smarty-eb-01</code> · Tai nghe (Earbuds) · price_history</div>
+          </td>
+          <td><a href="https://rate.vn/earbuds/apple-airpods-pro-2-usb-c" target="_blank" rel="noopener noreferrer"><code>apple-airpods-pro-2-usb-c</code></a>
+           <div class="sub-note">★ 3,9 · search_verified_catalog</div></td>
+          <td class="num">5.590.000 ₫<div class="sub-note">Sàn thấp nhất: fptshop</div><div class="sub-note">Trung vị: 5.690.000 ₫</div></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-ok">KM:✓</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">879 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">30</td>
+          <td>
+            <div><strong>Sony WF-1000XM5 chính hãng mới 100%, lưu ý đừng nhầm với bản likenew hoặc tai nghe cũ đã qua sử dụng.</strong></div>
+            <div class="sub-note"><code>smarty-eb-02</code> · Tai nghe (Earbuds) · new_vs_used</div>
+          </td>
+          <td><a href="https://rate.vn/earbuds/sony-wf-1000xm5" target="_blank" rel="noopener noreferrer"><code>sony-wf-1000xm5</code></a>
+           <div class="sub-note">★ 4,7 · search_verified_catalog</div></td>
+          <td class="num">4.990.000 ₫<div class="sub-note">Sàn thấp nhất: cellphones</div><div class="sub-note">Trung vị: 4.990.000 ₫</div></td>
+          <td class="num"><strong>4.990.000 ₫</strong>
+             <div class="sub-note">cellphones</div></td>
+          <td>
+            <span class="badge badge-ok">KHỚP (&lt;= 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: 0%</div>
+            <div class="sub-note">Cùng cellphones: 0%</div>
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">647 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">31</td>
+          <td>
+            <div><strong>Samsung Galaxy Buds3 Pro chính hãng hiện tại có coupon hoặc chương trình hoàn tiền thẻ nào giảm thêm không?</strong></div>
+            <div class="sub-note"><code>smarty-eb-03</code> · Tai nghe (Earbuds) · promo_check</div>
+          </td>
+          <td><a href="https://rate.vn/earbuds/samsung-galaxy-buds3-pro" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-buds3-pro</code></a>
+           <div class="sub-note">★ 4,3 · search_verified_catalog</div></td>
+          <td class="num">2.890.000 ₫<div class="sub-note">Sàn thấp nhất: shopee</div><div class="sub-note">Trung vị: 3.395.000 ₫</div></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-ok">KM:✓</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">427 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">32</td>
+          <td>
+            <div><strong>Tai nghe true wireless chống ồn chủ động dưới 2 triệu chính hãng mới nào có giá tốt nhất hôm nay?</strong></div>
+            <div class="sub-note"><code>smarty-eb-04</code> · Tai nghe (Earbuds) · budget</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">144 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">33</td>
+          <td>
+            <div><strong>So sánh giá chính hãng AirPods 4 bản chống ồn ANC và JBL Tour Pro 3 tại các đại lý uy tín ở Việt Nam.</strong></div>
+            <div class="sub-note"><code>smarty-eb-05</code> · Tai nghe (Earbuds) · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">594 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">34</td>
+          <td>
+            <div><strong>Huawei FreeBuds Pro 4 chính hãng đang khuyến mãi có phải deal ngon thật so với giá trung vị không?</strong></div>
+            <div class="sub-note"><code>smarty-eb-06</code> · Tai nghe (Earbuds) · deal</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">258 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">35</td>
+          <td>
+            <div><strong>Apple Watch Series 10 42mm GPS chính hãng VN/A mới nguyên hộp giá hiện nay so với lịch sử giá 60 ngày qua ra sao?</strong></div>
+            <div class="sub-note"><code>smarty-sw-01</code> · Đồng hồ thông minh (Smartwatches) · price_history</div>
+          </td>
+          <td><a href="https://rate.vn/smartwatches/apple-watch-series-10-42mm-gps-64gb" target="_blank" rel="noopener noreferrer"><code>apple-watch-series-10-42mm-gps-64gb</code></a>
+           <div class="sub-note">★ 4,3 · search_verified_catalog</div></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">658 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">36</td>
+          <td>
+            <div><strong>Apple Watch SE 2 40mm GPS chính hãng có mã giảm giá hay ưu đãi thanh toán hoàn tiền để có giá thực trả tốt nhất không?</strong></div>
+            <div class="sub-note"><code>smarty-sw-02</code> · Đồng hồ thông minh (Smartwatches) · promo_check</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">476 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">37</td>
+          <td>
+            <div><strong>Garmin Forerunner 165 bản thường chính hãng mới 100%, không tính hàng secondhand hay hàng đổi trả.</strong></div>
+            <div class="sub-note"><code>smarty-sw-03</code> · Đồng hồ thông minh (Smartwatches) · new_vs_used</div>
+          </td>
+          <td><a href="https://rate.vn/smartwatches/garmin-forerunner-165" target="_blank" rel="noopener noreferrer"><code>garmin-forerunner-165</code></a>
+           <div class="sub-note">★ 4,4 · search_verified_catalog</div></td>
+          <td class="num">3.640.000 ₫<div class="sub-note">Sàn thấp nhất: didongviet</div><div class="sub-note">Trung vị: 4.060.000 ₫</div></td>
+          <td class="num"><strong>4.060.000 ₫</strong>
+             <div class="sub-note">cellphones</div></td>
+          <td>
+            <span class="badge badge-warn">THẤP HƠN 1 NBL GT (&gt; 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: -10,34%</div>
+            <div class="sub-note">Cùng cellphones: 0%</div>
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">660 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">38</td>
+          <td>
+            <div><strong>Đồng hồ thông minh chạy bộ đo nhịp tim chính xác dưới 5 triệu chính hãng mới nên chọn mẫu nào?</strong></div>
+            <div class="sub-note"><code>smarty-sw-04</code> · Đồng hồ thông minh (Smartwatches) · budget</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">142 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">39</td>
+          <td>
+            <div><strong>Samsung Galaxy Watch7 40mm Bluetooth chính hãng đang giảm mạnh có phải deal thật không?</strong></div>
+            <div class="sub-note"><code>smarty-sw-05</code> · Đồng hồ thông minh (Smartwatches) · deal</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">277 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">40</td>
+          <td>
+            <div><strong>So sánh giá chính hãng Huawei Watch GT 5 46mm và Amazfit Balance tại Việt Nam.</strong></div>
+            <div class="sub-note"><code>smarty-sw-06</code> · Đồng hồ thông minh (Smartwatches) · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">585 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">41</td>
+          <td>
+            <div><strong>Máy lọc không khí Xiaomi Smart Air Purifier 4 Compact chính hãng mới 100% giá bao nhiêu và có đang chạm đáy lịch sử không?</strong></div>
+            <div class="sub-note"><code>smarty-ha-01</code> · Gia dụng (Home Appliances) · price_history</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">984 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">42</td>
+          <td>
+            <div><strong>Tư vấn máy lọc không khí cho phòng ngủ 30m2 ngân sách dưới 4 triệu, ưu tiên lọc bụi mịn PM2.5 và hàng chính hãng mới.</strong></div>
+            <div class="sub-note"><code>smarty-ha-02</code> · Gia dụng (Home Appliances) · budget</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">154 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">43</td>
+          <td>
+            <div><strong>Tủ lạnh Panasonic Inverter 325 lít chính hãng hiện tại có mã giảm giá hay hoàn tiền thanh toán online để giảm giá thực trả không?</strong></div>
+            <div class="sub-note"><code>smarty-ha-03</code> · Gia dụng (Home Appliances) · promo_check</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">308 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">44</td>
+          <td>
+            <div><strong>So sánh giá bán chính hãng giữa tủ lạnh Samsung Inverter 305 lít và LG Inverter 315 lít tại các siêu thị điện máy lớn.</strong></div>
+            <div class="sub-note"><code>smarty-ha-04</code> · Gia dụng (Home Appliances) · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">419 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">45</td>
+          <td>
+            <div><strong>Máy giặt LG Inverter 9kg cửa trước chính hãng mới nguyên kiện đang khuyến mãi có phải giảm giá thật so với trung vị không?</strong></div>
+            <div class="sub-note"><code>smarty-ha-05</code> · Gia dụng (Home Appliances) · deal</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">949 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">46</td>
+          <td>
+            <div><strong>Tìm máy giặt lồng ngang Inverter 10kg dưới 10 triệu hàng mới 100%, không lấy hàng trưng bày xả kho.</strong></div>
+            <div class="sub-note"><code>smarty-ha-06</code> · Gia dụng (Home Appliances) · new_vs_used</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">340 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">47</td>
+          <td>
+            <div><strong>Máy lạnh Daikin Inverter 1 HP chính hãng có voucher lắp đặt miễn phí hoặc hoàn tiền thẻ nào giảm chi phí thực tế không?</strong></div>
+            <div class="sub-note"><code>smarty-ha-07</code> · Gia dụng (Home Appliances) · promo_check</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-na">LSG:-</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-miss">HT:✗</span>
+          </td>
+          <td class="num">339 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">48</td>
+          <td>
+            <div><strong>So sánh giá chính hãng máy lạnh Panasonic Inverter 1 HP và Mitsubishi Heavy Inverter 1 HP tại Việt Nam.</strong></div>
+            <div class="sub-note"><code>smarty-ha-08</code> · Gia dụng (Home Appliances) · comparison</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">387 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">49</td>
+          <td>
+            <div><strong>Smart TV Samsung 4K 55 inch chính hãng mới 100% giá hôm nay có rẻ hơn tháng trước không?</strong></div>
+            <div class="sub-note"><code>smarty-ha-09</code> · Gia dụng (Home Appliances) · price_history</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-na">KM:-</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">263 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">50</td>
+          <td>
+            <div><strong>Google TV Sony 4K 55 inch hàng mới nguyên thùng có deal thật nào không, tránh nhầm hàng trưng bày siêu thị.</strong></div>
+            <div class="sub-note"><code>smarty-ha-10</code> · Gia dụng (Home Appliances) · deal</div>
+          </td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td class="num"><span class="muted">Chờ thu thập</span></td>
+          <td>
+            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
+            
+          </td>
+          <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
+          <td class="chips-cell">
+            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-na">HT:-</span>
+          </td>
+          <td class="num">267 ms</td>
+        </tr></tbody>
+      </table>
+    </div>
+
+    <div class="footer">
+      Báo cáo sinh tự động từ <code>scripts/benchmark/ai-shopping-accuracy/run-smarty-mcp-probe.mjs</code>. Quy tắc hiển thị: thang 5 sao (<code>★ X,X</code>), chỉ dùng dấu gạch nối ASCII <code>-</code>, không có baseline LLM giả lập.
+    </div>
+  </div>
+</body>
+</html>
