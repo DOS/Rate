@@ -874,7 +874,7 @@ const SMARTY_CONTRAST_SPLIT_NFC_CAPTURE_RE = new RegExp(
 // Negation triggers matched on NFC lowercase so Vietnamese "nó"/"nở"/"nợ" never
 // collapse into English "no".
 const CONDITION_NEG_TRIGGER_NFC_RE =
-  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua|chẳng|chang)\s+(?:hề\s+|he\s+)?(?:phải|bán|có|áp\s+dụng|nên|mua|dùng|tính|là|lấy|báo|nhầm|bao\s+gồm|nhận|phai|ban|co|ap\s+dung|nen|mua|dung|tinh|la|lay|bao|nham|bao\s+gom|nhan)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:đừng|dung|tránh|cẩn\s+thận|lưu\s+ý\s+tránh|nói\s+không\s+với|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|not|never|avoid|beware|excludes?|excluded|excluding|without|no)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua|chẳng|chang)\s+(?:hề\s+|he\s+)?(?:phải|bán|có|áp\s+dụng|nên|mua|dùng|tính|là|lấy|báo|nhầm|bao\s+gồm|nhận|phai|ban|co|ap\s+dung|nen|mua|dung|tinh|la|lay|bao|nham|bao\s+gom|nhan)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:đừng|dung|tránh|cẩn\s+thận|lưu\s+ý\s+tránh|nói\s+không\s+với|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:apply\s+to|include|cover)|not\s+(?:applicable\s+to|valid\s+for)|not|never|avoid|beware|excludes?|excluded|excluding|without|no)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Tokens permitted between a negation trigger and a condition match inside a
 // comma-separated list (e.g. "không phải hàng cũ, likenew hay trưng bày" or
@@ -1009,7 +1009,7 @@ const DISCLOSURE_TRAILING_QUALIFIER_RE =
 // "đây là" is checked on NFC text (excluding "dưới/sau/trước/gần đây là" and
 // "đáy là") so intros and historical-low notes never override "new".
 const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
-  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|this\s+(?:price|quote|offer|listing|deal|item|unit|product)\s+(?:is|reflects|covers)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an)))\b/;
+  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|(?:this|the)\s+(?:price|quote|offer|listing|deal|item|unit|product|device|phone|laptop|tablet|watch|model|gear|one|pair)\s+(?:is|was|seems|appears|reflects|covers)|this\s+is\s+(?:actually\s+)?(?:an?|the|for\s+(?:an?|the)|used|refurbished|likenew|secondhand|open[- ]?box)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an)))\b/;
 
 // "sold/listed as new" cues are gated against generic seller warnings and
 // third-party subjects (e.g. "Beware of sellers offering refurbished units
@@ -1032,9 +1032,10 @@ const OFFER_SEGMENT_SPLIT_NFC_RE =
   /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn(?!\s+\d)|ngang|gần\s+bằng|bằng|tương\s+đương|tương\s+tự|như\s+giá|while|whereas|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Matched on NFC text so Vietnamese "mọi" ("every") never folds into "mới"
-// ("new"), while still supporting unaccented "khong phai ... moi".
+// ("new"), while still supporting unaccented "khong phai ... moi" and ignoring
+// non-condition phrases like "new low" or "bản mới nhất".
 const NEGATED_NEW_CLAUSE_NFC_RE =
-  /(?<=^|[^\p{L}\p{N}])(?:(?:không\s+phải(?:\s+là)?|khong\s+phai(?:\s+la)?)\s+(?:(?:hàng|hang|máy|may|sản\s+phẩm|san\s+pham|bản|ban)\s+)?(?:mới|moi)|not\s+(?:an?\s+)?(?:brand[\s-]*)?new)(?=$|[^\p{L}\p{N}])/iu;
+  /(?<=^|[^\p{L}\p{N}])(?:(?:không\s+phải(?:\s+là)?|khong\s+phai(?:\s+la)?)\s+(?:(?:hàng|hang|máy|may|sản\s+phẩm|san\s+pham|bản|ban)\s+)?(?:mới|moi)(?!\s+(?:nhất|nhat|ra\s+mắt|ra\s+mat|về|ve|công\s+bố|cong\s+bo)\b)|not\s+(?:an?\s+)?(?:brand[\s-]*)?new(?!\s+(?:low|high|record|price|model|release|launch|version|generation|feature|arrivals?)\b))(?=$|[^\p{L}\p{N}])/iu;
 
 // Predicate-final English "used" used exclusively inside
 // detectQuotedOfferConditionOverride so prose like "used for gaming" stays ignored.
