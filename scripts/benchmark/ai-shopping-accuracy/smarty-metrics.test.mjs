@@ -416,7 +416,50 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
-  // Standalone "tra" must not bridge unrelated phrases, while doi tra variants still do.
+  // Same-clause comparisons with an offer cue must NOT override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Giá này là hàng mới nguyên seal, máy cũ khoảng 16 triệu',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Đây là giá tốt cho máy mới, chỉ cao hơn máy cũ 2 triệu',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This price is for a brand new unit, refurbished units start at 15tr',
+    }).reportedCondition,
+    'new'
+  );
+  // Direct negated-new corrections MUST still override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'Giá này không phải hàng mới mà là máy cũ 99%',
+    }).reportedCondition,
+    'used'
+  );
+  // Standalone "tra" must not bridge unrelated phrases, while doi tra variants
+  // still do after condition-type triggers (and NOT after policy triggers).
   assert.equal(
     extractSmartySignals('Hàng mới 100%, không tính hàng đổi trả hay máy cũ')
       .reportedCondition,
@@ -431,6 +474,11 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     extractSmartySignals('Không bán hàng cũ, đổi trả hay trưng bày')
       .reportedCondition,
     'unknown'
+  );
+  assert.equal(
+    extractSmartySignals('Không áp dụng đổi trả, máy cũ 99%')
+      .reportedCondition,
+    'used'
   );
   assert.equal(
     extractSmartySignals('Không tính trả, máy cũ').reportedCondition,

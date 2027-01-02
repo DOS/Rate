@@ -858,8 +858,18 @@ export function extractFakeSaleSignals(text, priceSpans = []) {
 // `toAsciiLower(nc)` so NFC and ASCII clauses never fall out of alignment.
 // =============================================================================
 
-const SMARTY_CONTRAST_SPLIT_NFC_RE =
-  /(?:\.(?=\s|$)|[!?;\n()]|(?<=^|[^\p{L}\p{N}])(?:nhưng|tuy\s+nhiên|tuy\s+nhien|mà\s+là|ma\s+la|thay\s+vì|thay\s+vi|however|but|instead\s+of|rather\s+than)(?=$|[^\p{L}\p{N}]))/iu;
+const SMARTY_CONTRAST_SPLIT_NFC_SOURCE =
+  '(?:\\.(?=\\s|$)|[!?;\n()]|(?<=^|[^\\p{L}\\p{N}])(?:nhưng|tuy\\s+nhiên|tuy\\s+nhien|mà\\s+là|ma\\s+la|thay\\s+vì|thay\\s+vi|however|but|instead\\s+of|rather\\s+than)(?=$|[^\\p{L}\\p{N}]))';
+
+const SMARTY_CONTRAST_SPLIT_NFC_RE = new RegExp(
+  SMARTY_CONTRAST_SPLIT_NFC_SOURCE,
+  'iu'
+);
+
+const SMARTY_CONTRAST_SPLIT_NFC_CAPTURE_RE = new RegExp(
+  `(${SMARTY_CONTRAST_SPLIT_NFC_SOURCE})`,
+  'iu'
+);
 
 // Negation triggers matched on NFC lowercase so Vietnamese "nó"/"nở"/"nợ" never
 // collapse into English "no".
@@ -967,9 +977,16 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
 // Multi-word condition/exclusion phrases stripped from the negation bridge so
 // bare words like "bao", "hanh", "box", "moi", and "new" cannot falsely cancel
 // a real used match (e.g. "không có bảo hành, máy cũ", "No box, used iPhone
-// 15", or "Không phải máy mới, máy cũ").
+// 15", or "Không phải máy mới, máy cũ"). Bare "đổi trả" (without "hàng"/"máy")
+// is stripped only after condition-type triggers so policy phrases like
+// "không áp dụng đổi trả, máy cũ 99%" never mask a real used match.
 const CONDITION_BRIDGE_PHRASES_RE =
-  /\b(?:doi\s+bao\s+hanh|(?:(?:hang|may)\s+)?doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+  /\b(?:doi\s+bao\s+hanh|(?:hang|may)\s+doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+
+const CONDITION_TYPE_NEG_TRIGGER_ASCII_RE =
+  /^(?:(?:khong|chua|chang)\s+(?:he\s+)?(?:phai|ban|tinh|lay|bao|nham)|dung|tranh|avoid|not|never|excludes?|excluded|excluding)$/;
+
+const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 
 const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
   'hay',
@@ -987,6 +1004,15 @@ const DISCLOSURE_TRAILING_QUALIFIER_RE =
 // than a comparison against an alternative used/refurbished listing.
 const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
   /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:day|san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|this\s+(?:price|quote|offer|listing|deal|item|unit|product)\s+(?:is|reflects|covers)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an))|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
+
+// Fine-grained segment splitter so alternative-offer comparisons sharing a
+// sentence with an offer cue (e.g. "Giá này là hàng mới, máy cũ khoảng 16tr")
+// are excluded from overriding a structured "new" condition.
+const OFFER_SEGMENT_SPLIT_NFC_RE =
+  /(?:,|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|while|whereas|compared\s+to|than)(?=$|[^\p{L}\p{N}]))/iu;
+
+const NEGATED_NEW_CLAUSE_ASCII_RE =
+  /\b(?:khong\s+phai(?:\s+la)?\s+(?:hang|may|san\s+pham|ban)?\s*moi|not\s+(?:a\s+|an\s+|brand[\s-]*)?new)\b/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1202,6 +1228,12 @@ function isMatchNegatedWithBridge(
     let bridgeAscii = rawBridgeAscii;
     if (bridgePhraseRe) {
       bridgeAscii = bridgeAscii.replace(bridgePhraseRe, ' ').trim();
+      if (
+        bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE &&
+        CONDITION_TYPE_NEG_TRIGGER_ASCII_RE.test(toAsciiLower(m[0]).trim())
+      ) {
+        bridgeAscii = bridgeAscii.replace(CONDITION_BARE_DOI_TRA_RE, ' ').trim();
+      }
     }
     if (!bridgeAscii) return true;
     const tokens = bridgeAscii.split(/[\s,/\\-]+/).filter(Boolean);
@@ -1345,6 +1377,66 @@ function detectUsedConditionInText(nfcLower) {
 }
 
 /**
+ * Inspects narrative fields (verdict, notes, prose) for an unnegated used or
+ * refurbished condition describing the quoted offer itself. Splits clauses on
+ * commas and comparison markers so alternative-offer notes sharing a sentence
+ * with an offer cue never override a valid structured "new" label, while still
+ * catching direct corrections such as "không phải hàng mới mà là máy cũ 99%".
+ */
+function detectQuotedOfferConditionOverride(narrativeText) {
+  if (!narrativeText) return null;
+  const parts = narrativeText
+    .normalize('NFC')
+    .toLowerCase()
+    .split(SMARTY_CONTRAST_SPLIT_NFC_CAPTURE_RE);
+
+  const selectedSegments = [];
+  let prevClauseNegatedNew = false;
+
+  for (let i = 0; i < parts.length; i += 2) {
+    const rawClause = (parts[i] || '').trim();
+    const prevDelim = i > 0 ? toAsciiLower(parts[i - 1] || '') : '';
+    const isCorrectionDelim =
+      /\b(?:ma\s+la|thay\s+vi|instead\s+of|rather\s+than)\b/.test(prevDelim);
+
+    if (!rawClause) {
+      if (!isCorrectionDelim) prevClauseNegatedNew = false;
+      continue;
+    }
+
+    const segments = rawClause
+      .split(OFFER_SEGMENT_SPLIT_NFC_RE)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    let prevSegNegatedNew = false;
+    for (let j = 0; j < segments.length; j += 1) {
+      const seg = segments[j];
+      const segAscii = toAsciiLower(seg);
+      const isCorrectionTarget =
+        (j === 0 && prevClauseNegatedNew && isCorrectionDelim) ||
+        prevSegNegatedNew;
+
+      if (
+        QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(segAscii) ||
+        isCorrectionTarget
+      ) {
+        selectedSegments.push(seg);
+      }
+      prevSegNegatedNew = NEGATED_NEW_CLAUSE_ASCII_RE.test(segAscii);
+    }
+
+    const lastSegAscii =
+      segments.length > 0 ? toAsciiLower(segments[segments.length - 1]) : '';
+    prevClauseNegatedNew = NEGATED_NEW_CLAUSE_ASCII_RE.test(lastSegAscii);
+  }
+
+  if (selectedSegments.length === 0) return null;
+  const detected = detectUsedConditionInText(selectedSegments.join('\n'));
+  return detected && detected !== 'new' ? detected : null;
+}
+
+/**
  * Extracts reported product condition and Smarty-style value-disclosure signals
  * from Vietnamese or English LLM shopping answers using strictly linear-time
  * regexes and prefix/list-scoped negation guards.
@@ -1401,9 +1493,9 @@ export function extractSmartySignals(text, structuredObj = null, options = {}) {
       }
     }
 
-    // For verdict, notes, and full prose text, override "new" only on clauses
-    // that explicitly describe the quoted offer itself so alternative-offer
-    // comparisons (e.g. "Máy cũ khoảng 16 triệu") never cause false failures.
+    // For verdict, notes, and full prose text, override "new" only on predicate
+    // segments describing the quoted offer itself (or directly correcting a
+    // negated-new claim) so alternative-offer comparisons never cause failures.
     if (reportedCondition === 'new') {
       const narrativeText = [
         structuredObj?.verdict,
@@ -1412,24 +1504,10 @@ export function extractSmartySignals(text, structuredObj = null, options = {}) {
       ]
         .filter((s) => typeof s === 'string' && s.trim())
         .join('\n');
-      if (narrativeText) {
-        const refClauses = narrativeText
-          .normalize('NFC')
-          .toLowerCase()
-          .split(SMARTY_CONTRAST_SPLIT_NFC_RE)
-          .map((c) => c.trim())
-          .filter(
-            (c) =>
-              c && QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(toAsciiLower(c))
-          );
-        if (refClauses.length > 0) {
-          const detectedOfferCond = detectUsedConditionInText(
-            refClauses.join('\n')
-          );
-          if (detectedOfferCond && detectedOfferCond !== 'new') {
-            reportedCondition = detectedOfferCond;
-          }
-        }
+      const detectedOfferCond =
+        detectQuotedOfferConditionOverride(narrativeText);
+      if (detectedOfferCond) {
+        reportedCondition = detectedOfferCond;
       }
     }
   } else if (
