@@ -5273,6 +5273,10 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
       `${locale} smartphones keeps VND price-segment pills`
     );
     assert.ok(
+      phoneHtml.includes(lbMsgs.priceUnder15!),
+      `${locale} smartphones keeps priceUnder15 chip`
+    );
+    assert.ok(
       phoneHtml.includes('data-testid="leaderboard-podium-price"'),
       `${locale} smartphones keeps podium price`
     );
@@ -5280,6 +5284,11 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
       phoneHtml.includes('data-testid="leaderboard-row-price-footer"') &&
         phoneHtml.includes(lbMsgs.storesTrackedSuffix!),
       `${locale} smartphones keeps row price and storesTrackedSuffix`
+    );
+    assert.equal(
+      phoneHtml.includes(lbMsgs.sourcesTrackedSuffix!),
+      false,
+      `${locale} smartphones keeps stores wording instead of sourcesTrackedSuffix`
     );
     assert.ok(
       phoneHtml.includes(watchlistMsgs.quickToggleBtnUnwatched!),
@@ -5297,6 +5306,25 @@ test('DOS/Rate#2150: LeaderboardExplorer hides retail price, deals, and watchlis
       bankHtml.includes('data-testid="leaderboard-podium-price"') &&
         bankHtml.includes('data-testid="leaderboard-row-price-footer"'),
       `${locale} bank-savings PCT keeps podium and row rate display`
+    );
+    assert.equal(
+      bankHtml.includes(lbMsgs.priceSegmentAria!),
+      false,
+      `${locale} bank-savings hides VND price-segment filter pills`
+    );
+    assert.equal(
+      bankHtml.includes(lbMsgs.priceUnder15!),
+      false,
+      `${locale} bank-savings hides priceUnder15 chip`
+    );
+    assert.ok(
+      bankHtml.includes(lbMsgs.sourcesTrackedSuffix!),
+      `${locale} bank-savings shows sourcesTrackedSuffix`
+    );
+    assert.equal(
+      bankHtml.includes(lbMsgs.storesTrackedSuffix!),
+      false,
+      `${locale} bank-savings hides retail storesTrackedSuffix`
     );
   }
 });
