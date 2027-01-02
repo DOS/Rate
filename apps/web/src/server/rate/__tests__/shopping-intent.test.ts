@@ -3162,7 +3162,7 @@ describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)'
     assert.deepEqual(seenSearches, ['s25']);
   });
 
-  it('ranks priceLikelyInRange ahead of relaxed keyword hits before offer batching and omits relaxed matches from dealSignature', async () => {
+  it('ranks priceLikelyInRange ahead of relaxed keyword hits in matchShoppingIntent and omits relaxed matches from checkShoppingIntents', async () => {
     const overBudgetHighHit = Array.from({ length: 12 }, (_, idx) =>
       makeMasterProduct({
         id: `mp-over-${idx}`,
@@ -3205,26 +3205,36 @@ describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)'
       'Samsung Galaxy S25 Ultra 12GB 256GB dưới 25 triệu chính hãng',
       'vi'
     ).criteria;
-    const budgetRes = await checkShoppingIntents(
+    const budgetDeps = {
+      nowMs: FIXED_TEST_NOW_MS,
+      getMasterProducts: async () => [...overBudgetHighHit, inBudgetLowerHit],
+      getMasterProductOffersBatch: async () => budgetOffers,
+      getItemLinksForMasters: async () => new Map(),
+      getCategorySlugById: async () => new Map(),
+    };
+
+    const interactiveRes = await matchShoppingIntent(
+      { criteria: relaxedCriteria, locale: 'vi', limit: 5 },
+      budgetDeps
+    );
+    assert.deepEqual(
+      interactiveRes.matches.map((m) => m.slug),
+      ['samsung-galaxy-s25-256gb']
+    );
+
+    const checkRes = await checkShoppingIntents(
       {
         intents: [{ id: 'relaxed-1', criteria: relaxedCriteria }],
         locale: 'vi',
         limit: 5,
       },
-      {
-        nowMs: FIXED_TEST_NOW_MS,
-        getMasterProducts: async () => [...overBudgetHighHit, inBudgetLowerHit],
-        getMasterProductOffersBatch: async () => budgetOffers,
-        getItemLinksForMasters: async () => new Map(),
-        getCategorySlugById: async () => new Map(),
-      }
+      budgetDeps
     );
-    assert.deepEqual(
-      budgetRes.results[0]?.matches.map((m) => m.slug),
-      ['samsung-galaxy-s25-256gb']
-    );
+    assert.equal(checkRes.results[0]?.count, 0);
+    assert.deepEqual(checkRes.results[0]?.matches, []);
+    assert.equal(checkRes.results[0]?.freshness, 'unknown');
     assert.equal(
-      budgetRes.results[0]?.dealSignature,
+      checkRes.results[0]?.dealSignature,
       buildShoppingIntentDealSignature([])
     );
   });

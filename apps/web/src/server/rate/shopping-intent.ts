@@ -4392,17 +4392,19 @@ export async function checkShoppingIntents(
             },
             memoizedDeps
           );
+        const matches = matchMode === 'relaxed' ? [] : matched.matches;
+        const count = matchMode === 'relaxed' ? 0 : matched.count;
+        const freshness =
+          matchMode === 'relaxed' ? DATA_FRESHNESS_UNKNOWN : matched.freshness;
         setOwnProperty(results, index, {
           id: item.id,
           criteria: matched.criteria,
           summaryChips: matched.summaryChips,
           totalCandidatesScanned: matched.totalCandidatesScanned,
-          count: matched.count,
-          matches: matched.matches,
-          dealSignature: buildShoppingIntentDealSignature(
-            matchMode === 'relaxed' ? [] : matched.matches
-          ),
-          freshness: matched.freshness,
+          count,
+          matches,
+          dealSignature: buildShoppingIntentDealSignature(matches),
+          freshness,
         });
       }
     })
