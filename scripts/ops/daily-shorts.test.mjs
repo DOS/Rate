@@ -1444,6 +1444,21 @@ test('--out-md and --out-json reject conflicts, identical paths, missing values,
     assert.equal(sameInode.ok, false);
     assert.match(sameInode.error, /distinct paths/);
 
+    // Parent/child path conflicts rejected before fetch/write
+    const parentChild = parseCliArgs(
+      ['--out-md', 'nested', '--out-json', 'nested/child.json'],
+      { cwd: root }
+    );
+    assert.equal(parentChild.ok, false);
+    assert.match(parentChild.error, /distinct paths/);
+
+    const childParent = parseCliArgs(
+      ['--out-md', 'nested/child.md', '--out-json', 'nested'],
+      { cwd: root }
+    );
+    assert.equal(childParent.ok, false);
+    assert.match(childParent.error, /distinct paths/);
+
     // Missing value rejected
     assert.equal(parseCliArgs(['--out-md'], { cwd: root }).ok, false);
     assert.equal(parseCliArgs(['--out-json'], { cwd: root }).ok, false);

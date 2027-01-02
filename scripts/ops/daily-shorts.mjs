@@ -384,7 +384,13 @@ export function resolveSafeOutputPath(
 }
 
 function targetsSameFile(pathA, pathB) {
-  if (pathA === pathB || pathA.toLowerCase() === pathB.toLowerCase()) {
+  const lowerA = pathA.toLowerCase();
+  const lowerB = pathB.toLowerCase();
+  if (
+    lowerA === lowerB ||
+    isContainedInDir(lowerA, lowerB) ||
+    isContainedInDir(lowerB, lowerA)
+  ) {
     return true;
   }
   try {
