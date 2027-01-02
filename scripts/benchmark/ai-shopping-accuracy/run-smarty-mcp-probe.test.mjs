@@ -11,6 +11,7 @@ import {
   captureIndependentGroundTruthForCases,
   captureRetailerOfferUrl,
   extractCompactSearchQueries,
+  parseJsonLdOffers,
   renderSmartyProbeReportHtml,
   resolveRateCategory,
   resolveSafePath,
@@ -877,4 +878,571 @@ test('wrong-variant MCP candidate fails variant check, offersRpcError is preserv
       { cwd: path.resolve(__dirname, '../../..'), encoding: 'utf8', stdio: 'pipe' }
     )
   );
+});
+
+test('multi-Product JSON-LD scopes titles per Product and never misattributes related in-stock offers', async () => {
+  const htmlDifferentVariant = `
+    <html>
+      <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@graph": [
+            {
+              "@type": "Product",
+              "name": "iPhone 16 Pro Max 256GB",
+              "offers": {
+                "price": 29990000,
+                "availability": "https://schema.org/OutOfStock"
+              }
+            },
+            {
+              "@type": "Product",
+              "name": "iPhone 16 Pro Max 512GB",
+              "offers": {
+                "price": 35990000,
+                "availability": "https://schema.org/InStock"
+              }
+            }
+          ]
+        }
+      </script>
+    </html>
+  `;
+  const parsed = parseJsonLdOffers(htmlDifferentVariant);
+  assert.equal(parsed.offers.length, 2);
+  assert.equal(parsed.offers[0].title, 'iPhone 16 Pro Max 256GB');
+  assert.equal(parsed.offers[1].title, 'iPhone 16 Pro Max 512GB');
+
+  const htmlUnrelatedModel = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 256GB",
+            "offers": {
+              "price": 29990000,
+              "availability": "https://schema.org/OutOfStock"
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "Samsung Galaxy S24 FE",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlUnnamedRelated = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 256GB",
+            "offers": {
+              "price": 29990000,
+              "availability": "https://schema.org/OutOfStock"
+            }
+          },
+          {
+            "@type": "Product",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlRelatedFirstInStockSecond = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 512GB",
+            "offers": {
+              "price": 35990000,
+              "availability": "https://schema.org/InStock"
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 256GB",
+            "offers": {
+              "price": 29990000,
+              "availability": "https://schema.org/InStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlRelatedInStockTargetOos = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "Samsung Galaxy S24 FE",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 256GB",
+            "offers": {
+              "price": 29990000,
+              "availability": "https://schema.org/OutOfStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlOnlyUnrelatedInStock = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "Samsung Galaxy S24 FE",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlOnlyUnnamedInStock = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlRelatedInStockTargetNoAvail = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "Samsung Galaxy S24 FE",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 256GB",
+            "offers": {
+              "price": 29990000
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const mockFetch = async (url) => {
+    if (url.includes('variant-512')) {
+      return new Response(htmlDifferentVariant, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('unrelated-model')) {
+      return new Response(htmlUnrelatedModel, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('only-unrelated-instock')) {
+      return new Response(htmlOnlyUnrelatedInStock, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('only-unnamed-instock')) {
+      return new Response(htmlOnlyUnnamedInStock, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('related-first-match-second')) {
+      return new Response(htmlRelatedFirstInStockSecond, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('related-instock-target-oos')) {
+      return new Response(htmlRelatedInStockTargetOos, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('related-instock-target-no-avail')) {
+      return new Response(htmlRelatedInStockTargetNoAvail, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    return new Response(htmlUnnamedRelated, { status: 200, headers: { 'Content-Type': 'text/html' } });
+  };
+
+  // Direct captureRetailerOfferUrl (no variantCriteria) still stamps the selected offer's own title
+  const direct512 = await captureRetailerOfferUrl(
+    'fptshop',
+    'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=variant-512',
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(direct512.status, 'in_stock');
+  assert.equal(direct512.title, 'iPhone 16 Pro Max 512GB');
+
+  const directUnnamed = await captureRetailerOfferUrl(
+    'fptshop',
+    'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=unnamed',
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(directUnnamed.status, 'in_stock');
+  assert.equal(directUnnamed.title, null);
+
+  const criteria = {
+    category: 'smartphones',
+    requiredModelTokens: ['iphone', '16', 'pro', 'max'],
+    requiredVariantTokens: ['256gb'],
+    forbiddenTokens: ['512gb', '1tb'],
+  };
+
+  const gtMap = await captureIndependentGroundTruthForCases(
+    [
+      { id: 'c-512', category: 'smartphones' },
+      { id: 'c-unrelated', category: 'smartphones' },
+      { id: 'c-unnamed', category: 'smartphones' },
+      { id: 'c-only-unrelated', category: 'smartphones' },
+      { id: 'c-only-unnamed', category: 'smartphones' },
+      { id: 'c-match-second', category: 'smartphones' },
+      { id: 'c-target-oos', category: 'smartphones' },
+      { id: 'c-target-no-avail', category: 'smartphones' },
+    ],
+    new Map([
+      [
+        'c-512',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=variant-512' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-unrelated',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=unrelated-model' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-unnamed',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=unnamed' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-only-unrelated',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=only-unrelated-instock' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-only-unnamed',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=only-unnamed-instock' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-match-second',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=related-first-match-second' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-target-oos',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=related-instock-target-oos' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-target-no-avail',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=related-instock-target-no-avail' }],
+          variantCriteria: criteria,
+        },
+      ],
+    ]),
+    { fetchImpl: mockFetch, delayMs: 0 }
+  );
+
+  // Target OOS 256GB is accurately preserved instead of misattributing related 512GB/Samsung/unnamed offers
+  for (const id of ['c-512', 'c-unrelated', 'c-unnamed']) {
+    assert.equal(gtMap.get(id).groundTruthStatus, 'pending_live_capture');
+    assert.equal(gtMap.get(id).referencePriceVnd, null);
+    assert.equal(gtMap.get(id).observations[0].status, 'out_of_stock');
+    assert.equal(gtMap.get(id).observations[0].title, 'iPhone 16 Pro Max 256GB');
+  }
+
+  // Only-unrelated Samsung offer cannot borrow the iphone-16-pro-max-256gb URL slug
+  assert.equal(gtMap.get('c-only-unrelated').groundTruthStatus, 'variant_unconfirmed');
+  assert.equal(gtMap.get('c-only-unrelated').referencePriceVnd, null);
+  assert.equal(gtMap.get('c-only-unrelated').observations[0].title, 'Samsung Galaxy S24 FE');
+  assert.equal(gtMap.get('c-only-unrelated').observations[0].variantReason, 'wrong_model');
+
+  // Only-unnamed offer cannot borrow the URL slug
+  assert.equal(gtMap.get('c-only-unnamed').groundTruthStatus, 'variant_unconfirmed');
+  assert.equal(gtMap.get('c-only-unnamed').referencePriceVnd, null);
+  assert.equal(gtMap.get('c-only-unnamed').observations[0].title, null);
+  assert.equal(gtMap.get('c-only-unnamed').observations[0].variantReason, 'missing_offer_title');
+
+  // Matching in-stock offer listed after a related in-stock offer is selected and captured
+  assert.equal(gtMap.get('c-match-second').groundTruthStatus, 'captured');
+  assert.equal(gtMap.get('c-match-second').referencePriceVnd, 29_990_000);
+  assert.equal(gtMap.get('c-match-second').observations[0].title, 'iPhone 16 Pro Max 256GB');
+
+  // Matching out-of-stock offer is NOT masked by a preceding related in-stock offer
+  assert.equal(gtMap.get('c-target-oos').groundTruthStatus, 'pending_live_capture');
+  assert.equal(gtMap.get('c-target-oos').referencePriceVnd, null);
+  assert.equal(gtMap.get('c-target-oos').observations[0].status, 'out_of_stock');
+  assert.equal(gtMap.get('c-target-oos').observations[0].title, 'iPhone 16 Pro Max 256GB');
+
+  // Matching offer with missing availability is NOT masked by a preceding related in-stock offer
+  assert.equal(gtMap.get('c-target-no-avail').groundTruthStatus, 'pending_live_capture');
+  assert.equal(gtMap.get('c-target-no-avail').referencePriceVnd, null);
+  assert.equal(gtMap.get('c-target-no-avail').observations[0].status, 'no_structured_jsonld_price');
+  assert.equal(gtMap.get('c-target-no-avail').observations[0].title, 'iPhone 16 Pro Max 256GB');
+});
+
+test('calculate_effective_price runs on cashbackOrEffectivePrice expectation hits and falls back gracefully when unavailable or empty', async () => {
+  const dataset = {
+    benchmarkName: 'Effective Price Wiring Test',
+    cases: [
+      {
+        id: 'eff-hit',
+        category: 'smartphones',
+        query: 'Samsung Galaxy S25 Ultra 256GB giá thực trả sau hoàn tiền?',
+        queryIntent: 'promo_check',
+        expectedCondition: 'new',
+        expectations: {
+          priceHistoryContext: false,
+          promoOrCoupon: true,
+          cashbackOrEffectivePrice: true,
+        },
+      },
+      {
+        id: 'eff-empty',
+        category: 'earbuds',
+        query: 'Sony WF-1000XM5 giá thực trả?',
+        queryIntent: 'promo_check',
+        expectedCondition: 'new',
+        expectations: {
+          priceHistoryContext: false,
+          promoOrCoupon: false,
+          cashbackOrEffectivePrice: true,
+        },
+      },
+      {
+        id: 'eff-error',
+        category: 'laptops',
+        query: 'MacBook Air M4 giá thực trả?',
+        queryIntent: 'promo_check',
+        expectedCondition: 'new',
+        expectations: {
+          priceHistoryContext: false,
+          promoOrCoupon: false,
+          cashbackOrEffectivePrice: true,
+        },
+      },
+      {
+        id: 'eff-not-found',
+        category: 'tablets',
+        query: 'So sánh giá thực trả iPad Air và Galaxy Tab S9',
+        queryIntent: 'comparison',
+        expectedCondition: 'new',
+        expectations: {
+          priceHistoryContext: false,
+          promoOrCoupon: false,
+          cashbackOrEffectivePrice: true,
+        },
+      },
+    ],
+  };
+
+  const effectivePriceCalls = [];
+  const mockFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { protocolVersion: '2025-06-18', serverInfo: { name: 'rate', version: '1.1.0' } },
+      });
+    }
+    if (body.params?.name === 'match_shopping_intent') {
+      const cat = body.params.arguments.category;
+      const byCat = {
+        smartphones: { slug: 'samsung-galaxy-s25-ultra-256gb', name: 'Samsung Galaxy S25 Ultra 256GB', lowest_verified_price_vnd: 26_830_000 },
+        earbuds: { slug: 'sony-wf-1000xm5', name: 'Sony WF-1000XM5', lowest_verified_price_vnd: 4_990_000 },
+        laptops: { slug: 'macbook-air-13-m4-256gb', name: 'MacBook Air 13 M4 256GB', lowest_verified_price_vnd: 24_990_000 },
+        tablets: { slug: 'ipad-air-m3-128gb', name: 'iPad Air M3 128GB', lowest_verified_price_vnd: 15_990_000 },
+      };
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          structuredContent: {
+            ok: true,
+            query: body.params.arguments.query,
+            summary_markdown: '1. match',
+            matches: [{ ...byCat[cat], category_slug: cat }],
+          },
+        },
+      });
+    }
+    if (body.params?.name === 'get_22_store_offers_and_price_truth') {
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          structuredContent: {
+            ok: true,
+            product: { slug: body.params.arguments.slug, name: body.params.arguments.slug },
+            price_truth: { currency: 'VND', verified_min_price_vnd: 26_830_000 },
+            offers: [{ platform: 'cellphones', title: body.params.arguments.slug, price_current_vnd: 26_830_000 }],
+          },
+        },
+      });
+    }
+    if (body.params?.name === 'calculate_effective_price') {
+      effectivePriceCalls.push(body.params.arguments);
+      const slug = body.params.arguments.slug;
+      if (slug === 'samsung-galaxy-s25-ultra-256gb') {
+        return makeJsonResponse({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            structuredContent: {
+              ok: true,
+              tool: 'calculate_effective_price',
+              is_reference_estimate: true,
+              base_price_source: 'plausible_offer',
+              best_plausible_effective_price: {
+                base_price_vnd: 26_830_000,
+                voucher_savings_vnd: 0,
+                store_trade_in_credit_vnd: 0,
+                net_cash_payable_vnd: 26_830_000,
+                total_paid_vnd: 26_830_000,
+              },
+              best_official_vna_effective_price: null,
+            },
+          },
+        });
+      }
+      if (slug === 'sony-wf-1000xm5') {
+        return makeJsonResponse({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            structuredContent: {
+              ok: true,
+              tool: 'calculate_effective_price',
+              is_reference_estimate: true,
+              base_price_source: 'plausible_offer',
+              best_plausible_effective_price: {},
+            },
+          },
+        });
+      }
+      if (slug === 'macbook-air-13-m4-256gb') {
+        return new Response('unavailable', { status: 503 });
+      }
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          isError: true,
+          structuredContent: {
+            ok: false,
+            tool: 'calculate_effective_price',
+            code: 'NOT_FOUND',
+            error: 'No verified in-stock offers',
+          },
+        },
+      });
+    }
+    throw new Error(`Unexpected RPC: ${JSON.stringify(body)}`);
+  };
+
+  const res = await runSmartyMcpProbe({
+    dataset,
+    delayMs: 0,
+    enforcePacing: false,
+    allowRpcErrors: false,
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(effectivePriceCalls.length, 4);
+  assert.deepEqual(effectivePriceCalls[0], {
+    slug: 'samsung-galaxy-s25-ultra-256gb',
+    discountMode: 'fixed',
+    discountAmountVnd: 0,
+    locale: 'vi',
+  });
+  assert.equal(res.coverage.effectivePriceToolCalledCount, 4);
+  assert.equal(res.coverage.effectivePriceMeasuredCount, 1);
+  assert.equal(res.coverage.effectivePriceUnmeasuredCount, 3);
+  assert.equal(res.coverage.effectivePriceCashbackDetailCount, 0);
+  assert.equal(res.coverage.effectivePriceSavingsOrCashbackCount, 0);
+  assert.equal(res.coverage.effectivePriceBaseEstimateOnlyCount, 1);
+  assert.equal(res.coverage.effectivePriceSavingsOrCashbackRatePct, 0);
+  assert.equal(res.coverage.effectivePriceBaseEstimateOnlyRatePct, 25);
+  assert.equal(res.coverage.effectivePriceErrorCount, 1);
+  assert.equal(res.coverage.mcpErrorCount, 1);
+
+  // eff-hit: net_cash_payable_vnd feeds effective-price disclosure without faking cashback or promo
+  const hit = res.cases[0];
+  assert.equal(hit.mcpTelemetry.effectivePriceStatus, 'measured');
+  assert.equal(hit.mcpTelemetry.effectivePrice.netCashPayableVnd, 26_830_000);
+  assert.equal(hit.mcpTelemetry.effectivePrice.hasCashbackDetail, false);
+  assert.equal(hit.candidateOutput.mentionsCashbackOrEffectivePrice, true);
+  assert.equal(hit.candidateOutput.mentionsPromoOrCoupon, false);
+
+  // eff-empty: ok:true with empty detail stays absent/false
+  const empty = res.cases[1];
+  assert.equal(empty.mcpTelemetry.effectivePriceStatus, 'absent_no_detail');
+  assert.equal(empty.candidateOutput.mentionsCashbackOrEffectivePrice, false);
+
+  // eff-error: HTTP 503 recorded transparently without crashing the probe
+  const errCase = res.cases[2];
+  assert.equal(errCase.mcpTelemetry.effectivePriceStatus, 'unmeasured_tool_error');
+  assert.equal(errCase.mcpTelemetry.effectivePriceRpcError, 'http_503');
+  assert.equal(errCase.candidateOutput.mentionsCashbackOrEffectivePrice, false);
+
+  // eff-not-found: comparison intent NOT_FOUND marks absent without incrementing mcpErrorCount
+  const nf = res.cases[3];
+  assert.equal(nf.mcpTelemetry.effectivePriceStatus, 'absent_no_detail');
+  assert.equal(nf.mcpTelemetry.effectivePriceRpcError, 'NOT_FOUND');
+  assert.equal(nf.candidateOutput.mentionsCashbackOrEffectivePrice, false);
+
+  const html = renderSmartyProbeReportHtml(res);
+  assert.ok(html.includes('gồm ước tính giá gốc 0đ giảm: 1; có giảm/cashback thực: 0; chưa đo: 3; cashback: 0'));
+  assert.ok(html.includes('Giá thực trả: đã đo (không cashback)'));
+  assert.ok(html.includes('HT: chưa đo (unmeasured_tool_error)'));
+  assert.equal(/[\u2013\u2014]|&(?:m|n)dash;/i.test(html), false);
+  assert.equal(/(?<!\d)\/\s*10\b|\bthang\s*(?:diem\s*)?10\b/i.test(html), false);
 });
