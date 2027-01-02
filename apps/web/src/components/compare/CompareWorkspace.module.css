@@ -438,8 +438,10 @@
   }
 
   /* Compact (~104px) floating sticky comparison header (DOS/Rate#3723, #4241).
-     Opacity-only reveal avoids mid-animation translateY float32 rounding on
-     44x44px touch targets inside the fixed dock. */
+     Keep the outer shell opaque immediately with isolation: isolate and run the
+     opacity-only reveal on .floatingStickyInner so underlying page content never
+     bleeds through on mobile while mid-animation translateY float32 rounding is
+     still avoided on 44x44px touch targets (DOS/Rate#7225). */
   @keyframes compareStickyReveal {
     from {
       opacity: 0;
@@ -463,10 +465,10 @@
     max-width: 100%;
     overflow-x: clip;
     z-index: 40;
+    isolation: isolate;
     border-bottom: 1px solid var(--rate-border-subtle);
     background: var(--rate-bg-surface);
     box-shadow: var(--rate-sticky-shadow);
-    animation: compareStickyReveal 160ms ease-out;
     transition:
       box-shadow 180ms ease,
       border-color 180ms ease;
@@ -511,6 +513,7 @@
     max-width: 1320px;
     margin: 0 auto;
     padding: 6px 12px 8px;
+    animation: compareStickyReveal 120ms ease-out;
   }
 
   .floatingMobileMeta {
@@ -907,8 +910,11 @@
 
   @media (prefers-reduced-motion: reduce) {
     .floatingStickyDock {
-      animation: none;
       transition: none;
+    }
+
+    .floatingStickyInner {
+      animation: none;
     }
 
     .floatingStickyCol,

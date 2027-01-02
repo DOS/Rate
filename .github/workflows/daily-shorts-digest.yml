@@ -1,8 +1,9 @@
 name: Daily Shorts Digest
 
 # Scheduled and on-demand zero-secret workflow that runs scripts/ops/daily-shorts.mjs
-# for both vi and en locales in Markdown and JSON formats, summarizes the VI pack in
-# GITHUB_STEP_SUMMARY, and uploads the outputs as daily-shorts-pack (DOS/Rate#7216).
+# once per locale (vi and en) writing both Markdown and JSON from a single fetch,
+# summarizes the VI pack in GITHUB_STEP_SUMMARY when generated, and uploads any
+# produced outputs as daily-shorts-pack (DOS/Rate#7216, DOS/Rate#7226).
 # Schedule: 01:00 UTC = 08:00 Asia/Ho_Chi_Minh daily.
 on:
   schedule:
@@ -49,6 +50,7 @@ jobs:
           node-version: 22
 
       - name: Generate daily shorts packs (vi + en, md + json)
+        id: generate
         env:
           SHORTS_LIMIT: ${{ inputs.limit }}
           SHORTS_CATEGORY: ${{ inputs.category }}
@@ -68,25 +70,56 @@ jobs:
             ARGS+=("--category=${SHORTS_CATEGORY}")
           fi
 
+          failed=0
           for locale in vi en; do
-            for out_format in md json; do
-              node scripts/ops/daily-shorts.mjs \
-                "${ARGS[@]}" \
-                "--locale=${locale}" \
-                "--out-format=${out_format}" \
-                "--out=daily-shorts-out/daily-shorts-${locale}.${out_format}"
-            done
+            if ! node scripts/ops/daily-shorts.mjs \
+              "${ARGS[@]}" \
+              "--locale=${locale}" \
+              "--out-md=daily-shorts-out/daily-shorts-${locale}.md" \
+              "--out-json=daily-shorts-out/daily-shorts-${locale}.json"; then
+              echo "::warning::Failed to generate daily shorts pack for locale ${locale}"
+              failed=1
+            fi
           done
 
-          {
-            echo "## Daily Shorts Digest (VI)"
-            echo ""
-            echo "Artifacts uploaded to \`daily-shorts-pack\` (\`daily-shorts-vi.md\`, \`daily-shorts-vi.json\`, \`daily-shorts-en.md\`, \`daily-shorts-en.json\`)."
-            echo ""
-            cat daily-shorts-out/daily-shorts-vi.md
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f daily-shorts-out/daily-shorts-vi.md ]; then
+            files_list=""
+            for f in daily-shorts-vi.md daily-shorts-vi.json daily-shorts-en.md daily-shorts-en.json; do
+              if [ -f "daily-shorts-out/${f}" ]; then
+                if [ -n "${files_list}" ]; then
+                  files_list="${files_list}, "
+                fi
+                files_list="${files_list}\`${f}\`"
+              fi
+            done
+            {
+              echo "## Daily Shorts Digest (VI)"
+              echo ""
+              echo "Artifacts uploaded to \`daily-shorts-pack\` (${files_list})."
+              if [ "${failed}" -ne 0 ]; then
+                echo ""
+                echo "> **Warning:** One or more locales failed to generate; check step logs."
+              fi
+              echo ""
+              cat daily-shorts-out/daily-shorts-vi.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::VI daily shorts Markdown was not generated; skipping summary preview"
+          fi
+
+          has_outputs=false
+          if [ -n "$(find daily-shorts-out -maxdepth 1 -type f -print -quit)" ]; then
+            has_outputs=true
+          fi
+          echo "has_outputs=${has_outputs}" >> "$GITHUB_OUTPUT"
+
+          if [ "${failed}" -ne 0 ]; then
+            echo "::error::One or more daily shorts locales failed"
+            exit 1
+          fi
 
       - name: Upload daily shorts pack
+        if: ${{ !cancelled() && steps.generate.outputs.has_outputs == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: daily-shorts-pack

@@ -7,15 +7,17 @@
 //   node scripts/ops/daily-shorts.mjs [--base-url https://rate.vn]
 //     [--locale vi|en] [--category <slug>] [--limit 1..20]
 //     [--min-scripts 0..20] [--out-format md|json] [--timeout 20]
-//     [--out <path>] [--dry-run]
+//     [--out <path>] [--out-md <path>] [--out-json <path>] [--dry-run]
 //
 // Safety:
 // - Read-only plain GET request only, redirect: 'manual', credentials omitted.
 // - Rejects non-200 responses, redirects, non-JSON content types, oversized
 //   bodies, unsafe prototype keys, /10 or 'thang 10' rating copy, and Unicode
 //   en/em-dashes.
-// - Optional --out rejects path traversal, absolute paths outside cwd, and
-//   symlinks escaping cwd.
+// - Optional --out, --out-md, and --out-json reject path traversal, absolute
+//   paths outside cwd, and symlinks escaping cwd. --out cannot be combined
+//   with --out-md or --out-json, and --out-md and --out-json must resolve to
+//   distinct paths.
 //
 // Exit codes:
 // - 0 on success (including --dry-run).
@@ -255,20 +257,24 @@ function isContainedInDir(parentDir, targetPath) {
  * Validates that an output path stays strictly inside `cwd`, contains no
  * traversal segments, and does not traverse or target a symlink escaping `cwd`.
  */
-export function resolveSafeOutputPath(rawPath, cwd = process.cwd()) {
+export function resolveSafeOutputPath(
+  rawPath,
+  cwd = process.cwd(),
+  flagName = '--out'
+) {
   if (
     typeof rawPath !== 'string' ||
     !rawPath.trim() ||
     hasControlOrLoneSurrogate(rawPath)
   ) {
-    return { ok: false, error: '--out must be a non-empty valid file path' };
+    return { ok: false, error: `${flagName} must be a non-empty valid file path` };
   }
   if (rawPath.includes('\u0000')) {
-    return { ok: false, error: '--out must not contain null bytes' };
+    return { ok: false, error: `${flagName} must not contain null bytes` };
   }
   const segments = rawPath.split(/[\\/]+/);
   if (segments.includes('..')) {
-    return { ok: false, error: '--out must not contain path traversal (..)' };
+    return { ok: false, error: `${flagName} must not contain path traversal (..)` };
   }
 
   let realCwd;
@@ -286,13 +292,13 @@ export function resolveSafeOutputPath(rawPath, cwd = process.cwd()) {
     : resolve(realCwd, rawPath);
 
   if (candidate === realCwd || candidate === cwd) {
-    return { ok: false, error: '--out must point to a file, not cwd' };
+    return { ok: false, error: `${flagName} must point to a file, not cwd` };
   }
 
   const inRawCwd = isContainedInDir(resolve(cwd), candidate);
   const inRealCwd = isContainedInDir(realCwd, candidate);
   if (!inRawCwd && !inRealCwd) {
-    return { ok: false, error: '--out must stay within the current directory' };
+    return { ok: false, error: `${flagName} must stay within the current directory` };
   }
 
   // Normalize onto realCwd when the caller passed an absolute path using the
@@ -302,23 +308,23 @@ export function resolveSafeOutputPath(rawPath, cwd = process.cwd()) {
     : resolve(realCwd, relative(resolve(cwd), candidate));
 
   if (!isContainedInDir(realCwd, normalizedCandidate)) {
-    return { ok: false, error: '--out must stay within the current directory' };
+    return { ok: false, error: `${flagName} must stay within the current directory` };
   }
 
   // Reject if the leaf itself already exists as a symlink or directory.
   try {
     const leafStat = lstatSync(normalizedCandidate);
     if (leafStat.isSymbolicLink()) {
-      return { ok: false, error: '--out must not target a symbolic link' };
+      return { ok: false, error: `${flagName} must not target a symbolic link` };
     }
     if (leafStat.isDirectory()) {
-      return { ok: false, error: '--out must point to a file, not a directory' };
+      return { ok: false, error: `${flagName} must point to a file, not a directory` };
     }
   } catch (err) {
     if (err?.code !== 'ENOENT') {
       return {
         ok: false,
-        error: `cannot inspect --out target: ${sanitizeText(err?.message ?? String(err))}`,
+        error: `cannot inspect ${flagName} target: ${sanitizeText(err?.message ?? String(err))}`,
       };
     }
   }
@@ -336,7 +342,7 @@ export function resolveSafeOutputPath(rawPath, cwd = process.cwd()) {
       if (err?.code !== 'ENOENT') {
         return {
           ok: false,
-          error: `cannot inspect --out parent directory: ${sanitizeText(err?.message ?? String(err))}`,
+          error: `cannot inspect ${flagName} parent directory: ${sanitizeText(err?.message ?? String(err))}`,
         };
       }
     }
@@ -347,45 +353,118 @@ export function resolveSafeOutputPath(rawPath, cwd = process.cwd()) {
       } catch {
         return {
           ok: false,
-          error: '--out parent directory contains an invalid or dangling symlink',
+          error: `${flagName} parent directory contains an invalid or dangling symlink`,
         };
       }
       if (realParent !== realCwd && !isContainedInDir(realCwd, realParent)) {
         return {
           ok: false,
-          error: '--out parent directory escapes the current directory via symlink',
+          error: `${flagName} parent directory escapes the current directory via symlink`,
         };
       }
       if (!stat.isDirectory() && !stat.isSymbolicLink()) {
-        return { ok: false, error: '--out parent path is not a directory' };
+        return { ok: false, error: `${flagName} parent path is not a directory` };
       }
       const finalPath = resolve(realParent, ...missingTail.reverse(), relative(dirname(normalizedCandidate), normalizedCandidate));
       if (!isContainedInDir(realCwd, finalPath)) {
         return {
           ok: false,
-          error: '--out must stay within the current directory',
+          error: `${flagName} must stay within the current directory`,
         };
       }
       return { ok: true, path: finalPath };
     }
     const parent = dirname(probe);
     if (parent === probe) {
-      return { ok: false, error: '--out parent directory does not exist' };
+      return { ok: false, error: `${flagName} parent directory does not exist` };
     }
     missingTail.push(relative(parent, probe));
     probe = parent;
   }
 }
 
-function writeFileSafely(rawPath, content, cwd) {
-  const checked = resolveSafeOutputPath(rawPath, cwd);
+function targetsSameFile(pathA, pathB) {
+  const lowerA = pathA.toLowerCase();
+  const lowerB = pathB.toLowerCase();
+  if (
+    lowerA === lowerB ||
+    isContainedInDir(lowerA, lowerB) ||
+    isContainedInDir(lowerB, lowerA)
+  ) {
+    return true;
+  }
+  try {
+    const statA = lstatSync(pathA);
+    const statB = lstatSync(pathB);
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
+function validateOutputOptions(
+  { out, outMd, outJson },
+  cwd,
+  invalidSoloOutExitCode = 2
+) {
+  if (out !== undefined && (outMd !== undefined || outJson !== undefined)) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: '--out cannot be combined with --out-md or --out-json',
+    };
+  }
+
+  if (out !== undefined) {
+    const checkedOut = resolveSafeOutputPath(out, cwd, '--out');
+    if (!checkedOut.ok) {
+      return {
+        ok: false,
+        exitCode: invalidSoloOutExitCode,
+        error: checkedOut.error,
+      };
+    }
+    return { ok: true, outPath: checkedOut.path };
+  }
+
+  let outMdPath;
+  if (outMd !== undefined) {
+    const checkedMd = resolveSafeOutputPath(outMd, cwd, '--out-md');
+    if (!checkedMd.ok) {
+      return { ok: false, exitCode: 2, error: checkedMd.error };
+    }
+    outMdPath = checkedMd.path;
+  }
+
+  let outJsonPath;
+  if (outJson !== undefined) {
+    const checkedJson = resolveSafeOutputPath(outJson, cwd, '--out-json');
+    if (!checkedJson.ok) {
+      return { ok: false, exitCode: 2, error: checkedJson.error };
+    }
+    outJsonPath = checkedJson.path;
+  }
+
+  if (outMdPath && outJsonPath && targetsSameFile(outMdPath, outJsonPath)) {
+    return {
+      ok: false,
+      exitCode: 2,
+      error: '--out-md and --out-json must resolve to distinct paths',
+    };
+  }
+
+  return { ok: true, outMdPath, outJsonPath };
+}
+
+function writeFileSafely(rawPath, content, cwd, flagName = '--out') {
+  const checked = resolveSafeOutputPath(rawPath, cwd, flagName);
   if (!checked.ok) return checked;
 
   const targetDir = dirname(checked.path);
   mkdirSync(targetDir, { recursive: true });
 
   // Re-verify realpath containment after directory creation.
-  const rechecked = resolveSafeOutputPath(checked.path, cwd);
+  const rechecked = resolveSafeOutputPath(checked.path, cwd, flagName);
   if (!rechecked.ok) return rechecked;
 
   const flags =
@@ -829,6 +908,8 @@ export function parseCliArgs(argv, deps = {}) {
         'out-format': { type: 'string', default: DEFAULT_OUT_FORMAT },
         timeout: { type: 'string', default: String(DEFAULT_TIMEOUT_S) },
         out: { type: 'string' },
+        'out-md': { type: 'string' },
+        'out-json': { type: 'string' },
         'dry-run': { type: 'boolean', default: false },
       },
     }));
@@ -908,13 +989,17 @@ export function parseCliArgs(argv, deps = {}) {
     };
   }
 
-  let out;
-  if (values.out !== undefined) {
-    const checkedOut = resolveSafeOutputPath(values.out, cwd);
-    if (!checkedOut.ok) {
-      return { ok: false, error: checkedOut.error };
-    }
-    out = values.out;
+  const outCheck = validateOutputOptions(
+    {
+      out: values.out,
+      outMd: values['out-md'],
+      outJson: values['out-json'],
+    },
+    cwd,
+    2
+  );
+  if (!outCheck.ok) {
+    return { ok: false, error: outCheck.error };
   }
 
   return {
@@ -927,7 +1012,9 @@ export function parseCliArgs(argv, deps = {}) {
       minScripts,
       outFormat: values['out-format'],
       timeoutS,
-      out,
+      out: values.out,
+      outMd: values['out-md'],
+      outJson: values['out-json'],
       dryRun: Boolean(values['dry-run']),
     },
   };
@@ -935,7 +1022,7 @@ export function parseCliArgs(argv, deps = {}) {
 
 /**
  * Executes the daily-shorts CLI workflow with injectable `fetchImpl` and `cwd`.
- * Returns `{ exitCode, output, error, url, dryRun, pack, outPath }`.
+ * Returns `{ exitCode, output, error, url, dryRun, pack, outPath, outMdPath, outJsonPath }`.
  */
 export async function runDailyShorts(options, deps = {}) {
   const fetchImpl =
@@ -1000,11 +1087,17 @@ export async function runDailyShorts(options, deps = {}) {
     DEFAULT_TIMEOUT_S * 1000
   );
 
-  if (options?.out !== undefined) {
-    const safeCheck = resolveSafeOutputPath(options.out, cwd);
-    if (!safeCheck.ok) {
-      return { exitCode: 1, error: safeCheck.error, url };
-    }
+  const outCheck = validateOutputOptions(
+    {
+      out: options?.out,
+      outMd: options?.outMd,
+      outJson: options?.outJson,
+    },
+    cwd,
+    1
+  );
+  if (!outCheck.ok) {
+    return { exitCode: outCheck.exitCode, error: outCheck.error, url };
   }
 
   if (options?.dryRun) {
@@ -1019,6 +1112,8 @@ export async function runDailyShorts(options, deps = {}) {
       outFormat,
       timeoutS: Math.round(timeoutMs / 1000),
       ...(options.out !== undefined ? { out: options.out } : {}),
+      ...(options.outMd !== undefined ? { outMd: options.outMd } : {}),
+      ...(options.outJson !== undefined ? { outJson: options.outJson } : {}),
     };
     return {
       exitCode: 0,
@@ -1153,19 +1248,65 @@ export async function runDailyShorts(options, deps = {}) {
     };
   }
 
+  const hasMultiOut =
+    options?.outMd !== undefined || options?.outJson !== undefined;
+  const needMd = hasMultiOut ? options?.outMd !== undefined : outFormat === 'md';
+  const needJson = hasMultiOut
+    ? options?.outJson !== undefined
+    : outFormat === 'json';
+
+  const mdOutput = needMd ? formatDailyShortsMarkdown(validation.pack) : undefined;
+  const jsonOutput = needJson
+    ? `${JSON.stringify(validation.pack, null, 2)}\n`
+    : undefined;
   const output =
-    outFormat === 'json'
-      ? `${JSON.stringify(validation.pack, null, 2)}\n`
-      : formatDailyShortsMarkdown(validation.pack);
+    outFormat === 'json' && jsonOutput !== undefined
+      ? jsonOutput
+      : (mdOutput ?? jsonOutput);
 
   let outPath;
+  let outMdPath;
+  let outJsonPath;
   if (options?.out !== undefined) {
     try {
-      const written = writeFileSafely(options.out, output, cwd);
+      const written = writeFileSafely(options.out, output, cwd, '--out');
       if (!written.ok) {
         return { exitCode: 1, url, error: written.error };
       }
       outPath = written.path;
+    } catch (err) {
+      return {
+        exitCode: 1,
+        url,
+        error: `failed to write output file: ${sanitizeText(err?.message ?? String(err))}`,
+      };
+    }
+  } else if (hasMultiOut) {
+    try {
+      if (options?.outMd !== undefined) {
+        const writtenMd = writeFileSafely(
+          options.outMd,
+          mdOutput,
+          cwd,
+          '--out-md'
+        );
+        if (!writtenMd.ok) {
+          return { exitCode: 1, url, error: writtenMd.error };
+        }
+        outMdPath = writtenMd.path;
+      }
+      if (options?.outJson !== undefined) {
+        const writtenJson = writeFileSafely(
+          options.outJson,
+          jsonOutput,
+          cwd,
+          '--out-json'
+        );
+        if (!writtenJson.ok) {
+          return { exitCode: 1, url, error: writtenJson.error };
+        }
+        outJsonPath = writtenJson.path;
+      }
     } catch (err) {
       return {
         exitCode: 1,
@@ -1185,6 +1326,8 @@ export async function runDailyShorts(options, deps = {}) {
       ? { warnings: validation.warnings }
       : {}),
     ...(outPath ? { outPath } : {}),
+    ...(outMdPath ? { outMdPath } : {}),
+    ...(outJsonPath ? { outJsonPath } : {}),
   };
 }
 
@@ -1222,7 +1365,7 @@ async function readBoundedBodyText(res, maxBytes) {
 function usage(message) {
   console.error(message);
   console.error(
-    'usage: node scripts/ops/daily-shorts.mjs [--base-url https://rate.vn] [--locale vi|en] [--category <slug>] [--limit 1..20] [--min-scripts 0..20] [--out-format md|json] [--timeout 20] [--out <path>] [--dry-run]'
+    'usage: node scripts/ops/daily-shorts.mjs [--base-url https://rate.vn] [--locale vi|en] [--category <slug>] [--limit 1..20] [--min-scripts 0..20] [--out-format md|json] [--timeout 20] [--out <path>] [--out-md <path>] [--out-json <path>] [--dry-run]'
   );
   process.exitCode = 2;
 }
@@ -1252,8 +1395,15 @@ async function main() {
     }
   }
 
-  if (result.outPath) {
-    console.log(`Wrote ${result.outPath}`);
+  const writtenPaths = [
+    result.outPath,
+    result.outMdPath,
+    result.outJsonPath,
+  ].filter(Boolean);
+  if (writtenPaths.length > 0) {
+    for (const p of writtenPaths) {
+      console.log(`Wrote ${p}`);
+    }
   } else {
     process.stdout.write(result.output);
   }
