@@ -1192,6 +1192,89 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     ).reportedCondition,
     'new'
   );
+  // Trailing advice and declarative "confirm" MUST still override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'Giá này là máy cũ 99% nên kiểm tra pin trước khi mua',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This is a refurbished unit so check the battery',
+    }).reportedCondition,
+    'refurbished'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'I can confirm this listing is refurbished',
+    }).reportedCondition,
+    'refurbished'
+  );
+  // Trade-in phrasings ("trade in", "lên đời từ") must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This is the price when you trade in a used iPhone 14',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Giá này là giá sau khi trade-in máy cũ',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Giá này là giá khi lên đời từ máy cũ',
+    }).reportedCondition,
+    'new'
+  );
+  // Availability of an alternative refurbished option must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This model is also available refurbished from 15tr',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Mẫu này đã có hàng tân trang giá 15 triệu',
+    }).reportedCondition,
+    'new'
+  );
   // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
   assert.equal(
     normalizeLlmShoppingOutput({

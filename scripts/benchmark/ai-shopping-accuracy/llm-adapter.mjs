@@ -1046,11 +1046,14 @@ const GENERIC_SELLER_WARNING_ASCII_RE =
 const QUOTED_OFFER_DAY_LA_NFC_RE =
   /(?<=^|[^\p{L}\p{N}])(?<!(?:dưới|sau|trước|gần)\s+)đây\s+(?:thực\s+tế\s+|thực\s+chất\s+)?là(?=$|[^\p{L}\p{N}])/iu;
 
-// Questions and conditional checks about an offer (e.g. "Confirm with the
-// seller whether the unit is refurbished" or "Hỏi shop xem máy này là máy cũ
-// hay mới") are not assertions that the quoted offer is used/refurbished.
-const INTERROGATIVE_CONDITIONAL_OFFER_NFC_RE =
-  /(?<=^|[^\p{L}\p{N}])(?:whether|if|check|confirm|verify|ensure|make\s+sure|ask|nếu|liệu|xem|kiểm\s+tra|hỏi|xác\s+nhận)(?=$|[^\p{L}\p{N}])/iu;
+// Questions and conditional checks preceding an offer cue (e.g. "Confirm with
+// the seller whether the unit is refurbished" or "Hỏi shop xem máy này là máy
+// cũ hay mới") are not assertions that the quoted offer is used/refurbished.
+const INTERROGATIVE_CONDITIONAL_PREFIX_NFC_RE =
+  /(?<=^|[^\p{L}\p{N}])(?:whether|if|ask|nếu|liệu|xem|hỏi|(?<!(?:đã|da)\s+)(?:kiểm\s+tra|xác\s+nhận)|(?<!(?:can|has|have|already|is|was|we|i)\s+)(?:check|confirm|verify|ensure|make\s+sure))(?=$|[^\p{L}\p{N}])/iu;
+
+const ALTERNATIVE_AVAILABILITY_ASCII_RE =
+  /\b(?:(?:also\s+)?available\s+(?:refurbished|used|likenew|secondhand|open[- ]?box)|da\s+co(?:\s+ban)?\s+(?:hang|may)\s+(?:tan\s+trang|cu|likenew|secondhand|trung\s+bay))\b/;
 
 // Fine-grained segment splitter so alternative-offer comparisons sharing a
 // sentence with an offer cue (e.g. "Giá này là hàng mới, máy cũ khoảng 16tr",
@@ -1086,7 +1089,7 @@ const SHOWROOM_TRUNG_BAY_EXCLUDE_PREFIX_RE =
   /\b(?:cua\s+hang|showroom|quay|khu(?:\s+vuc)?|phong)\s+trung\s+bay$/;
 
 const EN_TRADE_IN_EXCLUDE_PREFIX_RE =
-  /\b(?:trade[- ]in\s+(?:of|for|with)|trading\s+in|exchange\s+(?:of|for))\s+(?:an?\s+|the\s+|your\s+)?$/;
+  /\b(?:trade[- ]in(?:\s+(?:of|for|with))?|trading\s+in|exchange(?:\s+(?:of|for))?)\s+(?:an?\s+|the\s+|your\s+|my\s+)?$/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1206,7 +1209,7 @@ const TRADE_IN_TARGET_NOUN_SRC =
 const TRADE_IN_MODEL_TAIL_SRC = '(?:\\s+[\\p{L}\\p{N}/+.-]+){0,4}';
 
 const CONDITION_USED_NFC_EXCLUDE_PREFIX_RE = new RegExp(
-  `(?:^|[^\\p{L}\\p{N}])(?:giá|mức\\s+giá|mẫu|bản|dòng|đời|thế\\s+hệ|model|phiên\\s+bản|bản\\s+đời|thu(?:\\s+(?:mua|lại))?(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|đổi(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|lên\\s+đời(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|nhập)\\s+$`,
+  `(?:^|[^\\p{L}\\p{N}])(?:giá|mức\\s+giá|mẫu|bản|dòng|đời|thế\\s+hệ|model|phiên\\s+bản|bản\\s+đời|trade[- ]in(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|thu(?:\\s+(?:mua|lại))?(?:\\s+từ)?(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|đổi(?:\\s+từ)?(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|lên\\s+đời(?:\\s+từ)?(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|nhập)\\s+$`,
   'u'
 );
 
@@ -1695,13 +1698,20 @@ function detectQuotedOfferConditionOverride(narrativeText) {
         QUOTED_OFFER_THUC_TE_LA_ASCII_RE.test(segAscii) &&
         !COMPARISON_DELIM_ASCII_RE.test(seg.nextDelim);
 
+      const cueMatch =
+        QUOTED_OFFER_CONDITION_REF_ASCII_RE.exec(segAscii) ||
+        QUOTED_OFFER_DAY_LA_NFC_RE.exec(seg.text);
+      const cueIdx = cueMatch ? cueMatch.index : -1;
+      const prefixBeforeCue = cueIdx > 0 ? seg.text.slice(0, cueIdx) : '';
       const isInterrogativeOrConditional =
-        INTERROGATIVE_CONDITIONAL_OFFER_NFC_RE.test(seg.text);
+        cueIdx > 0 &&
+        INTERROGATIVE_CONDITIONAL_PREFIX_NFC_RE.test(prefixBeforeCue);
+      const isAlternativeAvailability =
+        !matchesAsNewCue && ALTERNATIVE_AVAILABILITY_ASCII_RE.test(segAscii);
 
       if (
-        (!isInterrogativeOrConditional &&
-          (QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(segAscii) ||
-            QUOTED_OFFER_DAY_LA_NFC_RE.test(seg.text) ||
+        (!isAlternativeAvailability &&
+          ((!isInterrogativeOrConditional && Boolean(cueMatch)) ||
             matchesAsNewCue ||
             matchesThucTeCue)) ||
         isCorrectionTarget
