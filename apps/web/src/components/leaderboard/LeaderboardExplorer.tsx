@@ -243,6 +243,15 @@ export function resolveLeaderboardEntityFlags(
   };
 }
 
+export function hidesLeaderboardPriceSegmentFilter(
+  categorySlug: string | null | undefined
+): boolean {
+  return (
+    resolveLeaderboardEntityFlags(categorySlug).isNonRetail ||
+    categorySlug === BANK_SAVINGS_CATEGORY_SLUG
+  );
+}
+
 export interface LeaderboardEntryPriceDisplay {
   isOrganization: boolean;
   isPlace: boolean;
@@ -2138,11 +2147,13 @@ export default function LeaderboardExplorer({
 
   const [priceSegment, setPriceSegment] = useState<LeaderboardPriceSegment>(
     () =>
-      resolveLeaderboardEntityFlags(initialCategory).isNonRetail
+      hidesLeaderboardPriceSegmentFilter(initialCategory)
         ? 'all'
         : parseLeaderboardSegmentParam(initialPriceSegment)
   );
   const activeEntityFlags = resolveLeaderboardEntityFlags(activeCategory);
+  const hidePriceSegmentFilter =
+    hidesLeaderboardPriceSegmentFilter(activeCategory);
   const [selectedBrand, setSelectedBrand] = useState<string>(() => {
     const slug = serializeLeaderboardBrandParam(initialBrand);
     if (!slug) return 'all';
@@ -2201,7 +2212,7 @@ export default function LeaderboardExplorer({
               available
             )
           : baseQuery;
-      const isNonRetail = resolveLeaderboardEntityFlags(cat).isNonRetail;
+      const isNonRetail = hidesLeaderboardPriceSegmentFilter(cat);
       const mergedQuery = mergeLeaderboardFiltersIntoSearch(withWeights, {
         segment: nextSegment,
         brand: nextBrand,
@@ -2303,6 +2314,7 @@ export default function LeaderboardExplorer({
       rank3Label: t('rank3Label'),
       fullTableTitle: t('fullTableTitle'),
       storesTrackedSuffix: t('storesTrackedSuffix'),
+      sourcesTrackedSuffix: t('sourcesTrackedSuffix'),
       viewAuditDetailBtn: t('viewAuditDetailBtn'),
       inspectBtn: t('inspectBtn'),
       critLabels: {
@@ -2692,7 +2704,7 @@ export default function LeaderboardExplorer({
         brand: isSameCategory ? effectiveBrandForUrl : 'all',
       },
       {
-        isNonRetail: resolveLeaderboardEntityFlags(cat).isNonRetail,
+        isNonRetail: hidesLeaderboardPriceSegmentFilter(cat),
         isSameCategory,
         nextCategoryBrands: isSameCategory ? availableBrands : null,
       }
@@ -2747,7 +2759,7 @@ export default function LeaderboardExplorer({
   };
 
   const handleSelectPriceSegment = (seg: LeaderboardPriceSegment) => {
-    const nextSegment: LeaderboardPriceSegment = activeEntityFlags.isNonRetail
+    const nextSegment: LeaderboardPriceSegment = hidePriceSegmentFilter
       ? 'all'
       : seg;
     setPriceSegment(nextSegment);
@@ -2833,7 +2845,7 @@ export default function LeaderboardExplorer({
         return;
       }
       const nextSegment: LeaderboardPriceSegment =
-        resolveLeaderboardEntityFlags(cat).isNonRetail ? 'all' : segment;
+        hidesLeaderboardPriceSegmentFilter(cat) ? 'all' : segment;
       setPriceSegment(nextSegment);
       if (brandSlug === null) {
         setSelectedBrand('all');
@@ -3341,11 +3353,18 @@ export default function LeaderboardExplorer({
     [activeCategory, rankedEntries]
   );
   const activePriceSegmentLabel = useMemo(() => {
+    if (hidePriceSegmentFilter) return '';
     if (priceSegment === 'under15m') return copy.priceUnder15;
     if (priceSegment === '15to25m') return copy.price15to25;
     if (priceSegment === 'over25m') return copy.priceOver25;
     return '';
-  }, [priceSegment, copy.priceUnder15, copy.price15to25, copy.priceOver25]);
+  }, [
+    hidePriceSegmentFilter,
+    priceSegment,
+    copy.priceUnder15,
+    copy.price15to25,
+    copy.priceOver25,
+  ]);
   const handleAskHubAssistant = () => {
     openAssistantWithPrompt(
       buildLeaderboardAssistantPrompt({
@@ -4106,7 +4125,7 @@ export default function LeaderboardExplorer({
             <div className="grid grid-cols-1 items-center gap-[8px] border-0 border-t-[1px] border-solid border-border-subtle pt-[16px] md:grid-cols-2 lg:grid-cols-12">
               <div
                 className={
-                  activeEntityFlags.isNonRetail
+                  hidePriceSegmentFilter
                     ? 'lg:col-span-9'
                     : 'md:col-span-2 lg:col-span-4'
                 }
@@ -4128,7 +4147,7 @@ export default function LeaderboardExplorer({
                 </div>
               </div>
 
-              {!activeEntityFlags.isNonRetail && (
+              {!hidePriceSegmentFilter && (
                 <div className="lg:col-span-5">
                   <div
                     className="flex flex-nowrap gap-[6px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
@@ -4979,7 +4998,12 @@ export default function LeaderboardExplorer({
                             >
                               {rowPriceDisplay.priceText}
                               {rowPriceDisplay.showStoresTracked
-                                ? `${rowPriceDisplay.priceText ? ' ' : ''}(${rowPriceDisplay.merchantCount} ${copy.storesTrackedSuffix})`
+                                ? `${rowPriceDisplay.priceText ? ' ' : ''}(${rowPriceDisplay.merchantCount} ${
+                                    entry.categorySlug ===
+                                    BANK_SAVINGS_CATEGORY_SLUG
+                                      ? copy.sourcesTrackedSuffix
+                                      : copy.storesTrackedSuffix
+                                  })`
                                 : ''}
                             </div>
                           )}

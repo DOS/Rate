@@ -752,6 +752,7 @@
     "fullTableTitle": "Bảng xếp hạng toàn diện theo ngành hàng",
     "blockedSpamCount": "Đã chặn {count} đánh giá ảo/spam",
     "storesTrackedSuffix": "nơi bán đối chiếu",
+    "sourcesTrackedSuffix": "nguồn đối chiếu",
     "viewAuditDetailBtn": "Xem đánh giá & thông số →",
     "viewAuditDetailAria": "Xem đánh giá & thông số {name}",
     "inspectBtn": "Kiểm tra giá",

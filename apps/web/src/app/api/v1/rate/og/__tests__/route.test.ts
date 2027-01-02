@@ -41,6 +41,7 @@ type StubRow = Record<string, unknown> & { id: string; slug: string };
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 let stubMasters: StubRow[] = [];
+let stubItems: Array<Record<string, unknown>> = [];
 let stubCategories: Array<{ id: string; slug: string }> = [];
 let stubTrustOffers: Array<Record<string, unknown>> = [];
 let stubProducts: Array<Record<string, unknown>> = [];
@@ -86,12 +87,34 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     unexpectedExternalUrls.push(rawUrl);
     throw new Error(`Unexpected external fetch during OG test: ${rawUrl}`);
   }
-  if (parsed.pathname === '/rest/v1/master_products') {
-    const wanted = parseSlugFilter(parsed.searchParams.get('slug'));
+  if (parsed.pathname === '/rest/v1/items') {
+    const wantedSlug = parseSlugFilter(parsed.searchParams.get('slug'));
+    const wantedId = parseSlugFilter(parsed.searchParams.get('id'));
     return jsonRes(
-      wanted
-        ? stubMasters.filter((row) => wanted.includes(row.slug))
-        : stubMasters
+      stubItems.filter((row) => {
+        if (wantedSlug && !wantedSlug.includes(String(row.slug ?? ''))) {
+          return false;
+        }
+        if (wantedId && !wantedId.includes(String(row.id ?? ''))) {
+          return false;
+        }
+        return true;
+      })
+    );
+  }
+  if (parsed.pathname === '/rest/v1/master_products') {
+    const offset = Number(parsed.searchParams.get('offset') ?? 0);
+    if (offset > 0) return jsonRes([]);
+    const wanted = parseSlugFilter(parsed.searchParams.get('slug'));
+    const wantedItem = parseSlugFilter(parsed.searchParams.get('item_id'));
+    return jsonRes(
+      stubMasters.filter((row) => {
+        if (wanted && !wanted.includes(row.slug)) return false;
+        if (wantedItem && !wantedItem.includes(String(row.item_id ?? ''))) {
+          return false;
+        }
+        return true;
+      })
     );
   }
   if (parsed.pathname === '/rest/v1/categories') {
@@ -2356,6 +2379,218 @@ async function main() {
     );
   } finally {
     resetBusinessesTestOverrides();
+  }
+
+  // DOS/Rate#7245: Bank-savings OG item picks the nearest fresh term when the
+  // 12-month offer is older than 14 days, and falls back to stored-price pick
+  // only when no fresh variant exists.
+  {
+    const { defaultResolveProductTruthCard } = await import('../route');
+    const prevMasters = stubMasters;
+    const prevItems = stubItems;
+    const prevCategories = stubCategories;
+    const prevTrustOffers = stubTrustOffers;
+    const prevProducts = stubProducts;
+    const catId = '00000000-0000-4000-8000-000000007245';
+    const freshItemId = '00000000-0000-4000-8000-000000007246';
+    const staleItemId = '00000000-0000-4000-8000-000000007247';
+    const v12FreshTestId = '00000000-0000-4000-8000-000000007248';
+    const v6FreshTestId = '00000000-0000-4000-8000-000000007249';
+    const v12AllStaleId = '00000000-0000-4000-8000-000000007250';
+    const v6AllStaleId = '00000000-0000-4000-8000-000000007251';
+    const nowMs = Date.now();
+    const staleIso = new Date(nowMs - 20 * 24 * 60 * 60 * 1000).toISOString();
+    const freshIso = new Date(nowMs - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    stubCategories = [...prevCategories, { id: catId, slug: 'bank-savings' }];
+    stubItems = [
+      {
+        id: freshItemId,
+        item_key: 'og_7245_fresh_fallback_bank',
+        slug: 'og-7245-fresh-fallback-bank',
+        name: 'OG7245 Savings VND 12 tháng',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        status: 'published',
+        default_variant_id: v12FreshTestId,
+        price_variant_count: 2,
+      },
+      {
+        id: staleItemId,
+        item_key: 'og_7245_all_stale_bank',
+        slug: 'og-7245-all-stale-bank',
+        name: 'OG7245 All Stale Savings VND',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        status: 'published',
+        default_variant_id: v12AllStaleId,
+        price_variant_count: 2,
+      },
+    ];
+    stubMasters = [
+      ...prevMasters,
+      makeMasterRow({
+        id: v12FreshTestId,
+        item_id: freshItemId,
+        slug: 'og-7245-fresh-fallback-12m',
+        name: 'OG7245 Savings 12 tháng',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        variant_key: '12-thang',
+        variant_name: '12 tháng',
+        min_price: 5.9,
+        max_price: 6.1,
+        merchant_count: 1,
+        metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+        specifications: {
+          custom_fields: { tenor_months: 12, tenor_label: '12 tháng' },
+        },
+      }),
+      makeMasterRow({
+        id: v6FreshTestId,
+        item_id: freshItemId,
+        slug: 'og-7245-fresh-fallback-6m',
+        name: 'OG7245 Savings 6 tháng',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        variant_key: '6-thang',
+        variant_name: '6 tháng',
+        min_price: 5.1,
+        max_price: 5.3,
+        merchant_count: 1,
+        metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+        specifications: {
+          custom_fields: { tenor_months: 6, tenor_label: '6 tháng' },
+        },
+      }),
+      makeMasterRow({
+        id: v12AllStaleId,
+        item_id: staleItemId,
+        slug: 'og-7245-all-stale-12m',
+        name: 'OG7245 All Stale Savings 12 tháng',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        variant_key: '12-thang',
+        variant_name: '12 tháng',
+        min_price: 5.8,
+        max_price: 6.0,
+        merchant_count: 1,
+        metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+        specifications: {
+          custom_fields: { tenor_months: 12, tenor_label: '12 tháng' },
+        },
+      }),
+      makeMasterRow({
+        id: v6AllStaleId,
+        item_id: staleItemId,
+        slug: 'og-7245-all-stale-6m',
+        name: 'OG7245 All Stale Savings 6 tháng',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        variant_key: '6-thang',
+        variant_name: '6 tháng',
+        min_price: 4.9,
+        max_price: 5.1,
+        merchant_count: 1,
+        metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+        specifications: {
+          custom_fields: { tenor_months: 6, tenor_label: '6 tháng' },
+        },
+      }),
+    ];
+    const savingsOffers = [
+      {
+        id: 'offer-7245-12m-stale',
+        cluster_id: v12FreshTestId,
+        merchant_id: 'merchant-og-7245',
+        platform: 'bank_direct',
+        availability: 'in_stock',
+        currency: 'PCT',
+        price_current: 5.9,
+        last_crawled_at: staleIso,
+      },
+      {
+        id: 'offer-7245-6m-fresh',
+        cluster_id: v6FreshTestId,
+        merchant_id: 'merchant-og-7245',
+        platform: 'bank_direct',
+        availability: 'in_stock',
+        currency: 'PCT',
+        price_current: 5.1,
+        last_crawled_at: freshIso,
+      },
+      {
+        id: 'offer-7245-all-stale-12m',
+        cluster_id: v12AllStaleId,
+        merchant_id: 'merchant-og-7245',
+        platform: 'bank_direct',
+        availability: 'in_stock',
+        currency: 'PCT',
+        price_current: 5.8,
+        last_crawled_at: staleIso,
+      },
+      {
+        id: 'offer-7245-all-stale-6m',
+        cluster_id: v6AllStaleId,
+        merchant_id: 'merchant-og-7245',
+        platform: 'bank_direct',
+        availability: 'in_stock',
+        currency: 'PCT',
+        price_current: 4.9,
+        last_crawled_at: staleIso,
+      },
+    ];
+    stubTrustOffers = [...prevTrustOffers, ...savingsOffers];
+    stubProducts = [...prevProducts, ...savingsOffers];
+
+    try {
+      const freshCard = await defaultResolveProductTruthCard(
+        'og-7245-fresh-fallback-bank',
+        null,
+        'vi'
+      );
+      assert.ok(freshCard, 'fresh savings item OG card should resolve');
+      assert.equal(freshCard.currency, 'PCT');
+      assert.equal(
+        freshCard.minPriceVnd,
+        5.1,
+        'stale 12-month offer (>14 days) should fall back to the fresh 6-month rate'
+      );
+      assert.equal(
+        freshCard.name.includes('6 tháng'),
+        true,
+        `expected OG card name to match picked 6-month term, got: ${freshCard.name}`
+      );
+      assert.equal(
+        freshCard.name.includes('12 tháng'),
+        false,
+        `stale 12-month term must not remain in OG card name, got: ${freshCard.name}`
+      );
+
+      const allStaleCard = await defaultResolveProductTruthCard(
+        'og-7245-all-stale-bank',
+        null,
+        'vi'
+      );
+      assert.ok(allStaleCard, 'all-stale savings item OG card should resolve');
+      assert.equal(
+        allStaleCard.name.includes('12 tháng'),
+        true,
+        `when no fresh variant exists, fallback keeps stored-price 12-month pick, got: ${allStaleCard.name}`
+      );
+    } finally {
+      stubMasters = prevMasters;
+      stubItems = prevItems;
+      stubCategories = prevCategories;
+      stubTrustOffers = prevTrustOffers;
+      stubProducts = prevProducts;
+    }
   }
 
   assert.deepEqual(

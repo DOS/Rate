@@ -20,6 +20,7 @@ import {
   isBankSavingsRow,
   pickSavingsReferenceRow,
   savingsItemName,
+  savingsTermMonths,
 } from '@/lib/savings-term';
 import { isValidOgSlug, parseOgVersusPair } from '@/lib/seo';
 import {
@@ -889,6 +890,55 @@ const readItemSizeFromCache = async (variant: RateItemVariant) => {
   return { product, offers: await getCachedMasterProductOffers(product.id) };
 };
 
+/**
+ * Picks the bank-savings term whose product backs the OG card using fresh
+ * rates (DOS/Rate#7245), matching the product page title and hero when the
+ * 12-month offer is older than 14 days while another term is fresh. Falls
+ * back to the stored-price pick only when no fresh variant exists.
+ */
+async function pickSavingsItemVariantProduct(
+  variants: readonly RateItemVariant[],
+  defaultId: string | null | undefined,
+  readSize: (
+    variant: RateItemVariant
+  ) => ReturnType<typeof readItemSizeFromCache>
+) {
+  const dense = collectDenseArrayItems<RateItemVariant>(variants);
+  const loaded = await Promise.all(
+    dense.map(async (variant) => {
+      try {
+        const size = await readSize(variant);
+        return size
+          ? { variant, product: size.product, offers: size.offers }
+          : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  const sizes: Array<NonNullable<(typeof loaded)[number]>> = [];
+  for (let i = 0; i < loaded.length; i += 1) {
+    const entry = loaded[i];
+    if (entry) appendItem(sizes, entry);
+  }
+  const freshPick = pickSavingsReferenceRow(
+    sizes,
+    (size) =>
+      freshMarketStats(productMarketStats(size.product), size.offers).minPrice,
+    (size) => savingsTermMonths(size.product)
+  );
+  if (freshPick) return freshPick.product;
+  const fallbackVar = pickDefaultItemVariant(dense, defaultId, true);
+  if (!fallbackVar) return null;
+  const loadedFallback = sizes.find(
+    (entry) => entry.variant.slug === fallbackVar.slug
+  );
+  return (
+    loadedFallback?.product ??
+    (await getCachedMasterProductBySlug(fallbackVar.slug))
+  );
+}
+
 async function defaultResolveProductTruthCardWithStatus(
   slug: string,
   variantKey?: string | null,
@@ -967,24 +1017,39 @@ async function defaultResolveProductTruthCardWithStatus(
           displaySlug = sanitizeLoneSurrogates(product.slug);
         }
       } else {
-        const picked = pickDefaultItemVariant(
-          variants,
-          resolution.item.default_variant_id,
-          await isSavingsItem(resolution.item)
-        );
-        if (picked) {
-          product = await getCachedMasterProductBySlug(picked.slug);
+        const isSavings = await isSavingsItem(resolution.item);
+        if (isSavings) {
+          product = await pickSavingsItemVariantProduct(
+            variants,
+            resolution.item.default_variant_id,
+            readItemSize
+          );
           if (product) {
             displaySlug = sanitizeLoneSurrogates(resolution.item.slug);
             displayNameOverride = resolution.item.name
               ? sanitizeLoneSurrogates(resolution.item.name)
               : null;
-            // A savings card quotes the named term's own rate.
-            if (variants.length > 1 && !isBankSavingsRow(product)) {
-              itemGroupStats = await freshItemGroupStats(
-                variants,
-                readItemSize
-              );
+          }
+        } else {
+          const picked = pickDefaultItemVariant(
+            variants,
+            resolution.item.default_variant_id,
+            false
+          );
+          if (picked) {
+            product = await getCachedMasterProductBySlug(picked.slug);
+            if (product) {
+              displaySlug = sanitizeLoneSurrogates(resolution.item.slug);
+              displayNameOverride = resolution.item.name
+                ? sanitizeLoneSurrogates(resolution.item.name)
+                : null;
+              // A savings card quotes the named term's own rate.
+              if (variants.length > 1 && !isBankSavingsRow(product)) {
+                itemGroupStats = await freshItemGroupStats(
+                  variants,
+                  readItemSize
+                );
+              }
             }
           }
         }
@@ -998,13 +1063,13 @@ async function defaultResolveProductTruthCardWithStatus(
         const variants = collectDenseArrayItems<RateItemVariant>(
           await getCachedItemVariants(resolution.item)
         );
-        const fallbackVar = pickDefaultItemVariant(
-          variants,
-          resolution.item.default_variant_id,
-          await isSavingsItem(resolution.item)
-        );
-        if (fallbackVar) {
-          product = await getCachedMasterProductBySlug(fallbackVar.slug);
+        const isSavings = await isSavingsItem(resolution.item);
+        if (isSavings) {
+          product = await pickSavingsItemVariantProduct(
+            variants,
+            resolution.item.default_variant_id,
+            readItemSize
+          );
           if (product) {
             displaySlug = sanitizeLoneSurrogates(
               resolution.item.slug || product.slug
@@ -1012,12 +1077,29 @@ async function defaultResolveProductTruthCardWithStatus(
             displayNameOverride = resolution.item.name
               ? sanitizeLoneSurrogates(resolution.item.name)
               : null;
-            // A savings card quotes the named term's own rate.
-            if (variants.length > 1 && !isBankSavingsRow(product)) {
-              itemGroupStats = await freshItemGroupStats(
-                variants,
-                readItemSize
+          }
+        } else {
+          const fallbackVar = pickDefaultItemVariant(
+            variants,
+            resolution.item.default_variant_id,
+            false
+          );
+          if (fallbackVar) {
+            product = await getCachedMasterProductBySlug(fallbackVar.slug);
+            if (product) {
+              displaySlug = sanitizeLoneSurrogates(
+                resolution.item.slug || product.slug
               );
+              displayNameOverride = resolution.item.name
+                ? sanitizeLoneSurrogates(resolution.item.name)
+                : null;
+              // A savings card quotes the named term's own rate.
+              if (variants.length > 1 && !isBankSavingsRow(product)) {
+                itemGroupStats = await freshItemGroupStats(
+                  variants,
+                  readItemSize
+                );
+              }
             }
           }
         }
