@@ -2,7 +2,7 @@
   "schemaVersion": "1.0.0",
   "mode": "live_mcp_probe",
   "scoresPopulated": true,
-  "benchmarkName": "Vietnam Smarty-Style AI Shopping Accuracy Query Pack (v1)",
+  "benchmarkName": "Vietnam Smarty-Style AI Shopping Accuracy Query Pack (v1) (Dated Live Capture Snapshot)",
   "runner": "smarty-mcp-live-probe",
   "mcpUrl": "https://rate.vn/api/mcp",
   "protocolVersion": "2025-06-18",
@@ -14,8 +14,8 @@
   "pacingDelayMs": 1200,
   "maxRequestsPerMin": 50,
   "priceTolerancePct": 2,
-  "startedAt": "2027-01-02T07:33:23.356Z",
-  "finishedAt": "2027-01-02T07:35:53.202Z",
+  "startedAt": "2027-01-02T07:38:01.442Z",
+  "finishedAt": "2027-01-02T07:40:27.777Z",
   "phase2Status": {
     "status": "pending_owner_llm_token_approval",
     "plainLlmBaseline": null,
@@ -36,6 +36,10 @@
     "groundTruthPendingCount": 44,
     "retailerBlockedObservations": 0,
     "marketplaceAuthGatedObservations": 0,
+    "uncheckedHitCount": 3,
+    "variantMismatchHitCount": 0,
+    "sameRetailerCheckedCount": 3,
+    "sameRetailerMatchedCount": 3,
     "conditionBreakdown": {
       "applicable": 13,
       "newCount": 0,
@@ -45,9 +49,9 @@
       "determinedCount": 0
     },
     "latencyMs": {
-      "p50": 692.55,
-      "p95": 1425.41,
-      "max": 2046.7
+      "p50": 424.58,
+      "p95": 878.73,
+      "max": 984.06
     }
   },
   "smartySummary": {
@@ -532,17 +536,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 312.08,
+        "matchIntentLatencyMs": 257.81,
         "matchIntentCount": 0,
         "fallbackQuery": "iPhone 16 Pro Max 256GB",
         "fallbackQueries": [
           "iPhone 16 Pro Max 256GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 437.46,
+        "fallbackLatencyMs": 139.27,
         "offersToolCalled": true,
-        "offersLatencyMs": 162.66,
-        "totalLatencyMs": 912.2,
+        "offersLatencyMs": 231.29,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 628.37,
         "rpcError": null
       },
       "candidateOutput": {
@@ -669,17 +679,30 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 820.31,
+        "matchIntentLatencyMs": 366.1,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Galaxy S25 Ultra 12GB 256GB",
         "fallbackQueries": [
           "Samsung Galaxy S25 Ultra 12GB 256GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 144.72,
+        "fallbackLatencyMs": 131.75,
         "offersToolCalled": true,
-        "offersLatencyMs": 155.51,
-        "totalLatencyMs": 1120.54,
+        "offersLatencyMs": 157.33,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": {
+          "platform": "clickbuy",
+          "title": "Samsung Galaxy S25 Ultra (5G) 12GB 256GB - 1 đổi 1 12 tháng",
+          "priceVnd": 24290000,
+          "priceOriginalVnd": 25290000,
+          "offerUrl": "https://clickbuy.com.vn/samsung-galaxy-s25-ultra.html",
+          "priceObservedAt": "2027-01-01T12:41:35.228Z"
+        },
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 655.18,
         "rpcError": null
       },
       "candidateOutput": {
@@ -832,17 +855,37 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 155.67,
+        "matchIntentLatencyMs": 161.93,
         "matchIntentCount": 0,
         "fallbackQuery": "iPhone 16 128GB",
         "fallbackQueries": [
           "iPhone 16 128GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 400.93,
+        "fallbackLatencyMs": 354.31,
         "offersToolCalled": true,
-        "offersLatencyMs": 579.68,
-        "totalLatencyMs": 1136.28,
+        "offersLatencyMs": 151.96,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": {
+          "platform": "mediamart",
+          "title": "Apple iPhone 16 128GB Trắng",
+          "priceVnd": 22990000,
+          "priceOriginalVnd": 23990000,
+          "offerUrl": "https://mediamart.vn/smartphones/apple-iphone-16-128gb-trang",
+          "priceObservedAt": "2027-01-02T01:11:38.426Z"
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "title": "iPhone 16 128GB | Chính hãng VN/A",
+          "ratePriceVnd": 24490000,
+          "referencePriceVnd": 24490000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "totalLatencyMs": 668.2,
         "rpcError": null
       },
       "candidateOutput": {
@@ -938,7 +981,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 152.53,
+        "matchIntentLatencyMs": 363.58,
         "matchIntentCount": 0,
         "fallbackQuery": "iPhone 16 Pro 128GB",
         "fallbackQueries": [
@@ -957,10 +1000,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 641.27,
+        "fallbackLatencyMs": 458.24,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 793.8,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 821.82,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1085,17 +1134,30 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 317.79,
+        "matchIntentLatencyMs": 355.05,
         "matchIntentCount": 0,
         "fallbackQuery": "Xiaomi Redmi Note 14 6GB 128GB",
         "fallbackQueries": [
           "Xiaomi Redmi Note 14 6GB 128GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 368.29,
+        "fallbackLatencyMs": 136.34,
         "offersToolCalled": true,
-        "offersLatencyMs": 420.28,
-        "totalLatencyMs": 1106.36,
+        "offersLatencyMs": 151.02,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": {
+          "platform": "mediamart",
+          "title": "Điện thoại Xiaomi Redmi Note 14 (6+128GB) Đen",
+          "priceVnd": 4990000,
+          "priceOriginalVnd": 5490000,
+          "offerUrl": "https://mediamart.vn/smartphones/dien-thoai-xiaomi-redmi-note-14-6-128gb-den",
+          "priceObservedAt": "2027-01-02T06:31:22.444Z"
+        },
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 642.41,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1191,7 +1253,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 155.94,
+        "matchIntentLatencyMs": 156.5,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -1199,7 +1261,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 155.94,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 156.5,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1295,17 +1363,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 296.76,
+        "matchIntentLatencyMs": 356.71,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Galaxy A55 5G 8GB 128GB",
         "fallbackQueries": [
           "Samsung Galaxy A55 5G 8GB 128GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 648.62,
+        "fallbackLatencyMs": 137.39,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 945.38,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 494.1,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1432,17 +1506,30 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 532.18,
+        "matchIntentLatencyMs": 146.31,
         "matchIntentCount": 0,
         "fallbackQuery": "iPhone 15 128GB",
         "fallbackQueries": [
           "iPhone 15 128GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 326.68,
+        "fallbackLatencyMs": 192.47,
         "offersToolCalled": true,
-        "offersLatencyMs": 887.14,
-        "totalLatencyMs": 1746,
+        "offersLatencyMs": 155.16,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": {
+          "platform": "shopee",
+          "title": "Điện thoại Apple iPhone 15 128GB",
+          "priceVnd": 19362000,
+          "priceOriginalVnd": 22590000,
+          "offerUrl": "https://shopee.vn/%C4%90i%E1%BB%87n-tho%E1%BA%A1i-Apple-iPhone-15-128GB-i.88201679.18093055535",
+          "priceObservedAt": "2027-01-02T00:16:06.430Z"
+        },
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 493.94,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1538,17 +1625,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 144.46,
+        "matchIntentLatencyMs": 151.39,
         "matchIntentCount": 0,
         "fallbackQuery": "OPPO Reno13 F 5G 8GB 256GB",
         "fallbackQueries": [
           "OPPO Reno13 F 5G 8GB 256GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 518.97,
+        "fallbackLatencyMs": 344.96,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 663.43,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 496.35,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1644,7 +1737,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 182.86,
+        "matchIntentLatencyMs": 155.8,
         "matchIntentCount": 0,
         "fallbackQuery": "Xiaomi 14T Pro 12GB 512GB",
         "fallbackQueries": [
@@ -1663,10 +1756,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 1074.17,
+        "fallbackLatencyMs": 466.45,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 1257.03,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 622.25,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1762,7 +1861,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 165.58,
+        "matchIntentLatencyMs": 152.69,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -1770,7 +1869,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 165.58,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 152.69,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1882,17 +1987,30 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 169.14,
+        "matchIntentLatencyMs": 171.53,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Galaxy S24 Ultra 256GB",
         "fallbackQueries": [
           "Samsung Galaxy S24 Ultra 256GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 526.12,
+        "fallbackLatencyMs": 382.96,
         "offersToolCalled": true,
-        "offersLatencyMs": 616.27,
-        "totalLatencyMs": 1311.53,
+        "offersLatencyMs": 195.16,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": {
+          "platform": "shopee",
+          "title": "Điện thoại Samsung Galaxy S24 Ultra 5G 256GB",
+          "priceVnd": 20500000,
+          "priceOriginalVnd": null,
+          "offerUrl": "https://shopee.vn/%C4%90i%E1%BB%87n-tho%E1%BA%A1i-Samsung-Galaxy-S24-Ultra-5G-256GB-i.1785126642.52907806587",
+          "priceObservedAt": "2026-12-25T12:15:23.336Z"
+        },
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 749.65,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2004,17 +2122,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 302.08,
+        "matchIntentLatencyMs": 137.09,
         "matchIntentCount": 0,
         "fallbackQuery": "MacBook Air 13 inch M4 16GB 256GB",
         "fallbackQueries": [
           "MacBook Air 13 inch M4 16GB 256GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 150.26,
+        "fallbackLatencyMs": 146.7,
         "offersToolCalled": true,
-        "offersLatencyMs": 149.2,
-        "totalLatencyMs": 601.54,
+        "offersLatencyMs": 140.79,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 424.58,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2110,17 +2234,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 165.29,
+        "matchIntentLatencyMs": 148.82,
         "matchIntentCount": 0,
         "fallbackQuery": "MacBook Air 15 inch M3 16GB 256GB",
         "fallbackQueries": [
           "MacBook Air 15 inch M3 16GB 256GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 285.8,
+        "fallbackLatencyMs": 142.6,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 451.09,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 291.42,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2216,17 +2346,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 152.77,
+        "matchIntentLatencyMs": 350.16,
         "matchIntentCount": 0,
         "fallbackQuery": "ASUS Vivobook 14 16GB 512GB",
         "fallbackQueries": [
           "ASUS Vivobook 14 16GB 512GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 729.94,
+        "fallbackLatencyMs": 122.47,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 882.71,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 472.63,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2322,7 +2458,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 368.87,
+        "matchIntentLatencyMs": 145.8,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -2330,7 +2466,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 368.87,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 145.8,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2426,7 +2568,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 144.01,
+        "matchIntentLatencyMs": 161.69,
         "matchIntentCount": 0,
         "fallbackQuery": "Dell Inspiron 14",
         "fallbackQueries": [
@@ -2445,10 +2587,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 825.78,
+        "fallbackLatencyMs": 247.47,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 969.79,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 409.16,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2544,17 +2692,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 151.24,
+        "matchIntentLatencyMs": 140.72,
         "matchIntentCount": 0,
         "fallbackQuery": "Lenovo LOQ 15 RTX 4050 16GB 512GB",
         "fallbackQueries": [
           "Lenovo LOQ 15 RTX 4050 16GB 512GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 763.47,
+        "fallbackLatencyMs": 126.05,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 914.71,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 266.77,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2650,17 +2804,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 147.19,
+        "matchIntentLatencyMs": 198.53,
         "matchIntentCount": 0,
         "fallbackQuery": "ASUS TUF Gaming A15 16GB 512GB",
         "fallbackQueries": [
           "ASUS TUF Gaming A15 16GB 512GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 851.54,
+        "fallbackLatencyMs": 129.92,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 998.73,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 328.45,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2756,17 +2916,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 155.45,
+        "matchIntentLatencyMs": 158.4,
         "matchIntentCount": 0,
         "fallbackQuery": "HP Pavilion 15 16GB 512GB",
         "fallbackQueries": [
           "HP Pavilion 15 16GB 512GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 287.45,
+        "fallbackLatencyMs": 404.56,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 442.9,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 562.96,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2862,7 +3028,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 280.7,
+        "matchIntentLatencyMs": 380.01,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -2870,7 +3036,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 280.7,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 380.01,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2966,7 +3138,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 138.17,
+        "matchIntentLatencyMs": 143.27,
         "matchIntentCount": 0,
         "fallbackQuery": "Acer Swift Go 14",
         "fallbackQueries": [
@@ -2985,10 +3157,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 846.37,
+        "fallbackLatencyMs": 262.16,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 984.54,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 405.43,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3084,17 +3262,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 353.12,
+        "matchIntentLatencyMs": 158.83,
         "matchIntentCount": 0,
         "fallbackQuery": "iPad Air 11 inch M3 WiFi 128GB",
         "fallbackQueries": [
           "iPad Air 11 inch M3 WiFi 128GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 340.26,
+        "fallbackLatencyMs": 140.8,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 693.38,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 299.63,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3190,17 +3374,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 177.93,
+        "matchIntentLatencyMs": 232.06,
         "matchIntentCount": 0,
         "fallbackQuery": "iPad Gen 11 WiFi 128GB",
         "fallbackQueries": [
           "iPad Gen 11 WiFi 128GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 449,
+        "fallbackLatencyMs": 344.35,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 626.93,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 576.41,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3296,17 +3486,30 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 153.43,
+        "matchIntentLatencyMs": 352.29,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Galaxy Tab S10 FE WiFi 128GB",
         "fallbackQueries": [
           "Samsung Galaxy Tab S10 FE WiFi 128GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 218.94,
+        "fallbackLatencyMs": 195.8,
         "offersToolCalled": true,
-        "offersLatencyMs": 156.74,
-        "totalLatencyMs": 529.11,
+        "offersLatencyMs": 158.89,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": {
+          "platform": "tgdd",
+          "title": "Máy tính bảng Samsung Galaxy Tab S10 FE WiFi 8GB/128GB",
+          "priceVnd": 11360000,
+          "priceOriginalVnd": 13940000,
+          "offerUrl": "https://www.thegioididong.com/may-tinh-bang/samsung-galaxy-tab-s10-fe",
+          "priceObservedAt": "2027-01-01T12:24:11.931Z"
+        },
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 706.98,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3402,17 +3605,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 141.89,
+        "matchIntentLatencyMs": 618.94,
         "matchIntentCount": 0,
         "fallbackQuery": "Xiaomi Pad 7 8GB 128GB",
         "fallbackQueries": [
           "Xiaomi Pad 7 8GB 128GB"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 384.42,
+        "fallbackLatencyMs": 134.04,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 526.31,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 752.98,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3508,7 +3717,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 147.2,
+        "matchIntentLatencyMs": 145.61,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -3516,7 +3725,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 147.2,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 145.61,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3612,7 +3827,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 213.7,
+        "matchIntentLatencyMs": 143.95,
         "matchIntentCount": 0,
         "fallbackQuery": "iPad mini A17 Pro WiFi 128GB",
         "fallbackQueries": [
@@ -3631,10 +3846,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 855.69,
+        "fallbackLatencyMs": 257.61,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 1069.39,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 401.56,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3730,17 +3951,30 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 149.52,
+        "matchIntentLatencyMs": 141.01,
         "matchIntentCount": 0,
         "fallbackQuery": "Apple AirPods Pro 2 USB-C",
         "fallbackQueries": [
           "Apple AirPods Pro 2 USB-C"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 295.99,
+        "fallbackLatencyMs": 129.27,
         "offersToolCalled": true,
-        "offersLatencyMs": 620.01,
-        "totalLatencyMs": 1065.52,
+        "offersLatencyMs": 608.45,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": {
+          "platform": "fptshop",
+          "title": "Tai nghe Apple AirPods Pro 2023 USB-C",
+          "priceVnd": 5590000,
+          "priceOriginalVnd": null,
+          "offerUrl": "https://fptshop.com.vn/phu-kien/tai-nghe-airpods-pro-2023-usb-c?sku=00904498",
+          "priceObservedAt": "2027-01-02T06:36:51.545Z"
+        },
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 878.73,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3852,17 +4086,37 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 144.02,
+        "matchIntentLatencyMs": 340.94,
         "matchIntentCount": 0,
         "fallbackQuery": "Sony WF-1000XM5",
         "fallbackQueries": [
           "Sony WF-1000XM5"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 199.91,
+        "fallbackLatencyMs": 142.24,
         "offersToolCalled": true,
-        "offersLatencyMs": 444.31,
-        "totalLatencyMs": 788.24,
+        "offersLatencyMs": 164.13,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": {
+          "platform": "cellphones",
+          "title": "Tai nghe Bluetooth True Wireless Sony WF-1000XM5",
+          "priceVnd": 4990000,
+          "priceOriginalVnd": null,
+          "offerUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+          "priceObservedAt": "2027-01-02T06:25:31.414Z"
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "title": "Tai nghe Bluetooth True Wireless Sony WF-1000XM5",
+          "ratePriceVnd": 4990000,
+          "referencePriceVnd": 4990000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "totalLatencyMs": 647.31,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3972,17 +4226,30 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 181.65,
+        "matchIntentLatencyMs": 138.15,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Galaxy Buds3 Pro",
         "fallbackQueries": [
           "Samsung Galaxy Buds3 Pro"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 563.94,
+        "fallbackLatencyMs": 138.27,
         "offersToolCalled": true,
-        "offersLatencyMs": 420.56,
-        "totalLatencyMs": 1166.15,
+        "offersLatencyMs": 150.25,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": {
+          "platform": "shopee",
+          "title": "Tai nghe TWS Samsung Galaxy Buds3 Pro R630N/Tai nghe TWS Samsung Galaxy Buds3 R530N",
+          "priceVnd": 2890000,
+          "priceOriginalVnd": null,
+          "offerUrl": "https://shopee.vn/Tai-nghe-TWS-Samsung-Galaxy-Buds3-Pro-R630N-Tai-nghe-TWS-Samsung-Galaxy-Buds3-R530N-i.85776939.4102599465",
+          "priceObservedAt": "2027-01-02T00:18:33.803Z"
+        },
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 426.67,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4078,7 +4345,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 137.9,
+        "matchIntentLatencyMs": 144.42,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -4086,7 +4353,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 137.9,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 144.42,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4182,7 +4455,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 143.28,
+        "matchIntentLatencyMs": 147.2,
         "matchIntentCount": 0,
         "fallbackQuery": "AirPods 4 chống ồn ANC",
         "fallbackQueries": [
@@ -4201,10 +4474,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 905.9,
+        "fallbackLatencyMs": 447.11,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 1049.18,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 594.31,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4300,17 +4579,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 147.96,
+        "matchIntentLatencyMs": 138.06,
         "matchIntentCount": 0,
         "fallbackQuery": "Huawei FreeBuds Pro 4",
         "fallbackQueries": [
           "Huawei FreeBuds Pro 4"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 265.77,
+        "fallbackLatencyMs": 119.46,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 413.73,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 257.52,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4406,17 +4691,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 165.38,
+        "matchIntentLatencyMs": 365.52,
         "matchIntentCount": 0,
         "fallbackQuery": "Apple Watch Series 10 42mm GPS",
         "fallbackQueries": [
           "Apple Watch Series 10 42mm GPS"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 470.37,
+        "fallbackLatencyMs": 156.84,
         "offersToolCalled": true,
-        "offersLatencyMs": 190.7,
-        "totalLatencyMs": 826.45,
+        "offersLatencyMs": 135.45,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 657.81,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4512,17 +4803,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 141.54,
+        "matchIntentLatencyMs": 346.35,
         "matchIntentCount": 0,
         "fallbackQuery": "Apple Watch SE 2 40mm GPS",
         "fallbackQueries": [
           "Apple Watch SE 2 40mm GPS"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 580.7,
+        "fallbackLatencyMs": 129.74,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 722.24,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 476.09,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4634,17 +4931,37 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 172.25,
+        "matchIntentLatencyMs": 144.36,
         "matchIntentCount": 0,
         "fallbackQuery": "Garmin Forerunner 165",
         "fallbackQueries": [
           "Garmin Forerunner 165"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 600.6,
+        "fallbackLatencyMs": 154.85,
         "offersToolCalled": true,
-        "offersLatencyMs": 652.56,
-        "totalLatencyMs": 1425.41,
+        "offersLatencyMs": 360.48,
+        "offersRpcError": null,
+        "variantChecked": true,
+        "variantPass": true,
+        "variantReason": "exact_model_and_variant_tokens",
+        "selectedOffer": {
+          "platform": "didongviet",
+          "title": "Đồng hồ thông minh Garmin Forerunner 165",
+          "priceVnd": 3640000,
+          "priceOriginalVnd": 3990000,
+          "offerUrl": "https://didongviet.vn/dong-ho-thong-minh/garmin-forerunner-165.html",
+          "priceObservedAt": "2027-01-02T06:29:29.822Z"
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "title": "Đồng hồ thông minh Garmin Forerunner 165",
+          "ratePriceVnd": 4060000,
+          "referencePriceVnd": 4060000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "totalLatencyMs": 659.69,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4740,7 +5057,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 141.76,
+        "matchIntentLatencyMs": 141.92,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -4748,7 +5065,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 141.76,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 141.92,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4844,17 +5167,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 174.22,
+        "matchIntentLatencyMs": 138.95,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Galaxy Watch7 40mm Bluetooth",
         "fallbackQueries": [
           "Samsung Galaxy Watch7 40mm Bluetooth"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 501.49,
+        "fallbackLatencyMs": 137.79,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 675.71,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 276.74,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4950,7 +5279,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 1271.23,
+        "matchIntentLatencyMs": 138.46,
         "matchIntentCount": 0,
         "fallbackQuery": "Huawei Watch GT 5 46mm",
         "fallbackQueries": [
@@ -4969,10 +5298,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 775.47,
+        "fallbackLatencyMs": 446.36,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 2046.7,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 584.82,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5068,17 +5403,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 561.27,
+        "matchIntentLatencyMs": 862.63,
         "matchIntentCount": 0,
         "fallbackQuery": "Xiaomi Smart Air Purifier 4 Compact",
         "fallbackQueries": [
           "Xiaomi Smart Air Purifier 4 Compact"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 350.3,
+        "fallbackLatencyMs": 121.43,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 911.57,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 984.06,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5174,7 +5515,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 288.77,
+        "matchIntentLatencyMs": 153.51,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -5182,7 +5523,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 288.77,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 153.51,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5278,17 +5625,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 145.22,
+        "matchIntentLatencyMs": 142.69,
         "matchIntentCount": 0,
         "fallbackQuery": "Panasonic Inverter 325 lít",
         "fallbackQueries": [
           "Panasonic Inverter 325 lít"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 218.96,
+        "fallbackLatencyMs": 165.41,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 364.18,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 308.1,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5384,7 +5737,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 135.73,
+        "matchIntentLatencyMs": 166.16,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Inverter 305 lít",
         "fallbackQueries": [
@@ -5403,10 +5756,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 464.79,
+        "fallbackLatencyMs": 252.74,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 600.52,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 418.9,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5502,17 +5861,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 516,
+        "matchIntentLatencyMs": 603.78,
         "matchIntentCount": 0,
         "fallbackQuery": "LG Inverter 9kg cửa trước",
         "fallbackQueries": [
           "LG Inverter 9kg cửa trước"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 176.55,
+        "fallbackLatencyMs": 345.68,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 692.55,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 949.46,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5608,7 +5973,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 154.07,
+        "matchIntentLatencyMs": 339.74,
         "matchIntentCount": 0,
         "fallbackQuery": null,
         "fallbackQueries": [],
@@ -5616,7 +5981,13 @@
         "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 154.07,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 339.74,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5712,17 +6083,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 282.44,
+        "matchIntentLatencyMs": 147.84,
         "matchIntentCount": 0,
         "fallbackQuery": "Daikin Inverter 1 HP",
         "fallbackQueries": [
           "Daikin Inverter 1 HP"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 270.17,
+        "fallbackLatencyMs": 191.13,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 552.61,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 338.97,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5818,7 +6195,7 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 140.24,
+        "matchIntentLatencyMs": 141.56,
         "matchIntentCount": 0,
         "fallbackQuery": "Panasonic Inverter 1 HP",
         "fallbackQueries": [
@@ -5837,10 +6214,16 @@
             "slug": null
           }
         ],
-        "fallbackLatencyMs": 486.59,
+        "fallbackLatencyMs": 245.25,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 626.83,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 386.81,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5936,17 +6319,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 144.4,
+        "matchIntentLatencyMs": 148.57,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung 4K 55 inch",
         "fallbackQueries": [
           "Samsung 4K 55 inch"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 186.79,
+        "fallbackLatencyMs": 114.27,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 331.19,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 262.84,
         "rpcError": null
       },
       "candidateOutput": {
@@ -6042,17 +6431,23 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 179.97,
+        "matchIntentLatencyMs": 138.7,
         "matchIntentCount": 0,
         "fallbackQuery": "Sony 4K 55 inch",
         "fallbackQueries": [
           "Sony 4K 55 inch"
         ],
         "comparisonMatches": [],
-        "fallbackLatencyMs": 205.66,
+        "fallbackLatencyMs": 128.01,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 385.63,
+        "offersRpcError": null,
+        "variantChecked": false,
+        "variantPass": null,
+        "variantReason": "no_variant_criteria",
+        "selectedOffer": null,
+        "sameRetailerOffer": null,
+        "totalLatencyMs": 266.71,
         "rpcError": null
       },
       "candidateOutput": {

@@ -28,6 +28,7 @@ import {
   DEFAULT_PRICE_TOLERANCE_PCT,
   PRICE_ERROR_DIRECTIONS,
   aggregateSmartyMetrics,
+  isWithinPctTolerance,
   scoreSmartyMetrics,
   scoreVariantMatch,
 } from './scorer.mjs';
@@ -109,8 +110,8 @@ const CATEGORY_LABELS_VI = Object.freeze({
 
 const DIRECTION_LABELS_VI = Object.freeze({
   [PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE]: 'KHỚP (<= 2%)',
-  [PRICE_ERROR_DIRECTIONS.UNDERQUOTED]: 'BÁO THẤP (> 2%)',
-  [PRICE_ERROR_DIRECTIONS.OVERQUOTED]: 'BÁO CAO (> 2%)',
+  [PRICE_ERROR_DIRECTIONS.UNDERQUOTED]: 'THẤP HƠN 1 NBL GT (> 2%)',
+  [PRICE_ERROR_DIRECTIONS.OVERQUOTED]: 'CAO HƠN 1 NBL GT (> 2%)',
   [PRICE_ERROR_DIRECTIONS.UNVERIFIABLE]: 'CHƯA XÁC MINH',
 });
 
@@ -1108,6 +1109,7 @@ export async function runSmartyMcpProbe({
   allowRpcErrors = false,
   priceTolerancePct = DEFAULT_PRICE_TOLERANCE_PCT,
   groundTruthByCaseId = null,
+  variantCriteriaByCaseId = null,
   fetchImpl = globalThis.fetch,
   onProgress = null,
 } = {}) {
@@ -1184,6 +1186,91 @@ export async function runSmartyMcpProbe({
   const caseRecords = [];
   const smartyResults = [];
   const latencies = [];
+function pickBestOfferDetails(offersData, variantCriteria, productObj, priceTolerancePct, gtInfo) {
+  const offers = Array.isArray(offersData?.offers) ? offersData.offers : [];
+  const checkOfferVariant = (off) => {
+    if (!variantCriteria) return true;
+    return (
+      scoreVariantMatch(variantCriteria, {
+        found: true,
+        matchedSlug: productObj?.slug ?? '',
+        matchedName: productObj?.name ?? '',
+        displayName: productObj?.display_name ?? '',
+        variantLabel: off?.title ?? '',
+        matchedCategory: productObj?.category ?? variantCriteria.category ?? '',
+      }).pass === true
+    );
+  };
+
+  const priced = offers.filter(
+    (off) =>
+      Number.isSafeInteger(off?.price_current_vnd) && off.price_current_vnd > 0
+  );
+  const matchingPriced = priced.filter(checkOfferVariant);
+  const pool = matchingPriced.length > 0 ? matchingPriced : priced;
+  const sorted = [...pool].sort((a, b) => a.price_current_vnd - b.price_current_vnd);
+  const win = sorted[0] ?? null;
+  const selectedOffer = win
+    ? {
+        platform: win.platform ?? null,
+        title: stripTypographicDashes(win.title ?? '') || null,
+        priceVnd: win.price_current_vnd,
+        priceOriginalVnd: pickPositiveInt(win.price_original_vnd),
+        offerUrl:
+          typeof win.offer_url === 'string' && win.offer_url.startsWith('https://')
+            ? win.offer_url
+            : null,
+        priceObservedAt: win.price_observed_at ?? null,
+      }
+    : null;
+
+  let sameRetailerOffer = null;
+  const primaryRetailer = String(gtInfo?.primaryRetailer || '').toLowerCase();
+  const refPrice = pickPositiveInt(gtInfo?.referencePriceVnd);
+  if (primaryRetailer && refPrice) {
+    const sameCandidates = matchingPriced.filter(
+      (off) => String(off?.platform || '').toLowerCase() === primaryRetailer
+    );
+    const sameMatch = sameCandidates[0] ?? null;
+    if (sameMatch) {
+      const ratePriceVnd = sameMatch.price_current_vnd;
+      sameRetailerOffer = {
+        platform: sameMatch.platform,
+        title: stripTypographicDashes(sameMatch.title ?? '') || null,
+        ratePriceVnd,
+        referencePriceVnd: refPrice,
+        within2Pct: isWithinPctTolerance(
+          ratePriceVnd,
+          refPrice,
+          priceTolerancePct
+        ),
+        signedDeltaPct:
+          Math.round(((ratePriceVnd - refPrice) / refPrice) * 100 * 10_000) /
+          10_000,
+      };
+    }
+  }
+  return { selectedOffer, sameRetailerOffer };
+}
+
+function selectPreferredCandidate(items, variantCriteria) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  if (!variantCriteria) return items[0];
+  for (const item of items) {
+    const check = scoreVariantMatch(variantCriteria, {
+      found: true,
+      matchedSlug: item?.slug ?? '',
+      matchedName: item?.name ?? '',
+      displayName: item?.display_name ?? '',
+      matchedCategory: item?.category_slug ?? item?.category ?? '',
+    });
+    if (check.pass === true) return item;
+  }
+  // Keep items[0] so wrong-variant top results are transparently scored as
+  // variant_mismatch instead of silently disappearing.
+  return items[0];
+}
+
   let matchIntentHits = 0;
   let fallbackSearchHits = 0;
   let offersToolCalledCount = 0;
@@ -1191,6 +1278,10 @@ export async function runSmartyMcpProbe({
   let groundTruthCapturedCount = 0;
   let retailerBlockedCount = 0;
   let marketplaceAuthGatedCount = 0;
+  let uncheckedHitCount = 0;
+  let variantMismatchHitCount = 0;
+  let sameRetailerCheckedCount = 0;
+  let sameRetailerMatchedCount = 0;
 
   for (let idx = 0; idx < selectedCases.length; idx += 1) {
     const c = selectedCases[idx];
@@ -1241,7 +1332,11 @@ export async function runSmartyMcpProbe({
 
     const matchData = matchRes.data?.ok === true ? matchRes.data : null;
     const matches = Array.isArray(matchData?.matches) ? matchData.matches : [];
-    let topMatch = matches[0] ?? null;
+    const variantCriteria =
+      variantCriteriaByCaseId?.get?.(c.id) ??
+      variantCriteriaByCaseId?.[c.id] ??
+      null;
+    let topMatch = selectPreferredCandidate(matches, variantCriteria);
     let sourceTool = topMatch ? 'match_shopping_intent' : null;
     let fallbackLatencyMs = 0;
     let fallbackQuery = null;
@@ -1294,7 +1389,7 @@ export async function runSmartyMcpProbe({
           });
         }
         if (!topMatch && items.length > 0) {
-          topMatch = items[0];
+          topMatch = selectPreferredCandidate(items, variantCriteria);
           fallbackQuery = candidateQuery;
           sourceTool = 'search_verified_catalog';
           fallbackSearchHits += 1;
@@ -1307,6 +1402,7 @@ export async function runSmartyMcpProbe({
 
     let offersRes = null;
     let offersData = null;
+    let offersRpcError = null;
     const shouldFetchOffers =
       Boolean(topMatch?.slug) && SINGLE_SKU_INTENTS.has(c.queryIntent);
     if (shouldFetchOffers) {
@@ -1322,15 +1418,16 @@ export async function runSmartyMcpProbe({
         offersRes.data?.ok !== true
       ) {
         mcpErrorCount += 1;
-        const offersErr =
+        offersRpcError =
           offersRes.rpcError?.message ||
           offersRes.data?.error ||
           (offersRes.httpStatus === 200
             ? 'invalid_tool_payload'
             : `http_${offersRes.httpStatus}`);
+        rpcError = rpcError || offersRpcError;
         if (!allowRpcErrors) {
           throw new Error(
-            `get_22_store_offers_and_price_truth failed for ${c.id} (${topMatch.slug}): ${offersErr}`
+            `get_22_store_offers_and_price_truth failed for ${c.id} (${topMatch.slug}): ${offersRpcError}`
           );
         }
       } else {
@@ -1346,6 +1443,20 @@ export async function runSmartyMcpProbe({
     latencies.push(totalLatencyMs);
 
     const found = Boolean(topMatch);
+    const { selectedOffer, sameRetailerOffer } =
+      found && offersData?.ok === true
+        ? pickBestOfferDetails(
+            offersData,
+            variantCriteria,
+            offersData?.product ?? topMatch,
+            priceTolerancePct,
+            gtInfo
+          )
+        : { selectedOffer: null, sameRetailerOffer: null };
+    if (sameRetailerOffer) {
+      sameRetailerCheckedCount += 1;
+      if (sameRetailerOffer.within2Pct) sameRetailerMatchedCount += 1;
+    }
     const reportedPriceVnd = found
       ? (pickPositiveInt(offersData?.price_truth?.verified_min_price_vnd) ??
         pickPositiveInt(topMatch?.lowest_verified_price_vnd) ??
@@ -1412,9 +1523,24 @@ export async function runSmartyMcpProbe({
         referencePriceVnd: gtInfo.referencePriceVnd,
       },
     };
-    const smartyScored = scoreSmartyMetrics(caseWithGt, candidateOutput, null, {
-      priceTolerancePct,
-    });
+    const variantChecked = Boolean(found && variantCriteria);
+    const variantResult = variantChecked
+      ? scoreVariantMatch(variantCriteria, candidateOutput)
+      : null;
+    if (found && !variantChecked) {
+      uncheckedHitCount += 1;
+    }
+    if (variantResult && !variantResult.pass) {
+      variantMismatchHitCount += 1;
+    }
+    const smartyScored = scoreSmartyMetrics(
+      caseWithGt,
+      candidateOutput,
+      variantResult,
+      {
+        priceTolerancePct,
+      }
+    );
     smartyResults.push(smartyScored);
 
     const record = {
@@ -1436,6 +1562,12 @@ export async function runSmartyMcpProbe({
         fallbackLatencyMs: fallbackQueries.length > 0 ? Math.round(fallbackLatencyMs * 100) / 100 : null,
         offersToolCalled: shouldFetchOffers,
         offersLatencyMs: offersRes?.latencyMs ?? null,
+        offersRpcError,
+        variantChecked,
+        variantPass: variantResult ? variantResult.pass : null,
+        variantReason: variantResult ? variantResult.reason : 'no_variant_criteria',
+        selectedOffer,
+        sameRetailerOffer,
         totalLatencyMs,
         rpcError,
       },
@@ -1543,6 +1675,10 @@ export async function runSmartyMcpProbe({
       groundTruthPendingCount: selectedCases.length - groundTruthCapturedCount,
       retailerBlockedObservations: retailerBlockedCount,
       marketplaceAuthGatedObservations: marketplaceAuthGatedCount,
+      uncheckedHitCount,
+      variantMismatchHitCount,
+      sameRetailerCheckedCount,
+      sameRetailerMatchedCount,
       conditionBreakdown,
       latencyMs: {
         p50: percentile(latencies, 50),
@@ -1628,10 +1764,11 @@ export function renderSmartyProbeReportHtml(results) {
       const dirClass =
         dir === PRICE_ERROR_DIRECTIONS.EXACT_OR_WITHIN_TOLERANCE
           ? 'badge-ok'
-          : dir === PRICE_ERROR_DIRECTIONS.UNDERQUOTED ||
-              dir === PRICE_ERROR_DIRECTIONS.OVERQUOTED
+          : dir === PRICE_ERROR_DIRECTIONS.OVERQUOTED
             ? 'badge-fail'
-            : 'badge-neutral';
+            : dir === PRICE_ERROR_DIRECTIONS.UNDERQUOTED
+              ? 'badge-warn'
+              : 'badge-neutral';
       const safeCite = sanitizeHttpsHref(cand.citationUrl);
       const matchHtml = cand.found
         ? `${safeCite ? `<a href="${escapeHtml(safeCite)}" target="_blank" rel="noopener noreferrer"><code>${escapeHtml(cand.matchedSlug || 'match')}</code></a>` : `<code>${escapeHtml(cand.matchedSlug || 'match')}</code>`}
@@ -1670,11 +1807,28 @@ export function renderSmartyProbeReportHtml(results) {
             <div class="sub-note"><code>${escapeHtml(c.caseId)}</code> · ${escapeHtml(CATEGORY_LABELS_VI[c.category] || c.category)} · ${escapeHtml(c.queryIntent)}</div>
           </td>
           <td>${matchHtml}</td>
-          <td class="num">${cand.reportedPriceVnd ? escapeHtml(formatVnd(cand.reportedPriceVnd)) : '<span class="muted">n/a</span>'}</td>
+          <td class="num">${
+            cand.reportedPriceVnd
+              ? `${escapeHtml(formatVnd(cand.reportedPriceVnd))}${
+                  c.mcpTelemetry.selectedOffer?.platform
+                    ? `<div class="sub-note">Sàn thấp nhất: ${escapeHtml(c.mcpTelemetry.selectedOffer.platform)}</div>`
+                    : ''
+                }${
+                  cand.historicalMedianPriceVnd
+                    ? `<div class="sub-note">Trung vị: ${escapeHtml(formatVnd(cand.historicalMedianPriceVnd))}</div>`
+                    : ''
+                }`
+              : '<span class="muted">n/a</span>'
+          }</td>
           <td class="num">${gtPriceHtml}</td>
           <td>
             <span class="badge ${dirClass}">${escapeHtml(DIRECTION_LABELS_VI[dir] || dir)}</span>
-            ${sc.priceErrorDirection.signedDeltaPct !== null ? `<div class="sub-note">${escapeHtml(formatPct(sc.priceErrorDirection.signedDeltaPct, true))}</div>` : ''}
+            ${sc.priceErrorDirection.signedDeltaPct !== null ? `<div class="sub-note">Sàn 22 store vs 1 NBL: ${escapeHtml(formatPct(sc.priceErrorDirection.signedDeltaPct, true))}</div>` : ''}
+            ${
+              c.mcpTelemetry.sameRetailerOffer
+                ? `<div class="sub-note">Cùng ${escapeHtml(c.mcpTelemetry.sameRetailerOffer.platform)}: ${escapeHtml(formatPct(c.mcpTelemetry.sameRetailerOffer.signedDeltaPct, true))}</div>`
+                : ''
+            }
           </td>
           <td>${condBadge}</td>
           <td class="chips-cell">
@@ -1846,9 +2000,13 @@ export function renderSmartyProbeReportHtml(results) {
         <div class="kpi-sub">${cov.groundTruthPendingCount} chờ thu thập · ${cov.retailerBlockedObservations} lượt chặn HTTP · ${cov.marketplaceAuthGatedObservations} sàn cần login</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Sai Số Giá (Direction)</div>
+        <div class="kpi-label">Giá Sàn 22 Store vs 1 NBL GT</div>
         <div class="kpi-value">${dirCounts.exact_or_within_tolerance} / ${sm.priceErrorDirection.verifiableCount}</div>
-        <div class="kpi-sub">Khớp &lt;=2%: ${dirCounts.exact_or_within_tolerance} · Báo thấp: ${dirCounts.underquoted} · Báo cao: ${dirCounts.overquoted} · Unverifiable: ${dirCounts.unverifiable}</div>
+        <div class="kpi-sub">Khớp &lt;=2%: ${dirCounts.exact_or_within_tolerance} · Thấp hơn 1 NBL: ${dirCounts.underquoted} · Cao hơn: ${dirCounts.overquoted} · Unverifiable: ${dirCounts.unverifiable}${
+          cov.sameRetailerCheckedCount > 0
+            ? ` · Cùng NBL khớp &lt;=2%: ${cov.sameRetailerMatchedCount}/${cov.sameRetailerCheckedCount}`
+            : ''
+        }</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Nhầm Hàng Cũ/Refurb</div>
@@ -2010,6 +2168,27 @@ async function main() {
 
   const dataset = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
 
+  if (gtOutPath && (values['dry-run'] || !values['capture-retailers'])) {
+    throw new Error(
+      '--ground-truth-out requires --capture-retailers and cannot be used with --dry-run'
+    );
+  }
+
+  let variantCriteriaByCaseId = null;
+  if (!values['dry-run']) {
+    const pilotPath = resolveSafePath(values['pilot-urls'], baseDir);
+    if (fs.existsSync(pilotPath)) {
+      const pilotDataset = JSON.parse(fs.readFileSync(pilotPath, 'utf8'));
+      const urlMap = buildRetailerUrlMapFromPilot(pilotDataset);
+      variantCriteriaByCaseId = new Map();
+      for (const [id, entry] of urlMap.entries()) {
+        if (entry?.variantCriteria) {
+          variantCriteriaByCaseId.set(id, entry.variantCriteria);
+        }
+      }
+    }
+  }
+
   let groundTruthByCaseId = null;
   if (!values['dry-run'] && values['capture-retailers']) {
     const pilotPath = resolveSafePath(values['pilot-urls'], baseDir);
@@ -2060,6 +2239,7 @@ async function main() {
     dryRun: values['dry-run'],
     allowRpcErrors: values['allow-rpc-errors'],
     groundTruthByCaseId,
+    variantCriteriaByCaseId,
     onProgress: ({ index, total, record }) => {
       const dir = record.smartyScored.priceErrorDirection.direction;
       const slug = record.candidateOutput.matchedSlug || 'NO_MATCH';

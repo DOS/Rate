@@ -714,3 +714,167 @@ test('HTTP 200 invalid JSON, empty RPC envelope, and missing ok:true are counted
     );
   }
 });
+
+test('wrong-variant MCP candidate fails variant check, offersRpcError is preserved, and CLI rejects invalid --ground-truth-out combos', async () => {
+  const dataset = {
+    benchmarkName: 'Variant And Offers Error Test',
+    cases: [
+      {
+        id: 'v-01',
+        category: 'smartphones',
+        query: 'iPhone 16 Pro Max 256GB',
+        queryIntent: 'price_history',
+        expectedCondition: 'new',
+        expectations: { priceHistoryContext: false, promoOrCoupon: false, cashbackOrEffectivePrice: false },
+      },
+      {
+        id: 'o-01',
+        category: 'smartphones',
+        query: 'Samsung Galaxy S25 Ultra 256GB',
+        queryIntent: 'promo_check',
+        expectedCondition: 'new',
+        expectations: { priceHistoryContext: false, promoOrCoupon: true, cashbackOrEffectivePrice: false },
+      },
+    ],
+  };
+
+  const gtMap = new Map([
+    [
+      'v-01',
+      {
+        groundTruthStatus: 'captured',
+        referencePriceVnd: 29_990_000,
+        primaryRetailer: 'cellphones',
+        primaryListingUrl: 'https://cellphones.com.vn/iphone-16-pro-max.html',
+        observedAt: '2027-01-02T07:00:00.000Z',
+        observations: [],
+      },
+    ],
+    [
+      'o-01',
+      {
+        groundTruthStatus: 'captured',
+        referencePriceVnd: 26_830_000,
+        primaryRetailer: 'cellphones',
+        primaryListingUrl: 'https://cellphones.com.vn/s25-ultra.html',
+        observedAt: '2027-01-02T07:00:00.000Z',
+        observations: [],
+      },
+    ],
+  ]);
+
+  const variantCriteriaByCaseId = new Map([
+    [
+      'v-01',
+      {
+        category: 'smartphones',
+        requiredModelTokens: ['iphone', '16', 'pro', 'max'],
+        requiredVariantTokens: ['256gb'],
+        forbiddenTokens: ['512gb', '1tb'],
+      },
+    ],
+  ]);
+
+  const mockFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { protocolVersion: '2025-06-18', serverInfo: { name: 'rate', version: '1.1.0' } },
+      });
+    }
+    if (body.params?.name === 'match_shopping_intent') {
+      const isV01 = body.params.arguments.query.includes('iPhone');
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          structuredContent: {
+            ok: true,
+            query: body.params.arguments.query,
+            matches: isV01
+              ? [
+                  {
+                    slug: 'apple-iphone-16-pro-max-512gb',
+                    name: 'iPhone 16 Pro Max 512GB',
+                    category_slug: 'smartphones',
+                    lowest_verified_price_vnd: 35_990_000,
+                  },
+                ]
+              : [
+                  {
+                    slug: 'samsung-galaxy-s25-ultra-256gb',
+                    name: 'Samsung Galaxy S25 Ultra 256GB',
+                    category_slug: 'smartphones',
+                    lowest_verified_price_vnd: 24_290_000,
+                  },
+                ],
+          },
+        },
+      });
+    }
+    if (body.params?.name === 'get_22_store_offers_and_price_truth') {
+      if (body.params.arguments.slug === 'samsung-galaxy-s25-ultra-256gb') {
+        return new Response('boom', { status: 503 });
+      }
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          structuredContent: {
+            ok: true,
+            product: { slug: 'apple-iphone-16-pro-max-512gb', name: 'iPhone 16 Pro Max 512GB' },
+            price_truth: { currency: 'VND', verified_min_price_vnd: 35_990_000 },
+            offers: [
+              {
+                platform: 'cellphones',
+                title: 'iPhone 16 Pro Max 512GB',
+                price_current_vnd: 35_990_000,
+              },
+            ],
+          },
+        },
+      });
+    }
+    throw new Error(`Unexpected RPC: ${body.method}`);
+  };
+
+  const res = await runSmartyMcpProbe({
+    dataset,
+    delayMs: 0,
+    enforcePacing: false,
+    allowRpcErrors: true,
+    groundTruthByCaseId: gtMap,
+    variantCriteriaByCaseId,
+    fetchImpl: mockFetch,
+  });
+
+  // v-01: wrong variant 512GB must NOT be price-scored as valid
+  assert.equal(res.coverage.variantMismatchHitCount, 1);
+  assert.equal(res.coverage.uncheckedHitCount, 1); // o-01 had no variantCriteria
+  assert.equal(res.cases[0].smartyScored.priceErrorDirection.direction, 'unverifiable');
+  assert.equal(res.cases[0].smartyScored.priceErrorDirection.reason, 'variant_mismatch');
+  assert.equal(res.cases[0].mcpTelemetry.selectedOffer.platform, 'cellphones');
+
+  // o-01: offers HTTP 503 must populate both offersRpcError and rpcError
+  assert.equal(res.cases[1].mcpTelemetry.offersRpcError, 'http_503');
+  assert.equal(res.cases[1].mcpTelemetry.rpcError, 'http_503');
+  assert.equal(res.coverage.mcpErrorCount, 1);
+
+  // CLI rejects --ground-truth-out without --capture-retailers or with --dry-run
+  assert.throws(() =>
+    execFileSync(
+      process.execPath,
+      [SCRIPT_PATH, '--cases', CASES_PATH, '--ground-truth-out', 'tmp-gt.json'],
+      { cwd: path.resolve(__dirname, '../../..'), encoding: 'utf8', stdio: 'pipe' }
+    )
+  );
+  assert.throws(() =>
+    execFileSync(
+      process.execPath,
+      [SCRIPT_PATH, '--cases', CASES_PATH, '--capture-retailers', '--dry-run', '--ground-truth-out', 'tmp-gt.json'],
+      { cwd: path.resolve(__dirname, '../../..'), encoding: 'utf8', stdio: 'pipe' }
+    )
+  );
+});

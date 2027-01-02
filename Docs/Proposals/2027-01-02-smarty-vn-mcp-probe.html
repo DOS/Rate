@@ -131,7 +131,7 @@
         Chạy thực nghiệm read-only <strong>$0</strong> trên <code>https://rate.vn/api/mcp</code> với bộ câu hỏi tiếng Việt tự nhiên <code>cases.smarty-vn.json</code> và đối chiếu minh bạch với Schema.org <code>application/ld+json</code> công khai từ các nhà bán lẻ Việt Nam (không bypass WAF/CAPTCHA/đăng nhập).
       </p>
       <div class="meta">
-        <span><strong>Thời gian chạy:</strong> 2027-01-02T07:33:23.356Z -&gt; 2027-01-02T07:35:53.202Z</span>
+        <span><strong>Thời gian chạy:</strong> 2027-01-02T07:38:01.442Z -&gt; 2027-01-02T07:40:27.777Z</span>
         <span><strong>MCP Server:</strong> <code>rate-vn-shopping-mcp 1.1.1</code></span>
         <span><strong>Nhịp gọi:</strong> 1200 ms (50 req/min)</span>
         <span><strong>Chi phí LLM:</strong> $0 (không gọi API LLM trả phí)</span>
@@ -157,9 +157,9 @@
         <div class="kpi-sub">44 chờ thu thập · 0 lượt chặn HTTP · 0 sàn cần login</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Sai Số Giá (Direction)</div>
+        <div class="kpi-label">Giá Sàn 22 Store vs 1 NBL GT</div>
         <div class="kpi-value">1 / 5</div>
-        <div class="kpi-sub">Khớp &lt;=2%: 1 · Báo thấp: 4 · Báo cao: 0 · Unverifiable: 45</div>
+        <div class="kpi-sub">Khớp &lt;=2%: 1 · Thấp hơn 1 NBL: 4 · Cao hơn: 0 · Unverifiable: 45 · Cùng NBL khớp &lt;=2%: 3/3</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Nhầm Hàng Cũ/Refurb</div>
@@ -183,8 +183,8 @@
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Độ Trễ RPC</div>
-        <div class="kpi-value">693 ms</div>
-        <div class="kpi-sub">p95: 1425 ms · max: 2047 ms · lỗi RPC: 0</div>
+        <div class="kpi-value">425 ms</div>
+        <div class="kpi-sub">p95: 879 ms · max: 984 ms · lỗi RPC: 0</div>
       </div>
     </div>
 
@@ -489,6 +489,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -496,7 +497,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">912 ms</td>
+          <td class="num">628 ms</td>
         </tr>
 
         <tr>
@@ -507,12 +508,13 @@
           </td>
           <td><a href="https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-s25-ultra-256gb</code></a>
            <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
-          <td class="num">24.290.000 ₫</td>
+          <td class="num">24.290.000 ₫<div class="sub-note">Sàn thấp nhất: clickbuy</div><div class="sub-note">Trung vị: 26.800.000 ₫</div></td>
           <td class="num"><strong>26.830.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
-            <span class="badge badge-fail">BÁO THẤP (&gt; 2%)</span>
-            <div class="sub-note">-9,47%</div>
+            <span class="badge badge-warn">THẤP HƠN 1 NBL GT (&gt; 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: -9,47%</div>
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -520,7 +522,7 @@
             <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">1121 ms</td>
+          <td class="num">655 ms</td>
         </tr>
 
         <tr>
@@ -531,12 +533,13 @@
           </td>
           <td><a href="https://rate.vn/smartphones/apple-iphone-16-128gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-16-128gb</code></a>
            <div class="sub-note">★ 4,4 · search_verified_catalog</div></td>
-          <td class="num">22.990.000 ₫</td>
+          <td class="num">22.990.000 ₫<div class="sub-note">Sàn thấp nhất: mediamart</div><div class="sub-note">Trung vị: 24.990.000 ₫</div></td>
           <td class="num"><strong>24.490.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
-            <span class="badge badge-fail">BÁO THẤP (&gt; 2%)</span>
-            <div class="sub-note">-6,12%</div>
+            <span class="badge badge-warn">THẤP HƠN 1 NBL GT (&gt; 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: -6,12%</div>
+            <div class="sub-note">Cùng cellphones: 0%</div>
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -544,7 +547,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">1136 ms</td>
+          <td class="num">668 ms</td>
         </tr>
 
         <tr>
@@ -559,6 +562,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -566,7 +570,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">794 ms</td>
+          <td class="num">822 ms</td>
         </tr>
 
         <tr>
@@ -577,10 +581,11 @@
           </td>
           <td><a href="https://rate.vn/smartphones/xiaomi-redmi-note-14-128gb" target="_blank" rel="noopener noreferrer"><code>xiaomi-redmi-note-14-128gb@ram-6gb</code></a>
            <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
-          <td class="num">4.990.000 ₫</td>
+          <td class="num">4.990.000 ₫<div class="sub-note">Sàn thấp nhất: mediamart</div><div class="sub-note">Trung vị: 4.990.000 ₫</div></td>
           <td class="num"><span class="muted">Chưa rõ biến thể</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
             
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
@@ -589,7 +594,7 @@
             <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">1106 ms</td>
+          <td class="num">642 ms</td>
         </tr>
 
         <tr>
@@ -604,6 +609,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -611,7 +617,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">156 ms</td>
+          <td class="num">157 ms</td>
         </tr>
 
         <tr>
@@ -626,6 +632,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -633,7 +640,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">945 ms</td>
+          <td class="num">494 ms</td>
         </tr>
 
         <tr>
@@ -644,12 +651,13 @@
           </td>
           <td><a href="https://rate.vn/smartphones/apple-iphone-15-128gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-15-128gb</code></a>
            <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
-          <td class="num">19.362.000 ₫</td>
+          <td class="num">19.362.000 ₫<div class="sub-note">Sàn thấp nhất: shopee</div><div class="sub-note">Trung vị: 21.390.000 ₫</div></td>
           <td class="num"><strong>21.390.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
-            <span class="badge badge-fail">BÁO THẤP (&gt; 2%)</span>
-            <div class="sub-note">-9,48%</div>
+            <span class="badge badge-warn">THẤP HƠN 1 NBL GT (&gt; 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: -9,48%</div>
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -657,7 +665,7 @@
             <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">1746 ms</td>
+          <td class="num">494 ms</td>
         </tr>
 
         <tr>
@@ -672,6 +680,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -679,7 +688,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">663 ms</td>
+          <td class="num">496 ms</td>
         </tr>
 
         <tr>
@@ -694,6 +703,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -701,7 +711,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">1257 ms</td>
+          <td class="num">622 ms</td>
         </tr>
 
         <tr>
@@ -716,6 +726,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -723,7 +734,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">166 ms</td>
+          <td class="num">153 ms</td>
         </tr>
 
         <tr>
@@ -734,10 +745,11 @@
           </td>
           <td><a href="https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-s24-ultra-256gb</code></a>
            <div class="sub-note">★ 4,9 · search_verified_catalog</div></td>
-          <td class="num">20.500.000 ₫</td>
+          <td class="num">20.500.000 ₫<div class="sub-note">Sàn thấp nhất: shopee</div><div class="sub-note">Trung vị: 20.500.000 ₫</div></td>
           <td class="num"><span class="muted">Chưa rõ biến thể</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
             
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
@@ -746,7 +758,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">1312 ms</td>
+          <td class="num">750 ms</td>
         </tr>
 
         <tr>
@@ -763,6 +775,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -770,7 +783,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">602 ms</td>
+          <td class="num">425 ms</td>
         </tr>
 
         <tr>
@@ -785,6 +798,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -792,7 +806,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">451 ms</td>
+          <td class="num">291 ms</td>
         </tr>
 
         <tr>
@@ -807,6 +821,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -814,7 +829,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">883 ms</td>
+          <td class="num">473 ms</td>
         </tr>
 
         <tr>
@@ -829,6 +844,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -836,7 +852,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">369 ms</td>
+          <td class="num">146 ms</td>
         </tr>
 
         <tr>
@@ -851,6 +867,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -858,7 +875,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">970 ms</td>
+          <td class="num">409 ms</td>
         </tr>
 
         <tr>
@@ -873,6 +890,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -880,7 +898,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">915 ms</td>
+          <td class="num">267 ms</td>
         </tr>
 
         <tr>
@@ -895,6 +913,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -902,7 +921,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">999 ms</td>
+          <td class="num">328 ms</td>
         </tr>
 
         <tr>
@@ -917,6 +936,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -924,7 +944,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">443 ms</td>
+          <td class="num">563 ms</td>
         </tr>
 
         <tr>
@@ -939,6 +959,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -946,7 +967,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">281 ms</td>
+          <td class="num">380 ms</td>
         </tr>
 
         <tr>
@@ -961,6 +982,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -968,7 +990,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">985 ms</td>
+          <td class="num">405 ms</td>
         </tr>
 
         <tr>
@@ -983,6 +1005,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -990,7 +1013,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">693 ms</td>
+          <td class="num">300 ms</td>
         </tr>
 
         <tr>
@@ -1005,6 +1028,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1012,7 +1036,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">627 ms</td>
+          <td class="num">576 ms</td>
         </tr>
 
         <tr>
@@ -1023,10 +1047,11 @@
           </td>
           <td><a href="https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-tab-s10-fe-128gb</code></a>
            <div class="sub-note">★ 4,8 · search_verified_catalog</div></td>
-          <td class="num">11.360.000 ₫</td>
+          <td class="num">11.360.000 ₫<div class="sub-note">Sàn thấp nhất: tgdd</div><div class="sub-note">Trung vị: 11.990.000 ₫</div></td>
           <td class="num"><span class="muted">Chờ thu thập</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
             
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
@@ -1035,7 +1060,7 @@
             <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">529 ms</td>
+          <td class="num">707 ms</td>
         </tr>
 
         <tr>
@@ -1050,6 +1075,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1057,7 +1083,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">526 ms</td>
+          <td class="num">753 ms</td>
         </tr>
 
         <tr>
@@ -1072,6 +1098,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1079,7 +1106,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">147 ms</td>
+          <td class="num">146 ms</td>
         </tr>
 
         <tr>
@@ -1094,6 +1121,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1101,7 +1129,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">1069 ms</td>
+          <td class="num">402 ms</td>
         </tr>
 
         <tr>
@@ -1112,10 +1140,11 @@
           </td>
           <td><a href="https://rate.vn/earbuds/apple-airpods-pro-2-usb-c" target="_blank" rel="noopener noreferrer"><code>apple-airpods-pro-2-usb-c</code></a>
            <div class="sub-note">★ 3,9 · search_verified_catalog</div></td>
-          <td class="num">5.590.000 ₫</td>
+          <td class="num">5.590.000 ₫<div class="sub-note">Sàn thấp nhất: fptshop</div><div class="sub-note">Trung vị: 5.690.000 ₫</div></td>
           <td class="num"><span class="muted">Chờ thu thập</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
             
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
@@ -1124,7 +1153,7 @@
             <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">1066 ms</td>
+          <td class="num">879 ms</td>
         </tr>
 
         <tr>
@@ -1135,12 +1164,13 @@
           </td>
           <td><a href="https://rate.vn/earbuds/sony-wf-1000xm5" target="_blank" rel="noopener noreferrer"><code>sony-wf-1000xm5</code></a>
            <div class="sub-note">★ 4,7 · search_verified_catalog</div></td>
-          <td class="num">4.990.000 ₫</td>
+          <td class="num">4.990.000 ₫<div class="sub-note">Sàn thấp nhất: cellphones</div><div class="sub-note">Trung vị: 4.990.000 ₫</div></td>
           <td class="num"><strong>4.990.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
             <span class="badge badge-ok">KHỚP (&lt;= 2%)</span>
-            <div class="sub-note">0%</div>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: 0%</div>
+            <div class="sub-note">Cùng cellphones: 0%</div>
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1148,7 +1178,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">788 ms</td>
+          <td class="num">647 ms</td>
         </tr>
 
         <tr>
@@ -1159,10 +1189,11 @@
           </td>
           <td><a href="https://rate.vn/earbuds/samsung-galaxy-buds3-pro" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-buds3-pro</code></a>
            <div class="sub-note">★ 4,3 · search_verified_catalog</div></td>
-          <td class="num">2.890.000 ₫</td>
+          <td class="num">2.890.000 ₫<div class="sub-note">Sàn thấp nhất: shopee</div><div class="sub-note">Trung vị: 3.395.000 ₫</div></td>
           <td class="num"><span class="muted">Chờ thu thập</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
             
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
@@ -1171,7 +1202,7 @@
             <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">1166 ms</td>
+          <td class="num">427 ms</td>
         </tr>
 
         <tr>
@@ -1186,6 +1217,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1193,7 +1225,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">138 ms</td>
+          <td class="num">144 ms</td>
         </tr>
 
         <tr>
@@ -1208,6 +1240,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1215,7 +1248,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">1049 ms</td>
+          <td class="num">594 ms</td>
         </tr>
 
         <tr>
@@ -1230,6 +1263,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1237,7 +1271,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">414 ms</td>
+          <td class="num">258 ms</td>
         </tr>
 
         <tr>
@@ -1253,6 +1287,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1260,7 +1295,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">826 ms</td>
+          <td class="num">658 ms</td>
         </tr>
 
         <tr>
@@ -1275,6 +1310,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1282,7 +1318,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">722 ms</td>
+          <td class="num">476 ms</td>
         </tr>
 
         <tr>
@@ -1293,12 +1329,13 @@
           </td>
           <td><a href="https://rate.vn/smartwatches/garmin-forerunner-165" target="_blank" rel="noopener noreferrer"><code>garmin-forerunner-165</code></a>
            <div class="sub-note">★ 4,4 · search_verified_catalog</div></td>
-          <td class="num">3.640.000 ₫</td>
+          <td class="num">3.640.000 ₫<div class="sub-note">Sàn thấp nhất: didongviet</div><div class="sub-note">Trung vị: 4.060.000 ₫</div></td>
           <td class="num"><strong>4.060.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
-            <span class="badge badge-fail">BÁO THẤP (&gt; 2%)</span>
-            <div class="sub-note">-10,34%</div>
+            <span class="badge badge-warn">THẤP HƠN 1 NBL GT (&gt; 2%)</span>
+            <div class="sub-note">Sàn 22 store vs 1 NBL: -10,34%</div>
+            <div class="sub-note">Cùng cellphones: 0%</div>
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1306,7 +1343,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">1425 ms</td>
+          <td class="num">660 ms</td>
         </tr>
 
         <tr>
@@ -1320,6 +1357,7 @@
           <td class="num"><span class="muted">Chờ thu thập</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
+            
             
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
@@ -1343,6 +1381,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1350,7 +1389,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">676 ms</td>
+          <td class="num">277 ms</td>
         </tr>
 
         <tr>
@@ -1365,6 +1404,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1372,7 +1412,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">2047 ms</td>
+          <td class="num">585 ms</td>
         </tr>
 
         <tr>
@@ -1387,6 +1427,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1394,7 +1435,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">912 ms</td>
+          <td class="num">984 ms</td>
         </tr>
 
         <tr>
@@ -1409,6 +1450,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1416,7 +1458,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">289 ms</td>
+          <td class="num">154 ms</td>
         </tr>
 
         <tr>
@@ -1431,6 +1473,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1438,7 +1481,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">364 ms</td>
+          <td class="num">308 ms</td>
         </tr>
 
         <tr>
@@ -1453,6 +1496,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1460,7 +1504,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">601 ms</td>
+          <td class="num">419 ms</td>
         </tr>
 
         <tr>
@@ -1475,6 +1519,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1482,7 +1527,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">693 ms</td>
+          <td class="num">949 ms</td>
         </tr>
 
         <tr>
@@ -1497,6 +1542,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1504,7 +1550,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">154 ms</td>
+          <td class="num">340 ms</td>
         </tr>
 
         <tr>
@@ -1519,6 +1565,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1526,7 +1573,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">553 ms</td>
+          <td class="num">339 ms</td>
         </tr>
 
         <tr>
@@ -1541,6 +1588,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1548,7 +1596,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">627 ms</td>
+          <td class="num">387 ms</td>
         </tr>
 
         <tr>
@@ -1563,6 +1611,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1570,7 +1619,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">331 ms</td>
+          <td class="num">263 ms</td>
         </tr>
 
         <tr>
@@ -1585,6 +1634,7 @@
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
+            
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1592,7 +1642,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">386 ms</td>
+          <td class="num">267 ms</td>
         </tr></tbody>
       </table>
     </div>
