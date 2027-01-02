@@ -358,8 +358,17 @@
       max-width: 100%;
       overflow-x: auto;
       scroll-snap-type: x proximity;
-      scrollbar-width: thin;
+      scrollbar-width: none;
       padding-bottom: 4px;
+    }
+
+    @supports not (scrollbar-width: none) {
+      .tg::-webkit-scrollbar,
+      .mr::-webkit-scrollbar,
+      .sf[role='group']::-webkit-scrollbar,
+      .ai :global(.rate-points-criteria)::-webkit-scrollbar {
+        display: none;
+      }
     }
 
     .tb,

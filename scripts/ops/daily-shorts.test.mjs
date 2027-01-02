@@ -1047,3 +1047,126 @@ test('--min-scripts cross-check against explicit --limit fails fast with exit co
     await new Promise((resolveClose) => server.close(resolveClose));
   }
 });
+
+test('daily-shorts-digest workflow satisfies security, pinning, input-env, and output contracts', () => {
+  const workflowPath = fileURLToPath(
+    new URL('../../.github/workflows/daily-shorts-digest.yml', import.meta.url)
+  );
+  const raw = readFileSync(workflowPath, 'utf8');
+  assert.ok(raw.length > 0, 'workflow file must be non-empty');
+
+  // Strictly ASCII '-' only (zero en-dash, em-dash, or HTML dash entities).
+  assert.equal(
+    /[\u2013\u2014]|&(?:m|n)dash;/i.test(raw),
+    false,
+    'daily-shorts-digest.yml must not contain Unicode en/em-dashes or dash entities'
+  );
+
+  const clean = raw.replace(/^\s*#.*$/gm, '');
+
+  // Name, triggers, and minimal read-only permissions (zero secrets).
+  assert.match(clean, /^name:\s*Daily Shorts Digest\s*$/m);
+  assert.match(clean, /schedule:\s*\n\s*-\s*cron:\s*'0 1 \* \* \*'/);
+  assert.match(clean, /^\s*workflow_dispatch:\s*$/m);
+  assert.match(clean, /^\s*limit:\s*$/m);
+  assert.match(clean, /^\s*category:\s*$/m);
+  assert.match(clean, /^\s*min_scripts:\s*$/m);
+  assert.match(clean, /default:\s*'5'/);
+  assert.match(clean, /default:\s*''/);
+  assert.match(clean, /default:\s*'1'/);
+
+  const permissionsBlock = /^permissions:\n((?:  [^\n]*\n?)*)/m.exec(clean);
+  assert.ok(permissionsBlock, 'top-level permissions block must exist');
+  assert.equal(permissionsBlock[1].trim(), 'contents: read');
+  assert.equal(/\bsecrets\./.test(clean), false, 'workflow must not reference secrets');
+
+  // Concurrency, runner, and timeout.
+  assert.match(clean, /group:\s*daily-shorts-digest\s*$/m);
+  assert.match(clean, /cancel-in-progress:\s*true\s*$/m);
+  assert.match(clean, /runs-on:\s*ubuntu-24\.04\s*$/m);
+  assert.match(clean, /timeout-minutes:\s*5\s*$/m);
+
+  // Every external action is pinned to a 40-char SHA and checkouts disable persisted credentials.
+  const usesRefs = [...clean.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map(
+    (m) => m[1]
+  );
+  assert.equal(usesRefs.length, 3, 'expected checkout, setup-node, and upload-artifact actions');
+  for (const ref of usesRefs) {
+    assert.match(
+      ref,
+      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/,
+      `unpinned GitHub Action reference: ${ref}`
+    );
+  }
+  assert.ok(
+    usesRefs.includes('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'),
+    'expected pinned actions/checkout SHA'
+  );
+  assert.ok(
+    usesRefs.includes('actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'),
+    'expected pinned actions/setup-node SHA'
+  );
+  assert.ok(
+    usesRefs.includes('actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'),
+    'expected pinned actions/upload-artifact SHA'
+  );
+  const checkoutCount = [...clean.matchAll(/uses:\s*actions\/checkout@/g)].length;
+  const persistFalseCount = [...clean.matchAll(/persist-credentials:\s*false/g)].length;
+  assert.equal(persistFalseCount, checkoutCount, 'every checkout must set persist-credentials: false');
+
+  // No GitHub Actions expressions (${{ ... }}) inside run: blocks (prevents script injection).
+  const lines = clean.split('\n');
+  let inRunBlock = false;
+  let runIndent = 0;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const leadingSpaces = line.length - line.trimStart().length;
+    const listRunMatch = /^-\s+run:/.exec(trimmed);
+    const keyIndent = listRunMatch
+      ? line.indexOf('run:', leadingSpaces)
+      : leadingSpaces;
+
+    if (inRunBlock && leadingSpaces <= runIndent) {
+      inRunBlock = false;
+    }
+    if (/^(?:-\s+)?run:\s*(?:[|>][-+]?)?\s*$/.test(trimmed)) {
+      inRunBlock = true;
+      runIndent = keyIndent;
+      continue;
+    }
+    if (/^(?:-\s+)?run:\s*\S/.test(trimmed)) {
+      assert.equal(
+        /\$\{\{/.test(trimmed),
+        false,
+        `expression interpolated directly in inline run: ${trimmed}`
+      );
+      inRunBlock = false;
+      continue;
+    }
+    if (inRunBlock) {
+      assert.equal(
+        /\$\{\{/.test(line),
+        false,
+        `expression interpolated directly in run block: ${line}`
+      );
+    }
+  }
+
+  // Inputs passed via env:, schedule defaults applied, category conditional, outputs & artifact upload.
+  assert.match(clean, /SHORTS_LIMIT:\s*\$\{\{\s*inputs\.limit\s*\}\}/);
+  assert.match(clean, /SHORTS_CATEGORY:\s*\$\{\{\s*inputs\.category\s*\}\}/);
+  assert.match(clean, /SHORTS_MIN_SCRIPTS:\s*\$\{\{\s*inputs\.min_scripts\s*\}\}/);
+  assert.match(clean, /SHORTS_LIMIT="\$\{SHORTS_LIMIT:-5\}"/);
+  assert.match(clean, /SHORTS_MIN_SCRIPTS="\$\{SHORTS_MIN_SCRIPTS:-1\}"/);
+  assert.match(clean, /--category=\$\{SHORTS_CATEGORY\}/);
+  assert.match(clean, /for locale in vi en;/);
+  assert.match(clean, /for out_format in md json;/);
+  assert.match(clean, /daily-shorts-out\/daily-shorts-\$\{locale\}\.\$\{out_format\}/);
+  assert.match(clean, /cat daily-shorts-out\/daily-shorts-vi\.md/);
+  assert.match(clean, />> "\$GITHUB_STEP_SUMMARY"/);
+  assert.match(clean, /name:\s*daily-shorts-pack\s*$/m);
+  assert.match(clean, /path:\s*daily-shorts-out\/\s*$/m);
+  assert.match(clean, /retention-days:\s*14\s*$/m);
+  assert.match(clean, /if-no-files-found:\s*error\s*$/m);
+});
