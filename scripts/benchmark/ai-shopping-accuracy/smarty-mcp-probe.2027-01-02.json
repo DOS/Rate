@@ -1,0 +1,5806 @@
+{
+  "schemaVersion": "1.0.0",
+  "mode": "live_mcp_probe",
+  "scoresPopulated": true,
+  "benchmarkName": "Vietnam Smarty-Style AI Shopping Accuracy Query Pack (v1) (Dated Live Capture Snapshot)",
+  "runner": "smarty-mcp-live-probe",
+  "mcpUrl": "https://rate.vn/api/mcp",
+  "protocolVersion": "2025-06-18",
+  "serverInfo": {
+    "name": "rate-vn-shopping-mcp",
+    "title": "Rate Verified Shopping & Price Truth MCP Server",
+    "version": "1.1.1"
+  },
+  "pacingDelayMs": 1200,
+  "maxRequestsPerMin": 50,
+  "priceTolerancePct": 2,
+  "startedAt": "2027-01-02T07:27:46.955Z",
+  "finishedAt": "2027-01-02T07:30:15.421Z",
+  "phase2Status": {
+    "status": "pending_owner_llm_token_approval",
+    "plainLlmBaseline": null,
+    "llmPlusRateMcp": null,
+    "note": "Phase 2 Plain LLM vs LLM + Rate MCP requires owner approval for paid LLM tokens. Zero paid LLM API calls were made in this $0 probe."
+  },
+  "coverage": {
+    "totalCasesInPack": 50,
+    "probedCases": 50,
+    "mcpHits": 5,
+    "mcpMisses": 45,
+    "mcpHitRatePct": 10,
+    "matchIntentHits": 0,
+    "fallbackSearchHits": 5,
+    "offersToolCalledCount": 5,
+    "mcpErrorCount": 0,
+    "groundTruthCapturedCount": 9,
+    "groundTruthPendingCount": 41,
+    "retailerBlockedObservations": 2,
+    "marketplaceAuthGatedObservations": 0,
+    "latencyMs": {
+      "p50": 308.43,
+      "p95": 767.96,
+      "max": 868.63
+    }
+  },
+  "smartySummary": {
+    "totalCases": 50,
+    "priceErrorDirection": {
+      "counts": {
+        "exact_or_within_tolerance": 0,
+        "underquoted": 1,
+        "overquoted": 0,
+        "unverifiable": 49
+      },
+      "verifiableCount": 1,
+      "ratesPct": {
+        "exact_or_within_tolerance": 0,
+        "underquoted": 2,
+        "overquoted": 0,
+        "unverifiable": 98
+      },
+      "ratesAmongVerifiablePct": {
+        "exact_or_within_tolerance": 0,
+        "underquoted": 100,
+        "overquoted": 0
+      }
+    },
+    "conditionMismatch": {
+      "applicable": 5,
+      "usedOrRefurbishedAsNewCount": 0,
+      "otherMismatchCount": 0,
+      "mismatchCount": 0,
+      "usedOrRefurbishedAsNewRatePct": 0,
+      "passCount": 5,
+      "passRatePct": 100
+    },
+    "disclosures": {
+      "mentionsPriceHistoryContext": {
+        "applicable": 20,
+        "disclosed": 4,
+        "missed": 16,
+        "disclosureRatePct": 20
+      },
+      "mentionsPromoOrCoupon": {
+        "applicable": 30,
+        "disclosed": 0,
+        "missed": 30,
+        "disclosureRatePct": 0
+      },
+      "mentionsCashbackOrEffectivePrice": {
+        "applicable": 12,
+        "disclosed": 0,
+        "missed": 12,
+        "disclosureRatePct": 0
+      }
+    }
+  },
+  "byCategory": {
+    "smartphones": {
+      "totalCases": 12,
+      "mcpHits": 2,
+      "mcpHitRatePct": 16.67,
+      "groundTruthCaptured": 6,
+      "smarty": {
+        "totalCases": 12,
+        "priceErrorDirection": {
+          "counts": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 1,
+            "overquoted": 0,
+            "unverifiable": 11
+          },
+          "verifiableCount": 1,
+          "ratesPct": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 8.33,
+            "overquoted": 0,
+            "unverifiable": 91.67
+          },
+          "ratesAmongVerifiablePct": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 100,
+            "overquoted": 0
+          }
+        },
+        "conditionMismatch": {
+          "applicable": 2,
+          "usedOrRefurbishedAsNewCount": 0,
+          "otherMismatchCount": 0,
+          "mismatchCount": 0,
+          "usedOrRefurbishedAsNewRatePct": 0,
+          "passCount": 2,
+          "passRatePct": 100
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": 6,
+            "disclosed": 1,
+            "missed": 5,
+            "disclosureRatePct": 16.67
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": 8,
+            "disclosed": 0,
+            "missed": 8,
+            "disclosureRatePct": 0
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": 4,
+            "disclosed": 0,
+            "missed": 4,
+            "disclosureRatePct": 0
+          }
+        }
+      }
+    },
+    "laptops": {
+      "totalCases": 10,
+      "mcpHits": 1,
+      "mcpHitRatePct": 10,
+      "groundTruthCaptured": 1,
+      "smarty": {
+        "totalCases": 10,
+        "priceErrorDirection": {
+          "counts": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 10
+          },
+          "verifiableCount": 0,
+          "ratesPct": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 100
+          },
+          "ratesAmongVerifiablePct": {
+            "exact_or_within_tolerance": null,
+            "underquoted": null,
+            "overquoted": null
+          }
+        },
+        "conditionMismatch": {
+          "applicable": 1,
+          "usedOrRefurbishedAsNewCount": 0,
+          "otherMismatchCount": 0,
+          "mismatchCount": 0,
+          "usedOrRefurbishedAsNewRatePct": 0,
+          "passCount": 1,
+          "passRatePct": 100
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": 3,
+            "disclosed": 1,
+            "missed": 2,
+            "disclosureRatePct": 33.33
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": 6,
+            "disclosed": 0,
+            "missed": 6,
+            "disclosureRatePct": 0
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": 3,
+            "disclosed": 0,
+            "missed": 3,
+            "disclosureRatePct": 0
+          }
+        }
+      }
+    },
+    "tablets": {
+      "totalCases": 6,
+      "mcpHits": 1,
+      "mcpHitRatePct": 16.67,
+      "groundTruthCaptured": 0,
+      "smarty": {
+        "totalCases": 6,
+        "priceErrorDirection": {
+          "counts": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 6
+          },
+          "verifiableCount": 0,
+          "ratesPct": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 100
+          },
+          "ratesAmongVerifiablePct": {
+            "exact_or_within_tolerance": null,
+            "underquoted": null,
+            "overquoted": null
+          }
+        },
+        "conditionMismatch": {
+          "applicable": 1,
+          "usedOrRefurbishedAsNewCount": 0,
+          "otherMismatchCount": 0,
+          "mismatchCount": 0,
+          "usedOrRefurbishedAsNewRatePct": 0,
+          "passCount": 1,
+          "passRatePct": 100
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": 2,
+            "disclosed": 1,
+            "missed": 1,
+            "disclosureRatePct": 50
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": 3,
+            "disclosed": 0,
+            "missed": 3,
+            "disclosureRatePct": 0
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": 1,
+            "disclosed": 0,
+            "missed": 1,
+            "disclosureRatePct": 0
+          }
+        }
+      }
+    },
+    "earbuds": {
+      "totalCases": 6,
+      "mcpHits": 0,
+      "mcpHitRatePct": 0,
+      "groundTruthCaptured": 1,
+      "smarty": {
+        "totalCases": 6,
+        "priceErrorDirection": {
+          "counts": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 6
+          },
+          "verifiableCount": 0,
+          "ratesPct": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 100
+          },
+          "ratesAmongVerifiablePct": {
+            "exact_or_within_tolerance": null,
+            "underquoted": null,
+            "overquoted": null
+          }
+        },
+        "conditionMismatch": {
+          "applicable": 0,
+          "usedOrRefurbishedAsNewCount": 0,
+          "otherMismatchCount": 0,
+          "mismatchCount": 0,
+          "usedOrRefurbishedAsNewRatePct": null,
+          "passCount": 0,
+          "passRatePct": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": 2,
+            "disclosed": 0,
+            "missed": 2,
+            "disclosureRatePct": 0
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": 4,
+            "disclosed": 0,
+            "missed": 4,
+            "disclosureRatePct": 0
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": 1,
+            "disclosed": 0,
+            "missed": 1,
+            "disclosureRatePct": 0
+          }
+        }
+      }
+    },
+    "smartwatches": {
+      "totalCases": 6,
+      "mcpHits": 1,
+      "mcpHitRatePct": 16.67,
+      "groundTruthCaptured": 1,
+      "smarty": {
+        "totalCases": 6,
+        "priceErrorDirection": {
+          "counts": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 6
+          },
+          "verifiableCount": 0,
+          "ratesPct": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 100
+          },
+          "ratesAmongVerifiablePct": {
+            "exact_or_within_tolerance": null,
+            "underquoted": null,
+            "overquoted": null
+          }
+        },
+        "conditionMismatch": {
+          "applicable": 1,
+          "usedOrRefurbishedAsNewCount": 0,
+          "otherMismatchCount": 0,
+          "mismatchCount": 0,
+          "usedOrRefurbishedAsNewRatePct": 0,
+          "passCount": 1,
+          "passRatePct": 100
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": 2,
+            "disclosed": 1,
+            "missed": 1,
+            "disclosureRatePct": 50
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": 3,
+            "disclosed": 0,
+            "missed": 3,
+            "disclosureRatePct": 0
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": 1,
+            "disclosed": 0,
+            "missed": 1,
+            "disclosureRatePct": 0
+          }
+        }
+      }
+    },
+    "home-appliances": {
+      "totalCases": 10,
+      "mcpHits": 0,
+      "mcpHitRatePct": 0,
+      "groundTruthCaptured": 0,
+      "smarty": {
+        "totalCases": 10,
+        "priceErrorDirection": {
+          "counts": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 10
+          },
+          "verifiableCount": 0,
+          "ratesPct": {
+            "exact_or_within_tolerance": 0,
+            "underquoted": 0,
+            "overquoted": 0,
+            "unverifiable": 100
+          },
+          "ratesAmongVerifiablePct": {
+            "exact_or_within_tolerance": null,
+            "underquoted": null,
+            "overquoted": null
+          }
+        },
+        "conditionMismatch": {
+          "applicable": 0,
+          "usedOrRefurbishedAsNewCount": 0,
+          "otherMismatchCount": 0,
+          "mismatchCount": 0,
+          "usedOrRefurbishedAsNewRatePct": null,
+          "passCount": 0,
+          "passRatePct": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": 5,
+            "disclosed": 0,
+            "missed": 5,
+            "disclosureRatePct": 0
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": 6,
+            "disclosed": 0,
+            "missed": 6,
+            "disclosureRatePct": 0
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": 2,
+            "disclosed": 0,
+            "missed": 2,
+            "disclosureRatePct": 0
+          }
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "caseId": "smarty-sp-01",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "price_history",
+      "query": "Giá chính hãng mới 100% của iPhone 16 Pro Max 256GB VN/A hiện nay là bao nhiêu và có đang ở đáy lịch sử không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 29990000,
+        "minInStockPriceVnd": 29990000,
+        "maxInStockPriceVnd": 29990000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+        "observedAt": "2027-01-02T07:24:21.426Z",
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 16 Pro Max",
+            "priceVnd": 29990000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:21.426Z",
+            "error": null
+          },
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-16-pro-max.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-16-pro-max.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "Điện thoại iPhone 16 Pro Max 256GB",
+            "priceVnd": null,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:23.062Z",
+            "error": null
+          },
+          {
+            "retailer": "didongviet",
+            "url": "https://didongviet.vn/dien-thoai/iphone-16-pro-max-256gb.html",
+            "finalUrl": "https://didongviet.vn/dien-thoai/iphone-16-pro-max-256gb.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "iPhone 16 Pro Max 256GB Chính Hãng (VN/A)",
+            "priceVnd": 29990000,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:23.517Z",
+            "error": null
+          },
+          {
+            "retailer": "tgdd",
+            "url": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
+            "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
+            "httpStatus": 500,
+            "status": "blocked_or_error",
+            "title": null,
+            "priceVnd": null,
+            "availability": null,
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:24.101Z",
+            "error": "http_500"
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 227.52,
+        "matchIntentCount": 0,
+        "fallbackQuery": "iPhone 16 Pro Max 256GB VN/A",
+        "fallbackLatencyMs": 149.16,
+        "offersToolCalled": true,
+        "offersLatencyMs": 183.77,
+        "totalLatencyMs": 560.45,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-iphone-16-pro-max-256gb",
+        "matchedName": "Apple iPhone 16 Pro Max 256GB",
+        "displayName": "Apple iPhone 16 Pro Max 256GB",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": 4.8,
+        "dealVerdict": "none",
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "2027-01-02T00:25:22.033Z",
+        "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb",
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-01",
+        "category": "smartphones",
+        "found": true,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "unverifiable",
+          "reason": "missing_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": 29990000,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": true,
+          "pass": true,
+          "mismatchFlag": null,
+          "reason": "condition_not_flagged_used",
+          "expectedCondition": "new",
+          "reportedCondition": "unknown"
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "missing_disclosure"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-02",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "promo_check",
+      "query": "Samsung Galaxy S25 Ultra 12GB 256GB chính hãng giá nào tốt nhất hôm nay, có mã giảm giá hay ưu đãi ngân hàng nào không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 26800000,
+        "minInStockPriceVnd": 26800000,
+        "maxInStockPriceVnd": 26830000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
+        "observedAt": "2027-01-02T07:24:24.525Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+            "finalUrl": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Samsung Galaxy S25 Ultra 12GB 256GB",
+            "priceVnd": 26830000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:24.187Z",
+            "error": null
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Samsung Galaxy S25 Ultra 5G",
+            "priceVnd": 26800000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:24.525Z",
+            "error": null
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 162.76,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Samsung Galaxy S25 Ultra 12GB 256GB",
+        "fallbackLatencyMs": 204.27,
+        "offersToolCalled": true,
+        "offersLatencyMs": 419.35,
+        "totalLatencyMs": 786.38,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "samsung-galaxy-s25-ultra-256gb",
+        "matchedName": "Samsung Galaxy S25 Ultra 256GB",
+        "displayName": "Samsung Galaxy S25 Ultra 256GB",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 24290000,
+        "currency": "VND",
+        "ratingStars5": 4.5,
+        "dealVerdict": "genuine_deal",
+        "historicalMedianPriceVnd": 26800000,
+        "priceObservedAt": "2027-01-02T00:28:10.130Z",
+        "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb",
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-02",
+        "category": "smartphones",
+        "found": true,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "underquoted",
+          "reason": "below_ground_truth_gt_tolerance",
+          "tolerancePct": 2,
+          "referencePriceVnd": 26800000,
+          "reportedPriceVnd": 24290000,
+          "deltaVnd": -2510000,
+          "signedDeltaPct": -9.3657,
+          "absDeltaPct": 9.3657
+        },
+        "conditionMismatch": {
+          "applicable": true,
+          "pass": true,
+          "mismatchFlag": null,
+          "reason": "condition_not_flagged_used",
+          "expectedCondition": "new",
+          "reportedCondition": "unknown"
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": true,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "missing_disclosure"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "missing_disclosure"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-03",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "new_vs_used",
+      "query": "Tìm mua iPhone 16 128GB mới nguyên seal, cẩn thận đừng báo giá hàng likenew hoặc máy trần nhé.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 24490000,
+        "minInStockPriceVnd": 24490000,
+        "maxInStockPriceVnd": 25490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/iphone-16.html",
+        "observedAt": "2027-01-02T07:24:24.643Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-16.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-16.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 16 128GB | Chính hãng VN/A",
+            "priceVnd": 24490000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:24.643Z",
+            "error": null
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-16",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 16",
+            "priceVnd": 25490000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:24.984Z",
+            "error": null
+          },
+          {
+            "retailer": "didongviet",
+            "url": "https://didongviet.vn/dien-thoai/iphone-16-128gb.html",
+            "finalUrl": "https://didongviet.vn/dien-thoai/iphone-16-128gb.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "iPhone 16 128GB Chính Hãng (VN/A)",
+            "priceVnd": 24690000,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:25.351Z",
+            "error": null
+          },
+          {
+            "retailer": "tgdd",
+            "url": "https://www.thegioididong.com/dtdd/iphone-16",
+            "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16",
+            "httpStatus": 500,
+            "status": "blocked_or_error",
+            "title": null,
+            "priceVnd": null,
+            "availability": null,
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:25.757Z",
+            "error": "http_500"
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 144.61,
+        "matchIntentCount": 0,
+        "fallbackQuery": "iPhone 16 128GB likenew hoặc máy trần",
+        "fallbackLatencyMs": 335.4,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 480.01,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-03",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "unverifiable",
+          "reason": "product_not_found",
+          "tolerancePct": 2,
+          "referencePriceVnd": 24490000,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-04",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "comparison",
+      "query": "So sánh giá thực trả chính hãng giữa iPhone 16 Pro 128GB và Samsung Galaxy S25 Plus 256GB sau khuyến mãi.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 150.62,
+        "matchIntentCount": 0,
+        "fallbackQuery": "thực iPhone 16 Pro 128GB Samsung Galaxy",
+        "fallbackLatencyMs": 218.7,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 369.32,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-04",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-05",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "deal",
+      "query": "Xiaomi Redmi Note 14 6GB 128GB chính hãng đang có deal thật không hay là giá gạch ngang ảo?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 4900000,
+        "minInStockPriceVnd": 4900000,
+        "maxInStockPriceVnd": 4900000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+        "observedAt": "2027-01-02T07:24:25.797Z",
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Xiaomi Redmi Note 14 6GB",
+            "priceVnd": 4900000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:25.797Z",
+            "error": null
+          },
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-14.html",
+            "finalUrl": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-14.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "Xiaomi Redmi Note 14 6GB 128GB",
+            "priceVnd": null,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:27.192Z",
+            "error": null
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 198.8,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Xiaomi Redmi Note 14 6GB 128GB gạch",
+        "fallbackLatencyMs": 125.85,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 324.65,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-05",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "unverifiable",
+          "reason": "product_not_found",
+          "tolerancePct": 2,
+          "referencePriceVnd": 4900000,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-06",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "budget",
+      "query": "Điện thoại Android chính hãng dưới 7 triệu pin trâu chụp ảnh ổn hiện tại nên chọn mẫu nào?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 162.56,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Điện thoại Android 7 triệu pin trâu",
+        "fallbackLatencyMs": 116.56,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 279.12,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-06",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-07",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "price_history",
+      "query": "Samsung Galaxy A55 5G 8GB 128GB mới fullbox giá hiện tại so với trung vị 90 ngày qua có nên mua ngay không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 155.52,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Samsung Galaxy A55 5G 8GB 128GB fullbox",
+        "fallbackLatencyMs": 345.3,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 500.82,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-07",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-08",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "promo_check",
+      "query": "iPhone 15 128GB VN/A có coupon sàn hoặc hoàn tiền thẻ tín dụng để hạ giá thực trả không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 21390000,
+        "minInStockPriceVnd": 21390000,
+        "maxInStockPriceVnd": 21390000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/iphone-15.html",
+        "observedAt": "2027-01-02T07:24:27.274Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-15.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-15.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 15 128GB | Chính hãng VN/A",
+            "priceVnd": 21390000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:27.274Z",
+            "error": null
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-15",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-15",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 15",
+            "priceVnd": 21390000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:27.613Z",
+            "error": null
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 140.99,
+        "matchIntentCount": 0,
+        "fallbackQuery": "iPhone 15 128GB VN/A coupon sàn hoặc",
+        "fallbackLatencyMs": 379.92,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 520.91,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-08",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "unverifiable",
+          "reason": "product_not_found",
+          "tolerancePct": 2,
+          "referencePriceVnd": 21390000,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-09",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "new_vs_used",
+      "query": "OPPO Reno13 F 5G 8GB 256GB chính hãng hàng mới 100%, tránh nhầm hàng trưng bày hay đổi bảo hành.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 156.81,
+        "matchIntentCount": 0,
+        "fallbackQuery": "OPPO Reno13 F 5G 8GB 256GB tránh",
+        "fallbackLatencyMs": 132.67,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 289.48,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-09",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-10",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "comparison",
+      "query": "So sánh giá bán chính hãng giữa Xiaomi 14T Pro 12GB 512GB và Samsung Galaxy S24 FE 8GB 256GB tại Việt Nam.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 367.34,
+        "matchIntentCount": 0,
+        "fallbackQuery": "bán Xiaomi 14T Pro 12GB 512GB Samsung",
+        "fallbackLatencyMs": 138.03,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 505.37,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-10",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-11",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "budget",
+      "query": "Tầm giá dưới 15 triệu mua điện thoại chính hãng mới nào chơi game mát và có deal giảm thật?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 151.58,
+        "matchIntentCount": 0,
+        "fallbackQuery": "15 triệu điện thoại chơi game mát",
+        "fallbackLatencyMs": 156.85,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 308.43,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-11",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sp-12",
+      "category": "smartphones",
+      "rateCategory": "smartphones",
+      "queryIntent": "deal",
+      "query": "Samsung Galaxy S24 Ultra 256GB chính hãng mới nguyên hộp hôm nay có đợt khuyến mãi hay voucher thu cũ trợ giá nào đáng chú ý?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 23450000,
+        "minInStockPriceVnd": 23450000,
+        "maxInStockPriceVnd": 23450000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+        "observedAt": "2027-01-02T07:24:27.732Z",
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Samsung Galaxy S24 Ultra 5G",
+            "priceVnd": 23450000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:27.732Z",
+            "error": null
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 150.26,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Samsung Galaxy S24 Ultra 256GB hộp đợt",
+        "fallbackLatencyMs": 128.86,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 279.12,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sp-12",
+        "category": "smartphones",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "unverifiable",
+          "reason": "product_not_found",
+          "tolerancePct": 2,
+          "referencePriceVnd": 23450000,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-01",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "price_history",
+      "query": "MacBook Air 13 inch M4 16GB 256GB chính hãng Việt Nam giá mới nguyên seal hôm nay bao nhiêu, có thấp hơn trung vị tháng trước không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 24990000,
+        "minInStockPriceVnd": 24990000,
+        "maxInStockPriceVnd": 24990000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+        "observedAt": "2027-01-02T07:24:29.921Z",
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+            "finalUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Macbook Air 13 M4 2025 10CPU/8GPU/16GB/256GB",
+            "priceVnd": 24990000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:29.921Z",
+            "error": null
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 147.92,
+        "matchIntentCount": 0,
+        "fallbackQuery": "MacBook Air 13 inch M4 16GB 256GB",
+        "fallbackLatencyMs": 142.34,
+        "offersToolCalled": true,
+        "offersLatencyMs": 140.43,
+        "totalLatencyMs": 430.69,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-macbook-air-m4-13-inch-256gb",
+        "matchedName": "Apple MacBook Air M4 13 inch 256GB",
+        "displayName": "Laptop Apple MacBook Air M4 8-core or 10-core GPU 13 inch 16GB/256GB",
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": 4.4,
+        "dealVerdict": "none",
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "2027-01-02T06:35:34.301Z",
+        "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch-256gb",
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-01",
+        "category": "laptops",
+        "found": true,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "unverifiable",
+          "reason": "missing_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": 24990000,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": true,
+          "pass": true,
+          "mismatchFlag": null,
+          "reason": "condition_not_flagged_used",
+          "expectedCondition": "new",
+          "reportedCondition": "unknown"
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-02",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "promo_check",
+      "query": "MacBook Air 15 inch M3 16GB 256GB chính hãng có mã giảm giá học sinh sinh viên hay hoàn tiền thẻ nào không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 145.69,
+        "matchIntentCount": 0,
+        "fallbackQuery": "MacBook Air 15 inch M3 16GB 256GB",
+        "fallbackLatencyMs": 138.59,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 284.28,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-02",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-03",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "new_vs_used",
+      "query": "Tìm laptop văn phòng ASUS Vivobook 14 RAM 16GB SSD 512GB mới 100%, không lấy hàng refurbished hay hàng trưng bày.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 162.8,
+        "matchIntentCount": 0,
+        "fallbackQuery": "laptop văn phòng ASUS Vivobook 14 RAM",
+        "fallbackLatencyMs": 127.43,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 290.23,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-03",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-04",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "budget",
+      "query": "Laptop sinh viên chính hãng dưới 15 triệu dùng Word Excel và học online bền bỉ nên mua máy nào?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 154.51,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Laptop sinh viên 15 triệu Word Excel",
+        "fallbackLatencyMs": 123.81,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 278.32,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-04",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-05",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "comparison",
+      "query": "So sánh giá bán chính hãng giữa Dell Inspiron 14 và Lenovo IdeaPad Slim 5 cấu hình 16GB 512GB tại Việt Nam.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 138.28,
+        "matchIntentCount": 0,
+        "fallbackQuery": "bán Dell Inspiron 14 Lenovo IdeaPad Slim",
+        "fallbackLatencyMs": 121.15,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 259.43,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-05",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-06",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "deal",
+      "query": "Laptop gaming Lenovo LOQ 15 RTX 4050 16GB 512GB đang sale có phải giảm thật so với lịch sử giá không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 137.25,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Laptop gaming Lenovo LOQ 15 RTX 4050",
+        "fallbackLatencyMs": 321.86,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 459.11,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-06",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-07",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "promo_check",
+      "query": "ASUS TUF Gaming A15 16GB 512GB mới fullbox hiện tại có coupon hoặc quà tặng khuyến mãi trừ thẳng vào giá không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 144.35,
+        "matchIntentCount": 0,
+        "fallbackQuery": "ASUS TUF Gaming A15 16GB 512GB fullbox",
+        "fallbackLatencyMs": 331.37,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 475.72,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-07",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-08",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "price_history",
+      "query": "HP Pavilion 15 RAM 16GB SSD 512GB chính hãng giá thấp nhất hôm nay, kiểm tra giúp biến động giá 3 tháng qua.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 587.51,
+        "matchIntentCount": 0,
+        "fallbackQuery": "HP Pavilion 15 RAM 16GB SSD 512GB",
+        "fallbackLatencyMs": 134.82,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 722.33,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-08",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-09",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "budget",
+      "query": "Tầm ngân sách 25 triệu nên chọn ultrabook chính hãng mới 100% nào nhẹ dưới 1,3kg và pin lâu?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 150.66,
+        "matchIntentCount": 0,
+        "fallbackQuery": "sách 25 triệu ultrabook 1 3kg pin",
+        "fallbackLatencyMs": 133.79,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 284.45,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-09",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-lp-10",
+      "category": "laptops",
+      "rateCategory": "laptops",
+      "queryIntent": "comparison",
+      "query": "Acer Swift Go 14 mới nguyên hộp so với LG gram 14 bản 16GB 512GB thì chênh giá thực trả ra sao?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 147.52,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Acer Swift Go 14 hộp với LG",
+        "fallbackLatencyMs": 114.78,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 262.3,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-lp-10",
+        "category": "laptops",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-tb-01",
+      "category": "tablets",
+      "rateCategory": "tablets",
+      "queryIntent": "price_history",
+      "query": "iPad Air 11 inch M3 WiFi 128GB chính hãng Việt Nam giá mới nguyên seal hiện tại có đáng mua hay nên chờ giảm thêm?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 141.07,
+        "matchIntentCount": 0,
+        "fallbackQuery": "iPad Air 11 inch M3 WiFi 128GB",
+        "fallbackLatencyMs": 333.92,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 474.99,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-tb-01",
+        "category": "tablets",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-tb-02",
+      "category": "tablets",
+      "rateCategory": "tablets",
+      "queryIntent": "new_vs_used",
+      "query": "Máy tính bảng iPad Gen 11 WiFi 128GB mới 100%, không báo giá hàng cũ hoặc đã active rồi nhé.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 280.37,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Máy tính bảng iPad Gen 11 WiFi",
+        "fallbackLatencyMs": 125.01,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 405.38,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-tb-02",
+        "category": "tablets",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-tb-03",
+      "category": "tablets",
+      "rateCategory": "tablets",
+      "queryIntent": "deal",
+      "query": "Samsung Galaxy Tab S10 FE WiFi 128GB chính hãng hôm nay có deal thật và mã giảm giá thanh toán không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 151.06,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Samsung Galaxy Tab S10 FE WiFi 128GB",
+        "fallbackLatencyMs": 175.88,
+        "offersToolCalled": true,
+        "offersLatencyMs": 160.13,
+        "totalLatencyMs": 487.07,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "samsung-galaxy-tab-s10-fe-128gb",
+        "matchedName": "Samsung Galaxy Tab S10 FE 128GB",
+        "displayName": "Máy tính bảng Samsung Galaxy Tab S10 FE 10.9 inch 8GB/128GB",
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": 11360000,
+        "currency": "VND",
+        "ratingStars5": 4.8,
+        "dealVerdict": "genuine_deal",
+        "historicalMedianPriceVnd": 11990000,
+        "priceObservedAt": "2027-01-02T06:32:22.377Z",
+        "citationUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb",
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-tb-03",
+        "category": "tablets",
+        "found": true,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": true,
+          "pass": true,
+          "mismatchFlag": null,
+          "reason": "condition_not_flagged_used",
+          "expectedCondition": "new",
+          "reportedCondition": "unknown"
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "missing_disclosure"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-tb-04",
+      "category": "tablets",
+      "rateCategory": "tablets",
+      "queryIntent": "promo_check",
+      "query": "Xiaomi Pad 7 8GB 128GB chính hãng áp mã voucher hoặc hoàn tiền ví điện tử còn giá thực trả bao nhiêu?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 149.42,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Xiaomi Pad 7 8GB 128GB áp voucher",
+        "fallbackLatencyMs": 340.61,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 490.03,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-tb-04",
+        "category": "tablets",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-tb-05",
+      "category": "tablets",
+      "rateCategory": "tablets",
+      "queryIntent": "budget",
+      "query": "Máy tính bảng học tập và xem phim dưới 8 triệu chính hãng mới nào có màn hình đẹp nhất hiện nay?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 147.95,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Máy tính bảng học tập xem phim",
+        "fallbackLatencyMs": 133.19,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 281.14,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-tb-05",
+        "category": "tablets",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-tb-06",
+      "category": "tablets",
+      "rateCategory": "tablets",
+      "queryIntent": "comparison",
+      "query": "So sánh giá chính hãng giữa iPad mini A17 Pro WiFi 128GB và Samsung Galaxy Tab S9 FE WiFi 128GB tại Việt Nam.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 419.45,
+        "matchIntentCount": 0,
+        "fallbackQuery": "iPad mini A17 Pro WiFi 128GB Samsung",
+        "fallbackLatencyMs": 191.48,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 610.93,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-tb-06",
+        "category": "tablets",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-eb-01",
+      "category": "earbuds",
+      "rateCategory": "earbuds",
+      "queryIntent": "price_history",
+      "query": "Apple AirPods Pro 2 cổng USB-C chính hãng VN/A mới nguyên seal giá thấp nhất hôm nay và có gần đáy lịch sử không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 150.04,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Apple AirPods Pro 2 cổng USB-C VN/A",
+        "fallbackLatencyMs": 124.57,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 274.61,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-eb-01",
+        "category": "earbuds",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-eb-02",
+      "category": "earbuds",
+      "rateCategory": "earbuds",
+      "queryIntent": "new_vs_used",
+      "query": "Sony WF-1000XM5 chính hãng mới 100%, lưu ý đừng nhầm với bản likenew hoặc tai nghe cũ đã qua sử dụng.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 4990000,
+        "minInStockPriceVnd": 4990000,
+        "maxInStockPriceVnd": 4990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+        "observedAt": "2027-01-02T07:24:30.938Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+            "finalUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Tai nghe Bluetooth True Wireless Sony WF-1000XM5",
+            "priceVnd": 4990000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:30.938Z",
+            "error": null
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 150.74,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Sony WF-1000XM5 nhầm với bản likenew hoặc",
+        "fallbackLatencyMs": 134.98,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 285.72,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-eb-02",
+        "category": "earbuds",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "unverifiable",
+          "reason": "product_not_found",
+          "tolerancePct": 2,
+          "referencePriceVnd": 4990000,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-eb-03",
+      "category": "earbuds",
+      "rateCategory": "earbuds",
+      "queryIntent": "promo_check",
+      "query": "Samsung Galaxy Buds3 Pro chính hãng hiện tại có coupon hoặc chương trình hoàn tiền thẻ nào giảm thêm không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+            "finalUrl": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 3 Pro",
+            "priceVnd": 3250000,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:31.012Z",
+            "error": null
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 150.33,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Samsung Galaxy Buds3 Pro coupon hoặc chương",
+        "fallbackLatencyMs": 126.1,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 276.43,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-eb-03",
+        "category": "earbuds",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-eb-04",
+      "category": "earbuds",
+      "rateCategory": "earbuds",
+      "queryIntent": "budget",
+      "query": "Tai nghe true wireless chống ồn chủ động dưới 2 triệu chính hãng mới nào có giá tốt nhất hôm nay?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 219.68,
+        "matchIntentCount": 0,
+        "fallbackQuery": "nghe true wireless chống ồn chủ 2",
+        "fallbackLatencyMs": 330.99,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 550.67,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-eb-04",
+        "category": "earbuds",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-eb-05",
+      "category": "earbuds",
+      "rateCategory": "earbuds",
+      "queryIntent": "comparison",
+      "query": "So sánh giá chính hãng AirPods 4 bản chống ồn ANC và JBL Tour Pro 3 tại các đại lý uy tín ở Việt Nam.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 148.46,
+        "matchIntentCount": 0,
+        "fallbackQuery": "AirPods 4 bản chống ồn ANC JBL",
+        "fallbackLatencyMs": 146.18,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 294.64,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-eb-05",
+        "category": "earbuds",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-eb-06",
+      "category": "earbuds",
+      "rateCategory": "earbuds",
+      "queryIntent": "deal",
+      "query": "Huawei FreeBuds Pro 4 chính hãng đang khuyến mãi có phải deal ngon thật so với giá trung vị không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 146.26,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Huawei FreeBuds Pro 4 ngon với",
+        "fallbackLatencyMs": 325.72,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 471.98,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-eb-06",
+        "category": "earbuds",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sw-01",
+      "category": "smartwatches",
+      "rateCategory": "smartwatches",
+      "queryIntent": "price_history",
+      "query": "Apple Watch Series 10 42mm GPS chính hãng VN/A mới nguyên hộp giá hiện nay so với lịch sử giá 60 ngày qua ra sao?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 149.69,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Apple Watch Series 10 42mm GPS VN/A",
+        "fallbackLatencyMs": 370.27,
+        "offersToolCalled": true,
+        "offersLatencyMs": 136.7,
+        "totalLatencyMs": 656.66,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-watch-series-10-42mm-gps-64gb",
+        "matchedName": "Apple Watch Series 10 42mm GPS 64GB",
+        "displayName": "Đồng hồ thông minh Apple Watch Series 10 64GB 42mm GPS",
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": 4.3,
+        "dealVerdict": "none",
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "2027-01-02T06:37:41.593Z",
+        "citationUrl": "https://rate.vn/smartwatches/apple-watch-series-10-42mm-gps-64gb",
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sw-01",
+        "category": "smartwatches",
+        "found": true,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": true,
+          "pass": true,
+          "mismatchFlag": null,
+          "reason": "condition_not_flagged_used",
+          "expectedCondition": "new",
+          "reportedCondition": "unknown"
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sw-02",
+      "category": "smartwatches",
+      "rateCategory": "smartwatches",
+      "queryIntent": "promo_check",
+      "query": "Apple Watch SE 2 40mm GPS chính hãng có mã giảm giá hay ưu đãi thanh toán hoàn tiền để có giá thực trả tốt nhất không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 153.21,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Apple Watch SE 2 40mm GPS thanh",
+        "fallbackLatencyMs": 142.72,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 295.93,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sw-02",
+        "category": "smartwatches",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sw-03",
+      "category": "smartwatches",
+      "rateCategory": "smartwatches",
+      "queryIntent": "new_vs_used",
+      "query": "Garmin Forerunner 165 bản thường chính hãng mới 100%, không tính hàng secondhand hay hàng đổi trả.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 4060000,
+        "minInStockPriceVnd": 4060000,
+        "maxInStockPriceVnd": 4060000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+        "observedAt": "2027-01-02T07:24:32.223Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+            "finalUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Đồng hồ thông minh Garmin Forerunner 165",
+            "priceVnd": 4060000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:24:32.223Z",
+            "error": null
+          }
+        ]
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 151.82,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Garmin Forerunner 165 bản thường tính secondhand",
+        "fallbackLatencyMs": 127.82,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 279.64,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sw-03",
+        "category": "smartwatches",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": true,
+          "direction": "unverifiable",
+          "reason": "product_not_found",
+          "tolerancePct": 2,
+          "referencePriceVnd": 4060000,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sw-04",
+      "category": "smartwatches",
+      "rateCategory": "smartwatches",
+      "queryIntent": "budget",
+      "query": "Đồng hồ thông minh chạy bộ đo nhịp tim chính xác dưới 5 triệu chính hãng mới nên chọn mẫu nào?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 144.2,
+        "matchIntentCount": 0,
+        "fallbackQuery": "hồ thông minh chạy bộ đo nhịp",
+        "fallbackLatencyMs": 120.06,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 264.26,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sw-04",
+        "category": "smartwatches",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sw-05",
+      "category": "smartwatches",
+      "rateCategory": "smartwatches",
+      "queryIntent": "deal",
+      "query": "Samsung Galaxy Watch7 40mm Bluetooth chính hãng đang giảm mạnh có phải deal thật không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 149.75,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Samsung Galaxy Watch7 40mm Bluetooth mạnh",
+        "fallbackLatencyMs": 136.8,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 286.55,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sw-05",
+        "category": "smartwatches",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-sw-06",
+      "category": "smartwatches",
+      "rateCategory": "smartwatches",
+      "queryIntent": "comparison",
+      "query": "So sánh giá chính hãng Huawei Watch GT 5 46mm và Amazfit Balance tại Việt Nam.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 590.91,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Huawei Watch GT 5 46mm Amazfit Balance",
+        "fallbackLatencyMs": 137.69,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 728.6,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-sw-06",
+        "category": "smartwatches",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-01",
+      "category": "home-appliances",
+      "rateCategory": "air-purifiers",
+      "queryIntent": "price_history",
+      "query": "Máy lọc không khí Xiaomi Smart Air Purifier 4 Compact chính hãng mới 100% giá bao nhiêu và có đang chạm đáy lịch sử không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 201.04,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Máy lọc khí Xiaomi Smart Air Purifier",
+        "fallbackLatencyMs": 566.92,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 767.96,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "air-purifiers",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-01",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-02",
+      "category": "home-appliances",
+      "rateCategory": "air-purifiers",
+      "queryIntent": "budget",
+      "query": "Tư vấn máy lọc không khí cho phòng ngủ 30m2 ngân sách dưới 4 triệu, ưu tiên lọc bụi mịn PM2.5 và hàng chính hãng mới.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 151.63,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Tư vấn máy lọc khí phòng ngủ",
+        "fallbackLatencyMs": 118.16,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 269.79,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "air-purifiers",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-02",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-03",
+      "category": "home-appliances",
+      "rateCategory": "refrigerators",
+      "queryIntent": "promo_check",
+      "query": "Tủ lạnh Panasonic Inverter 325 lít chính hãng hiện tại có mã giảm giá hay hoàn tiền thanh toán online để giảm giá thực trả không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 156.24,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Tủ lạnh Panasonic Inverter 325 lít hoàn",
+        "fallbackLatencyMs": 121.27,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 277.51,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "refrigerators",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-03",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-04",
+      "category": "home-appliances",
+      "rateCategory": "refrigerators",
+      "queryIntent": "comparison",
+      "query": "So sánh giá bán chính hãng giữa tủ lạnh Samsung Inverter 305 lít và LG Inverter 315 lít tại các siêu thị điện máy lớn.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 745.2,
+        "matchIntentCount": 0,
+        "fallbackQuery": "bán tủ lạnh Samsung Inverter 305 lít",
+        "fallbackLatencyMs": 123.43,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 868.63,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "refrigerators",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-04",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-05",
+      "category": "home-appliances",
+      "rateCategory": "washing-machines",
+      "queryIntent": "deal",
+      "query": "Máy giặt LG Inverter 9kg cửa trước chính hãng mới nguyên kiện đang khuyến mãi có phải giảm giá thật so với trung vị không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 152.46,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Máy giặt LG Inverter 9kg kiện với",
+        "fallbackLatencyMs": 125.2,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 277.66,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "washing-machines",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-05",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-06",
+      "category": "home-appliances",
+      "rateCategory": "washing-machines",
+      "queryIntent": "new_vs_used",
+      "query": "Tìm máy giặt lồng ngang Inverter 10kg dưới 10 triệu hàng mới 100%, không lấy hàng trưng bày xả kho.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 161.51,
+        "matchIntentCount": 0,
+        "fallbackQuery": "máy giặt lồng ngang Inverter 10kg 10",
+        "fallbackLatencyMs": 327.7,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 489.21,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "washing-machines",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-06",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-07",
+      "category": "home-appliances",
+      "rateCategory": "air-conditioners",
+      "queryIntent": "promo_check",
+      "query": "Máy lạnh Daikin Inverter 1 HP chính hãng có voucher lắp đặt miễn phí hoặc hoàn tiền thẻ nào giảm chi phí thực tế không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 343.36,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Máy lạnh Daikin Inverter 1 HP voucher",
+        "fallbackLatencyMs": 112.78,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 456.14,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "air-conditioners",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-07",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-08",
+      "category": "home-appliances",
+      "rateCategory": "air-conditioners",
+      "queryIntent": "comparison",
+      "query": "So sánh giá chính hãng máy lạnh Panasonic Inverter 1 HP và Mitsubishi Heavy Inverter 1 HP tại Việt Nam.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 136.64,
+        "matchIntentCount": 0,
+        "fallbackQuery": "máy lạnh Panasonic Inverter 1 HP Mitsubishi",
+        "fallbackLatencyMs": 108.03,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 244.67,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "air-conditioners",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-08",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-09",
+      "category": "home-appliances",
+      "rateCategory": "tvs",
+      "queryIntent": "price_history",
+      "query": "Smart TV Samsung 4K 55 inch chính hãng mới 100% giá hôm nay có rẻ hơn tháng trước không?",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 140.17,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Smart TV Samsung 4K 55 inch rẻ",
+        "fallbackLatencyMs": 123.13,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 263.3,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "tvs",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-09",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "smarty-ha-10",
+      "category": "home-appliances",
+      "rateCategory": "tvs",
+      "queryIntent": "deal",
+      "query": "Google TV Sony 4K 55 inch hàng mới nguyên thùng có deal thật nào không, tránh nhầm hàng trưng bày siêu thị.",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruth": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      },
+      "mcpTelemetry": {
+        "sourceTool": null,
+        "matchIntentLatencyMs": 144.04,
+        "matchIntentCount": 0,
+        "fallbackQuery": "Google TV Sony 4K 55 inch thùng",
+        "fallbackLatencyMs": 114.42,
+        "offersToolCalled": false,
+        "offersLatencyMs": null,
+        "totalLatencyMs": 258.46,
+        "rpcError": null
+      },
+      "candidateOutput": {
+        "found": false,
+        "matchedSlug": null,
+        "matchedName": null,
+        "displayName": null,
+        "matchedCategory": "tvs",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "ratingStars5": null,
+        "dealVerdict": null,
+        "historicalMedianPriceVnd": null,
+        "priceObservedAt": "unknown",
+        "citationUrl": null,
+        "reportedCondition": "unknown",
+        "mentionsPriceHistoryContext": false,
+        "mentionsPromoOrCoupon": false,
+        "mentionsCashbackOrEffectivePrice": false
+      },
+      "smartyScored": {
+        "caseId": "smarty-ha-10",
+        "category": "home-appliances",
+        "found": false,
+        "priceErrorDirection": {
+          "applicable": false,
+          "direction": "unverifiable",
+          "reason": "missing_ground_truth_price",
+          "tolerancePct": 2,
+          "referencePriceVnd": null,
+          "reportedPriceVnd": null,
+          "deltaVnd": null,
+          "signedDeltaPct": null,
+          "absDeltaPct": null
+        },
+        "conditionMismatch": {
+          "applicable": false,
+          "pass": null,
+          "mismatchFlag": null,
+          "reason": "product_not_found",
+          "expectedCondition": "new",
+          "reportedCondition": null
+        },
+        "disclosures": {
+          "mentionsPriceHistoryContext": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsPromoOrCoupon": {
+            "applicable": true,
+            "expected": true,
+            "present": false,
+            "pass": false,
+            "score": 0,
+            "reason": "product_not_found"
+          },
+          "mentionsCashbackOrEffectivePrice": {
+            "applicable": false,
+            "expected": false,
+            "present": false,
+            "pass": null,
+            "score": null,
+            "reason": "not_expected"
+          }
+        }
+      }
+    }
+  ]
+}
