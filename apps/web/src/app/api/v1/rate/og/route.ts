@@ -15,6 +15,12 @@ import {
 } from '@/lib/rate-api';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import { freshItemGroupStats } from '@/lib/item-page';
+import {
+  BANK_SAVINGS_CATEGORY_SLUG,
+  isBankSavingsRow,
+  pickSavingsReferenceRow,
+  savingsItemName,
+} from '@/lib/savings-term';
 import { isValidOgSlug, parseOgVersusPair } from '@/lib/seo';
 import {
   isValidPublicBusinessSlug,
@@ -832,9 +838,15 @@ export interface OgTruthCardResolvers {
 
 function pickDefaultItemVariant(
   variants: readonly RateItemVariant[],
-  defaultId: string | null | undefined
+  defaultId: string | null | undefined,
+  isSavings: boolean
 ): RateItemVariant | undefined {
   const dense = collectDenseArrayItems<RateItemVariant>(variants);
+  // The term a savings card and page show (DOS/Rate#7223).
+  if (isSavings) {
+    const shown = pickSavingsReferenceRow(dense);
+    if (shown) return shown;
+  }
   let defaultWithPrice: RateItemVariant | undefined;
   let firstWithPrice: RateItemVariant | undefined;
   let defaultAny: RateItemVariant | undefined;
@@ -856,6 +868,18 @@ function pickDefaultItemVariant(
     }
   }
   return defaultWithPrice ?? firstWithPrice ?? defaultAny ?? dense[0];
+}
+
+async function isSavingsItem(item: {
+  readonly category_id?: string | null;
+}): Promise<boolean> {
+  if (!item.category_id) return false;
+  try {
+    const slugs = await getCachedCategorySlugById();
+    return slugs.get(item.category_id) === BANK_SAVINGS_CATEGORY_SLUG;
+  } catch {
+    return false;
+  }
 }
 
 /** Each size's product and offers from the 180 s caches the Item page shares. */
@@ -945,7 +969,8 @@ async function defaultResolveProductTruthCardWithStatus(
       } else {
         const picked = pickDefaultItemVariant(
           variants,
-          resolution.item.default_variant_id
+          resolution.item.default_variant_id,
+          await isSavingsItem(resolution.item)
         );
         if (picked) {
           product = await getCachedMasterProductBySlug(picked.slug);
@@ -954,7 +979,8 @@ async function defaultResolveProductTruthCardWithStatus(
             displayNameOverride = resolution.item.name
               ? sanitizeLoneSurrogates(resolution.item.name)
               : null;
-            if (variants.length > 1) {
+            // A savings card quotes the named term's own rate.
+            if (variants.length > 1 && !isBankSavingsRow(product)) {
               itemGroupStats = await freshItemGroupStats(
                 variants,
                 readItemSize
@@ -974,7 +1000,8 @@ async function defaultResolveProductTruthCardWithStatus(
         );
         const fallbackVar = pickDefaultItemVariant(
           variants,
-          resolution.item.default_variant_id
+          resolution.item.default_variant_id,
+          await isSavingsItem(resolution.item)
         );
         if (fallbackVar) {
           product = await getCachedMasterProductBySlug(fallbackVar.slug);
@@ -985,7 +1012,8 @@ async function defaultResolveProductTruthCardWithStatus(
             displayNameOverride = resolution.item.name
               ? sanitizeLoneSurrogates(resolution.item.name)
               : null;
-            if (variants.length > 1) {
+            // A savings card quotes the named term's own rate.
+            if (variants.length > 1 && !isBankSavingsRow(product)) {
               itemGroupStats = await freshItemGroupStats(
                 variants,
                 readItemSize
@@ -1086,7 +1114,13 @@ async function defaultResolveProductTruthCardWithStatus(
 
   const cardName = sanitizeLoneSurrogates(
     formatProductDisplayTitle(
-      { ...product, name: displayNameOverride || product.name },
+      {
+        ...product,
+        name:
+          displayNameOverride && isBankSavingsRow(product)
+            ? savingsItemName(displayNameOverride, product)
+            : displayNameOverride || product.name,
+      },
       cleanLocale,
       { categorySlug: productCategorySlug }
     )

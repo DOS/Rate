@@ -12,6 +12,10 @@ import React, {
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { formatPlaceBrandLabel } from '@/lib/place-display';
+import {
+  BANK_SAVINGS_CATEGORY_SLUG,
+  withSavingsTerm,
+} from '@/lib/savings-term';
 import { isLikelyLogoImageUrl } from '@/lib/product-gallery';
 import {
   cancelUnreadResponseBody,
@@ -255,7 +259,8 @@ export function resolveLeaderboardEntryPriceDisplay(
     readonly product: Pick<
       ItemCatalogRow,
       'entity_type' | 'metadata' | 'min_price' | 'merchant_count'
-    >;
+    > &
+      Partial<Pick<ItemCatalogRow, 'specifications'>>;
     readonly categorySlug: string;
   },
   locale?: string | null
@@ -285,11 +290,15 @@ export function resolveLeaderboardEntryPriceDisplay(
       ? safePrice > 0
       : true;
   const priceText = showPrice
-    ? formatLeaderboardDisplayPriceVnd(
-        safePrice,
-        locale,
-        currency,
-        entry.categorySlug
+    ? withSavingsTerm(
+        formatLeaderboardDisplayPriceVnd(
+          safePrice,
+          locale,
+          currency,
+          entry.categorySlug
+        ),
+        safePrice > 0 ? entry.product : null,
+        locale
       )
     : null;
   const showStoresTracked = flags.isOrganization
@@ -2576,7 +2585,10 @@ export default function LeaderboardExplorer({
           resolveListingPriceCurrency({ master: b.product })
         );
         if (priceA > 0 && priceB > 0 && priceA !== priceB) {
-          return priceA - priceB;
+          // The lower price wins a tie, the higher savings rate (#7223).
+          return activeCategory === BANK_SAVINGS_CATEGORY_SLUG
+            ? priceB - priceA
+            : priceA - priceB;
         }
         if (priceA > 0 && priceB <= 0) {
           return -1;
@@ -4975,7 +4987,10 @@ export default function LeaderboardExplorer({
 
                         <div className="mt-[4px] flex flex-wrap gap-[4px] md:justify-end">
                           <CompareQuickToggle
-                            includeWatchlist={!rowPriceDisplay.isOrganization}
+                            includeWatchlist={
+                              !rowPriceDisplay.isOrganization &&
+                              entry.categorySlug !== BANK_SAVINGS_CATEGORY_SLUG
+                            }
                             item={{
                               slug: entry.product.slug,
                               name: entry.product.name,

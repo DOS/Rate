@@ -799,12 +799,12 @@ for (const slug of E5_PHASE2_ALL) {
   );
   assert.match(
     detailSource,
-    /\{isItemGroup && v\.stats\.minPrice > 0 && \(\s*<PriceWatchButton/,
+    /\{isItemGroup && !isSavings && v\.stats\.minPrice > 0 && \(\s*<PriceWatchButton/,
     'Item-group price strip must gate its size-scoped PriceWatchButton on isItemGroup'
   );
   assert.match(
     detailSource,
-    /\{!isOrganization &&\s+!isItemGroup &&\s+heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/,
+    /\{!isOrganization &&\s+!isItemGroup &&\s+!isSavings &&\s+heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/,
     'Hero actions must gate its PriceWatchButton on !isOrganization and !isItemGroup so no page renders duplicates'
   );
   for (const snippet of watchButtons) {

@@ -14,6 +14,7 @@ import {
   normalizePointCriterionKey,
   pointCriterionMessageKey,
 } from '@/lib/product-points-display';
+import { BANK_SAVINGS_CATEGORY_SLUG } from '@/lib/savings-term';
 import ProductDetailMessagesProvider from './ProductDetailMessagesProvider';
 import {
   isPlainOrDelegatedRecord,
@@ -520,6 +521,31 @@ function deepValuesEqual(
 }
 
 /**
+ * A deposit has an interest rate, not a price: on savings pages the kept
+ * `productDetail` messages take their `savingsDetail` copy (DOS/Rate#7223).
+ */
+export function withSavingsDetailCopy(
+  pruned: Messages,
+  messages: unknown,
+  categorySlug?: string | null
+): Messages {
+  if (categorySlug !== BANK_SAVINGS_CATEGORY_SLUG) return pruned;
+  const detail = safeOwnProp(pruned, 'productDetail').value;
+  const copy = isPlainOrDelegatedRecord(messages)
+    ? safeOwnProp(messages, 'savingsDetail').value
+    : undefined;
+  if (!isPlainOrDelegatedRecord(detail) || !isPlainOrDelegatedRecord(copy)) {
+    return pruned;
+  }
+  const productDetail: Messages = {};
+  for (const [key, msg] of safeOwnEntries(detail)) {
+    const own = safeOwnProp(copy, key);
+    productDetail[key] = own.has ? own.value : msg;
+  }
+  return { ...pruned, productDetail };
+}
+
+/**
  * Removes keys from `source` that are already identically present in `shared`
  * (inherited from LocaleLayout's `NextIntlClientProvider`), recursing through
  * partially overlapping namespaces such as `watchlist` so no product-specific
@@ -592,7 +618,11 @@ export function pickProductDetailClientMessages(
   if (!isPlainOrDelegatedRecord(messages)) return {};
   const picked = pickClientMessages(messages, scope);
   const shared = pickClientMessages(messages, 'shared');
-  const pruned = pruneProductDetailClientMessages(picked, options);
+  const pruned = withSavingsDetailCopy(
+    pruneProductDetailClientMessages(picked, options),
+    messages,
+    options?.categorySlug
+  );
   return subtractSharedClientMessages(pruned, shared);
 }
 

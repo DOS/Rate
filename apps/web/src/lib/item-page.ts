@@ -5,6 +5,11 @@
 import { freshMarketStats, productMarketStats } from './product-market-stats';
 import { catalogRowSlug } from './item-directory';
 import {
+  isBankSavingsRow,
+  pickSavingsReferenceRow,
+  savingsTermMonths,
+} from './savings-term';
+import {
   cleanJsonLdText,
   isPhysicalProductCategory,
   resolveProductOriginJsonLd,
@@ -282,10 +287,33 @@ export function itemFromStats(
   return { minPrice, maxPrice, sellerCount };
 }
 
+interface SizeStats {
+  min_price?: number | null;
+  max_price?: number | null;
+  merchant_count?: number | null;
+  /** The deposit term of a savings size; absent on any other size. */
+  savings_term?: number | null;
+}
+
+function sizeStatsToItemStats(
+  sizes: readonly SizeStats[]
+): ReturnType<typeof itemFromStats> {
+  const all = itemFromStats(sizes);
+  if (!sizes.some((s) => s.savings_term !== undefined)) return all;
+  const shown = pickSavingsReferenceRow(
+    sizes,
+    (s) => s.min_price,
+    (s) => s.savings_term ?? null
+  );
+  if (!shown) return all;
+  return { ...itemFromStats([shown]), sellerCount: all.sellerCount };
+}
+
 /**
  * {@link itemFromStats} over sizes whose stored stats are first stripped of
  * stale offers (DOS/Rate#2531), so the hero, the structured data and the page
- * metadata of an Item agree with the price strip of each size.
+ * metadata of an Item agree with the price strip of each size. A savings Item
+ * gives the rate of its reference term, as its card does (DOS/Rate#7223).
  */
 export function freshItemFromStats(
   variants: readonly {
@@ -298,11 +326,7 @@ export function freshItemFromStats(
     return { minPrice: 0, maxPrice: 0, sellerCount: 0 };
   }
   const safeNow = resolveNowTimestamp(now);
-  const mapped: Array<{
-    min_price: number;
-    max_price: number;
-    merchant_count: number;
-  }> = [];
+  const mapped: SizeStats[] = [];
   forEachOwnArrayItem(variants, (v) => {
     if (!isPlainOrDelegatedRecord(v)) return;
     const rawProduct = safeGetOwn(v, 'product');
@@ -318,9 +342,12 @@ export function freshItemFromStats(
       min_price: s.minPrice,
       max_price: s.maxPrice,
       merchant_count: s.sellerCount,
+      ...(isBankSavingsRow(product)
+        ? { savings_term: savingsTermMonths(product) }
+        : {}),
     });
   });
-  return itemFromStats(mapped);
+  return sizeStatsToItemStats(mapped);
 }
 
 /**
@@ -346,13 +373,7 @@ export async function freshItemGroupStats(
   }
   const safeNow = resolveNowTimestamp(now);
   const canRead = typeof read === 'function';
-  const tasks: Array<
-    Promise<{
-      min_price?: number | null;
-      max_price?: number | null;
-      merchant_count?: number | null;
-    }>
-  > = [];
+  const tasks: Array<Promise<SizeStats>> = [];
   forEachOwnArrayItem(variants, (variant) => {
     if (!isPlainOrDelegatedRecord(variant)) return;
     appendItem(
@@ -383,6 +404,9 @@ export async function freshItemGroupStats(
             min_price: s.minPrice,
             max_price: s.maxPrice,
             merchant_count: s.sellerCount,
+            ...(isBankSavingsRow(product)
+              ? { savings_term: savingsTermMonths(product) }
+              : {}),
           };
         } catch {
           return variant;
@@ -391,7 +415,7 @@ export async function freshItemGroupStats(
     );
   });
   const stats = await Promise.all(tasks);
-  return itemFromStats(stats);
+  return sizeStatsToItemStats(stats);
 }
 
 /** Category peers without the Item's own sizes: a sibling is no competitor. */

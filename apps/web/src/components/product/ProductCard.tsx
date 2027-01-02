@@ -73,6 +73,8 @@ export interface ProductCardProps {
   readonly maxPrice: number;
   readonly currency?: string | null;
   readonly priceUnit?: string | null;
+  /** The deposit term the shown savings rate is for (DOS/Rate#7223). */
+  readonly savingsTerm?: string | null;
   readonly merchantCount: number;
   /**
    * Shown instead of the price when no store has it in stock
@@ -180,6 +182,7 @@ export default function ProductCard({
   maxPrice,
   currency,
   priceUnit,
+  savingsTerm,
   saleState = 'on_sale',
   verified = false,
   entityType = null,
@@ -196,6 +199,7 @@ export default function ProductCard({
       .replace(/^\/+/, '')
       .split(/[/?#]/, 1)[0]
       ?.toLowerCase() ?? '';
+  const isSavings = normalizedCategorySlug === 'bank-savings';
   const isOrganization =
     entityType === 'organization' ||
     isOrganizationCategorySlug(normalizedCategorySlug);
@@ -323,7 +327,9 @@ export default function ProductCard({
         <div className="rate-product-card-actions">
           <CompareQuickToggle
             compact
-            {...(isOrganization ? { includeWatchlist: false } : {})}
+            {...(isOrganization || isSavings
+              ? { includeWatchlist: false }
+              : {})}
             item={{
               slug: safeSlug,
               name,
@@ -386,7 +392,11 @@ export default function ProductCard({
                 {saleState === 'on_sale' && hasMinPrice ? (
                   <>
                     <div className="rate-product-card-muted">
-                      {t('fromPrice')}
+                      {!isSavings
+                        ? t('fromPrice')
+                        : savingsTerm
+                          ? t('savingsRateTerm', { term: savingsTerm })
+                          : t('savingsRate')}
                     </div>
                     <div className="rate-product-card-price">
                       {formatProductCardVnd(
