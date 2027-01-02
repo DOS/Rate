@@ -874,7 +874,7 @@ const SMARTY_CONTRAST_SPLIT_NFC_CAPTURE_RE = new RegExp(
 // Negation triggers matched on NFC lowercase so Vietnamese "nó"/"nở"/"nợ" never
 // collapse into English "no".
 const CONDITION_NEG_TRIGGER_NFC_RE =
-  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua|chẳng|chang)\s+(?:hề\s+|he\s+)?(?:phải|bán|có|áp\s+dụng|nên|mua|dùng|tính|là|lấy|báo|nhầm|bao\s+gồm|nhận|từng|bị|qua|phai|ban|co|ap\s+dung|nen|mua|dung|tinh|la|lay|bao|nham|bao\s+gom|nhan|tung|bi)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:đừng|dung|tránh|cẩn\s+thận|lưu\s+ý\s+tránh|nói\s+không\s+với|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:apply\s+to|include|cover)|not\s+(?:applicable\s+to|valid\s+for)|(?:is|are|was|were|has|have|had)n['’]t|not|never|avoid|beware|excludes?|excluded|excluding|without|no)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua|chẳng|chang)\s+(?:hề\s+|he\s+)?(?:phải|bán|có|áp\s+dụng|nên|muốn(?:\s+mua)?|mua|dùng|tính|là|lấy|báo|nhầm|bao\s+gồm|nhận|từng|bị|qua|phai|ban|co|ap\s+dung|nen|muon(?:\s+mua)?|mua|dung|tinh|la|lay|bao|nham|bao\s+gom|nhan|tung|bi)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:đừng|dung|tránh|cẩn\s+thận|lưu\s+ý\s+tránh|nói\s+không\s+với|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:apply\s+to|include|cover|want|buy)|not\s+(?:applicable\s+to|valid\s+for)|(?:is|are|was|were|has|have|had)n['’]t|not|never|avoid|beware|excludes?|excluded|excluding|without|no)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Tokens permitted between a negation trigger and a condition match inside a
 // comma-separated list (e.g. "không phải hàng cũ, likenew hay trưng bày" or
@@ -965,11 +965,6 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'neither',
   'buy',
   'buying',
-  'been',
-  'ever',
-  'yet',
-  'opened',
-  'repaired',
   'mistake',
   'for',
   'of',
@@ -996,6 +991,21 @@ const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 const CONDITION_BUY_NEG_TRIGGER_ASCII_RE =
   /^(?:dung|tranh|can\s+than|luu\s+y\s+tranh|(?:khong|chua|chang)\s+(?:he\s+)?nen)$/;
 
+// History/state triggers ("chưa qua", "chưa từng", "never") and participle
+// bridge words must NOT carry negation across a comma without a closing
+// conjunction, so "Never repaired, used iPhone 15" and
+// "Chưa qua sử dụng, hàng trưng bày" still surface the real condition.
+const CONDITION_COMMA_SCOPED_TRIGGER_ASCII_RE =
+  /^(?:(?:chua|khong|chang)\s+(?:he\s+)?(?:tung|bi|qua)|never)$/;
+
+const CONDITION_PARTICIPLE_BRIDGE_TOKENS = new Set([
+  'been',
+  'ever',
+  'yet',
+  'opened',
+  'repaired',
+]);
+
 const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
   'hay',
   'hoac',
@@ -1014,7 +1024,7 @@ const DISCLOSURE_TRAILING_QUALIFIER_RE =
 // "đây là" is checked on NFC text (excluding "dưới/sau/trước/gần đây là" and
 // "đáy là") so intros and historical-low notes never override "new".
 const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
-  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|(?:this|the)\s+(?:price|quote|offer|listing|deal|item|unit|product|device|phone|laptop|tablet|watch|model|gear|one|pair)\s+(?:is|was|seems|appears|reflects|covers)|this\s+is\s+(?:actually\s+)?(?:an?|the|for\s+(?:an?|the)|used|refurbished|likenew|secondhand|open[- ]?box)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an)))\b/;
+  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|danh\s+cho|cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|da)|(?:this|the)\s+(?:price|quote|offer|listing|deal|item|unit|product|device|phone|laptop|tablet|watch|model|gear|one|pair)\s+(?:is|was|has\s+been|have\s+been|seems|appears|reflects|covers)|this\s+is\s+(?:actually\s+)?(?:an?|the|for\s+(?:an?|the)|used|refurbished|likenew|secondhand|open[- ]?box)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an)))\b/;
 
 // "sold/listed as new" cues are gated against generic seller warnings and
 // third-party subjects (e.g. "Beware of sellers offering refurbished units
@@ -1023,7 +1033,7 @@ const QUOTED_OFFER_AS_NEW_CUE_ASCII_RE =
   /\b(?:(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
 
 const GENERIC_SELLER_WARNING_ASCII_RE =
-  /\b(?:beware|avoid|watch\s+out|can\s+than|luu\s+y\s+tranh|dung\s+mua|tranh\s+mua|sellers?|shops?|vendors?|merchants?|some|many|nhieu|mot\s+so|nguoi\s+ban|cua\s+hang|noi\s+ban)\b/;
+  /\b(?:beware|avoid|watch\s+out|can\s+than|luu\s+y\s+tranh|dung\s+mua|tranh\s+mua|don['’]t\s+buy|do\s+not\s+buy|sellers?|shops?|vendors?|merchants?|some|many|nhieu|mot\s+so|nguoi\s+ban|cua\s+hang|noi\s+ban)\b/;
 
 const QUOTED_OFFER_DAY_LA_NFC_RE =
   /(?<=^|[^\p{L}\p{N}])(?<!(?:dưới|sau|trước|gần)\s+)đây\s+(?:thực\s+tế\s+|thực\s+chất\s+)?là(?=$|[^\p{L}\p{N}])/iu;
@@ -1280,10 +1290,21 @@ function isMatchNegatedWithBridge(
       }
     }
     let bridgeAscii = rawBridgeAscii;
+    const isConditionBridge = bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE;
+    const triggerAscii = isConditionBridge ? toAsciiLower(m[0]).trim() : '';
+    const hasComma = rawBridgeAscii.includes(',');
+    if (isConditionBridge && hasComma) {
+      if (CONDITION_COMMA_SCOPED_TRIGGER_ASCII_RE.test(triggerAscii)) {
+        const hasClosingConj = /\b(?:hay|hoac|or|nor)\b/.test(rawBridgeAscii);
+        if (!hasClosingConj) {
+          if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
+          continue;
+        }
+      }
+    }
     if (bridgePhraseRe) {
       bridgeAscii = bridgeAscii.replace(bridgePhraseRe, ' ').trim();
-      if (bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE) {
-        const triggerAscii = toAsciiLower(m[0]).trim();
+      if (isConditionBridge) {
         if (CONDITION_TYPE_NEG_TRIGGER_ASCII_RE.test(triggerAscii)) {
           bridgeAscii = bridgeAscii
             .replace(CONDITION_BARE_DOI_TRA_RE, ' ')
@@ -1292,7 +1313,7 @@ function isMatchNegatedWithBridge(
         // Only strip "mua" immediately following a "don't buy" trigger with no
         // comma so "Không nên mua, máy cũ 99%" still surfaces "used".
         if (
-          !rawBridgeAscii.includes(',') &&
+          !hasComma &&
           CONDITION_BUY_NEG_TRIGGER_ASCII_RE.test(triggerAscii) &&
           /^mua\b/.test(bridgeAscii)
         ) {
@@ -1302,7 +1323,14 @@ function isMatchNegatedWithBridge(
     }
     if (!bridgeAscii) return true;
     const tokens = bridgeAscii.split(/[\s,/\\-]+/).filter(Boolean);
-    if (tokens.every((t) => bridgeTokens.has(t))) {
+    const allowParticiples = isConditionBridge && !hasComma;
+    if (
+      tokens.every(
+        (t) =>
+          bridgeTokens.has(t) ||
+          (allowParticiples && CONDITION_PARTICIPLE_BRIDGE_TOKENS.has(t))
+      )
+    ) {
       return true;
     }
     if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;

@@ -854,6 +854,88 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
+  // Comma-scoped history triggers and participle bridge tokens must NOT hide real conditions
+  assert.equal(
+    extractSmartySignals('Never repaired, used iPhone 15').reportedCondition,
+    'used'
+  );
+  assert.equal(
+    extractSmartySignals('Chưa qua sử dụng, hàng trưng bày').reportedCondition,
+    'open_box'
+  );
+  // Buyer preference phrasing ("không muốn mua", "don't want") must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Đây là lựa chọn tốt nếu bạn không muốn mua máy cũ',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: "This is a good choice if you don't want a refurbished phone",
+    }).reportedCondition,
+    'new'
+  );
+  // Direct used-condition disclosures MUST override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'Sản phẩm này đã qua sử dụng',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'Máy này đã kích hoạt',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'Giá này dành cho máy cũ 99%',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This unit has been refurbished',
+    }).reportedCondition,
+    'refurbished'
+  );
+  // English "don't buy ... sold as new" warning must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: "Don't buy refurbished units sold as new",
+    }).reportedCondition,
+    'new'
+  );
   // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
   assert.equal(
     normalizeLlmShoppingOutput({
