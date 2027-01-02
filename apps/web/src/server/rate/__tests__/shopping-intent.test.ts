@@ -54,8 +54,10 @@ import {
   INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
   INTENT_MATCH_DEGRADED_INSTANCE_LIMIT_PER_MIN,
   INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN,
+  buildShoppingIntentDealSignature,
   buildShoppingIntentSummary,
   checkIntentMatchDeploymentQuota,
+  checkShoppingIntents,
   detectUnsupportedCurrencyInQuery,
   matchShoppingIntent,
   parseShoppingIntent,
@@ -2910,6 +2912,39 @@ describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)'
     assert.equal(ac.criteria.categorySlug, 'air-conditioners');
     assert.deepEqual(ac.criteria.brands, ['Daikin']);
     assert.deepEqual(ac.criteria.keywords, ['inverter']);
+
+    // Model numbers followed by common time words must survive noise masking
+    assert.ok(
+      parseShoppingIntent(
+        'mua iPhone 16 ngay hôm nay',
+        'vi'
+      ).criteria.keywords.includes('16')
+    );
+    assert.ok(
+      parseShoppingIntent(
+        'iPhone 16 tháng này có giảm giá không?',
+        'vi'
+      ).criteria.keywords.includes('16')
+    );
+    assert.ok(
+      parseShoppingIntent(
+        'Redmi Note 14 năm nay',
+        'vi'
+      ).criteria.keywords.includes('14')
+    );
+
+    // "phím" is kept for keyboards ("bàn phím cơ") and stripped only inside "xem phim"
+    assert.deepEqual(
+      parseShoppingIntent('Bàn phím cơ dưới 2 triệu', 'vi').criteria.keywords,
+      ['phím']
+    );
+    assert.deepEqual(
+      parseShoppingIntent(
+        'Máy tính bảng học tập và xem phim dưới 8 triệu',
+        'vi'
+      ).criteria.keywords,
+      []
+    );
   });
 
   it('recognizes added appliance/wearable brands and submodel category lines including digit-suffixed models', () => {
@@ -3094,7 +3129,7 @@ describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)'
     assert.equal(nonexistent.count, 0);
   });
 
-  it('prefers alphanumeric model tokens (>=3 chars) for bounded catalog search when snapshot saturates', async () => {
+  it('prefers non-spec model tokens over RAM tokens like 12gb for saturated catalog search', async () => {
     const filler = Array.from({ length: 500 }, (_, idx) =>
       makeMasterProduct({
         id: `mp-ph-${idx}`,
@@ -3105,23 +3140,14 @@ describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)'
         metadata: { category_slug: 'smartphones' },
       })
     );
+    const parsedS25 = parseShoppingIntent(
+      'Samsung Galaxy S25 Ultra 12GB 256GB chính hãng',
+      'vi'
+    );
+    assert.ok(parsedS25.criteria.keywords.includes('12gb'));
     const seenSearches: string[] = [];
     await matchShoppingIntent(
-      {
-        criteria: {
-          categorySlug: 'smartphones',
-          minPriceVnd: null,
-          maxPriceVnd: null,
-          minRamGb: null,
-          minStorageGb: null,
-          brands: ['Samsung'],
-          trustedMerchantsOnly: false,
-          genuineDealsOnly: false,
-          minStars5: null,
-          keywords: ['galaxy', 's25', 'ultra'],
-        },
-        locale: 'vi',
-      },
+      { criteria: parsedS25.criteria, locale: 'vi' },
       {
         nowMs: FIXED_TEST_NOW_MS,
         getMasterProducts: async (params) => {
@@ -3134,6 +3160,73 @@ describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)'
       }
     );
     assert.deepEqual(seenSearches, ['s25']);
+  });
+
+  it('ranks priceLikelyInRange ahead of relaxed keyword hits before offer batching and omits relaxed matches from dealSignature', async () => {
+    const overBudgetHighHit = Array.from({ length: 12 }, (_, idx) =>
+      makeMasterProduct({
+        id: `mp-over-${idx}`,
+        slug: `over-budget-s25-ultra-${idx}`,
+        name: `Samsung Galaxy S25 Ultra Extra ${idx}`,
+        brand: 'Samsung',
+        category_id: 'cat-smartphones',
+        min_price: 40_000_000,
+        max_price: 42_000_000,
+        merchant_count: 10,
+        specifications: { ram_gb: 12, storage_gb: 256 },
+        metadata: { category_slug: 'smartphones' },
+      })
+    );
+    const inBudgetLowerHit = makeMasterProduct({
+      id: 'mp-in-budget',
+      slug: 'samsung-galaxy-s25-256gb',
+      name: 'Samsung Galaxy S25 256GB',
+      brand: 'Samsung',
+      category_id: 'cat-smartphones',
+      min_price: 20_000_000,
+      max_price: 22_000_000,
+      merchant_count: 3,
+      specifications: { ram_gb: 12, storage_gb: 256 },
+      metadata: { category_slug: 'smartphones' },
+    });
+    const budgetOffers = new Map<string, MerchantOffer[]>([
+      [
+        'mp-in-budget',
+        [
+          makeOffer({
+            id: 'off-in-budget',
+            master_product_id: 'mp-in-budget',
+            price_current: 20_000_000,
+          }),
+        ],
+      ],
+    ]);
+    const relaxedCriteria = parseShoppingIntent(
+      'Samsung Galaxy S25 Ultra 12GB 256GB dưới 25 triệu chính hãng',
+      'vi'
+    ).criteria;
+    const budgetRes = await checkShoppingIntents(
+      {
+        intents: [{ id: 'relaxed-1', criteria: relaxedCriteria }],
+        locale: 'vi',
+        limit: 5,
+      },
+      {
+        nowMs: FIXED_TEST_NOW_MS,
+        getMasterProducts: async () => [...overBudgetHighHit, inBudgetLowerHit],
+        getMasterProductOffersBatch: async () => budgetOffers,
+        getItemLinksForMasters: async () => new Map(),
+        getCategorySlugById: async () => new Map(),
+      }
+    );
+    assert.deepEqual(
+      budgetRes.results[0]?.matches.map((m) => m.slug),
+      ['samsung-galaxy-s25-256gb']
+    );
+    assert.equal(
+      budgetRes.results[0]?.dealSignature,
+      buildShoppingIntentDealSignature([])
+    );
   });
 
   it('parses all 50 Smarty VN benchmark queries cleanly with resolved categories and bounded keywords', () => {

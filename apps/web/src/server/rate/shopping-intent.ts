@@ -860,7 +860,6 @@ const STOPWORDS_FOLDED: ReadonlySet<string> = new Set([
   'hoc',
   'tap',
   'xem',
-  'phim',
   'phong',
   'choi',
   'mat',
@@ -1337,7 +1336,7 @@ const NON_PRICE_SPEC_MASK_RE =
 
 // Bounded non-keyword noise patterns masked only from unconsumed keyword text.
 const NON_KEYWORD_NOISE_MASK_RE =
-  /\b(?:\d+(?:[.,]\d+)?\s*(?:m2|kg|lit|mm|hp)|pm2\.5|vn\/a|\d+\s*(?:ngay|thang|nam))\b|\d+%/gi;
+  /\b(?:\d+(?:[.,]\d+)?\s*(?:m2|kg|lit|mm|hp)|pm2\.5|vn\/a|\d+\s*(?:ngay|thang|nam)\s+(?:qua|gan\s+day)|(?:bao\s+hanh|trong)\s+\d+\s*(?:ngay|thang|nam)|xem\s+phim)\b|\d+%/gi;
 const SINGLE_DIGIT_RAM_NOISE_RE = /(?<![0-9.,])\b[1-9]\s*gb\b/gi;
 
 function parseCapacityToGb(rawNumber: string, rawUnit: string): number | null {
@@ -3488,14 +3487,26 @@ function matchesFoldedKeyword(
   return haystackFolded.includes(foldedKeyword);
 }
 
+const SPEC_SEARCH_TOKEN_RE =
+  /^\d+(?:[.,]\d+)?(?:gb|tb|g|hz|khz|mah|wh|w|mp|inch|mm|kg|hp)$/i;
+
 function selectPrimaryCatalogSearchToken(
   keywords: readonly string[]
 ): string | null {
   if (keywords.length === 0) return null;
   let longestModelToken = '';
   let longestMultiChar = '';
+  let longestSpecMultiChar = '';
   for (let i = 0; i < keywords.length; i += 1) {
     const kw = keywords[i]!.trim();
+    if (kw.length < 2) continue;
+    const isSpecToken = SPEC_SEARCH_TOKEN_RE.test(kw);
+    if (isSpecToken) {
+      if (kw.length > longestSpecMultiChar.length) {
+        longestSpecMultiChar = kw;
+      }
+      continue;
+    }
     if (
       kw.length >= 3 &&
       /[a-z]/i.test(kw) &&
@@ -3504,7 +3515,7 @@ function selectPrimaryCatalogSearchToken(
     ) {
       longestModelToken = kw;
     }
-    if (kw.length >= 2 && kw.length > longestMultiChar.length) {
+    if (kw.length > longestMultiChar.length) {
       longestMultiChar = kw;
     }
   }
@@ -3513,6 +3524,9 @@ function selectPrimaryCatalogSearchToken(
   }
   if (longestMultiChar) {
     return sliceUtf16Safe(longestMultiChar, 80);
+  }
+  if (longestSpecMultiChar) {
+    return sliceUtf16Safe(longestSpecMultiChar, 80);
   }
   const joined = sliceUtf16Safe(keywords.join(' ').trim(), 80);
   return joined || null;
@@ -3537,6 +3551,21 @@ export async function matchShoppingIntent(
   },
   deps?: ShoppingIntentMatchDeps
 ): Promise<ShoppingIntentMatchPayload> {
+  const { payload } = await matchShoppingIntentWithMode(input, deps);
+  return payload;
+}
+
+async function matchShoppingIntentWithMode(
+  input: {
+    readonly criteria: ShoppingIntentCriteria;
+    readonly locale?: SupportedRateLocale;
+    readonly limit?: number;
+  },
+  deps?: ShoppingIntentMatchDeps
+): Promise<{
+  readonly payload: ShoppingIntentMatchPayload;
+  readonly matchMode: 'strict' | 'relaxed';
+}> {
   const locale = parseStrictSupportedLocale(input.locale, true);
   const criteria = validateShoppingIntentCriteria(input.criteria);
   const limit =
@@ -3859,14 +3888,14 @@ export async function matchShoppingIntent(
   }
 
   preFiltered.sort((a, b) => {
+    if (a.priceLikelyInRange !== b.priceLikelyInRange) {
+      return a.priceLikelyInRange ? -1 : 1;
+    }
     if (
       usingRelaxedFallback &&
       a.matchedKeywordCount !== b.matchedKeywordCount
     ) {
       return b.matchedKeywordCount - a.matchedKeywordCount;
-    }
-    if (a.priceLikelyInRange !== b.priceLikelyInRange) {
-      return a.priceLikelyInRange ? -1 : 1;
     }
     const mcA =
       typeof ownProp(a.record, 'merchant_count') === 'number'
@@ -4163,13 +4192,16 @@ export async function matchShoppingIntent(
       : DATA_FRESHNESS_UNKNOWN;
 
   return {
-    locale,
-    criteria,
-    summaryChips: buildShoppingIntentSummary(criteria, locale),
-    totalCandidatesScanned,
-    count: topMatches.length,
-    matches: topMatches,
-    freshness,
+    payload: {
+      locale,
+      criteria,
+      summaryChips: buildShoppingIntentSummary(criteria, locale),
+      totalCandidatesScanned,
+      count: topMatches.length,
+      matches: topMatches,
+      freshness,
+    },
+    matchMode: usingRelaxedFallback ? 'relaxed' : 'strict',
   };
 }
 
@@ -4351,14 +4383,15 @@ export async function checkShoppingIntents(
         cursor += 1;
         if (index >= validated.intents.length) break;
         const item = validated.intents[index]!;
-        const matched = await matchShoppingIntent(
-          {
-            criteria: item.criteria,
-            locale: validated.locale,
-            limit: validated.limit,
-          },
-          memoizedDeps
-        );
+        const { payload: matched, matchMode } =
+          await matchShoppingIntentWithMode(
+            {
+              criteria: item.criteria,
+              locale: validated.locale,
+              limit: validated.limit,
+            },
+            memoizedDeps
+          );
         setOwnProperty(results, index, {
           id: item.id,
           criteria: matched.criteria,
@@ -4366,7 +4399,9 @@ export async function checkShoppingIntents(
           totalCandidatesScanned: matched.totalCandidatesScanned,
           count: matched.count,
           matches: matched.matches,
-          dealSignature: buildShoppingIntentDealSignature(matched.matches),
+          dealSignature: buildShoppingIntentDealSignature(
+            matchMode === 'relaxed' ? [] : matched.matches
+          ),
           freshness: matched.freshness,
         });
       }
