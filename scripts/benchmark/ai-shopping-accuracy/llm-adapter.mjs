@@ -1051,7 +1051,7 @@ const QUOTED_OFFER_DAY_LA_NFC_RE =
 // excluded from overriding a structured "new" condition. Digit-comma-digit
 // (e.g. 16,000,000 or 16,5) is never split.
 const OFFER_SEGMENT_SPLIT_NFC_RE =
-  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=(?:mới|moi|new|seal)(?:\s+(?:units?|phones?|devices?|items?|models?|products?|ones?|100%))?)\s+(?:và|va|and)\s+(?=(?:hàng\s+|hang\s+|máy\s+|may\s+)?(?:cũ|refurbished|likenew|secondhand|used|open[- ]?box)(?=$|[^\p{L}\p{N}]))|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn(?!\s+\d)|ngang|gần\s+bằng|bằng|tương\s+đương|tương\s+tự|như\s+giá|while|whereas|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|versus|vs\.?|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=(?:mới|moi|new|seal)(?:\s+(?:units?|phones?|devices?|items?|models?|products?|ones?|100%))?)\s+(?:và|va|and)\s+(?=(?:hàng\s+|hang\s+|máy\s+|may\s+)?(?:cũ|refurbished|likenew|secondhand|used|open[- ]?box)(?=$|[^\p{L}\p{N}]))|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn(?!\s+\d)|ngang|gần\s+bằng|bằng|tương\s+đương|tương\s+tự|như\s+giá|thay\s+thế\s+cho|nâng\s+cấp\s+từ|while|whereas|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|alternative\s+to|upgrade\s+from|replacement\s+for|versus|vs\.?|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Matched on NFC text so Vietnamese "mọi" ("every") never folds into "mới"
 // ("new"), while still supporting unaccented "khong phai ... moi" and ignoring
@@ -1273,6 +1273,18 @@ function isClosingNegativeDisclosureList(
   );
 }
 
+function sliceClosingNegativeListSpan(tailAscii) {
+  const conjRe = /\b(?:hay|hoac|or|nor)\b/g;
+  let lastConjEnd = -1;
+  let cm;
+  while ((cm = conjRe.exec(tailAscii)) !== null) {
+    lastConjEnd = cm.index + cm[0].length;
+  }
+  if (lastConjEnd === -1) return null;
+  const nextComma = tailAscii.indexOf(',', lastConjEnd);
+  return nextComma === -1 ? tailAscii : tailAscii.slice(0, nextComma);
+}
+
 /**
  * Checks whether a match at `matchIndex` inside `nfcClause` is negated by an
  * earlier trigger in the same segment whose intervening words belong
@@ -1322,15 +1334,27 @@ function isMatchNegatedWithBridge(
     const isConditionBridge = bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE;
     const triggerAscii = isConditionBridge ? toAsciiLower(m[0]).trim() : '';
     const hasComma = rawBridgeAscii.includes(',');
+    if (
+      isConditionBridge &&
+      /^,/.test(rawBridgeAscii) &&
+      /\b(?:buy|want|mua)$/.test(triggerAscii)
+    ) {
+      if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
+      continue;
+    }
     if (isConditionBridge && hasComma) {
       if (CONDITION_COMMA_SCOPED_TRIGGER_ASCII_RE.test(triggerAscii)) {
         const triggerEndOffset = lookbackStart + m.index + m[0].length;
         const clauseTailAscii = toAsciiLower(
           nfcClause.slice(triggerEndOffset)
-        ).trim();
+        );
+        const listSpan = sliceClosingNegativeListSpan(clauseTailAscii);
+        const matchOffsetInTail = matchIndex - triggerEndOffset;
         if (
+          !listSpan ||
+          matchOffsetInTail >= listSpan.length ||
           !isClosingNegativeDisclosureList(
-            clauseTailAscii,
+            listSpan.trim(),
             CONDITION_LIST_BRIDGE_TOKENS,
             CONDITION_PARTICIPLE_BRIDGE_TOKENS,
             CONDITION_BRIDGE_PHRASES_RE,

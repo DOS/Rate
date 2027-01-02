@@ -1092,6 +1092,39 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
+  // Closed negative condition lists followed by warranty text must stay "new"
+  assert.equal(
+    extractSmartySignals(
+      'Brand new, never used, refurbished, or open box, with 12-month warranty'
+    ).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals(
+      'Máy mới 100%, chưa từng tân trang, trưng bày hay kích hoạt, bảo hành 12 tháng'
+    ).reportedCondition,
+    'new'
+  );
+  // Comma directly after buy/want/mua triggers must NOT negate a real used condition
+  assert.equal(
+    extractSmartySignals("Don't buy, used iPhone 15").reportedCondition,
+    'used'
+  );
+  assert.equal(
+    extractSmartySignals('Không muốn mua, máy cũ 99%').reportedCondition,
+    'used'
+  );
+  // "alternative to" comparison must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This is a great alternative to a used iPhone 14',
+    }).reportedCondition,
+    'new'
+  );
   // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
   assert.equal(
     normalizeLlmShoppingOutput({
