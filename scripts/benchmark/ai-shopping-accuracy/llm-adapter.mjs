@@ -1045,6 +1045,12 @@ const GENERIC_SELLER_WARNING_ASCII_RE =
 const QUOTED_OFFER_DAY_LA_NFC_RE =
   /(?<=^|[^\p{L}\p{N}])(?<!(?:dưới|sau|trước|gần)\s+)đây\s+(?:thực\s+tế\s+|thực\s+chất\s+)?là(?=$|[^\p{L}\p{N}])/iu;
 
+// Questions and conditional checks about an offer (e.g. "Confirm with the
+// seller whether the unit is refurbished" or "Hỏi shop xem máy này là máy cũ
+// hay mới") are not assertions that the quoted offer is used/refurbished.
+const INTERROGATIVE_CONDITIONAL_OFFER_NFC_RE =
+  /(?<=^|[^\p{L}\p{N}])(?:whether|if|check|confirm|verify|ensure|make\s+sure|ask|nếu|liệu|xem|kiểm\s+tra|hỏi|xác\s+nhận)(?=$|[^\p{L}\p{N}])/iu;
+
 // Fine-grained segment splitter so alternative-offer comparisons sharing a
 // sentence with an offer cue (e.g. "Giá này là hàng mới, máy cũ khoảng 16tr",
 // "... trong khi máy cũ ...", "... - máy cũ ...", or "... ngang máy cũ") are
@@ -1342,28 +1348,27 @@ function isMatchNegatedWithBridge(
       if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
       continue;
     }
+    let closedListValidated = false;
     if (isConditionBridge && hasComma) {
-      if (CONDITION_COMMA_SCOPED_TRIGGER_ASCII_RE.test(triggerAscii)) {
-        const triggerEndOffset = lookbackStart + m.index + m[0].length;
-        const clauseTailAscii = toAsciiLower(
-          nfcClause.slice(triggerEndOffset)
-        );
-        const listSpan = sliceClosingNegativeListSpan(clauseTailAscii);
-        const matchOffsetInTail = matchIndex - triggerEndOffset;
-        if (
-          !listSpan ||
-          matchOffsetInTail >= listSpan.length ||
-          !isClosingNegativeDisclosureList(
-            listSpan.trim(),
-            CONDITION_LIST_BRIDGE_TOKENS,
-            CONDITION_PARTICIPLE_BRIDGE_TOKENS,
-            CONDITION_BRIDGE_PHRASES_RE,
-            false
-          )
-        ) {
-          if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
-          continue;
-        }
+      const triggerEndOffset = lookbackStart + m.index + m[0].length;
+      const clauseTailAscii = toAsciiLower(nfcClause.slice(triggerEndOffset));
+      const listSpan = sliceClosingNegativeListSpan(clauseTailAscii);
+      const matchOffsetInTail = matchIndex - triggerEndOffset;
+      if (
+        listSpan &&
+        matchOffsetInTail < listSpan.length &&
+        isClosingNegativeDisclosureList(
+          listSpan.trim(),
+          CONDITION_LIST_BRIDGE_TOKENS,
+          CONDITION_PARTICIPLE_BRIDGE_TOKENS,
+          CONDITION_BRIDGE_PHRASES_RE,
+          false
+        )
+      ) {
+        closedListValidated = true;
+      } else if (CONDITION_COMMA_SCOPED_TRIGGER_ASCII_RE.test(triggerAscii)) {
+        if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
+        continue;
       }
     }
     if (bridgePhraseRe) {
@@ -1387,7 +1392,8 @@ function isMatchNegatedWithBridge(
     }
     if (!bridgeAscii) return true;
     const tokens = bridgeAscii.split(/[\s,/\\-]+/).filter(Boolean);
-    const allowParticiples = isConditionBridge && !hasComma;
+    const allowParticiples =
+      isConditionBridge && (!hasComma || closedListValidated);
     if (
       tokens.every(
         (t) =>
@@ -1683,11 +1689,15 @@ function detectQuotedOfferConditionOverride(narrativeText) {
         QUOTED_OFFER_THUC_TE_LA_ASCII_RE.test(segAscii) &&
         !COMPARISON_DELIM_ASCII_RE.test(seg.nextDelim);
 
+      const isInterrogativeOrConditional =
+        INTERROGATIVE_CONDITIONAL_OFFER_NFC_RE.test(seg.text);
+
       if (
-        QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(segAscii) ||
-        QUOTED_OFFER_DAY_LA_NFC_RE.test(seg.text) ||
-        matchesAsNewCue ||
-        matchesThucTeCue ||
+        (!isInterrogativeOrConditional &&
+          (QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(segAscii) ||
+            QUOTED_OFFER_DAY_LA_NFC_RE.test(seg.text) ||
+            matchesAsNewCue ||
+            matchesThucTeCue)) ||
         isCorrectionTarget
       ) {
         selectedRanges.push([seg.start, seg.end]);

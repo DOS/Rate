@@ -1125,6 +1125,46 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
+  // Questions/conditionals about the offer must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Confirm with the seller whether the unit is refurbished before buying',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Hỏi shop xem máy này là máy cũ hay mới',
+    }).reportedCondition,
+    'new'
+  );
+  // Closed negative lists containing participles must keep negation
+  assert.equal(
+    extractSmartySignals(
+      'Brand new, never been used, refurbished, or open box'
+    ).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals(
+      'Brand new, never used, opened or refurbished'
+    ).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals(
+      "Brand new, hasn't been used, refurbished, or open box"
+    ).reportedCondition,
+    'new'
+  );
   // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
   assert.equal(
     normalizeLlmShoppingOutput({
