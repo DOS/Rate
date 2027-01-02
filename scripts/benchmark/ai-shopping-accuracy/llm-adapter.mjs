@@ -874,7 +874,7 @@ const SMARTY_CONTRAST_SPLIT_NFC_CAPTURE_RE = new RegExp(
 // Negation triggers matched on NFC lowercase so Vietnamese "nó"/"nở"/"nợ" never
 // collapse into English "no".
 const CONDITION_NEG_TRIGGER_NFC_RE =
-  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua|chẳng|chang)\s+(?:hề\s+|he\s+)?(?:phải|bán|có|áp\s+dụng|nên|mua|dùng|tính|là|lấy|báo|nhầm|bao\s+gồm|nhận|phai|ban|co|ap\s+dung|nen|mua|dung|tinh|la|lay|bao|nham|bao\s+gom|nhan)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:đừng|dung|tránh|cẩn\s+thận|lưu\s+ý\s+tránh|nói\s+không\s+với|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:apply\s+to|include|cover)|not\s+(?:applicable\s+to|valid\s+for)|not|never|avoid|beware|excludes?|excluded|excluding|without|no)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua|chẳng|chang)\s+(?:hề\s+|he\s+)?(?:phải|bán|có|áp\s+dụng|nên|mua|dùng|tính|là|lấy|báo|nhầm|bao\s+gồm|nhận|từng|bị|qua|phai|ban|co|ap\s+dung|nen|mua|dung|tinh|la|lay|bao|nham|bao\s+gom|nhan|tung|bi)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:đừng|dung|tránh|cẩn\s+thận|lưu\s+ý\s+tránh|nói\s+không\s+với|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:apply\s+to|include|cover)|not\s+(?:applicable\s+to|valid\s+for)|(?:is|are|was|were|has|have|had)n['’]t|not|never|avoid|beware|excludes?|excluded|excluding|without|no)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Tokens permitted between a negation trigger and a condition match inside a
 // comma-separated list (e.g. "không phải hàng cũ, likenew hay trưng bày" or
@@ -965,6 +965,11 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'neither',
   'buy',
   'buying',
+  'been',
+  'ever',
+  'yet',
+  'opened',
+  'repaired',
   'mistake',
   'for',
   'of',
@@ -1035,7 +1040,7 @@ const OFFER_SEGMENT_SPLIT_NFC_RE =
 // ("new"), while still supporting unaccented "khong phai ... moi" and ignoring
 // non-condition phrases like "new low" or "bản mới nhất".
 const NEGATED_NEW_CLAUSE_NFC_RE =
-  /(?<=^|[^\p{L}\p{N}])(?:(?:không\s+phải(?:\s+là)?|khong\s+phai(?:\s+la)?)\s+(?:(?:hàng|hang|máy|may|sản\s+phẩm|san\s+pham|bản|ban)\s+)?(?:mới|moi)(?!\s+(?:nhất|nhat|ra\s+mắt|ra\s+mat|về|ve|công\s+bố|cong\s+bo)\b)|not\s+(?:an?\s+)?(?:brand[\s-]*)?new(?!\s+(?:low|high|record|price|model|release|launch|version|generation|feature|arrivals?)\b))(?=$|[^\p{L}\p{N}])/iu;
+  /(?<=^|[^\p{L}\p{N}])(?:(?:không\s+phải(?:\s+là)?|khong\s+phai(?:\s+la)?)\s+(?:(?:hàng|hang|máy|may|sản\s+phẩm|san\s+pham|bản|ban)\s+)?(?:mới|moi)(?!\s+(?:nhất|nhat|ra\s+mắt|ra\s+mat|về|ve|công\s+bố|cong\s+bo)(?=$|[^\p{L}\p{N}]))|not\s+(?:an?\s+)?(?:brand[\s-]*)?new(?!\s+(?:low|high|record|price|model|release|launch|version|generation|feature|arrivals?)\b))(?=$|[^\p{L}\p{N}])/iu;
 
 // Predicate-final English "used" used exclusively inside
 // detectQuotedOfferConditionOverride so prose like "used for gaming" stays ignored.
@@ -1045,10 +1050,13 @@ const CONDITION_USED_PREDICATE_EXCLUDE_PREFIX_RE =
   /\b(?:never|not|hasn['’]t|haven['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:yet\s+|ever\s+)?(?:been\s+)?(?:(?:opened|activated|unboxed|worn|refurbished|repaired|tested)(?:,\s*|\s+(?:or|and|nor)\s+)){0,4}$/;
 
 const OFFER_SUBJECT_USED_PREFIX_RE =
-  /\b(?:this|the)\s+(?:item|listing|unit|product|device|phone|laptop|tablet|watch|offer|model|gear|one|pair)\s+(?:is|was|seems|appears)(?:\s+(?:actually|already|lightly|gently|slightly|clearly|obviously))?\s+$/;
+  /\b(?:this|(?:this|the)\s+(?:item|listing|unit|product|device|phone|laptop|tablet|watch|offer|model|gear|one|pair))\s+(?:is|was|seems|appears)(?:\s+(?:actually|already|lightly|gently|slightly|clearly|obviously))?\s+$/;
 
 const CONDITION_USED_PROMO_OBJECT_SUFFIX_RE =
   /^\s+(?:ma(?:\s+giam|\s+uu\s+dai|\s+khuyen\s+mai|\s+freeship)?|voucher|coupon|uu\s+dai|khuyen\s+mai|the|diem|xu|promo|code|discount|cashback|points?)\b/;
+
+const SHOWROOM_TRUNG_BAY_EXCLUDE_PREFIX_RE =
+  /\b(?:cua\s+hang|showroom|quay|khu(?:\s+vuc)?|phong)\s+trung\s+bay$/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1204,6 +1212,16 @@ function isClosingNegativeDisclosureList(tailAscii, bridgeTokens) {
   const trimmedTail = tailAscii
     .replace(DISCLOSURE_TRAILING_QUALIFIER_RE, '')
     .trim();
+  const itemsAfterFirst = trimmedTail.split(',').slice(1);
+  if (
+    itemsAfterFirst.some((item) =>
+      /^(?:(?:hay|hoac|or|nor|va|and)\s+)?(?:ap\s+dung|giam\s+them|ho\s+tro|co|them|has|have|includes?|applies?|offers?)\b/.test(
+        item.trim()
+      )
+    )
+  ) {
+    return false;
+  }
   const tokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
   if (tokens.length < 3) return false;
   let lastConjIdx = -1;
@@ -1361,6 +1379,16 @@ function hasUnnegatedConditionMatch(
         m.index
       );
       if (excludePrefixRe.test(immediatePrefix)) {
+        if (m[0].length === 0) termRe.lastIndex += 1;
+        continue;
+      }
+    }
+    if (excludePrefixRe && termRe === CONDITION_OPEN_BOX_RE) {
+      const windowToMatchEnd = clauseText.slice(
+        Math.max(0, m.index - 80),
+        m.index + m[0].length
+      );
+      if (excludePrefixRe.test(windowToMatchEnd)) {
         if (m[0].length === 0) termRe.lastIndex += 1;
         continue;
       }
@@ -1612,7 +1640,7 @@ function detectQuotedOfferConditionOverride(narrativeText) {
           ac,
           rawClause,
           CONDITION_OPEN_BOX_RE,
-          null,
+          SHOWROOM_TRUNG_BAY_EXCLUDE_PREFIX_RE,
           selectedRanges
         )
       ) {

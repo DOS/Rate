@@ -770,6 +770,90 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
+  // Contractions, "not been refurbished", and "chưa từng tân trang" must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: "This item is brand new and hasn't been refurbished.",
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: "This is a new unit and isn't refurbished.",
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This item is new and has not been refurbished.',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Đây là máy mới chưa từng tân trang',
+    }).reportedCondition,
+    'new'
+  );
+  // "hàng mới về" must not trigger negated-new correction
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Đây không phải hàng mới về, máy cũ khoảng 16 triệu',
+    }).reportedCondition,
+    'new'
+  );
+  // "This is used." / "This is actually used." MUST override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This is used.',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This is actually used.',
+    }).reportedCondition,
+    'used'
+  );
+  // Showroom description "cửa hàng trưng bày" must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Giá này là giá tại cửa hàng trưng bày',
+    }).reportedCondition,
+    'new'
+  );
   // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
   assert.equal(
     normalizeLlmShoppingOutput({
@@ -1020,6 +1104,12 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
   assert.equal(mixedNewPredicate.mentionsPriceHistoryContext, false);
   assert.equal(mixedNewPredicate.mentionsPromoOrCoupon, true);
   assert.equal(mixedNewPredicate.mentionsCashbackOrEffectivePrice, true);
+
+  const mixedApDungPredicate = extractSmartySignals(
+    'Không có lịch sử giá, áp dụng mã giảm giá hoặc voucher'
+  );
+  assert.equal(mixedApDungPredicate.mentionsPriceHistoryContext, false);
+  assert.equal(mixedApDungPredicate.mentionsPromoOrCoupon, true);
 
   // Wired through normalizeLlmShoppingOutput
   const normalized = normalizeLlmShoppingOutput(
