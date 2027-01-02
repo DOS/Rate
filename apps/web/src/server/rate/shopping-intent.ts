@@ -337,7 +337,7 @@ const CATEGORY_RULES: readonly CategoryRule[] = [
       'sluchatka',
       'sluchatko',
     ],
-    submodelPhrasesFolded: ['airpods', 'galaxy buds'],
+    submodelPhrasesFolded: ['airpods', 'galaxy buds', 'freebuds'],
   },
   {
     slug: 'laptops',
@@ -356,12 +356,17 @@ const CATEGORY_RULES: readonly CategoryRule[] = [
       'ideapad',
       'zenbook',
       'vivobook',
+      'loq',
+      'tuf gaming',
+      'swift',
+      'pavilion',
+      'inspiron',
     ],
   },
   {
     slug: 'tablets',
     genericPhrasesFolded: ['may tinh bang', 'tablets', 'tablety', 'tablet'],
-    submodelPhrasesFolded: ['ipad', 'galaxy tab'],
+    submodelPhrasesFolded: ['ipad', 'galaxy tab', 'xiaomi pad', 'redmi pad'],
   },
   {
     slug: 'smartwatches',
@@ -372,7 +377,13 @@ const CATEGORY_RULES: readonly CategoryRule[] = [
       'smartwatch',
       'hodinky',
     ],
-    submodelPhrasesFolded: ['apple watch', 'galaxy watch'],
+    submodelPhrasesFolded: [
+      'apple watch',
+      'galaxy watch',
+      'forerunner',
+      'watch gt',
+      'amazfit',
+    ],
   },
   {
     slug: 'smartphones',
@@ -394,7 +405,15 @@ const CATEGORY_RULES: readonly CategoryRule[] = [
       'phones',
       'phone',
     ],
-    submodelPhrasesFolded: ['iphone', 'galaxy s', 'galaxy z', 'redmi note'],
+    submodelPhrasesFolded: [
+      'iphone',
+      'galaxy s',
+      'galaxy z',
+      'galaxy a',
+      'redmi note',
+      'xiaomi 14t',
+      'reno',
+    ],
   },
   {
     slug: 'air-purifiers',
@@ -570,6 +589,11 @@ const BRAND_RULES: readonly BrandRule[] = [
   { canonical: 'Canon', aliasesFolded: ['canon'] },
   { canonical: 'Fujifilm', aliasesFolded: ['fujifilm'] },
   { canonical: 'Nikon', aliasesFolded: ['nikon'] },
+  { canonical: 'Amazfit', aliasesFolded: ['amazfit'] },
+  { canonical: 'Mitsubishi', aliasesFolded: ['mitsubishi'] },
+  { canonical: 'TCL', aliasesFolded: ['tcl'] },
+  { canonical: 'Casper', aliasesFolded: ['casper'] },
+  { canonical: 'Aqua', aliasesFolded: ['aqua'] },
 ];
 
 const TRUSTED_PHRASES_FOLDED: readonly string[] = [
@@ -709,6 +733,164 @@ const STOPWORDS_FOLDED: ReadonlySet<string> = new Set([
   'gian',
   'shop',
   'ban',
+  // Vietnamese conversational question, condition, promo, price-history, and usage fillers
+  'cua',
+  'la',
+  'bao',
+  'nhieu',
+  'hien',
+  'nay',
+  'hom',
+  'dang',
+  'o',
+  'nen',
+  'chon',
+  'giua',
+  'sau',
+  'hay',
+  'tai',
+  'viet',
+  'nam',
+  'nhe',
+  'nha',
+  'nhi',
+  'kiem',
+  'tra',
+  'giup',
+  'van',
+  'goi',
+  'xuat',
+  'danh',
+  'sao',
+  'nao',
+  'phai',
+  'thi',
+  'con',
+  'them',
+  'ngay',
+  'qua',
+  'truoc',
+  'chu',
+  'than',
+  'dung',
+  'tranh',
+  'nham',
+  'luu',
+  'cac',
+  'dai',
+  'ly',
+  'sieu',
+  'lon',
+  'chi',
+  'phi',
+  'thuc',
+  'te',
+  'the',
+  'duoc',
+  'lay',
+  'thuong',
+  'roi',
+  'deu',
+  'chenh',
+  'day',
+  'lich',
+  'su',
+  'trung',
+  'bien',
+  'thang',
+  'khuyen',
+  'mai',
+  'uu',
+  'ma',
+  'giam',
+  'voucher',
+  'coupon',
+  'hoan',
+  'tien',
+  'tin',
+  'ngan',
+  'thanh',
+  'toan',
+  'online',
+  'tro',
+  'thu',
+  'cu',
+  'tang',
+  'vao',
+  'moi',
+  'nguyen',
+  'seal',
+  'fullbox',
+  'hop',
+  'kien',
+  'thung',
+  'likenew',
+  'secondhand',
+  'refurbished',
+  'active',
+  'tran',
+  'bay',
+  'xa',
+  'kho',
+  'doi',
+  'hanh',
+  'gach',
+  'ngang',
+  'ao',
+  'manh',
+  'dot',
+  'chuong',
+  'trinh',
+  'lap',
+  'dat',
+  'mien',
+  'vna',
+  'vn',
+  'deal',
+  'sale',
+  'pin',
+  'trau',
+  'lau',
+  'chup',
+  'anh',
+  'ben',
+  'bi',
+  'sinh',
+  'vien',
+  'hoc',
+  'tap',
+  'xem',
+  'phong',
+  'choi',
+  'mat',
+  'chay',
+  'nhip',
+  'xac',
+  'ngu',
+  'bui',
+  'chong',
+  'long',
+  'cong',
+  'sach',
+  'android',
+  'true',
+  'wireless',
+  'gan',
+  'so',
+  'sanh',
+  'vi',
+  'de',
+  'ha',
+  'thap',
+  'cau',
+  'tru',
+  'ra',
+  'ap',
+  'that',
+  'bo',
+  'chinh',
+  'cham',
+  'loc',
   // English filler words
   'find',
   'search',
@@ -812,6 +994,29 @@ function findWholePhraseSpans(
     }
   }
   return spans;
+}
+
+function hasSubmodelPhraseMatch(foldedText: string, phrase: string): boolean {
+  if (!phrase || phrase.length > foldedText.length) return false;
+  let fromIndex = 0;
+  while (fromIndex <= foldedText.length - phrase.length) {
+    const idx = foldedText.indexOf(phrase, fromIndex);
+    if (idx === -1) break;
+    const before = idx > 0 ? foldedText[idx - 1] : undefined;
+    const after =
+      idx + phrase.length < foldedText.length
+        ? foldedText[idx + phrase.length]
+        : undefined;
+    const afterIsDigit = after !== undefined && after >= '0' && after <= '9';
+    if (
+      isWordBoundaryChar(before) &&
+      (isWordBoundaryChar(after) || afterIsDigit)
+    ) {
+      return true;
+    }
+    fromIndex = idx + 1;
+  }
+  return false;
 }
 
 function maskSpans(
@@ -1129,6 +1334,11 @@ const PRICE_NUM_PATTERN = `(?:\\d{1,3}(?:[.,]\\d{3})+|\\d{1,3}(?: \\d{3}){2,}|\\
 const NON_PRICE_SPEC_MASK_RE =
   /\b(?:\d{1,6}(?:[.,]\d{1,2})?\s*(?:mah|wh|hz|khz|w|inch|in\b|mp|nit|nits)|(?:1[0-5][4679]00|[89][679]00)k[fs]?)\b/gi;
 
+// Bounded non-keyword noise patterns masked only from unconsumed keyword text.
+const NON_KEYWORD_NOISE_MASK_RE =
+  /\b(?:\d+(?:[.,]\d+)?\s*(?:m2|kg|lit|mm|hp)|pm2\.5|vn\/a|\d+\s*(?:ngay|thang|nam)\s+(?:qua|gan\s+day)|(?:bao\s+hanh|trong)\s+\d+\s*(?:ngay|thang|nam)|xem\s+phim)\b|\d+%/gi;
+const SINGLE_DIGIT_RAM_NOISE_RE = /(?<![0-9.,])\b[1-9]\s*gb\b/gi;
+
 function parseCapacityToGb(rawNumber: string, rawUnit: string): number | null {
   const normalized = rawNumber.trim().replace(',', '.');
   const unit = rawUnit.trim().toLowerCase();
@@ -1259,9 +1469,20 @@ export function parseShoppingIntent(
       }
     }
     if (categorySlug === null) {
+      const hasMonitorPhrase =
+        findWholePhraseSpans(folded, 'man hinh').length > 0 ||
+        findWholePhraseSpans(folded, 'monitor').length > 0 ||
+        findWholePhraseSpans(folded, 'monitors').length > 0;
       for (let p = 0; p < rule.submodelPhrasesFolded.length; p += 1) {
         const phrase = rule.submodelPhrasesFolded[p]!;
-        if (findWholePhraseSpans(folded, phrase).length > 0) {
+        if (
+          rule.slug === 'laptops' &&
+          phrase === 'tuf gaming' &&
+          hasMonitorPhrase
+        ) {
+          continue;
+        }
+        if (hasSubmodelPhraseMatch(folded, phrase)) {
           categorySlug = rule.slug;
           matchedCategoryRule = rule;
           break;
@@ -1591,10 +1812,29 @@ export function parseShoppingIntent(
 
   // 7. Clean remaining keywords (stripping consumed clauses, stopwords, and generic brand nouns,
   //    while preserving single-digit model generations and single-letter model family tokens).
-  const unconsumedOriginal = maskSpans(
-    query,
-    mapSpansToOriginal(consumedSpans)
-  );
+  let unconsumedOriginal = maskSpans(query, mapSpansToOriginal(consumedSpans));
+  if (unconsumedOriginal) {
+    const foldedUnconsumed = foldTextWithSpanMap(unconsumedOriginal);
+    const noiseSpans = collectRegexSpans(
+      foldedUnconsumed.folded,
+      NON_KEYWORD_NOISE_MASK_RE,
+      () => true
+    );
+    if (minStorageGb !== null) {
+      const singleDigitRamSpans = collectRegexSpans(
+        foldedUnconsumed.folded,
+        SINGLE_DIGIT_RAM_NOISE_RE,
+        () => true
+      );
+      for (const sp of singleDigitRamSpans) appendItem(noiseSpans, sp);
+    }
+    if (noiseSpans.length > 0) {
+      unconsumedOriginal = maskSpans(
+        unconsumedOriginal,
+        foldedUnconsumed.mapSpansToOriginal(noiseSpans)
+      );
+    }
+  }
   const rawWordTokens = unconsumedOriginal
     .split(/[^\p{L}\p{N}.+-]+/u)
     .map((tok) => tok.replace(/^[.+-]+|[.+-]+$/g, '').trim())
@@ -3258,19 +3498,46 @@ function matchesFoldedKeyword(
   return haystackFolded.includes(foldedKeyword);
 }
 
+const SPEC_SEARCH_TOKEN_RE =
+  /^\d+(?:[.,]\d+)?(?:gb|tb|g|hz|khz|mah|wh|w|mp|inch|mm|kg|hp)$/i;
+
 function selectPrimaryCatalogSearchToken(
   keywords: readonly string[]
 ): string | null {
   if (keywords.length === 0) return null;
+  let longestModelToken = '';
   let longestMultiChar = '';
+  let longestSpecMultiChar = '';
   for (let i = 0; i < keywords.length; i += 1) {
     const kw = keywords[i]!.trim();
-    if (kw.length >= 2 && kw.length > longestMultiChar.length) {
+    if (kw.length < 2) continue;
+    const isSpecToken = SPEC_SEARCH_TOKEN_RE.test(kw);
+    if (isSpecToken) {
+      if (kw.length > longestSpecMultiChar.length) {
+        longestSpecMultiChar = kw;
+      }
+      continue;
+    }
+    if (
+      kw.length >= 3 &&
+      /[a-z]/i.test(kw) &&
+      /\d/.test(kw) &&
+      kw.length > longestModelToken.length
+    ) {
+      longestModelToken = kw;
+    }
+    if (kw.length > longestMultiChar.length) {
       longestMultiChar = kw;
     }
   }
+  if (longestModelToken) {
+    return sliceUtf16Safe(longestModelToken, 80);
+  }
   if (longestMultiChar) {
     return sliceUtf16Safe(longestMultiChar, 80);
+  }
+  if (longestSpecMultiChar) {
+    return sliceUtf16Safe(longestSpecMultiChar, 80);
   }
   const joined = sliceUtf16Safe(keywords.join(' ').trim(), 80);
   return joined || null;
@@ -3295,6 +3562,23 @@ export async function matchShoppingIntent(
   },
   deps?: ShoppingIntentMatchDeps
 ): Promise<ShoppingIntentMatchPayload> {
+  const { payload } = await matchShoppingIntentWithMode(input, deps);
+  return payload;
+}
+
+async function matchShoppingIntentWithMode(
+  input: {
+    readonly criteria: ShoppingIntentCriteria;
+    readonly locale?: SupportedRateLocale;
+    readonly limit?: number;
+  },
+  deps?: ShoppingIntentMatchDeps,
+  options?: { readonly allowRelaxed?: boolean }
+): Promise<{
+  readonly payload: ShoppingIntentMatchPayload;
+  readonly matchMode: 'strict' | 'relaxed';
+}> {
+  const allowRelaxed = options?.allowRelaxed !== false;
   const locale = parseStrictSupportedLocale(input.locale, true);
   const criteria = validateShoppingIntentCriteria(input.criteria);
   const limit =
@@ -3377,6 +3661,7 @@ export async function matchShoppingIntent(
     readonly reviewCount: number | null;
     readonly expertStars5: number | null;
     readonly ratingStars5: number | null;
+    readonly matchedKeywordCount: number;
     readonly priceLikelyInRange: boolean;
   }
 
@@ -3386,7 +3671,23 @@ export async function matchShoppingIntent(
   const categorySlugById =
     rawCategoryMap instanceof Map ? rawCategoryMap : new Map<string, string>();
 
-  const preFiltered: PreFilteredCandidate[] = [];
+  const strictPreFiltered: PreFilteredCandidate[] = [];
+  const relaxedPreFiltered: PreFilteredCandidate[] = [];
+  const relaxedMinKeywordMatches = !allowRelaxed
+    ? null
+    : criteria.brands.length >= 2
+      ? foldedKeywords.length >= 2
+        ? Math.max(
+            1,
+            Math.min(
+              2,
+              Math.floor(foldedKeywords.length / criteria.brands.length)
+            )
+          )
+        : null
+      : foldedKeywords.length >= 3
+        ? Math.max(2, Math.ceil(foldedKeywords.length * 0.5))
+        : null;
   const seenMasterIds = new Set<string>();
   let totalCandidatesScanned = 0;
 
@@ -3488,16 +3789,21 @@ export async function matchShoppingIntent(
         continue;
       }
 
+      let matchedKeywordCount = 0;
       if (foldedKeywords.length > 0) {
         const haystack = buildProductSearchHaystackFolded(master);
-        let allKeywordsMatch = true;
         for (let k = 0; k < foldedKeywords.length; k += 1) {
-          if (!matchesFoldedKeyword(haystack, foldedKeywords[k]!)) {
-            allKeywordsMatch = false;
-            break;
+          if (matchesFoldedKeyword(haystack, foldedKeywords[k]!)) {
+            matchedKeywordCount += 1;
           }
         }
-        if (!allKeywordsMatch) continue;
+        if (
+          matchedKeywordCount < foldedKeywords.length &&
+          (relaxedMinKeywordMatches === null ||
+            matchedKeywordCount < relaxedMinKeywordMatches)
+        ) {
+          continue;
+        }
       }
 
       const rawMinPrice = ownProp(master, 'min_price');
@@ -3520,7 +3826,7 @@ export async function matchShoppingIntent(
           ? storedMaxPrice <= 0 || storedMaxPrice >= criteria.minPriceVnd
           : storedMinPrice <= 0 || storedMinPrice >= criteria.minPriceVnd);
 
-      appendItem(preFiltered, {
+      const candidate: PreFilteredCandidate = {
         master,
         record: master,
         id: rawId,
@@ -3532,8 +3838,14 @@ export async function matchShoppingIntent(
         reviewCount,
         expertStars5,
         ratingStars5,
+        matchedKeywordCount,
         priceLikelyInRange: fitsUpperHint && fitsLowerHint,
-      });
+      };
+      if (matchedKeywordCount === foldedKeywords.length) {
+        appendItem(strictPreFiltered, candidate);
+      } else {
+        appendItem(relaxedPreFiltered, candidate);
+      }
     }
     return newlySeenCount;
   };
@@ -3558,11 +3870,11 @@ export async function matchShoppingIntent(
 
   // Only issue 1 bounded keyword search query when the 500-item coarse snapshot
   // saturated (meaning items #501+ exist outside the cached popularity slice) and
-  // pre-filtering has not yet filled the offer-evaluation window.
+  // strict pre-filtering has not yet filled the offer-evaluation window.
   if (
     criteria.keywords.length > 0 &&
     snapshotRowCount >= SNAPSHOT_CATALOG_FETCH_LIMIT &&
-    preFiltered.length < MAX_OFFER_BATCH_CANDIDATES &&
+    strictPreFiltered.length < MAX_OFFER_BATCH_CANDIDATES &&
     catalogReadsUsed < MAX_CATALOG_READS_PER_REQUEST
   ) {
     const primarySearch = selectPrimaryCatalogSearchToken(criteria.keywords);
@@ -3576,9 +3888,28 @@ export async function matchShoppingIntent(
     }
   }
 
+  const usingRelaxedFallback =
+    strictPreFiltered.length === 0 && relaxedPreFiltered.length > 0;
+  const preFiltered = usingRelaxedFallback
+    ? relaxedPreFiltered
+    : strictPreFiltered;
+  const matchedKeywordCountByMasterId = new Map<string, number>();
+  if (usingRelaxedFallback) {
+    for (let i = 0; i < preFiltered.length; i += 1) {
+      const c = preFiltered[i]!;
+      matchedKeywordCountByMasterId.set(c.id, c.matchedKeywordCount);
+    }
+  }
+
   preFiltered.sort((a, b) => {
     if (a.priceLikelyInRange !== b.priceLikelyInRange) {
       return a.priceLikelyInRange ? -1 : 1;
+    }
+    if (
+      usingRelaxedFallback &&
+      a.matchedKeywordCount !== b.matchedKeywordCount
+    ) {
+      return b.matchedKeywordCount - a.matchedKeywordCount;
     }
     const mcA =
       typeof ownProp(a.record, 'merchant_count') === 'number'
@@ -3840,6 +4171,11 @@ export async function matchShoppingIntent(
   }
 
   matchedItems.sort((a, b) => {
+    if (usingRelaxedFallback) {
+      const mkA = matchedKeywordCountByMasterId.get(a.masterProductId) ?? 0;
+      const mkB = matchedKeywordCountByMasterId.get(b.masterProductId) ?? 0;
+      if (mkA !== mkB) return mkB - mkA;
+    }
     if (a.matchScore !== b.matchScore) return b.matchScore - a.matchScore;
     const starsA = a.ratingStars5 ?? 0;
     const starsB = b.ratingStars5 ?? 0;
@@ -3870,13 +4206,16 @@ export async function matchShoppingIntent(
       : DATA_FRESHNESS_UNKNOWN;
 
   return {
-    locale,
-    criteria,
-    summaryChips: buildShoppingIntentSummary(criteria, locale),
-    totalCandidatesScanned,
-    count: topMatches.length,
-    matches: topMatches,
-    freshness,
+    payload: {
+      locale,
+      criteria,
+      summaryChips: buildShoppingIntentSummary(criteria, locale),
+      totalCandidatesScanned,
+      count: topMatches.length,
+      matches: topMatches,
+      freshness,
+    },
+    matchMode: usingRelaxedFallback ? 'relaxed' : 'strict',
   };
 }
 
@@ -4058,13 +4397,14 @@ export async function checkShoppingIntents(
         cursor += 1;
         if (index >= validated.intents.length) break;
         const item = validated.intents[index]!;
-        const matched = await matchShoppingIntent(
+        const { payload: matched } = await matchShoppingIntentWithMode(
           {
             criteria: item.criteria,
             locale: validated.locale,
             limit: validated.limit,
           },
-          memoizedDeps
+          memoizedDeps,
+          { allowRelaxed: false }
         );
         setOwnProperty(results, index, {
           id: item.id,

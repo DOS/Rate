@@ -54,8 +54,10 @@ import {
   INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
   INTENT_MATCH_DEGRADED_INSTANCE_LIMIT_PER_MIN,
   INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN,
+  buildShoppingIntentDealSignature,
   buildShoppingIntentSummary,
   checkIntentMatchDeploymentQuota,
+  checkShoppingIntents,
   detectUnsupportedCurrencyInQuery,
   matchShoppingIntent,
   parseShoppingIntent,
@@ -2874,5 +2876,408 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       '18M deep-discount outlier from 4-follower 0-rating non-official seller must not get genuine_deal or all_time_low'
     );
     assert.equal(res.matches[0]!.savingsVsMedianPct, null);
+  });
+});
+
+describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)', () => {
+  it('strips VN conversational fillers and noise tokens while preserving single-digit RAM when storage is absent', () => {
+    const note14 = parseShoppingIntent(
+      'Xiaomi Redmi Note 14 6GB 128GB chính hãng mới 100% VN/A đang có deal thật không?',
+      'vi'
+    );
+    assert.equal(note14.criteria.categorySlug, 'smartphones');
+    assert.deepEqual(note14.criteria.brands, ['Xiaomi']);
+    assert.equal(note14.criteria.minStorageGb, 128);
+    assert.equal(note14.criteria.minRamGb, null);
+    assert.equal(note14.criteria.trustedMerchantsOnly, true);
+    assert.equal(note14.criteria.genuineDealsOnly, true);
+    assert.deepEqual(note14.criteria.keywords, ['redmi', 'note', '14']);
+
+    const ramOnly = parseShoppingIntent('Điện thoại 6GB chính hãng', 'vi');
+    assert.equal(ramOnly.criteria.minStorageGb, null);
+    assert.ok(ramOnly.criteria.keywords.includes('6gb'));
+
+    const purifier = parseShoppingIntent(
+      'Tư vấn máy lọc không khí cho phòng ngủ 30m2 dưới 4 triệu lọc bụi mịn PM2.5',
+      'vi'
+    );
+    assert.equal(purifier.criteria.categorySlug, 'air-purifiers');
+    assert.equal(purifier.criteria.maxPriceVnd, 4_000_000);
+    assert.deepEqual(purifier.criteria.keywords, []);
+
+    const ac = parseShoppingIntent(
+      'Máy lạnh Daikin Inverter 1 HP chính hãng kiểm tra giá 90 ngày qua',
+      'vi'
+    );
+    assert.equal(ac.criteria.categorySlug, 'air-conditioners');
+    assert.deepEqual(ac.criteria.brands, ['Daikin']);
+    assert.deepEqual(ac.criteria.keywords, ['inverter']);
+
+    // Model numbers followed by common time words must survive noise masking
+    assert.ok(
+      parseShoppingIntent(
+        'mua iPhone 16 ngay hôm nay',
+        'vi'
+      ).criteria.keywords.includes('16')
+    );
+    assert.ok(
+      parseShoppingIntent(
+        'iPhone 16 tháng này có giảm giá không?',
+        'vi'
+      ).criteria.keywords.includes('16')
+    );
+    assert.ok(
+      parseShoppingIntent(
+        'Redmi Note 14 năm nay',
+        'vi'
+      ).criteria.keywords.includes('14')
+    );
+
+    // "phím" is kept for keyboards ("bàn phím cơ") and stripped only inside "xem phim"
+    assert.deepEqual(
+      parseShoppingIntent('Bàn phím cơ dưới 2 triệu', 'vi').criteria.keywords,
+      ['phím']
+    );
+    assert.deepEqual(
+      parseShoppingIntent(
+        'Máy tính bảng học tập và xem phim dưới 8 triệu',
+        'vi'
+      ).criteria.keywords,
+      []
+    );
+  });
+
+  it('recognizes added appliance/wearable brands and submodel category lines including digit-suffixed models', () => {
+    const brandCases: ReadonlyArray<[string, string[]]> = [
+      ['Amazfit Balance chính hãng', ['Amazfit']],
+      ['Mitsubishi Heavy Inverter 1 HP', ['Mitsubishi']],
+      ['Smart TV TCL 4K 55 inch', ['TCL']],
+      ['Máy lạnh Casper Inverter 1 HP', ['Casper']],
+      ['Máy giặt Aqua Inverter 9kg', ['Aqua']],
+    ];
+    for (const [query, expected] of brandCases) {
+      assert.deepEqual(
+        parseShoppingIntent(query, 'vi').criteria.brands,
+        expected,
+        query
+      );
+    }
+
+    const catCases: ReadonlyArray<[string, string]> = [
+      ['Amazfit Balance chính hãng', 'smartwatches'],
+      ['Huawei FreeBuds Pro 4', 'earbuds'],
+      ['Samsung Galaxy Buds3 Pro', 'earbuds'],
+      ['Garmin Forerunner 165', 'smartwatches'],
+      ['Samsung Galaxy Watch7 40mm', 'smartwatches'],
+      ['Xiaomi Pad 7 128GB', 'tablets'],
+      ['Lenovo LOQ 15 RTX 4050', 'laptops'],
+      ['ASUS TUF Gaming A15 16GB 512GB', 'laptops'],
+      ['Màn hình ASUS TUF Gaming VG27AQ3A 27 inch', 'monitors'],
+      ['ASUS TUF Gaming VG27AQ3A 27 inch monitor', 'monitors'],
+      ['OPPO Reno13 F 5G 256GB', 'smartphones'],
+      ['Samsung Galaxy S25 Ultra 256GB', 'smartphones'],
+      ['Samsung Galaxy A55 5G 128GB', 'smartphones'],
+    ];
+    for (const [query, expected] of catCases) {
+      assert.equal(
+        parseShoppingIntent(query, 'vi').criteria.categorySlug,
+        expected,
+        query
+      );
+    }
+  });
+
+  it('uses relaxed keyword matching only when strict matches are empty and keeps <=2-keyword single-brand queries strict', async () => {
+    const makePhone = (
+      id: string,
+      slug: string,
+      name: string,
+      brand: string,
+      price: number
+    ) =>
+      makeMasterProduct({
+        id,
+        slug,
+        name,
+        brand,
+        category_id: 'cat-smartphones',
+        min_price: price,
+        max_price: price + 2_000_000,
+        merchant_count: 5,
+        specifications: { ram_gb: 12, storage_gb: 256 },
+        metadata: { category_slug: 'smartphones' },
+      });
+    const iphone16Pro = makePhone(
+      'mp-ip16p',
+      'iphone-16-pro-256gb',
+      'Apple iPhone 16 Pro 256GB',
+      'Apple',
+      27_990_000
+    );
+    const s25Plus = makePhone(
+      'mp-s25p',
+      'samsung-galaxy-s25-plus-256gb',
+      'Samsung Galaxy S25 Plus 256GB',
+      'Samsung',
+      24_990_000
+    );
+    const s25Ultra = makePhone(
+      'mp-s25u',
+      'samsung-galaxy-s25-ultra-256gb',
+      'Samsung Galaxy S25 Ultra 256GB',
+      'Samsung',
+      30_990_000
+    );
+    const phoneOffers = new Map<string, MerchantOffer[]>([
+      [
+        'mp-ip16p',
+        [
+          makeOffer({
+            id: 'off-ip16p',
+            master_product_id: 'mp-ip16p',
+            price_current: 27_990_000,
+          }),
+        ],
+      ],
+      [
+        'mp-s25p',
+        [
+          makeOffer({
+            id: 'off-s25p',
+            master_product_id: 'mp-s25p',
+            price_current: 24_990_000,
+          }),
+        ],
+      ],
+      [
+        'mp-s25u',
+        [
+          makeOffer({
+            id: 'off-s25u',
+            master_product_id: 'mp-s25u',
+            price_current: 30_990_000,
+          }),
+        ],
+      ],
+    ]);
+    const phoneDeps = {
+      nowMs: FIXED_TEST_NOW_MS,
+      getMasterProducts: async () => [iphone16Pro, s25Plus, s25Ultra],
+      getMasterProductOffersBatch: async () => phoneOffers,
+      getItemLinksForMasters: async () => new Map(),
+      getCategorySlugById: async () => new Map(),
+    };
+
+    // Single-brand conversational query with 4 keywords where 3 match falls back cleanly
+    const singleBrandRelaxed = await matchShoppingIntent(
+      {
+        criteria: parseShoppingIntent(
+          'Samsung Galaxy S25 Ultra 12GB 256GB chính hãng giá tốt nhất hôm nay',
+          'vi'
+        ).criteria,
+        locale: 'vi',
+      },
+      phoneDeps
+    );
+    assert.equal(
+      singleBrandRelaxed.matches[0]?.slug,
+      'samsung-galaxy-s25-ultra-256gb'
+    );
+
+    // Multi-brand comparison ranks both compared devices in the top 2 ahead of partial sibling
+    const comparison = await matchShoppingIntent(
+      {
+        criteria: parseShoppingIntent(
+          'So sánh giá chính hãng giữa iPhone 16 Pro 128GB và Samsung Galaxy S25 Plus 256GB',
+          'vi'
+        ).criteria,
+        locale: 'vi',
+      },
+      phoneDeps
+    );
+    assert.deepEqual(
+      comparison.matches
+        .slice(0, 2)
+        .map((m) => m.slug)
+        .sort(),
+      ['iphone-16-pro-256gb', 'samsung-galaxy-s25-plus-256gb']
+    );
+    assert.equal(comparison.matches[2]?.slug, 'samsung-galaxy-s25-ultra-256gb');
+
+    // Strict match still wins when at least one product matches all keywords
+    const strictWins = await matchShoppingIntent(
+      {
+        criteria: {
+          ...parseShoppingIntent('Samsung Galaxy S25 Ultra 256GB', 'vi')
+            .criteria,
+          keywords: ['galaxy', 's25', 'ultra'],
+        },
+        locale: 'vi',
+      },
+      phoneDeps
+    );
+    assert.deepEqual(
+      strictWins.matches.map((m) => m.slug),
+      ['samsung-galaxy-s25-ultra-256gb']
+    );
+
+    // Nonexistent <=2-keyword queries remain strict and return 0 matches
+    const nonexistent = await matchShoppingIntent(
+      {
+        criteria: parseShoppingIntent('iPhone 99', 'vi').criteria,
+        locale: 'vi',
+      },
+      phoneDeps
+    );
+    assert.equal(nonexistent.count, 0);
+  });
+
+  it('prefers non-spec model tokens over RAM tokens like 12gb for saturated catalog search', async () => {
+    const filler = Array.from({ length: 500 }, (_, idx) =>
+      makeMasterProduct({
+        id: `mp-ph-${idx}`,
+        slug: `phone-${idx}`,
+        name: `Generic Phone ${idx}`,
+        brand: 'Samsung',
+        category_id: 'cat-smartphones',
+        metadata: { category_slug: 'smartphones' },
+      })
+    );
+    const parsedS25 = parseShoppingIntent(
+      'Samsung Galaxy S25 Ultra 12GB 256GB chính hãng',
+      'vi'
+    );
+    assert.ok(parsedS25.criteria.keywords.includes('12gb'));
+    const seenSearches: string[] = [];
+    await matchShoppingIntent(
+      { criteria: parsedS25.criteria, locale: 'vi' },
+      {
+        nowMs: FIXED_TEST_NOW_MS,
+        getMasterProducts: async (params) => {
+          if (params?.search) seenSearches.push(params.search);
+          return params?.search ? [] : filler;
+        },
+        getMasterProductOffersBatch: async () => new Map(),
+        getItemLinksForMasters: async () => new Map(),
+        getCategorySlugById: async () => new Map(),
+      }
+    );
+    assert.deepEqual(seenSearches, ['s25']);
+  });
+
+  it('ranks priceLikelyInRange ahead of relaxed keyword hits in matchShoppingIntent and omits relaxed matches from checkShoppingIntents', async () => {
+    const overBudgetHighHit = Array.from({ length: 12 }, (_, idx) =>
+      makeMasterProduct({
+        id: `mp-over-${idx}`,
+        slug: `over-budget-s25-ultra-${idx}`,
+        name: `Samsung Galaxy S25 Ultra Extra ${idx}`,
+        brand: 'Samsung',
+        category_id: 'cat-smartphones',
+        min_price: 40_000_000,
+        max_price: 42_000_000,
+        merchant_count: 10,
+        specifications: { ram_gb: 12, storage_gb: 256 },
+        metadata: { category_slug: 'smartphones' },
+      })
+    );
+    const inBudgetLowerHit = makeMasterProduct({
+      id: 'mp-in-budget',
+      slug: 'samsung-galaxy-s25-256gb',
+      name: 'Samsung Galaxy S25 256GB',
+      brand: 'Samsung',
+      category_id: 'cat-smartphones',
+      min_price: 20_000_000,
+      max_price: 22_000_000,
+      merchant_count: 3,
+      specifications: { ram_gb: 12, storage_gb: 256 },
+      metadata: { category_slug: 'smartphones' },
+    });
+    const budgetOffers = new Map<string, MerchantOffer[]>([
+      [
+        'mp-in-budget',
+        [
+          makeOffer({
+            id: 'off-in-budget',
+            master_product_id: 'mp-in-budget',
+            price_current: 20_000_000,
+          }),
+        ],
+      ],
+    ]);
+    const relaxedCriteria = parseShoppingIntent(
+      'Samsung Galaxy S25 Ultra 12GB 256GB dưới 25 triệu chính hãng',
+      'vi'
+    ).criteria;
+    const budgetDeps = {
+      nowMs: FIXED_TEST_NOW_MS,
+      getMasterProducts: async () => [...overBudgetHighHit, inBudgetLowerHit],
+      getMasterProductOffersBatch: async () => budgetOffers,
+      getItemLinksForMasters: async () => new Map(),
+      getCategorySlugById: async () => new Map(),
+    };
+
+    const interactiveRes = await matchShoppingIntent(
+      { criteria: relaxedCriteria, locale: 'vi', limit: 5 },
+      budgetDeps
+    );
+    assert.deepEqual(
+      interactiveRes.matches.map((m) => m.slug),
+      ['samsung-galaxy-s25-256gb']
+    );
+
+    let checkOfferReads = 0;
+    const checkRes = await checkShoppingIntents(
+      {
+        intents: [{ id: 'relaxed-1', criteria: relaxedCriteria }],
+        locale: 'vi',
+        limit: 5,
+      },
+      {
+        ...budgetDeps,
+        getMasterProductOffersBatch: async () => {
+          checkOfferReads += 1;
+          return budgetOffers;
+        },
+      }
+    );
+    assert.equal(checkOfferReads, 0);
+    assert.equal(checkRes.results[0]?.count, 0);
+    assert.deepEqual(checkRes.results[0]?.matches, []);
+    assert.equal(checkRes.results[0]?.freshness, 'unknown');
+    assert.equal(
+      checkRes.results[0]?.dealSignature,
+      buildShoppingIntentDealSignature([])
+    );
+  });
+
+  it('parses all 50 Smarty VN benchmark queries cleanly with resolved categories and bounded keywords', () => {
+    const packPath = join(
+      here,
+      '..',
+      '..',
+      '..',
+      '..',
+      '..',
+      '..',
+      'scripts',
+      'benchmark',
+      'ai-shopping-accuracy',
+      'cases.smarty-vn.json'
+    );
+    const pack = JSON.parse(readFileSync(packPath, 'utf8')) as {
+      cases: Array<{ id: string; query: string }>;
+    };
+    assert.equal(pack.cases.length, 50);
+    for (const item of pack.cases) {
+      const parsed = parseShoppingIntent(item.query, 'vi');
+      assert.ok(
+        parsed.criteria.categorySlug !== null,
+        `Expected categorySlug for ${item.id}: ${item.query}`
+      );
+      assert.ok(
+        parsed.criteria.keywords.length <= 8,
+        `Expected <=8 keywords for ${item.id}`
+      );
+    }
   });
 });
