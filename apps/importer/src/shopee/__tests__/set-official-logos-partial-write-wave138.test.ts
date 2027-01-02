@@ -1116,7 +1116,7 @@ test('#5245 end-to-end: read items failure rolls back master, uncommitted write 
   await assertRejectsNoSecret(
     () =>
       runRevert(revertStore, originalSnapshot!, { apply: true, expect: 1, revert: 'snap.json' }),
-    /^restore items: transient revert 503$/,
+    /^revert failed at banks:acb:standard: restore items: transient revert 503 \(restored so far: 0\)$/,
     'first revert run fails on items restore'
   );
   assert.equal(revertMock.tables.master_products[0]!.thumbnail, LOGO_URL);
@@ -1486,7 +1486,7 @@ test('#5245 restoreLogo: when items restore commits before failing (503), master
   // Revert Run 1: items restore committed then returned 503 -> master rolls back to holding logo.
   await assertRejectsNoSecret(
     () => runRevert(store, snapshot, { apply: true, expect: 1, revert: 'snap.json' }),
-    /^restore items: PostgREST returned HTTP status 503$/,
+    /^revert failed at acb:express:unknown: restore items: PostgREST returned HTTP status 503 \(restored so far: 0\)$/,
     'committed items restore 503'
   );
   assert.equal(tables.master_products[0]!.thumbnail, LOGO_URL);
