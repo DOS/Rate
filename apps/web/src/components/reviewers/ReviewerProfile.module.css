@@ -819,7 +819,14 @@
       max-width: 100%;
       overflow-x: auto;
       scroll-snap-type: x proximity;
-      scrollbar-width: thin;
+      scrollbar-width: none;
+    }
+
+    @supports not (scrollbar-width: none) {
+      .filterGroup::-webkit-scrollbar,
+      .segTabs::-webkit-scrollbar {
+        display: none;
+      }
     }
 
     .filterBtn,
