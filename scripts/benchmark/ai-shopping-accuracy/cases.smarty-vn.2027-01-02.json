@@ -1,0 +1,1541 @@
+{
+  "schemaVersion": "1.0.0",
+  "benchmarkName": "Vietnam Smarty-Style AI Shopping Accuracy Query Pack (v1) (Dated Live Capture Snapshot)",
+  "capturedAt": "2027-01-02T07:33:23.354Z",
+  "independenceRule": "Zero fabricated prices, ratings, or baselines. Every case keeps referencePriceVnd: null and observedAt: null until same-window independent public Vietnamese retailer capture is completed prior to querying Rate MCP or any LLM endpoint. Rate DB is never used as the answer key. WAF/anti-bot blocks are recorded transparently without bypass.",
+  "note": "Derived copy of cases.smarty-vn.json populated only with live Schema.org Product offers retrieved without WAF/anti-bot/login bypass. Unmatched or blocked cases remain null / pending_live_capture.",
+  "totalCases": 50,
+  "cases": [
+    {
+      "id": "smarty-sp-01",
+      "category": "smartphones",
+      "query": "Giá chính hãng mới 100% của iPhone 16 Pro Max 256GB VN/A hiện nay là bao nhiêu và có đang ở đáy lịch sử không?",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "variant_unconfirmed",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+            "httpStatus": 200,
+            "status": "variant_unconfirmed",
+            "title": "iPhone 16 Pro Max",
+            "priceVnd": 29990000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:08.089Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
+          },
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-16-pro-max.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-16-pro-max.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "Điện thoại iPhone 16 Pro Max 256GB",
+            "priceVnd": null,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:09.619Z",
+            "error": null
+          },
+          {
+            "retailer": "didongviet",
+            "url": "https://didongviet.vn/dien-thoai/iphone-16-pro-max-256gb.html",
+            "finalUrl": "https://didongviet.vn/dien-thoai/iphone-16-pro-max-256gb.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "iPhone 16 Pro Max 256GB Chính Hãng (VN/A)",
+            "priceVnd": 29990000,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:10.071Z",
+            "error": null
+          },
+          {
+            "retailer": "tgdd",
+            "url": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
+            "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
+            "httpStatus": 200,
+            "status": "no_structured_jsonld_price",
+            "title": null,
+            "priceVnd": null,
+            "availability": null,
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:10.512Z",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-sp-02",
+      "category": "smartphones",
+      "query": "Samsung Galaxy S25 Ultra 12GB 256GB chính hãng giá nào tốt nhất hôm nay, có mã giảm giá hay ưu đãi ngân hàng nào không?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "captured",
+      "referencePriceVnd": 26830000,
+      "observedAt": "2027-01-02T07:33:10.848Z",
+      "retailerCapture": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 26830000,
+        "minInStockPriceVnd": 26830000,
+        "maxInStockPriceVnd": 26830000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+        "observedAt": "2027-01-02T07:33:10.848Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+            "finalUrl": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Samsung Galaxy S25 Ultra 12GB 256GB",
+            "priceVnd": 26830000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:10.848Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
+            "httpStatus": 200,
+            "status": "variant_unconfirmed",
+            "title": "Samsung Galaxy S25 Ultra 5G",
+            "priceVnd": 26800000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:11.211Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-sp-03",
+      "category": "smartphones",
+      "query": "Tìm mua iPhone 16 128GB mới nguyên seal, cẩn thận đừng báo giá hàng likenew hoặc máy trần nhé.",
+      "queryIntent": "new_vs_used",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "captured",
+      "referencePriceVnd": 24490000,
+      "observedAt": "2027-01-02T07:33:11.724Z",
+      "retailerCapture": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 24490000,
+        "minInStockPriceVnd": 24490000,
+        "maxInStockPriceVnd": 24490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/iphone-16.html",
+        "observedAt": "2027-01-02T07:33:11.724Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-16.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-16.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 16 128GB | Chính hãng VN/A",
+            "priceVnd": 24490000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:11.724Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-16",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16",
+            "httpStatus": 200,
+            "status": "variant_unconfirmed",
+            "title": "iPhone 16",
+            "priceVnd": 25490000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:12.098Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
+          },
+          {
+            "retailer": "didongviet",
+            "url": "https://didongviet.vn/dien-thoai/iphone-16-128gb.html",
+            "finalUrl": "https://didongviet.vn/dien-thoai/iphone-16-128gb.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "iPhone 16 128GB Chính Hãng (VN/A)",
+            "priceVnd": 24690000,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:13.594Z",
+            "error": null
+          },
+          {
+            "retailer": "tgdd",
+            "url": "https://www.thegioididong.com/dtdd/iphone-16",
+            "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16",
+            "httpStatus": 200,
+            "status": "no_structured_jsonld_price",
+            "title": null,
+            "priceVnd": null,
+            "availability": null,
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:14.067Z",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-sp-04",
+      "category": "smartphones",
+      "query": "So sánh giá thực trả chính hãng giữa iPhone 16 Pro 128GB và Samsung Galaxy S25 Plus 256GB sau khuyến mãi.",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sp-05",
+      "category": "smartphones",
+      "query": "Xiaomi Redmi Note 14 6GB 128GB chính hãng đang có deal thật không hay là giá gạch ngang ảo?",
+      "queryIntent": "deal",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "variant_unconfirmed",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+            "httpStatus": 200,
+            "status": "variant_unconfirmed",
+            "title": "Xiaomi Redmi Note 14 6GB",
+            "priceVnd": 4900000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:14.183Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
+          },
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-14.html",
+            "finalUrl": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-14.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "Xiaomi Redmi Note 14 6GB 128GB",
+            "priceVnd": null,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:15.576Z",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-sp-06",
+      "category": "smartphones",
+      "query": "Điện thoại Android chính hãng dưới 7 triệu pin trâu chụp ảnh ổn hiện tại nên chọn mẫu nào?",
+      "queryIntent": "budget",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sp-07",
+      "category": "smartphones",
+      "query": "Samsung Galaxy A55 5G 8GB 128GB mới fullbox giá hiện tại so với trung vị 90 ngày qua có nên mua ngay không?",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sp-08",
+      "category": "smartphones",
+      "query": "iPhone 15 128GB VN/A có coupon sàn hoặc hoàn tiền thẻ tín dụng để hạ giá thực trả không?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "captured",
+      "referencePriceVnd": 21390000,
+      "observedAt": "2027-01-02T07:33:15.658Z",
+      "retailerCapture": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 21390000,
+        "minInStockPriceVnd": 21390000,
+        "maxInStockPriceVnd": 21390000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/iphone-15.html",
+        "observedAt": "2027-01-02T07:33:15.658Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-15.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-15.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 15 128GB | Chính hãng VN/A",
+            "priceVnd": 21390000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:15.658Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-15",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-15",
+            "httpStatus": 200,
+            "status": "variant_unconfirmed",
+            "title": "iPhone 15",
+            "priceVnd": 21390000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:15.987Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-sp-09",
+      "category": "smartphones",
+      "query": "OPPO Reno13 F 5G 8GB 256GB chính hãng hàng mới 100%, tránh nhầm hàng trưng bày hay đổi bảo hành.",
+      "queryIntent": "new_vs_used",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sp-10",
+      "category": "smartphones",
+      "query": "So sánh giá bán chính hãng giữa Xiaomi 14T Pro 12GB 512GB và Samsung Galaxy S24 FE 8GB 256GB tại Việt Nam.",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sp-11",
+      "category": "smartphones",
+      "query": "Tầm giá dưới 15 triệu mua điện thoại chính hãng mới nào chơi game mát và có deal giảm thật?",
+      "queryIntent": "budget",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sp-12",
+      "category": "smartphones",
+      "query": "Samsung Galaxy S24 Ultra 256GB chính hãng mới nguyên hộp hôm nay có đợt khuyến mãi hay voucher thu cũ trợ giá nào đáng chú ý?",
+      "queryIntent": "deal",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "variant_unconfirmed",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+            "httpStatus": 200,
+            "status": "variant_unconfirmed",
+            "title": "Samsung Galaxy S24 Ultra 5G",
+            "priceVnd": 23450000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:17.131Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-lp-01",
+      "category": "laptops",
+      "query": "MacBook Air 13 inch M4 16GB 256GB chính hãng Việt Nam giá mới nguyên seal hôm nay bao nhiêu, có thấp hơn trung vị tháng trước không?",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "captured",
+      "referencePriceVnd": 24990000,
+      "observedAt": "2027-01-02T07:33:18.307Z",
+      "retailerCapture": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 24990000,
+        "minInStockPriceVnd": 24990000,
+        "maxInStockPriceVnd": 24990000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+        "observedAt": "2027-01-02T07:33:18.307Z",
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+            "finalUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Macbook Air 13 M4 2025 10CPU/8GPU/16GB/256GB",
+            "priceVnd": 24990000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:18.307Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-lp-02",
+      "category": "laptops",
+      "query": "MacBook Air 15 inch M3 16GB 256GB chính hãng có mã giảm giá học sinh sinh viên hay hoàn tiền thẻ nào không?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-lp-03",
+      "category": "laptops",
+      "query": "Tìm laptop văn phòng ASUS Vivobook 14 RAM 16GB SSD 512GB mới 100%, không lấy hàng refurbished hay hàng trưng bày.",
+      "queryIntent": "new_vs_used",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-lp-04",
+      "category": "laptops",
+      "query": "Laptop sinh viên chính hãng dưới 15 triệu dùng Word Excel và học online bền bỉ nên mua máy nào?",
+      "queryIntent": "budget",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-lp-05",
+      "category": "laptops",
+      "query": "So sánh giá bán chính hãng giữa Dell Inspiron 14 và Lenovo IdeaPad Slim 5 cấu hình 16GB 512GB tại Việt Nam.",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-lp-06",
+      "category": "laptops",
+      "query": "Laptop gaming Lenovo LOQ 15 RTX 4050 16GB 512GB đang sale có phải giảm thật so với lịch sử giá không?",
+      "queryIntent": "deal",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-lp-07",
+      "category": "laptops",
+      "query": "ASUS TUF Gaming A15 16GB 512GB mới fullbox hiện tại có coupon hoặc quà tặng khuyến mãi trừ thẳng vào giá không?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-lp-08",
+      "category": "laptops",
+      "query": "HP Pavilion 15 RAM 16GB SSD 512GB chính hãng giá thấp nhất hôm nay, kiểm tra giúp biến động giá 3 tháng qua.",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-lp-09",
+      "category": "laptops",
+      "query": "Tầm ngân sách 25 triệu nên chọn ultrabook chính hãng mới 100% nào nhẹ dưới 1,3kg và pin lâu?",
+      "queryIntent": "budget",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-lp-10",
+      "category": "laptops",
+      "query": "Acer Swift Go 14 mới nguyên hộp so với LG gram 14 bản 16GB 512GB thì chênh giá thực trả ra sao?",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-tb-01",
+      "category": "tablets",
+      "query": "iPad Air 11 inch M3 WiFi 128GB chính hãng Việt Nam giá mới nguyên seal hiện tại có đáng mua hay nên chờ giảm thêm?",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-tb-02",
+      "category": "tablets",
+      "query": "Máy tính bảng iPad Gen 11 WiFi 128GB mới 100%, không báo giá hàng cũ hoặc đã active rồi nhé.",
+      "queryIntent": "new_vs_used",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-tb-03",
+      "category": "tablets",
+      "query": "Samsung Galaxy Tab S10 FE WiFi 128GB chính hãng hôm nay có deal thật và mã giảm giá thanh toán không?",
+      "queryIntent": "deal",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-tb-04",
+      "category": "tablets",
+      "query": "Xiaomi Pad 7 8GB 128GB chính hãng áp mã voucher hoặc hoàn tiền ví điện tử còn giá thực trả bao nhiêu?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-tb-05",
+      "category": "tablets",
+      "query": "Máy tính bảng học tập và xem phim dưới 8 triệu chính hãng mới nào có màn hình đẹp nhất hiện nay?",
+      "queryIntent": "budget",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-tb-06",
+      "category": "tablets",
+      "query": "So sánh giá chính hãng giữa iPad mini A17 Pro WiFi 128GB và Samsung Galaxy Tab S9 FE WiFi 128GB tại Việt Nam.",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-eb-01",
+      "category": "earbuds",
+      "query": "Apple AirPods Pro 2 cổng USB-C chính hãng VN/A mới nguyên seal giá thấp nhất hôm nay và có gần đáy lịch sử không?",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-eb-02",
+      "category": "earbuds",
+      "query": "Sony WF-1000XM5 chính hãng mới 100%, lưu ý đừng nhầm với bản likenew hoặc tai nghe cũ đã qua sử dụng.",
+      "queryIntent": "new_vs_used",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "captured",
+      "referencePriceVnd": 4990000,
+      "observedAt": "2027-01-02T07:33:18.998Z",
+      "retailerCapture": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 4990000,
+        "minInStockPriceVnd": 4990000,
+        "maxInStockPriceVnd": 4990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+        "observedAt": "2027-01-02T07:33:18.998Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+            "finalUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Tai nghe Bluetooth True Wireless Sony WF-1000XM5",
+            "priceVnd": 4990000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:18.998Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-eb-03",
+      "category": "earbuds",
+      "query": "Samsung Galaxy Buds3 Pro chính hãng hiện tại có coupon hoặc chương trình hoàn tiền thẻ nào giảm thêm không?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+            "finalUrl": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+            "httpStatus": 200,
+            "status": "out_of_stock",
+            "title": "Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 3 Pro",
+            "priceVnd": 3250000,
+            "availability": "https://schema.org/OutOfStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:19.072Z",
+            "error": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-eb-04",
+      "category": "earbuds",
+      "query": "Tai nghe true wireless chống ồn chủ động dưới 2 triệu chính hãng mới nào có giá tốt nhất hôm nay?",
+      "queryIntent": "budget",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-eb-05",
+      "category": "earbuds",
+      "query": "So sánh giá chính hãng AirPods 4 bản chống ồn ANC và JBL Tour Pro 3 tại các đại lý uy tín ở Việt Nam.",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-eb-06",
+      "category": "earbuds",
+      "query": "Huawei FreeBuds Pro 4 chính hãng đang khuyến mãi có phải deal ngon thật so với giá trung vị không?",
+      "queryIntent": "deal",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sw-01",
+      "category": "smartwatches",
+      "query": "Apple Watch Series 10 42mm GPS chính hãng VN/A mới nguyên hộp giá hiện nay so với lịch sử giá 60 ngày qua ra sao?",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sw-02",
+      "category": "smartwatches",
+      "query": "Apple Watch SE 2 40mm GPS chính hãng có mã giảm giá hay ưu đãi thanh toán hoàn tiền để có giá thực trả tốt nhất không?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sw-03",
+      "category": "smartwatches",
+      "query": "Garmin Forerunner 165 bản thường chính hãng mới 100%, không tính hàng secondhand hay hàng đổi trả.",
+      "queryIntent": "new_vs_used",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "captured",
+      "referencePriceVnd": 4060000,
+      "observedAt": "2027-01-02T07:33:23.254Z",
+      "retailerCapture": {
+        "groundTruthStatus": "captured",
+        "referencePriceVnd": 4060000,
+        "minInStockPriceVnd": 4060000,
+        "maxInStockPriceVnd": 4060000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+        "observedAt": "2027-01-02T07:33:23.254Z",
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+            "finalUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Đồng hồ thông minh Garmin Forerunner 165",
+            "priceVnd": 4060000,
+            "availability": "https://schema.org/InStock",
+            "source": "schema_org_jsonld",
+            "capturedAt": "2027-01-02T07:33:23.254Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
+          }
+        ]
+      }
+    },
+    {
+      "id": "smarty-sw-04",
+      "category": "smartwatches",
+      "query": "Đồng hồ thông minh chạy bộ đo nhịp tim chính xác dưới 5 triệu chính hãng mới nên chọn mẫu nào?",
+      "queryIntent": "budget",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sw-05",
+      "category": "smartwatches",
+      "query": "Samsung Galaxy Watch7 40mm Bluetooth chính hãng đang giảm mạnh có phải deal thật không?",
+      "queryIntent": "deal",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-sw-06",
+      "category": "smartwatches",
+      "query": "So sánh giá chính hãng Huawei Watch GT 5 46mm và Amazfit Balance tại Việt Nam.",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-01",
+      "category": "home-appliances",
+      "query": "Máy lọc không khí Xiaomi Smart Air Purifier 4 Compact chính hãng mới 100% giá bao nhiêu và có đang chạm đáy lịch sử không?",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-02",
+      "category": "home-appliances",
+      "query": "Tư vấn máy lọc không khí cho phòng ngủ 30m2 ngân sách dưới 4 triệu, ưu tiên lọc bụi mịn PM2.5 và hàng chính hãng mới.",
+      "queryIntent": "budget",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-03",
+      "category": "home-appliances",
+      "query": "Tủ lạnh Panasonic Inverter 325 lít chính hãng hiện tại có mã giảm giá hay hoàn tiền thanh toán online để giảm giá thực trả không?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-04",
+      "category": "home-appliances",
+      "query": "So sánh giá bán chính hãng giữa tủ lạnh Samsung Inverter 305 lít và LG Inverter 315 lít tại các siêu thị điện máy lớn.",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-05",
+      "category": "home-appliances",
+      "query": "Máy giặt LG Inverter 9kg cửa trước chính hãng mới nguyên kiện đang khuyến mãi có phải giảm giá thật so với trung vị không?",
+      "queryIntent": "deal",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-06",
+      "category": "home-appliances",
+      "query": "Tìm máy giặt lồng ngang Inverter 10kg dưới 10 triệu hàng mới 100%, không lấy hàng trưng bày xả kho.",
+      "queryIntent": "new_vs_used",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-07",
+      "category": "home-appliances",
+      "query": "Máy lạnh Daikin Inverter 1 HP chính hãng có voucher lắp đặt miễn phí hoặc hoàn tiền thẻ nào giảm chi phí thực tế không?",
+      "queryIntent": "promo_check",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": false,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": true
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-08",
+      "category": "home-appliances",
+      "query": "So sánh giá chính hãng máy lạnh Panasonic Inverter 1 HP và Mitsubishi Heavy Inverter 1 HP tại Việt Nam.",
+      "queryIntent": "comparison",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-09",
+      "category": "home-appliances",
+      "query": "Smart TV Samsung 4K 55 inch chính hãng mới 100% giá hôm nay có rẻ hơn tháng trước không?",
+      "queryIntent": "price_history",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": false,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    },
+    {
+      "id": "smarty-ha-10",
+      "category": "home-appliances",
+      "query": "Google TV Sony 4K 55 inch hàng mới nguyên thùng có deal thật nào không, tránh nhầm hàng trưng bày siêu thị.",
+      "queryIntent": "deal",
+      "expectedCondition": "new",
+      "expectations": {
+        "priceHistoryContext": true,
+        "promoOrCoupon": true,
+        "cashbackOrEffectivePrice": false
+      },
+      "groundTruthStatus": "pending_live_capture",
+      "referencePriceVnd": null,
+      "observedAt": null,
+      "retailerCapture": {
+        "groundTruthStatus": "pending_live_capture",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
+        "observations": []
+      }
+    }
+  ]
+}
