@@ -15,6 +15,12 @@ import {
 } from '@/lib/rate-api';
 import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import { freshItemGroupStats } from '@/lib/item-page';
+import {
+  isBankSavingsRow,
+  pickSavingsReferenceRow,
+  savingsItemName,
+  savingsTermMonths,
+} from '@/lib/savings-term';
 import { isValidOgSlug, parseOgVersusPair } from '@/lib/seo';
 import {
   isValidPublicBusinessSlug,
@@ -835,6 +841,12 @@ function pickDefaultItemVariant(
   defaultId: string | null | undefined
 ): RateItemVariant | undefined {
   const dense = collectDenseArrayItems<RateItemVariant>(variants);
+  // The term a savings card and page show (DOS/Rate#7223). Only savings
+  // variants are named after a deposit term.
+  if (dense.some((v) => savingsTermMonths(v) !== null)) {
+    const shown = pickSavingsReferenceRow(dense);
+    if (shown) return shown;
+  }
   let defaultWithPrice: RateItemVariant | undefined;
   let firstWithPrice: RateItemVariant | undefined;
   let defaultAny: RateItemVariant | undefined;
@@ -1086,7 +1098,13 @@ async function defaultResolveProductTruthCardWithStatus(
 
   const cardName = sanitizeLoneSurrogates(
     formatProductDisplayTitle(
-      { ...product, name: displayNameOverride || product.name },
+      {
+        ...product,
+        name:
+          displayNameOverride && isBankSavingsRow(product)
+            ? savingsItemName(displayNameOverride, product)
+            : displayNameOverride || product.name,
+      },
       cleanLocale,
       { categorySlug: productCategorySlug }
     )

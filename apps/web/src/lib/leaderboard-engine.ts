@@ -1242,7 +1242,11 @@ export function rankMasterProductsForLeaderboard(
       return b.authenticReviewCount - a.authenticReviewCount;
     }
     if (a.minPrice > 0 && b.minPrice > 0 && a.minPrice !== b.minPrice) {
-      return a.minPrice - b.minPrice;
+      // The lower price wins a tie, the higher savings rate (DOS/Rate#7223).
+      return a.categorySlug === 'bank-savings' &&
+        b.categorySlug === 'bank-savings'
+        ? b.minPrice - a.minPrice
+        : a.minPrice - b.minPrice;
     }
     if (a.minPrice > 0 && b.minPrice <= 0) {
       return -1;

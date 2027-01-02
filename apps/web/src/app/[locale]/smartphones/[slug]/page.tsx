@@ -205,6 +205,13 @@ import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import ItemViewBeacon from '@/components/product/ItemViewBeacon';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
+import {
+  BANK_SAVINGS_CATEGORY_SLUG,
+  pickSavingsReferenceRow,
+  savingsItemName,
+  savingsTermMonths,
+  withSavingsTerm,
+} from '@/lib/savings-term';
 import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
@@ -396,6 +403,35 @@ async function foreignCategoryHref(
   );
 }
 
+function isSavingsPath(categoryBasePath: string): boolean {
+  return categoryBasePath === `/${BANK_SAVINGS_CATEGORY_SLUG}`;
+}
+
+/**
+ * The `productDetail` copy, with the `savingsDetail` wording on savings pages:
+ * a deposit has an interest rate, not a price to drop (DOS/Rate#7223).
+ */
+async function getDetailTranslations(locale: string, categoryBasePath: string) {
+  const t = await getTranslations({ locale, namespace: 'productDetail' });
+  if (!isSavingsPath(categoryBasePath)) return t;
+  const savings = (await getTranslations({
+    locale,
+    namespace: 'savingsDetail',
+  })) as unknown as typeof t;
+  const pick = (key: Parameters<typeof t>[0]) =>
+    savings.has(key) ? savings : t;
+  return Object.assign(
+    ((key, ...args) => pick(key)(key, ...args)) as typeof t,
+    {
+      rich: ((key, ...args) => pick(key).rich(key, ...args)) as typeof t.rich,
+      markup: ((key, ...args) =>
+        pick(key).markup(key, ...args)) as typeof t.markup,
+      raw: ((key) => pick(key).raw(key)) as typeof t.raw,
+      has: t.has,
+    }
+  );
+}
+
 export async function generateCategoryProductMetadata(
   params: PageParams,
   categoryBasePath = '/smartphones'
@@ -405,7 +441,7 @@ export async function generateCategoryProductMetadata(
   // RATE_ITEM_MODEL on: an Item URL describes its selected variant and is
   // canonical (Q1, DOS/Rate#1153). Off: null, the page as before.
   const [t, itemRoute] = await Promise.all([
-    getTranslations({ locale: lang, namespace: 'productDetail' }),
+    getDetailTranslations(lang, categoryBasePath),
     resolveItemRoute({ slug, categoryBasePath }),
   ]);
   // A URL the page 308s away (an old variant URL, an Item under another
@@ -479,7 +515,10 @@ export async function generateCategoryProductMetadata(
       ? marketStats.minPrice
       : (metaPlaceDetail?.price_min ?? 0);
   const hasPrice = metaMinPriceVal > 0;
-  const rawName = (isItemGroup ? itemMeta?.name : null) || product.name;
+  const storedItemName = (isItemGroup ? itemMeta?.name : null) || product.name;
+  const rawName = isSavingsPath(categoryBasePath)
+    ? savingsItemName(storedItemName, product)
+    : storedItemName;
   const name = formatProductDisplayTitle({ ...product, name: rawName }, lang, {
     categorySlug: metaCategorySlug,
   });
@@ -630,6 +669,7 @@ export async function ProductDetailView({
   setRequestLocale(locale);
   const timing = startRenderTiming('product', slug);
   const categorySlug = categoryBasePath.replace(/^\//, '') || 'smartphones';
+  const isSavings = categorySlug === BANK_SAVINGS_CATEGORY_SLUG;
   // RATE_ITEM_MODEL on: an old variant URL 308s to its Item URL with `?v=`,
   // and an Item URL renders its selected variant until the Item page ships
   // (Q1, DOS/Rate#1153, #1154). Off: null, and the page is as before.
@@ -655,11 +695,13 @@ export async function ProductDetailView({
   // (DOS/Rate#491). Rejections are handled where awaited.
   const peersRead = timing.time(
     'peers',
-    getCachedMasterProducts({ categorySlug, limit: 50 })
+    // Each bank has a row per term, so 50 rows hold only a few of a bank's
+    // terms and its card could miss the 12-month one (DOS/Rate#7223).
+    getCachedMasterProducts({ categorySlug, limit: isSavings ? 500 : 50 })
   );
   peersRead.catch(() => undefined);
   const translationsRead = Promise.all([
-    getTranslations({ locale, namespace: 'productDetail' }),
+    getDetailTranslations(locale, categoryBasePath),
     getTranslations({ locale, namespace: 'bankDetail' }),
     getTranslations({ locale, namespace: 'rate.nav' }),
     getTranslations({ locale, namespace: 'saleState' }),
@@ -1121,7 +1163,12 @@ export async function ProductDetailView({
     categorySlug,
   });
   const displayName = formatProductDisplayTitle(
-    { ...product, name: itemPage?.item.name || product.name },
+    {
+      ...product,
+      name: isSavings
+        ? savingsItemName(itemPage?.item.name || product.name, product)
+        : itemPage?.item.name || product.name,
+    },
     locale,
     { categorySlug }
   );
@@ -1172,12 +1219,24 @@ export async function ProductDetailView({
         locale,
       })
     : null;
-  const heroMinPriceFormatted = effectiveHasUnitSuffix
+  const heroPriceText = effectiveHasUnitSuffix
     ? formatListingPrice(heroResolvedMinPrice, effectiveCurrency, locale, {
         categorySlug,
         priceUnit: effectivePriceUnit,
       })
     : formatNumber(heroResolvedMinPrice, locale);
+  // The size `heroStats` took its savings rate from, for the term beside it.
+  const heroSavingsProduct = isSavings
+    ? (pickSavingsReferenceRow(
+        itemVariants,
+        (v) =>
+          freshMarketStats(productMarketStats(v.product), v.offers).minPrice,
+        (v) => savingsTermMonths(v.product)
+      )?.product ?? product)
+    : null;
+  const heroMinPriceFormatted = heroSavingsProduct
+    ? withSavingsTerm(heroPriceText, heroSavingsProduct, locale)
+    : heroPriceText;
   // Why there is no price, when there is none (DOS/Rate#1188).
   const saleState = masterSaleState({
     minPrice: currentMinPrice,
@@ -1869,6 +1928,7 @@ export async function ProductDetailView({
               </PriceStripRange>
             )}
             {!isPlace &&
+              !isSavings &&
               v.priceHistory.lowestEverPrice != null &&
               v.priceHistory.lowestEverPrice > 0 && (
                 <Badge variant="success">
@@ -1892,7 +1952,7 @@ export async function ProductDetailView({
           </PriceStripRow>
         </PriceStripHeader>
         <PriceStripActions>
-          {isItemGroup && v.stats.minPrice > 0 && (
+          {isItemGroup && !isSavings && v.stats.minPrice > 0 && (
             <PriceWatchButton
               slug={v.product.slug}
               name={v.product.name}
@@ -2459,12 +2519,16 @@ export async function ProductDetailView({
     Number.isFinite(currentMinPrice) &&
     currentMinPrice > 0 &&
     currentMinPrice <= MAX_VALID_VND_PRICE;
-  const showPriceWatch = isItemGroup
-    ? itemVariants.some(
-        (v) =>
-          freshMarketStats(productMarketStats(v.product), v.offers).minPrice > 0
-      )
-    : !isOrganization && heroStats.minPrice > 0;
+  // No price-drop alert on a deposit: it would fire when the rate falls.
+  const showPriceWatch = isSavings
+    ? false
+    : isItemGroup
+      ? itemVariants.some(
+          (v) =>
+            freshMarketStats(productMarketStats(v.product), v.offers).minPrice >
+            0
+        )
+      : !isOrganization && heroStats.minPrice > 0;
   const showHeroWatchlist =
     !isNonRetailEntity &&
     !isServiceEntity &&
@@ -3981,6 +4045,7 @@ export async function ProductDetailView({
                   </Button>
                   {!isOrganization &&
                     !isItemGroup &&
+                    !isSavings &&
                     heroStats.minPrice > 0 && (
                       <PriceWatchButton
                         slug={product.slug}

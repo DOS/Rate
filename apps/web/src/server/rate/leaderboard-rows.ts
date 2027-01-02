@@ -31,6 +31,7 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
+import { withSavingsTerm } from '@/lib/savings-term';
 import { isOfficialLogoUrl } from '@/lib/place-photo-bridge';
 import {
   MAX_VALID_VND_PRICE,
@@ -1404,7 +1405,11 @@ function formatHubPreviewPrice(
   if (safePrice <= 0) {
     return null;
   }
-  return formatListingPrice(safePrice, currency, locale, { categorySlug });
+  return withSavingsTerm(
+    formatListingPrice(safePrice, currency, locale, { categorySlug }),
+    product,
+    locale
+  );
 }
 
 /**

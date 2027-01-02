@@ -108,6 +108,10 @@ import {
 } from '@/components/product/compact-catalog-card';
 import { saleStateOfMaster } from '@/lib/sale-state';
 import {
+  BANK_SAVINGS_CATEGORY_SLUG,
+  savingsTermLabel,
+} from '@/lib/savings-term';
+import {
   formatStorageLabel,
   getCategoryFilterSchema,
   localizeCategoryFilterSchema,
@@ -844,9 +848,17 @@ export async function CategoryCatalogContent({
     getCachedRatePlatformStats().catch(() => null),
   ]);
 
+  // A savings catalogue sorts by interest rate, not by price (DOS/Rate#7223).
+  const isSavingsCatalog = categorySlug === BANK_SAVINGS_CATEGORY_SLUG;
+  const sortLabelKey = (value: ProductSortOption) =>
+    isSavingsCatalog && value === 'price_asc'
+      ? 'rate_asc'
+      : isSavingsCatalog && value === 'price_desc'
+        ? 'rate_desc'
+        : value;
   const currentSortOption: { value: ProductSortOption; label: string } = {
     value: currentSortValue,
-    label: t(`sortOptions.${currentSortValue}`),
+    label: t(`sortOptions.${sortLabelKey(currentSortValue)}`),
   };
 
   const hasNextPage = pageRows.length > CATALOG_PAGE_SIZE;
@@ -1561,7 +1573,7 @@ export async function CategoryCatalogContent({
                         href: buildFilterHref(basePath, rawSearch, {
                           sort: opt.value === 'default' ? null : opt.value,
                         }),
-                        label: t(`sortOptions.${opt.value}`),
+                        label: t(`sortOptions.${sortLabelKey(opt.value)}`),
                         active: currentSortOption.value === opt.value,
                       }))}
                     />
@@ -2105,6 +2117,9 @@ export async function CategoryCatalogContent({
                           metadata: item.metadata,
                         }),
                         priceUnit: placeSummary?.price_unit ?? null,
+                        ...(isSavingsCatalog
+                          ? { savingsTerm: savingsTermLabel(item, locale) }
+                          : {}),
                         merchantCount: item.merchant_count || 0,
                         saleState: cardSaleState,
                         entityType: item.entity_type,

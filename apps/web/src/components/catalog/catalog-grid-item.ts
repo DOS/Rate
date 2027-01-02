@@ -40,6 +40,7 @@ export interface CatalogGridCardItem {
   readonly maxPrice?: number;
   readonly currency?: string;
   readonly priceUnit?: string;
+  readonly savingsTerm?: string;
   readonly merchantCount?: number;
   readonly saleState?: SaleState;
   readonly sizeChips?: readonly {
@@ -127,6 +128,9 @@ export function toCatalogGridCardItem(
   if (cardProps.priceUnit) {
     item.priceUnit = cardProps.priceUnit;
   }
+  if (cardProps.savingsTerm) {
+    item.savingsTerm = cardProps.savingsTerm;
+  }
   if (cardProps.merchantCount > 0) {
     item.merchantCount = cardProps.merchantCount;
   }
@@ -189,6 +193,7 @@ export function expandCatalogGridCardItem(
     maxPrice: item.maxPrice ?? 0,
     ...(item.currency ? { currency: item.currency } : {}),
     ...(item.priceUnit ? { priceUnit: item.priceUnit } : {}),
+    ...(item.savingsTerm ? { savingsTerm: item.savingsTerm } : {}),
     merchantCount: item.merchantCount ?? 0,
     ...(item.saleState ? { saleState: item.saleState } : {}),
     ...(verified ? { verified: true } : {}),

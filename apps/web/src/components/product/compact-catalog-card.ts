@@ -888,6 +888,7 @@ export function compactCatalogCardProps(
       : undefined;
 
   const cleanPriceUnit = sanitizeText(ownProp(props, 'priceUnit'), 64);
+  const cleanSavingsTerm = sanitizeText(ownProp(props, 'savingsTerm'), 64);
   const rawSaleState = ownProp(props, 'saleState');
   const safeSaleState =
     typeof rawSaleState === 'string' &&
@@ -988,6 +989,9 @@ export function compactCatalogCardProps(
   }
   if (cleanPriceUnit) {
     setSafeOwnProperty(out, 'priceUnit', cleanPriceUnit);
+  }
+  if (cleanSavingsTerm) {
+    setSafeOwnProperty(out, 'savingsTerm', cleanSavingsTerm);
   }
   if (safeSaleState && safeSaleState !== 'on_sale') {
     setSafeOwnProperty(out, 'saleState', safeSaleState);

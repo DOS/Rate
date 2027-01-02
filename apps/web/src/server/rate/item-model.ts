@@ -5,6 +5,10 @@ import type {
   RateItemVariant,
 } from '../../lib/rate-api';
 import { isPlainRecord, safeIsArray } from '@/lib/client-guards';
+import {
+  BANK_SAVINGS_CATEGORY_SLUG,
+  pickSavingsReferenceRow,
+} from '@/lib/savings-term';
 
 /**
  * Web rollout mode for the Item / variant / listing model (DOS/Rate#1153, #1984;
@@ -426,6 +430,10 @@ export function planItemRoute(input: {
             requestedVariant
         )
       : undefined) ??
+    // A savings Item opens on the term its card shows (DOS/Rate#7223).
+    (ownBase === `/${BANK_SAVINGS_CATEGORY_SLUG}`
+      ? pickSavingsReferenceRow(variants)
+      : null) ??
     // The Item's default size while it has a price, else the first priced
     // size, so the first view never says "sold out" beside a "from" price.
     variants.find((v) => {
