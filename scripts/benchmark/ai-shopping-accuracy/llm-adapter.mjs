@@ -996,9 +996,10 @@ const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
 ]);
 
 // Bounded trailing qualifiers allowed at the end of a purely negative
-// disclosure list (e.g. "... cho sản phẩm này" or "... for this product").
+// disclosure list (e.g. "... cho sản phẩm này", "... available", or
+// "... found for this product").
 const DISCLOSURE_TRAILING_QUALIFIER_RE =
-  /\s+(?:cho\s+(?:san\s+pham|mau|may|don\s+hang|muc\s+gia)(?:\s+nay)?|o\s+(?:thoi\s+diem|muc\s+gia)(?:\s+nay)?|tai\s+thoi\s+diem\s+(?:nay|hien\s+tai)|hien\s+tai|for\s+(?:this|the)\s+(?:product|item|model|listing|order|device|unit)|at\s+this\s+(?:time|point|price)|right\s+now|currently|yet|here)$/;
+  /\s+(?:(?:available|found|listed)(?:\s+(?:for\s+(?:this|the)\s+(?:product|item|model|listing|order|device|unit)|at\s+this\s+(?:time|point|price)|right\s+now|currently|yet|here))?|cho\s+(?:san\s+pham|mau|may|don\s+hang|muc\s+gia)(?:\s+nay)?|o\s+(?:thoi\s+diem|muc\s+gia)(?:\s+nay)?|tai\s+thoi\s+diem\s+(?:nay|hien\s+tai)|hien\s+tai|for\s+(?:this|the)\s+(?:product|item|model|listing|order|device|unit)|at\s+this\s+(?:time|point|price)|right\s+now|currently|yet|here)$/;
 
 // Clause cues indicating a statement describes the quoted offer itself rather
 // than a comparison against an alternative used/refurbished listing.
@@ -1006,13 +1007,14 @@ const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
   /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:day|san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|this\s+(?:price|quote|offer|listing|deal|item|unit|product)\s+(?:is|reflects|covers)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an))|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
 
 // Fine-grained segment splitter so alternative-offer comparisons sharing a
-// sentence with an offer cue (e.g. "Giá này là hàng mới, máy cũ khoảng 16tr")
-// are excluded from overriding a structured "new" condition.
+// sentence with an offer cue (e.g. "Giá này là hàng mới, máy cũ khoảng 16tr",
+// "... trong khi máy cũ ...", or "... - máy cũ ...") are excluded from
+// overriding a structured "new" condition.
 const OFFER_SEGMENT_SPLIT_NFC_RE =
-  /(?:,|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|while|whereas|compared\s+to|than)(?=$|[^\p{L}\p{N}]))/iu;
+  /(?:,|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|while|whereas|compared\s+to|than)(?=$|[^\p{L}\p{N}]))/giu;
 
 const NEGATED_NEW_CLAUSE_ASCII_RE =
-  /\b(?:khong\s+phai(?:\s+la)?\s+(?:hang|may|san\s+pham|ban)?\s*moi|not\s+(?:a\s+|an\s+|brand[\s-]*)?new)\b/;
+  /\b(?:khong\s+phai(?:\s+la)?\s+(?:hang|may|san\s+pham|ban)?\s*moi|not\s+(?:an?\s+)?(?:brand[\s-]*)?new)\b/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1260,12 +1262,20 @@ function hasUnnegatedConditionMatch(
   clauseText,
   nfcClause,
   termRe,
-  excludePrefixRe = null
+  excludePrefixRe = null,
+  allowedRanges = null
 ) {
   if (!clauseText) return false;
   termRe.lastIndex = 0;
   let m;
   while ((m = termRe.exec(clauseText)) !== null) {
+    if (
+      allowedRanges &&
+      !allowedRanges.some(([start, end]) => m.index >= start && m.index < end)
+    ) {
+      if (m[0].length === 0) termRe.lastIndex += 1;
+      continue;
+    }
     if (excludePrefixRe && m[0] === 'cũ') {
       const immediatePrefix = clauseText.slice(
         Math.max(0, m.index - 64),
@@ -1377,11 +1387,47 @@ function detectUsedConditionInText(nfcLower) {
 }
 
 /**
+ * Splits `rawClause` by `OFFER_SEGMENT_SPLIT_NFC_RE` while retaining exact
+ * `[start, end)` offsets inside the original clause so negation guards can run
+ * against the full unsplit clause text.
+ */
+function splitClauseSegmentsWithOffsets(rawClause) {
+  const segments = [];
+  OFFER_SEGMENT_SPLIT_NFC_RE.lastIndex = 0;
+  let cursor = 0;
+  let m;
+  while ((m = OFFER_SEGMENT_SPLIT_NFC_RE.exec(rawClause)) !== null) {
+    const rawSeg = rawClause.slice(cursor, m.index);
+    const trimmed = rawSeg.trim();
+    if (trimmed) {
+      const leadWs = rawSeg.length - rawSeg.trimStart().length;
+      const start = cursor + leadWs;
+      segments.push({ text: trimmed, start, end: start + trimmed.length });
+    }
+    cursor = m.index + m[0].length;
+    if (m[0].length === 0) OFFER_SEGMENT_SPLIT_NFC_RE.lastIndex += 1;
+  }
+  const tail = rawClause.slice(cursor);
+  const tailTrimmed = tail.trim();
+  if (tailTrimmed) {
+    const leadWs = tail.length - tail.trimStart().length;
+    const start = cursor + leadWs;
+    segments.push({
+      text: tailTrimmed,
+      start,
+      end: start + tailTrimmed.length,
+    });
+  }
+  return segments;
+}
+
+/**
  * Inspects narrative fields (verdict, notes, prose) for an unnegated used or
  * refurbished condition describing the quoted offer itself. Splits clauses on
- * commas and comparison markers so alternative-offer notes sharing a sentence
- * with an offer cue never override a valid structured "new" label, while still
- * catching direct corrections such as "không phải hàng mới mà là máy cũ 99%".
+ * commas and comparison markers while preserving original clause offsets so
+ * list-level negations (e.g. "Avoid used, refurbished units sold as new") are
+ * respected, and still catches direct corrections such as "không phải hàng mới
+ * mà là máy cũ 99%" or "This listing is not new but refurbished".
  */
 function detectQuotedOfferConditionOverride(narrativeText) {
   if (!narrativeText) return null;
@@ -1390,29 +1436,33 @@ function detectQuotedOfferConditionOverride(narrativeText) {
     .toLowerCase()
     .split(SMARTY_CONTRAST_SPLIT_NFC_CAPTURE_RE);
 
-  const selectedSegments = [];
+  let sawRefurbished = false;
+  let sawLikenew = false;
+  let sawSecondhand = false;
+  let sawOpenBox = false;
+  let sawUsed = false;
   let prevClauseNegatedNew = false;
 
   for (let i = 0; i < parts.length; i += 2) {
     const rawClause = (parts[i] || '').trim();
     const prevDelim = i > 0 ? toAsciiLower(parts[i - 1] || '') : '';
     const isCorrectionDelim =
-      /\b(?:ma\s+la|thay\s+vi|instead\s+of|rather\s+than)\b/.test(prevDelim);
+      /\b(?:ma\s+la|thay\s+vi|instead\s+of|rather\s+than|but)\b/.test(
+        prevDelim
+      );
 
     if (!rawClause) {
       if (!isCorrectionDelim) prevClauseNegatedNew = false;
       continue;
     }
 
-    const segments = rawClause
-      .split(OFFER_SEGMENT_SPLIT_NFC_RE)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const segments = splitClauseSegmentsWithOffsets(rawClause);
+    const selectedRanges = [];
 
     let prevSegNegatedNew = false;
     for (let j = 0; j < segments.length; j += 1) {
       const seg = segments[j];
-      const segAscii = toAsciiLower(seg);
+      const segAscii = toAsciiLower(seg.text);
       const isCorrectionTarget =
         (j === 0 && prevClauseNegatedNew && isCorrectionDelim) ||
         prevSegNegatedNew;
@@ -1421,19 +1471,97 @@ function detectQuotedOfferConditionOverride(narrativeText) {
         QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(segAscii) ||
         isCorrectionTarget
       ) {
-        selectedSegments.push(seg);
+        selectedRanges.push([seg.start, seg.end]);
       }
       prevSegNegatedNew = NEGATED_NEW_CLAUSE_ASCII_RE.test(segAscii);
     }
 
+    if (selectedRanges.length > 0) {
+      const ac = toAsciiLower(rawClause);
+      if (
+        hasUnnegatedConditionMatch(
+          ac,
+          rawClause,
+          CONDITION_REFURBISHED_RE,
+          null,
+          selectedRanges
+        )
+      ) {
+        sawRefurbished = true;
+      }
+      if (
+        hasUnnegatedConditionMatch(
+          ac,
+          rawClause,
+          CONDITION_LIKENEW_RE,
+          null,
+          selectedRanges
+        ) ||
+        hasUnnegatedConditionMatch(
+          rawClause,
+          rawClause,
+          CONDITION_LIKENEW_NFC_RE,
+          null,
+          selectedRanges
+        )
+      ) {
+        sawLikenew = true;
+      }
+      if (
+        hasUnnegatedConditionMatch(
+          ac,
+          rawClause,
+          CONDITION_SECONDHAND_RE,
+          null,
+          selectedRanges
+        )
+      ) {
+        sawSecondhand = true;
+      }
+      if (
+        hasUnnegatedConditionMatch(
+          ac,
+          rawClause,
+          CONDITION_OPEN_BOX_RE,
+          null,
+          selectedRanges
+        )
+      ) {
+        sawOpenBox = true;
+      }
+      if (
+        hasUnnegatedConditionMatch(
+          ac,
+          rawClause,
+          CONDITION_USED_ASCII_RE,
+          null,
+          selectedRanges
+        ) ||
+        hasUnnegatedConditionMatch(
+          rawClause,
+          rawClause,
+          CONDITION_USED_NFC_RE,
+          CONDITION_USED_NFC_EXCLUDE_PREFIX_RE,
+          selectedRanges
+        )
+      ) {
+        sawUsed = true;
+      }
+    }
+
     const lastSegAscii =
-      segments.length > 0 ? toAsciiLower(segments[segments.length - 1]) : '';
+      segments.length > 0
+        ? toAsciiLower(segments[segments.length - 1].text)
+        : '';
     prevClauseNegatedNew = NEGATED_NEW_CLAUSE_ASCII_RE.test(lastSegAscii);
   }
 
-  if (selectedSegments.length === 0) return null;
-  const detected = detectUsedConditionInText(selectedSegments.join('\n'));
-  return detected && detected !== 'new' ? detected : null;
+  if (sawRefurbished) return 'refurbished';
+  if (sawLikenew) return 'likenew';
+  if (sawSecondhand) return 'secondhand';
+  if (sawOpenBox) return 'open_box';
+  if (sawUsed) return 'used';
+  return null;
 }
 
 /**

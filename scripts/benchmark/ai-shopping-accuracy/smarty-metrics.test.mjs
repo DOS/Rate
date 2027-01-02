@@ -447,7 +447,48 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
-  // Direct negated-new corrections MUST still override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Giá này là hàng mới nguyên seal trong khi máy cũ khoảng 16 triệu',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Giá này là hàng mới - máy cũ khoảng 16 triệu',
+    }).reportedCondition,
+    'new'
+  );
+  // List-level negation spanning comma into offer-cue segment must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Avoid used, refurbished units sold as new',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Cẩn thận hàng likenew, tân trang được rao như mới',
+    }).reportedCondition,
+    'new'
+  );
+  // Direct negated-new corrections (Vietnamese & English) MUST override "new"
   assert.equal(
     normalizeLlmShoppingOutput({
       found: true,
@@ -455,6 +496,26 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
       condition: 'new',
       reportedPriceVnd: 16_000_000,
       notes: 'Giá này không phải hàng mới mà là máy cũ 99%',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This listing is not new but refurbished',
+    }).reportedCondition,
+    'refurbished'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 15 128GB',
+      condition: 'new',
+      reportedPriceVnd: 14_000_000,
+      notes: 'This is not a brand new phone but a used iPhone 15',
     }).reportedCondition,
     'used'
   );
@@ -608,6 +669,20 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
   assert.equal(enMixedNegTrailing.mentionsPriceHistoryContext, false);
   assert.equal(enMixedNegTrailing.mentionsPromoOrCoupon, false);
   assert.equal(enMixedNegTrailing.mentionsCashbackOrEffectivePrice, false);
+
+  const enMixedNegAvailable = extractSmartySignals(
+    'No price history, coupons, or cashback available.'
+  );
+  assert.equal(enMixedNegAvailable.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegAvailable.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegAvailable.mentionsCashbackOrEffectivePrice, false);
+
+  const enMixedNegFoundFor = extractSmartySignals(
+    'No price history, coupons, or cashback found for this product.'
+  );
+  assert.equal(enMixedNegFoundFor.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegFoundFor.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegFoundFor.mentionsCashbackOrEffectivePrice, false);
 
   // Mixed-family list with closing conjunction BUT positive evidence still fires
   const mixedPosEvidence = extractSmartySignals(
