@@ -984,7 +984,7 @@ const CONDITION_BRIDGE_PHRASES_RE =
   /\b(?:doi\s+bao\s+hanh|(?:hang|may)\s+doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
 
 const CONDITION_TYPE_NEG_TRIGGER_ASCII_RE =
-  /^(?:(?:khong|chua|chang)\s+(?:he\s+)?(?:phai|ban|tinh|lay|bao|nham|mua|nen|nhan)|dung|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|avoid|beware|not|never|excludes?|excluded|excluding)$/;
+  /^(?:(?:khong|chua|chang)\s+(?:he\s+)?(?:phai|ban|tinh|lay|bao|nham|mua|nen)|dung|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|avoid|beware|not|never|excludes?|excluded|excluding)$/;
 
 const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 
@@ -1024,7 +1024,14 @@ const DISCLOSURE_TRAILING_QUALIFIER_RE =
 // "đây là" is checked on NFC text (excluding "dưới/sau/trước/gần đây là" and
 // "đáy là") so intros and historical-low notes never override "new".
 const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
-  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|danh\s+cho|cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|da)|(?:this|the)\s+(?:price|quote|offer|listing|deal|item|unit|product|device|phone|laptop|tablet|watch|model|gear|one|pair)\s+(?:is|was|has\s+been|have\s+been|seems|appears|reflects|covers)|this\s+is\s+(?:actually\s+)?(?:an?|the|for\s+(?:an?|the)|used|refurbished|likenew|secondhand|open[- ]?box)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an)))\b/;
+  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|danh\s+cho|cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+day\s+la|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|da)|(?:this|the)\s+(?:price|quote|offer|listing|deal|item|unit|product|device|phone|laptop|tablet|watch|model|gear|one|pair)\s+(?:is|was|has\s+been|have\s+been|seems|appears|reflects|covers)|this\s+is\s+(?:actually\s+)?(?:an?|the|for\s+(?:an?|the)|used|refurbished|likenew|secondhand|open[- ]?box)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an)))\b/;
+
+// "thực tế là" / "thực chất là" is ignored when the segment is immediately
+// followed by a comparison marker (e.g. "Thực tế là máy cũ rẻ hơn 4 triệu").
+const QUOTED_OFFER_THUC_TE_LA_ASCII_RE = /\bthuc\s+(?:te|chat)\s+la\b/;
+
+const COMPARISON_DELIM_ASCII_RE =
+  /\b(?:so\s+voi|cao\s+hon|thap\s+hon|re\s+hon|dat\s+hon|mac\s+hon|hon|ngang|gan\s+bang|bang|tuong\s+duong|tuong\s+tu|nhu\s+gia|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|above|below|than)\b/;
 
 // "sold/listed as new" cues are gated against generic seller warnings and
 // third-party subjects (e.g. "Beware of sellers offering refurbished units
@@ -1060,10 +1067,13 @@ const CONDITION_USED_PREDICATE_EXCLUDE_PREFIX_RE =
   /\b(?:never|not|hasn['’]t|haven['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:yet\s+|ever\s+)?(?:been\s+)?(?:(?:opened|activated|unboxed|worn|refurbished|repaired|tested)(?:,\s*|\s+(?:or|and|nor)\s+)){0,4}$/;
 
 const OFFER_SUBJECT_USED_PREFIX_RE =
-  /\b(?:this|(?:this|the)\s+(?:item|listing|unit|product|device|phone|laptop|tablet|watch|offer|model|gear|one|pair))\s+(?:is|was|seems|appears)(?:\s+(?:actually|already|lightly|gently|slightly|clearly|obviously))?\s+$/;
+  /\b(?:this|(?:this|the)\s+(?:item|listing|unit|product|device|phone|laptop|tablet|watch|offer|model|gear|one|pair))\s+(?:is|was|has\s+been|have\s+been|seems|appears)(?:\s+(?:actually|already|lightly|gently|slightly|clearly|obviously))?\s+$/;
 
-const CONDITION_USED_PROMO_OBJECT_SUFFIX_RE =
-  /^\s+(?:ma(?:\s+giam|\s+uu\s+dai|\s+khuyen\s+mai|\s+freeship)?|voucher|coupon|uu\s+dai|khuyen\s+mai|the|diem|xu|promo|code|discount|cashback|points?)\b/;
+// In the override path, bare "da su dung" only counts as a used condition
+// when predicate-final or followed by a usage duration/qualifier so spec lines
+// like "Mẫu này đã sử dụng chip A18" or voucher notes stay "new".
+const DA_SU_DUNG_PREDICATE_SUFFIX_RE =
+  /^(?:$|[.!?,;:)\]]|\s+(?:roi|duoc|qua|khoang|hon|gan|tren|duoi|tu|trong|\d+\s*(?:thang|ngay|tuan|nam|gio|chu\s+ky|lan|%)))/;
 
 const SHOWROOM_TRUNG_BAY_EXCLUDE_PREFIX_RE =
   /\b(?:cua\s+hang|showroom|quay|khu(?:\s+vuc)?|phong)\s+trung\s+bay$/;
@@ -1355,7 +1365,7 @@ function hasUnnegatedConditionMatch(
   termRe,
   excludePrefixRe = null,
   allowedRanges = null,
-  excludeSuffixRe = null,
+  requireSuffixRe = null,
   requirePrefixRe = null,
   exemptRequireRanges = null
 ) {
@@ -1370,12 +1380,12 @@ function hasUnnegatedConditionMatch(
       if (m[0].length === 0) termRe.lastIndex += 1;
       continue;
     }
-    if (excludeSuffixRe) {
+    if (requireSuffixRe && m[0] === 'da su dung') {
       const immediateSuffix = clauseText.slice(
         m.index + m[0].length,
         m.index + m[0].length + 48
       );
-      if (excludeSuffixRe.test(immediateSuffix)) {
+      if (!requireSuffixRe.test(immediateSuffix)) {
         if (m[0].length === 0) termRe.lastIndex += 1;
         continue;
       }
@@ -1537,7 +1547,12 @@ function splitClauseSegmentsWithOffsets(rawClause) {
     if (trimmed) {
       const leadWs = rawSeg.length - rawSeg.trimStart().length;
       const start = cursor + leadWs;
-      segments.push({ text: trimmed, start, end: start + trimmed.length });
+      segments.push({
+        text: trimmed,
+        start,
+        end: start + trimmed.length,
+        nextDelim: toAsciiLower(m[0]),
+      });
     }
     cursor = m.index + m[0].length;
     if (m[0].length === 0) OFFER_SEGMENT_SPLIT_NFC_RE.lastIndex += 1;
@@ -1551,6 +1566,7 @@ function splitClauseSegmentsWithOffsets(rawClause) {
       text: tailTrimmed,
       start,
       end: start + tailTrimmed.length,
+      nextDelim: '',
     });
   }
   return segments;
@@ -1606,11 +1622,15 @@ function detectQuotedOfferConditionOverride(narrativeText) {
       const matchesAsNewCue =
         QUOTED_OFFER_AS_NEW_CUE_ASCII_RE.test(segAscii) &&
         !GENERIC_SELLER_WARNING_ASCII_RE.test(segAscii);
+      const matchesThucTeCue =
+        QUOTED_OFFER_THUC_TE_LA_ASCII_RE.test(segAscii) &&
+        !COMPARISON_DELIM_ASCII_RE.test(seg.nextDelim);
 
       if (
         QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(segAscii) ||
         QUOTED_OFFER_DAY_LA_NFC_RE.test(seg.text) ||
         matchesAsNewCue ||
+        matchesThucTeCue ||
         isCorrectionTarget
       ) {
         selectedRanges.push([seg.start, seg.end]);
@@ -1681,7 +1701,7 @@ function detectQuotedOfferConditionOverride(narrativeText) {
           CONDITION_USED_ASCII_RE,
           null,
           selectedRanges,
-          CONDITION_USED_PROMO_OBJECT_SUFFIX_RE
+          DA_SU_DUNG_PREDICATE_SUFFIX_RE
         ) ||
         hasUnnegatedConditionMatch(
           ac,

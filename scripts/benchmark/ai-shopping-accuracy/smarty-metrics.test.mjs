@@ -936,6 +936,54 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
+  // Spec phrasing with "đã sử dụng" + hardware feature must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 Pro 256GB',
+      condition: 'new',
+      reportedPriceVnd: 25_000_000,
+      notes: 'Mẫu này đã sử dụng chip A18',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 Pro 256GB',
+      condition: 'new',
+      reportedPriceVnd: 25_000_000,
+      notes: 'Máy này đã sử dụng cổng USB-C',
+    }).reportedCondition,
+    'new'
+  );
+  // Direct "has been used" disclosure MUST override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This phone has been used.',
+    }).reportedCondition,
+    'used'
+  );
+  // Policy "không nhận đổi trả" must NOT mask a real used condition
+  assert.equal(
+    extractSmartySignals('Không nhận đổi trả, máy cũ 99%').reportedCondition,
+    'used'
+  );
+  // "thực tế là" followed by a comparison delimiter must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Thực tế là máy cũ rẻ hơn 4 triệu',
+    }).reportedCondition,
+    'new'
+  );
   // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
   assert.equal(
     normalizeLlmShoppingOutput({
