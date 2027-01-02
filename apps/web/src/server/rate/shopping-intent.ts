@@ -1469,8 +1469,19 @@ export function parseShoppingIntent(
       }
     }
     if (categorySlug === null) {
+      const hasMonitorPhrase =
+        findWholePhraseSpans(folded, 'man hinh').length > 0 ||
+        findWholePhraseSpans(folded, 'monitor').length > 0 ||
+        findWholePhraseSpans(folded, 'monitors').length > 0;
       for (let p = 0; p < rule.submodelPhrasesFolded.length; p += 1) {
         const phrase = rule.submodelPhrasesFolded[p]!;
+        if (
+          rule.slug === 'laptops' &&
+          phrase === 'tuf gaming' &&
+          hasMonitorPhrase
+        ) {
+          continue;
+        }
         if (hasSubmodelPhraseMatch(folded, phrase)) {
           categorySlug = rule.slug;
           matchedCategoryRule = rule;
@@ -3561,11 +3572,13 @@ async function matchShoppingIntentWithMode(
     readonly locale?: SupportedRateLocale;
     readonly limit?: number;
   },
-  deps?: ShoppingIntentMatchDeps
+  deps?: ShoppingIntentMatchDeps,
+  options?: { readonly allowRelaxed?: boolean }
 ): Promise<{
   readonly payload: ShoppingIntentMatchPayload;
   readonly matchMode: 'strict' | 'relaxed';
 }> {
+  const allowRelaxed = options?.allowRelaxed !== false;
   const locale = parseStrictSupportedLocale(input.locale, true);
   const criteria = validateShoppingIntentCriteria(input.criteria);
   const limit =
@@ -3660,8 +3673,9 @@ async function matchShoppingIntentWithMode(
 
   const strictPreFiltered: PreFilteredCandidate[] = [];
   const relaxedPreFiltered: PreFilteredCandidate[] = [];
-  const relaxedMinKeywordMatches =
-    criteria.brands.length >= 2
+  const relaxedMinKeywordMatches = !allowRelaxed
+    ? null
+    : criteria.brands.length >= 2
       ? foldedKeywords.length >= 2
         ? Math.max(
             1,
@@ -4383,28 +4397,24 @@ export async function checkShoppingIntents(
         cursor += 1;
         if (index >= validated.intents.length) break;
         const item = validated.intents[index]!;
-        const { payload: matched, matchMode } =
-          await matchShoppingIntentWithMode(
-            {
-              criteria: item.criteria,
-              locale: validated.locale,
-              limit: validated.limit,
-            },
-            memoizedDeps
-          );
-        const matches = matchMode === 'relaxed' ? [] : matched.matches;
-        const count = matchMode === 'relaxed' ? 0 : matched.count;
-        const freshness =
-          matchMode === 'relaxed' ? DATA_FRESHNESS_UNKNOWN : matched.freshness;
+        const { payload: matched } = await matchShoppingIntentWithMode(
+          {
+            criteria: item.criteria,
+            locale: validated.locale,
+            limit: validated.limit,
+          },
+          memoizedDeps,
+          { allowRelaxed: false }
+        );
         setOwnProperty(results, index, {
           id: item.id,
           criteria: matched.criteria,
           summaryChips: matched.summaryChips,
           totalCandidatesScanned: matched.totalCandidatesScanned,
-          count,
-          matches,
-          dealSignature: buildShoppingIntentDealSignature(matches),
-          freshness,
+          count: matched.count,
+          matches: matched.matches,
+          dealSignature: buildShoppingIntentDealSignature(matched.matches),
+          freshness: matched.freshness,
         });
       }
     })

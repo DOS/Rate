@@ -2971,6 +2971,9 @@ describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)'
       ['Samsung Galaxy Watch7 40mm', 'smartwatches'],
       ['Xiaomi Pad 7 128GB', 'tablets'],
       ['Lenovo LOQ 15 RTX 4050', 'laptops'],
+      ['ASUS TUF Gaming A15 16GB 512GB', 'laptops'],
+      ['Màn hình ASUS TUF Gaming VG27AQ3A 27 inch', 'monitors'],
+      ['ASUS TUF Gaming VG27AQ3A 27 inch monitor', 'monitors'],
       ['OPPO Reno13 F 5G 256GB', 'smartphones'],
       ['Samsung Galaxy S25 Ultra 256GB', 'smartphones'],
       ['Samsung Galaxy A55 5G 128GB', 'smartphones'],
@@ -3222,14 +3225,22 @@ describe('Conversational VN intent parsing and relaxed matching (DOS/Rate#7257)'
       ['samsung-galaxy-s25-256gb']
     );
 
+    let checkOfferReads = 0;
     const checkRes = await checkShoppingIntents(
       {
         intents: [{ id: 'relaxed-1', criteria: relaxedCriteria }],
         locale: 'vi',
         limit: 5,
       },
-      budgetDeps
+      {
+        ...budgetDeps,
+        getMasterProductOffersBatch: async () => {
+          checkOfferReads += 1;
+          return budgetOffers;
+        },
+      }
     );
+    assert.equal(checkOfferReads, 0);
     assert.equal(checkRes.results[0]?.count, 0);
     assert.deepEqual(checkRes.results[0]?.matches, []);
     assert.equal(checkRes.results[0]?.freshness, 'unknown');
