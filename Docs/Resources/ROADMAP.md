@@ -1,6 +1,6 @@
 # Rate Platform Roadmap - Zero-Strapi & Open-Core Architecture (2026)
 
-> **Last updated:** 2027-01-01  
+> **Last updated:** 2027-01-02  
 > **Standardized Tech Stack:** TypeScript 7.0.2 + Next.js 16.4.5 + React 19.3 + Tailwind CSS v4, shadcn/ui & `@repo/design-system` + Zod 4 (`4.6.5`) + Pure PostgreSQL 17 (Supabase Cloud `rate` schema) + Open-Core Two-Repository Split (`DOS/Rate` & `DOS/Rate-Services`)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
 > **Release History (record each release once in CHANGELOG, never here):** See [`Docs/Resources/CHANGELOG.md`](./CHANGELOG.md) and monthly archives under [`Docs/Resources/changelog/`](./changelog/)  
@@ -126,20 +126,21 @@ Detailed history for Phases 1 to 7 is archived in [`changelog/2026-10-to-11-phas
 
 ---
 
-## 4. Status On 2027-01-01
+## 4. Status On 2027-01-02
 
-- **`main` branch:** `ba27afcfff4207a1fcae6ec98366f77ed4c9f855` (Wave 281, Release #205 via `PR #7214`, `2027-01-01`, LIVE on `rate.vn`).
-- **`dev` branch:** Synced with `main` `ba27afcfff4207a1fcae6ec98366f77ed4c9f855` (`087ef221` head at promotion); Wave 282 PRs queued on `dev`.
+- **`main` branch:** `e75f1291e1644d394d8892c9461dafb0afdffc01` (Wave 282, Release #206 via `PR #7221`, `2027-01-02`, LIVE on `rate.vn`).
+- **`dev` branch:** Synced with `main` `e75f1291e1644d394d8892c9461dafb0afdffc01` (`1fa08ffa` head at promotion); Wave 283 PRs queued on `dev`.
 
 ### 4.1. Release History & Archives (Single Source of Truth)
 
 Release notes are recorded **once** in [`CHANGELOG.md`](./CHANGELOG.md) (never duplicated here):
 
-- **Waves 264 to 281 Highlights (`PR #7079` to `PR #7214`, Releases #188-#205):**
+- **Waves 264 to 282 Highlights (`PR #7079` to `PR #7221`, Releases #188-#206):**
   - Closed `#7037` across Releases #188-#192: converted `/deals` and `/compare` to ISR (`revalidate = 600`) with Wave 81 outage guards, trimmed `/leaderboard` RSC payloads, added cancellable `warm-prod-hubs.yml` post-deploy warming (`vi`/`en`), disallowed combinatorial filter crawl traps in `robots.ts`, and hardened PDV lazy panels.
   - Fixed bare `/compare` defaulting to `smartphones` while preserving post-URL-mount user inputs (`#7101`), decluttered `/deals`, `/leaderboard`, `/merchants`, and `/watchlist` headers, and added AI Assistant Playwright E2E coverage with WCAG 2.2 AA fixes (`#7113`, `#5655`).
   - Shipped `ai-digest?format=shorts` (`#7121`) with OpenAPI/`llms.txt`/API Playground preset parity (`#7127`, `#7135`), `--rate-brand-hover` button contrast hardening (`#7128`), `main`-only CWS publish binding (`#7109`), Dependabot override bumps (`#7110`), `/reviewers/[slug]` claim badge overflow fix (`#7134`), and importer ReDoS/KMP test hardening (`#7129`, `#7136`).
   - Waves 272-281 (Releases #196-#205): unlayered heading styles across `ReviewerProfile.module.css`, `merchant-profile.module.css`, `SpecsSection.module.css`, and `LeaderboardExplorer.module.css` (`#7141`, `#7158`, `#7165`), decluttered `/inspect`, `/businesses`, and `/developers` hero eyebrows (`#7142`), aligned `business-claim.ts` with Production `rate.business_subscriptions` columns plus multi-claim tier selection, shared `merchants.item_id` lookup, and `revalidateTag` invalidation (`#7148`, `#7164`), shipped filter-aware Ask Rate AI quick prompts including deepened `home`/`compare` flows, item-aware `watchlist?items=...` and `merchant`/`business` directory prompts, `trayCategory`/`empty` parity, `MAX_WATCHLIST_FILTER_ITEMS = 5` alignment with `sector`/`type` sentinel guards, and `<= 120`-char comma-boundary caps on client and server `sanitizePageContext` for `brands`/`ids`/`slugs`/`items` (`#7149`, `#7157`, `#7185`, `#7192`, `#7199`, `#7208`), Shopping Intent Watch delta/freshness helpers wired into `ShoppingIntentPanel.tsx` with `visibilitychange`/`focus` refresh, stacked card header and grouped actions, and hidden mobile chip, drawer sort-bar, watchlist, `/smartphones`, `/merchants`, and final 10 site-wide `[scrollbar-width:thin]` horizontal scrollbars plus `no-thin-scrollbar-guard.test.ts` (`#7150`, `#7171`, `#7178`, `#7186`, `#7193`, `#7200`, `#7206`, `#7207`), and deterministic `daily-shorts.mjs` CLI with URL canonicalization, `expectedLocale` check, VI diacritics, `--min-scripts`, and pre-fetch `--min-scripts > --limit` fail-fast (`#7151`, `#7157`, `#7173`, `#7179`).
+  - Wave 282 (Release #206): hid all 5 horizontal CSS module `scrollbar-width: thin` rules (`@supports not (scrollbar-width: none)` WebKit fallbacks) with a block-level CSS parser in `no-thin-scrollbar-guard.test.ts` (`#7215`), added zero-secret `.github/workflows/daily-shorts-digest.yml` (daily `01:00 UTC` + `workflow_dispatch`, SHA-pinned, `vi`+`en` md/json artifacts) (`#7216`), and synced release docs through Release #205 (`#7217`).
 - Recent releases (`7.180 -> 7.189`, including Wave 212 AI): [`CHANGELOG.md`](./CHANGELOG.md)
 - Waves 193 to 202 (`7.170 -> 7.179`): [`changelog/2026-12-waves-193-to-202.md`](./changelog/2026-12-waves-193-to-202.md)
 - Waves 123 to 192 (`7.101 -> 7.169`): [`changelog/2026-12-waves-123-to-192.md`](./changelog/2026-12-waves-123-to-192.md)
@@ -173,14 +174,14 @@ The open items below require an owner product decision, external credential/poli
   - [#1306](https://github.com/DOS/Rate/issues/1306) & [#1311](https://github.com/DOS/Rate/issues/1311): DB-level rate limit on review vote cache invalidation and umbrella CSP tracking closure.
   - [#1531](https://github.com/DOS/Rate/issues/1531) & [#1544](https://github.com/DOS/Rate/issues/1544): Closure confirmation on One Rating & Review Form v2 umbrella tracking issues now stable in Production.
 
-### 4.3. Active Engineering Queue (2027-01-01)
+### 4.3. Active Engineering Queue (2027-01-02)
 
-- **Wave 282 - Active Queue & Release Docs Sync (`DOS/Rate`):**
-  - [#7215](https://github.com/DOS/Rate/issues/7215): Hide horizontal `scrollbar-width: thin` in 5 CSS modules and extend guard test.
-  - [#7216](https://github.com/DOS/Rate/issues/7216): Add scheduled and on-demand Daily Shorts digest workflow.
-  - [#7217](https://github.com/DOS/Rate/issues/7217): Sync `CHANGELOG.md` and `ROADMAP.md` Section 4 through Release #205 (`ba27afcf`).
+- **Wave 283 - Active Queue & Release Docs Sync (`DOS/Rate`):**
+  - [#7225](https://github.com/DOS/Rate/issues/7225) (`Web`): Keep `/compare` sticky dock shell opaque while inner content reveals.
+  - [#7226](https://github.com/DOS/Rate/issues/7226) (`Core`): Single-fetch multi-format output (`--out-md` / `--out-json`) in `daily-shorts.mjs` and per-locale resilience in `daily-shorts-digest.yml`.
+  - [#7227](https://github.com/DOS/Rate/issues/7227) (`Core`): Sync `CHANGELOG.md` and `ROADMAP.md` Section 4 through Release #206 (`e75f1291`).
 - **Rate Core & Web (`DOS/Rate`):**
-  - Latest release: **Wave 281 (Release #205)** via `PR #7214` -> `main` `ba27afcfff4207a1fcae6ec98366f77ed4c9f855`; see [`CHANGELOG.md`](./CHANGELOG.md).
+  - Latest release: **Wave 282 (Release #206)** via `PR #7221` -> `main` `e75f1291e1644d394d8892c9461dafb0afdffc01`; see [`CHANGELOG.md`](./CHANGELOG.md).
   - Queued cross-repo & owner-approval items:
     - `DOS/Rate-Services#1882` (`vendor/rate` bump unlocking RS apply runbooks for `#3554`, `#3493`, `#3514`, `#3688`, `#4531`, `#4564` [`DOS/Rate-Services#1640`, `#1571`], `#4676`, and `#4699`).
     - `#3575` Google Place IDs dry-run/apply approval (`open`, `ready`).
