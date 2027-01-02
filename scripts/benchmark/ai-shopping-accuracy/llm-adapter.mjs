@@ -859,7 +859,7 @@ export function extractFakeSaleSignals(text, priceSpans = []) {
 // =============================================================================
 
 const SMARTY_CONTRAST_SPLIT_NFC_SOURCE =
-  '(?:\\.(?=\\s|$)|[!?;\n()]|(?<=^|[^\\p{L}\\p{N}])(?:nhưng|tuy\\s+nhiên|tuy\\s+nhien|mà\\s+là|ma\\s+la|thay\\s+vì|thay\\s+vi|however|but|instead\\s+of|rather\\s+than)(?=$|[^\\p{L}\\p{N}]))';
+  '(?:(?<!\\bvs)\\.(?=\\s|$)|[!?;\n()]|(?<=^|[^\\p{L}\\p{N}])(?:nhưng|tuy\\s+nhiên|tuy\\s+nhien|mà\\s+là|ma\\s+la|thay\\s+vì|thay\\s+vi|however|but|instead\\s+of|rather\\s+than)(?=$|[^\\p{L}\\p{N}]))';
 
 const SMARTY_CONTRAST_SPLIT_NFC_RE = new RegExp(
   SMARTY_CONTRAST_SPLIT_NFC_SOURCE,
@@ -1031,7 +1031,7 @@ const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
 const QUOTED_OFFER_THUC_TE_LA_ASCII_RE = /\bthuc\s+(?:te|chat)\s+la\b/;
 
 const COMPARISON_DELIM_ASCII_RE =
-  /\b(?:so\s+voi|cao\s+hon|thap\s+hon|re\s+hon|dat\s+hon|mac\s+hon|hon|ngang|gan\s+bang|bang|tuong\s+duong|tuong\s+tu|nhu\s+gia|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|above|below|than)\b/;
+  /\b(?:so\s+voi|cao\s+hon|thap\s+hon|re\s+hon|dat\s+hon|mac\s+hon|hon|ngang|gan\s+bang|bang|tuong\s+duong|tuong\s+tu|nhu\s+gia|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|versus|vs\.?|above|below|than)\b/;
 
 // "sold/listed as new" cues are gated against generic seller warnings and
 // third-party subjects (e.g. "Beware of sellers offering refurbished units
@@ -1040,7 +1040,7 @@ const QUOTED_OFFER_AS_NEW_CUE_ASCII_RE =
   /\b(?:(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
 
 const GENERIC_SELLER_WARNING_ASCII_RE =
-  /\b(?:beware|avoid|watch\s+out|can\s+than|luu\s+y\s+tranh|dung\s+mua|tranh\s+mua|don['’]t\s+buy|do\s+not\s+buy|sellers?|shops?|vendors?|merchants?|some|many|nhieu|mot\s+so|nguoi\s+ban|cua\s+hang|noi\s+ban)\b/;
+  /\b(?:beware|avoid|watch\s+out|can\s+than|luu\s+y\s+tranh|dung\s+mua|tranh\s+mua|don['’]t\s+buy|do\s+not\s+buy|often|sometimes|commonly|frequently|thuong|doi\s+khi|sellers?|shops?|vendors?|merchants?|some|many|nhieu|mot\s+so|nguoi\s+ban|cua\s+hang|noi\s+ban)\b/;
 
 const QUOTED_OFFER_DAY_LA_NFC_RE =
   /(?<=^|[^\p{L}\p{N}])(?<!(?:dưới|sau|trước|gần)\s+)đây\s+(?:thực\s+tế\s+|thực\s+chất\s+)?là(?=$|[^\p{L}\p{N}])/iu;
@@ -1051,13 +1051,13 @@ const QUOTED_OFFER_DAY_LA_NFC_RE =
 // excluded from overriding a structured "new" condition. Digit-comma-digit
 // (e.g. 16,000,000 or 16,5) is never split.
 const OFFER_SEGMENT_SPLIT_NFC_RE =
-  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn(?!\s+\d)|ngang|gần\s+bằng|bằng|tương\s+đương|tương\s+tự|như\s+giá|while|whereas|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn(?!\s+\d)|ngang|gần\s+bằng|bằng|tương\s+đương|tương\s+tự|như\s+giá|while|whereas|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|versus|vs\.?|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Matched on NFC text so Vietnamese "mọi" ("every") never folds into "mới"
 // ("new"), while still supporting unaccented "khong phai ... moi" and ignoring
 // non-condition phrases like "new low" or "bản mới nhất".
 const NEGATED_NEW_CLAUSE_NFC_RE =
-  /(?<=^|[^\p{L}\p{N}])(?:(?:không\s+phải(?:\s+là)?|khong\s+phai(?:\s+la)?)\s+(?:(?:hàng|hang|máy|may|sản\s+phẩm|san\s+pham|bản|ban)\s+)?(?:mới|moi)(?!\s+(?:nhất|nhat|ra\s+mắt|ra\s+mat|về|ve|công\s+bố|cong\s+bo)(?=$|[^\p{L}\p{N}]))|not\s+(?:an?\s+)?(?:brand[\s-]*)?new(?!\s+(?:low|high|record|price|model|release|launch|version|generation|feature|arrivals?)\b))(?=$|[^\p{L}\p{N}])/iu;
+  /(?<=^|[^\p{L}\p{N}])(?:(?:không\s+phải(?:\s+là)?|khong\s+phai(?:\s+la)?)\s+(?:(?:hàng|hang|máy|may|sản\s+phẩm|san\s+pham|bản|ban)\s+)?(?:mới|moi)(?!\s+(?:nhất|nhat|ra\s+mắt|ra\s+mat|về|ve|công\s+bố|cong\s+bo)(?=$|[^\p{L}\p{N}]))|(?:not|(?:is|are|was|were)n['’]t)\s+(?:an?\s+)?(?:brand[\s-]*)?new(?!\s+(?:low|high|record|price|model|release|launch|version|generation|feature|arrivals?)\b))(?=$|[^\p{L}\p{N}])/iu;
 
 // Predicate-final English "used" used exclusively inside
 // detectQuotedOfferConditionOverride so prose like "used for gaming" stays ignored.
@@ -1073,7 +1073,7 @@ const OFFER_SUBJECT_USED_PREFIX_RE =
 // when predicate-final or followed by a usage duration/qualifier so spec lines
 // like "Mẫu này đã sử dụng chip A18" or voucher notes stay "new".
 const DA_SU_DUNG_PREDICATE_SUFFIX_RE =
-  /^(?:$|[.!?,;:)\]]|\s+(?:roi|duoc|qua|khoang|hon|gan|tren|duoi|tu|trong|\d+\s*(?:thang|ngay|tuan|nam|gio|chu\s+ky|lan|%)))/;
+  /^(?:$|[.!?,;:)\]]|\s+(?:(?:roi|duoc|qua|khoang|hon|gan|tren|duoi|tu|trong)(?=$|[^a-z0-9])|\d+\s*(?:thang|ngay|tuan|nam|gio|chu\s+ky|lan|%)))/;
 
 const SHOWROOM_TRUNG_BAY_EXCLUDE_PREFIX_RE =
   /\b(?:cua\s+hang|showroom|quay|khu(?:\s+vuc)?|phong)\s+trung\s+bay$/;

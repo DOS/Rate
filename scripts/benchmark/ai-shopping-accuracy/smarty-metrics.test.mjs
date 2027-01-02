@@ -984,6 +984,70 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
+  // Word boundary in DA_SU_DUNG_PREDICATE_SUFFIX_RE ("quạt" != "qua")
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'Laptop Gaming',
+      condition: 'new',
+      reportedPriceVnd: 25_000_000,
+      notes: 'Máy này đã sử dụng quạt tản nhiệt kép',
+    }).reportedCondition,
+    'new'
+  );
+  // Contractions in negated-new corrections MUST override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: "This listing isn't new but refurbished",
+    }).reportedCondition,
+    'refurbished'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: "This listing isn't new but used.",
+    }).reportedCondition,
+    'used'
+  );
+  // "vs", "vs.", and "versus" comparisons must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This is a good price vs refurbished units',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This is a good price vs. refurbished units',
+    }).reportedCondition,
+    'new'
+  );
+  // Generic frequency wording with "sold as new" must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Refurbished units are often sold as new',
+    }).reportedCondition,
+    'new'
+  );
   // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
   assert.equal(
     normalizeLlmShoppingOutput({
