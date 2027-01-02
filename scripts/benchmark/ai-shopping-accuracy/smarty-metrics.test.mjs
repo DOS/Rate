@@ -519,6 +519,38 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'used'
   );
+  // Digit commas inside prices must not split the offer cue from the condition
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This price is 16,000,000 VND for a used iPhone 16',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_500_000,
+      notes: 'Giá này là 16,5 triệu cho máy cũ 99%',
+    }).reportedCondition,
+    'used'
+  );
+  // Introductory "dưới đây là" / "đáy là" must NOT trigger offer-cue override
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Dưới đây là giá máy mới và máy cũ',
+    }).reportedCondition,
+    'new'
+  );
   // Standalone "tra" must not bridge unrelated phrases, while doi tra variants
   // still do after condition-type triggers (and NOT after policy triggers).
   assert.equal(
@@ -533,6 +565,16 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
   );
   assert.equal(
     extractSmartySignals('Không bán hàng cũ, đổi trả hay trưng bày')
+      .reportedCondition,
+    'unknown'
+  );
+  assert.equal(
+    extractSmartySignals('Cẩn thận hàng cũ, đổi trả hay trưng bày')
+      .reportedCondition,
+    'unknown'
+  );
+  assert.equal(
+    extractSmartySignals('Không mua hàng cũ, đổi trả hay trưng bày')
       .reportedCondition,
     'unknown'
   );

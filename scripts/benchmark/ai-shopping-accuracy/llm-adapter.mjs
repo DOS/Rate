@@ -984,7 +984,7 @@ const CONDITION_BRIDGE_PHRASES_RE =
   /\b(?:doi\s+bao\s+hanh|(?:hang|may)\s+doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
 
 const CONDITION_TYPE_NEG_TRIGGER_ASCII_RE =
-  /^(?:(?:khong|chua|chang)\s+(?:he\s+)?(?:phai|ban|tinh|lay|bao|nham)|dung|tranh|avoid|not|never|excludes?|excluded|excluding)$/;
+  /^(?:(?:khong|chua|chang)\s+(?:he\s+)?(?:phai|ban|tinh|lay|bao|nham|mua|nen|nhan)|dung|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|avoid|beware|not|never|excludes?|excluded|excluding)$/;
 
 const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 
@@ -1003,15 +1003,21 @@ const DISCLOSURE_TRAILING_QUALIFIER_RE =
 
 // Clause cues indicating a statement describes the quoted offer itself rather
 // than a comparison against an alternative used/refurbished listing.
+// "đây là" is checked on NFC text (excluding "dưới/sau/trước/gần đây là" and
+// "đáy là") so intros and historical-low notes never override "new".
 const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
-  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:day|san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|this\s+(?:price|quote|offer|listing|deal|item|unit|product)\s+(?:is|reflects|covers)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an))|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
+  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|this\s+(?:price|quote|offer|listing|deal|item|unit|product)\s+(?:is|reflects|covers)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an))|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
+
+const QUOTED_OFFER_DAY_LA_NFC_RE =
+  /(?<=^|[^\p{L}\p{N}])(?<!(?:dưới|sau|trước|gần)\s+)đây\s+(?:thực\s+tế\s+|thực\s+chất\s+)?là(?=$|[^\p{L}\p{N}])/iu;
 
 // Fine-grained segment splitter so alternative-offer comparisons sharing a
 // sentence with an offer cue (e.g. "Giá này là hàng mới, máy cũ khoảng 16tr",
 // "... trong khi máy cũ ...", or "... - máy cũ ...") are excluded from
-// overriding a structured "new" condition.
+// overriding a structured "new" condition. Digit-comma-digit (e.g. 16,000,000
+// or 16,5) is never split.
 const OFFER_SEGMENT_SPLIT_NFC_RE =
-  /(?:,|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|while|whereas|compared\s+to|than)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|while|whereas|compared\s+to|than)(?=$|[^\p{L}\p{N}]))/giu;
 
 const NEGATED_NEW_CLAUSE_ASCII_RE =
   /\b(?:khong\s+phai(?:\s+la)?\s+(?:hang|may|san\s+pham|ban)?\s*moi|not\s+(?:an?\s+)?(?:brand[\s-]*)?new)\b/;
@@ -1469,6 +1475,7 @@ function detectQuotedOfferConditionOverride(narrativeText) {
 
       if (
         QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(segAscii) ||
+        QUOTED_OFFER_DAY_LA_NFC_RE.test(seg.text) ||
         isCorrectionTarget
       ) {
         selectedRanges.push([seg.start, seg.end]);
