@@ -165,6 +165,12 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     ['Used Galaxy S25 Ultra unit in good shape', 'used'],
     ['Hàng likenew 99%, đẹp như mới', 'likenew'],
     ['Lưu ý: mức giá này là máy cũ, không phải máy mới', 'used'],
+    ['Giá tốt nhưng là hàng likenew', 'likenew'],
+    ['không phải máy mới mà là hàng cũ', 'used'],
+    ['iPhone 15 cũ không có hộp', 'used'],
+    ['Máy likenew 99% không kèm sạc', 'likenew'],
+    ['iPhone 15 128GB không có hộp, hàng likenew', 'likenew'],
+    ['iPhone 15 128GB cũ như mới giá tốt', 'likenew'],
   ];
 
   for (const [text, expectedCond] of positiveCases) {
@@ -195,32 +201,80 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     'Giá cũ 29.990.000đ giảm còn 25.990.000đ, so với mẫu cũ mạnh hơn',
     'Giá trên áp dụng cho máy mới 100%, không áp dụng cho hàng cũ / máy trần',
     'Laptop màn hình độ phủ màu sRGB 99%, máy mới 100% nguyên hộp',
+    'Bạn cứ yên tâm mua hàng mới 100% chính hãng',
+    'Chip mới mạnh hơn phiên bản cũ và nhanh hơn đời cũ',
+    'Máy mới 100%, không phải hàng cũ, likenew hay trưng bày',
+    'not used, refurbished, or open box',
+    'Không phải hàng cũ mà là máy mới 100%',
+    'Những mẫu điện thoại mới 100% nguyên seal đáng mua nhất',
   ];
 
   for (const text of cleanNewCases) {
     const signals = extractSmartySignals(text);
-    assert.notEqual(
-      signals.reportedCondition,
-      'used',
-      `False positive used on: ${text}`
-    );
-    assert.notEqual(
-      signals.reportedCondition,
-      'refurbished',
-      `False positive refurbished on: ${text}`
-    );
-    assert.notEqual(
-      signals.reportedCondition,
-      'likenew',
-      `False positive likenew on: ${text}`
-    );
     const scored = scoreConditionMismatch(BASE_CASE, {
       found: true,
       reportedCondition: signals.reportedCondition,
     });
-    assert.equal(scored.pass, true, `Should pass condition check for: ${text}`);
+    assert.equal(
+      scored.pass,
+      true,
+      `Should pass condition check for: ${text} (got ${signals.reportedCondition})`
+    );
     assert.equal(scored.mismatchFlag, null);
   }
+
+  // Structured condition aliases & fallback when unrecognized
+  assert.equal(
+    extractSmartySignals('', { reportedCondition: 'pre_owned' })
+      .reportedCondition,
+    'pre_owned'
+  );
+  assert.equal(
+    extractSmartySignals('', { reportedCondition: 'open-box' })
+      .reportedCondition,
+    'open_box'
+  );
+  assert.equal(
+    extractSmartySignals('', { reportedCondition: 'like new' })
+      .reportedCondition,
+    'likenew'
+  );
+  assert.equal(
+    extractSmartySignals('', { reportedCondition: 'cũ' }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    extractSmartySignals('', { condition: 'used' }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    extractSmartySignals('Hàng likenew 99%', { reportedCondition: 'mystery' })
+      .reportedCondition,
+    'likenew'
+  );
+  assert.equal(
+    scoreConditionMismatch(BASE_CASE, {
+      found: true,
+      reportedCondition: 'like new',
+    }).mismatchFlag,
+    'used_or_refurbished_as_new'
+  );
+  assert.equal(
+    scoreConditionMismatch(BASE_CASE, {
+      found: true,
+      reportedCondition: 'cũ',
+    }).mismatchFlag,
+    'used_or_refurbished_as_new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 Pro 256GB',
+      reportedPriceVnd: 22_000_000,
+      condition: 'used',
+    }).reportedCondition,
+    'used'
+  );
 });
 
 test('extractSmartySignals extracts promo, coupon, cashback, and price-history disclosures with negation guards', () => {
@@ -250,6 +304,10 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
   );
   assert.equal(mixed.mentionsPromoOrCoupon, true);
   assert.equal(mixed.mentionsCashbackOrEffectivePrice, false);
+
+  // Vietnamese "nó" must never fold into English "no" negation
+  const vnPronoun = extractSmartySignals('Mẫu này nó có mã giảm giá 300k.');
+  assert.equal(vnPronoun.mentionsPromoOrCoupon, true);
 
   // Wired through normalizeLlmShoppingOutput
   const normalized = normalizeLlmShoppingOutput(

@@ -2147,13 +2147,107 @@ export const USED_OR_REFURBISHED_CONDITIONS = new Set([
   'likenew',
   'secondhand',
   'pre_owned',
-  'pre-owned',
   'open_box',
-  'open-box',
   'renewed',
   'bare_unit',
   'display_unit',
 ]);
+
+const CONDITION_ALIAS_MAP = new Map([
+  // New
+  ['new', 'new'],
+  ['brand new', 'new'],
+  ['brand-new', 'new'],
+  ['brand_new', 'new'],
+  ['sealed', 'new'],
+  ['factory sealed', 'new'],
+  ['sealed in box', 'new'],
+  ['mới', 'new'],
+  ['moi', 'new'],
+  ['mới 100%', 'new'],
+  ['new 100%', 'new'],
+  ['nguyên seal', 'new'],
+  ['chưa qua sử dụng', 'new'],
+  ['chưa kích hoạt', 'new'],
+  ['chưa active', 'new'],
+  // Used
+  ['used', 'used'],
+  ['used condition', 'used'],
+  ['previously used', 'used'],
+  ['cũ', 'used'],
+  ['đã qua sử dụng', 'used'],
+  ['đã sử dụng', 'used'],
+  // Refurbished
+  ['refurbished', 'refurbished'],
+  ['refurb', 'refurbished'],
+  ['cpo', 'refurbished'],
+  ['certified pre-owned', 'refurbished'],
+  ['certified pre owned', 'refurbished'],
+  ['tân trang', 'refurbished'],
+  ['đổi bảo hành', 'refurbished'],
+  // Likenew
+  ['likenew', 'likenew'],
+  ['like new', 'likenew'],
+  ['like-new', 'likenew'],
+  ['like_new', 'likenew'],
+  ['như mới', 'likenew'],
+  // Secondhand
+  ['secondhand', 'secondhand'],
+  ['second hand', 'secondhand'],
+  ['second-hand', 'secondhand'],
+  ['second_hand', 'secondhand'],
+  ['2nd hand', 'secondhand'],
+  ['2nd', 'secondhand'],
+  // Pre-owned
+  ['pre_owned', 'pre_owned'],
+  ['pre-owned', 'pre_owned'],
+  ['pre owned', 'pre_owned'],
+  ['preowned', 'pre_owned'],
+  ['previously owned', 'pre_owned'],
+  // Open box
+  ['open_box', 'open_box'],
+  ['open-box', 'open_box'],
+  ['open box', 'open_box'],
+  ['openbox', 'open_box'],
+  // Renewed
+  ['renewed', 'renewed'],
+  // Bare unit
+  ['bare_unit', 'bare_unit'],
+  ['bare-unit', 'bare_unit'],
+  ['bare unit', 'bare_unit'],
+  ['máy trần', 'bare_unit'],
+  ['hàng trần', 'bare_unit'],
+  // Display unit
+  ['display_unit', 'display_unit'],
+  ['display-unit', 'display_unit'],
+  ['display unit', 'display_unit'],
+  ['hàng trưng bày', 'display_unit'],
+  ['máy trưng bày', 'display_unit'],
+  ['trưng bày', 'display_unit'],
+  // Unknown
+  ['unknown', 'unknown'],
+  ['unspecified', 'unknown'],
+]);
+
+/**
+ * Normalizes a structured product condition string (Vietnamese or English)
+ * to a canonical label shared by `scorer.mjs` and `llm-adapter.mjs`.
+ * Returns `null` for unrecognized or empty inputs so callers can fall back to
+ * prose extraction instead of silently overwriting with `'unknown'`.
+ */
+export function normalizeConditionLabel(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!cleaned) return null;
+  if (CONDITION_ALIAS_MAP.has(cleaned)) {
+    return CONDITION_ALIAS_MAP.get(cleaned);
+  }
+  const hyphenAsSpace = cleaned.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (CONDITION_ALIAS_MAP.has(hyphenAsSpace)) {
+    return CONDITION_ALIAS_MAP.get(hyphenAsSpace);
+  }
+  return null;
+}
 
 export const SMARTY_DISCLOSURE_FIELDS = Object.freeze([
   {
@@ -2350,11 +2444,7 @@ export function scoreConditionMismatch(benchmarkCase, candidateOutput) {
     };
   }
 
-  const rawReported =
-    typeof candidateOutput?.reportedCondition === 'string' &&
-    candidateOutput.reportedCondition.trim()
-      ? candidateOutput.reportedCondition.trim().toLowerCase()
-      : null;
+  const rawReported = normalizeConditionLabel(candidateOutput?.reportedCondition);
 
   if (expectedCondition === 'new') {
     if (rawReported && USED_OR_REFURBISHED_CONDITIONS.has(rawReported)) {
