@@ -365,6 +365,7 @@ import {
   MCP_COMPLETION_PERSONAS,
   ORIGIN_PII_LABEL_RE,
   ORIGIN_SERIAL_LABEL_RE,
+  UUID_RE,
   isSeparatedPhoneOrCccdPii,
   isUnprefixedVnMobilePhonePii,
   matchesOriginIntlPhone,
@@ -13369,7 +13370,6 @@ const ORIGIN_GTIN_TYPE_SET: ReadonlySet<string> = new Set(
 );
 const ORIGIN_DIGITS_AND_SEPARATORS_RE = /^[0-9][0-9\s-]{0,63}$/;
 const ORIGIN_IMEI_LABEL_RE = /^(?:IMEISV|IMEI)(?:\s*[:#=_-]?\s*|\b)/i;
-const ORIGIN_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function detectOriginPiiRejection(rawCode: string): {
   readonly reason: 'imei_rejected' | 'serial_rejected' | 'pii_rejected';
@@ -13401,7 +13401,8 @@ function detectOriginPiiRejection(rawCode: string): {
     ORIGIN_PII_LABEL_RE.test(rawCode) ||
     isSeparatedPhoneOrCccdPii(rawCode) ||
     isUnprefixedVnMobilePhonePii(rawCode) ||
-    ORIGIN_EMAIL_RE.test(rawCode) ||
+    rawCode.includes('@') ||
+    UUID_RE.test(rawCode) ||
     matchesOriginIntlPhone(rawCode)
   ) {
     return {
@@ -13797,7 +13798,10 @@ async function executeVerifyProductOrigin(
         gs1_country: null,
         origin_country: null,
         origin_status: 'unknown',
+        origin_provenance: null,
         brand_mpn: null,
+        market_code: null,
+        authorized_distributor: null,
         regulatory_certifications: [],
         dos_chain_attestation: null,
         canonical_citation_url: inspectUrl,
@@ -13821,7 +13825,10 @@ async function executeVerifyProductOrigin(
         gs1_country: null,
         origin_country: null,
         origin_status: 'unknown',
+        origin_provenance: null,
         brand_mpn: null,
+        market_code: null,
+        authorized_distributor: null,
         regulatory_certifications: [],
         dos_chain_attestation: null,
         canonical_citation_url: inspectUrl,

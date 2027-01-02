@@ -358,3 +358,199 @@ describe('DOS/Rate#6370 mixed separator and space invoice/order IDs in ORIGIN_PI
     }
   });
 });
+
+const EMBEDDED_EMAIL_AND_UUID_CODES = [
+  'user@example.com',
+  'my email user@example.com',
+  'user@example.com (work)',
+  'user@localhost',
+  '3f2504e0-4f89-41d3-9a0c-0305e82c3301',
+  '3F2504E0-4F89-41D3-9A0C-0305E82C3301',
+] as const;
+
+const NOT_FOUND_ORIGIN_UID = `0x${'ab'.repeat(32)}`;
+
+const ORIGIN_NOT_FOUND_NULL_KEYS = [
+  'product',
+  'gtin',
+  'gs1_country',
+  'origin_country',
+  'origin_provenance',
+  'brand_mpn',
+  'market_code',
+  'authorized_distributor',
+  'dos_chain_attestation',
+] as const;
+
+interface OriginToolResult {
+  isError?: boolean;
+  content?: Array<{ type: string; text: string }>;
+  structuredContent?: Record<string, unknown>;
+}
+
+function makeCountingReaders(): {
+  readers: Partial<McpDataReaders>;
+  calls: () => number;
+} {
+  let count = 0;
+  const miss = async () => {
+    count += 1;
+    return null;
+  };
+  return {
+    readers: {
+      lookupMasterProductByGtin: miss,
+      getCachedMasterProductBySlug: miss,
+      resolveCompareTokenTarget: async () => {
+        count += 1;
+        return { variantSlug: null, itemId: null };
+      },
+      lookupOriginByMpnOrCode: miss,
+      lookupOriginByAttestationUid: miss,
+      getProductOriginProfile: async () => {
+        count += 1;
+        return {
+          identifiers: [],
+          certifications: [],
+          attestation: null,
+          originProfile: null,
+          schemaReady: false,
+        };
+      },
+    },
+    calls: () => count,
+  };
+}
+
+async function callOriginMethod<T>(
+  method: string,
+  params: Record<string, unknown>,
+  readers: Partial<McpDataReaders>
+): Promise<{ result?: T; error?: { code: number; message: string } }> {
+  const res = await handleMcpHttpPost(
+    makeMcpRequest({ jsonrpc: '2.0', id: 'origin-6414', method, params }),
+    {
+      readers,
+      rateLimiter: makeLimiter(),
+      auditUrlRateLimiter: makeLimiter(),
+    }
+  );
+  assert.equal(res.status, 200);
+  return (await res.json()) as {
+    result?: T;
+    error?: { code: number; message: string };
+  };
+}
+
+async function verifyOrigin(
+  code: string,
+  readers: Partial<McpDataReaders>
+): Promise<OriginToolResult> {
+  const json = await callOriginMethod<OriginToolResult>(
+    'tools/call',
+    { name: 'verify_product_origin', arguments: { code } },
+    readers
+  );
+  assert.ok(json.result, `expected a tool result for "${code}"`);
+  return json.result;
+}
+
+describe('DOS/Rate#6414 verify_product_origin PII parity and not-found shape', () => {
+  it('rejects embedded emails and bare UUIDs on the tool, prompt and resource with 0 DB reads', async () => {
+    const { readers, calls } = makeCountingReaders();
+
+    for (const code of EMBEDDED_EMAIL_AND_UUID_CODES) {
+      const result = await verifyOrigin(code, readers);
+      assert.equal(result.isError, true, `expected isError for "${code}"`);
+      assert.equal(result.structuredContent?.code, 'PII_IDENTIFIER_REJECTED');
+      assert.equal(result.structuredContent?.reason, 'pii_rejected');
+      assert.equal(
+        JSON.stringify(result).includes(code),
+        false,
+        `tool response must not echo "${code}"`
+      );
+
+      for (const [method, params] of [
+        ['prompts/get', { name: 'verify-product-origin', arguments: { code } }],
+        [
+          'resources/read',
+          { uri: `rate://origin/${encodeURIComponent(code)}` },
+        ],
+      ] as const) {
+        const json = await callOriginMethod(method, params, readers);
+        assert.ok(json.error, `expected ${method} to reject "${code}"`);
+        // Resource URIs refuse a raw or encoded @ before the PII gate runs.
+        if (method === 'prompts/get' || !code.includes('@')) {
+          assert.ok(
+            json.error.message.startsWith('Zero-PII policy:'),
+            `expected a Zero-PII ${method} error, got "${json.error.message}"`
+          );
+        }
+        assert.equal(
+          json.error.message.includes(code),
+          false,
+          `${method} error must not echo "${code}"`
+        );
+        assert.equal(EM_EN_DASH_RE.test(json.error.message), false);
+      }
+    }
+
+    assert.equal(calls(), 0, 'rejected identifiers must never reach a reader');
+  });
+
+  it('returns the same nullable keys on every found: false branch', async () => {
+    const { readers } = makeCountingReaders();
+    // An attestation that cannot be formatted takes the second origin_uid
+    // not-found return.
+    const unformattable: Partial<McpDataReaders> = {
+      ...readers,
+      lookupOriginByAttestationUid: async () =>
+        ({
+          attestation: { uid: 'not-a-uid' },
+          masterProduct: makeSampleProduct(),
+        }) as unknown as Awaited<
+          ReturnType<
+            NonNullable<McpDataReaders['lookupOriginByAttestationUid']>
+          >
+        >,
+    };
+
+    const cases = [
+      ['origin_uid', NOT_FOUND_ORIGIN_UID, readers],
+      ['origin_uid', NOT_FOUND_ORIGIN_UID, unformattable],
+      ['gtin', VALID_VN_EAN13, readers],
+      ['product_slug', 'unknown-product-slug', readers],
+      ['brand_mpn', 'MYX33VN/A', readers],
+    ] as const;
+
+    // gtin alone reports what it derived from the barcode itself.
+    const gtinOnlyKeys = new Set(['schema_ready', 'gtin_kind']);
+    let expectedKeys: string[] | null = null;
+
+    for (const [lookupKind, code, caseReaders] of cases) {
+      const result = await verifyOrigin(code, caseReaders);
+      const body = result.structuredContent ?? {};
+      assert.equal(body.found, false, `expected found: false for ${code}`);
+      assert.equal(body.lookup_kind, lookupKind);
+      assert.equal(body.origin_status, 'unknown');
+      assert.deepEqual(body.regulatory_certifications, []);
+
+      for (const key of ORIGIN_NOT_FOUND_NULL_KEYS) {
+        assert.ok(Object.hasOwn(body, key), `${lookupKind} is missing ${key}`);
+        if (
+          lookupKind === 'gtin' &&
+          (key === 'gtin' || key === 'gs1_country')
+        ) {
+          continue;
+        }
+        assert.equal(body[key], null, `${lookupKind} ${key} must be null`);
+      }
+
+      const keys = Object.keys(body)
+        .filter((key) => !gtinOnlyKeys.has(key))
+        .sort();
+      expectedKeys ??= keys;
+      assert.deepEqual(keys, expectedKeys, `${lookupKind} key set differs`);
+    }
+  });
+});
