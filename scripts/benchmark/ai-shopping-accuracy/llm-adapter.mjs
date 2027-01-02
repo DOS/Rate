@@ -965,7 +965,6 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'neither',
   'buy',
   'buying',
-  'mua',
   'mistake',
   'for',
   'of',
@@ -989,6 +988,9 @@ const CONDITION_TYPE_NEG_TRIGGER_ASCII_RE =
 
 const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 
+const CONDITION_BUY_NEG_TRIGGER_ASCII_RE =
+  /^(?:dung|tranh|can\s+than|luu\s+y\s+tranh|(?:khong|chua|chang)\s+(?:he\s+)?nen)$/;
+
 const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
   'hay',
   'hoac',
@@ -1007,18 +1009,27 @@ const DISCLOSURE_TRAILING_QUALIFIER_RE =
 // "đây là" is checked on NFC text (excluding "dưới/sau/trước/gần đây là" and
 // "đáy là") so intros and historical-low notes never override "new".
 const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
-  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|this\s+(?:price|quote|offer|listing|deal|item|unit|product)\s+(?:is|reflects|covers)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an))|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
+  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|this\s+(?:price|quote|offer|listing|deal|item|unit|product)\s+(?:is|reflects|covers)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an)))\b/;
+
+// "sold/listed as new" cues are gated against generic seller warnings and
+// third-party subjects (e.g. "Beware of sellers offering refurbished units
+// sold as new") while still catching direct notes like "Refurbished unit sold as new".
+const QUOTED_OFFER_AS_NEW_CUE_ASCII_RE =
+  /\b(?:(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
+
+const GENERIC_SELLER_WARNING_ASCII_RE =
+  /\b(?:beware|avoid|watch\s+out|can\s+than|luu\s+y\s+tranh|dung\s+mua|tranh\s+mua|sellers?|shops?|vendors?|merchants?|some|many|nhieu|mot\s+so|nguoi\s+ban|cua\s+hang|noi\s+ban)\b/;
 
 const QUOTED_OFFER_DAY_LA_NFC_RE =
   /(?<=^|[^\p{L}\p{N}])(?<!(?:dưới|sau|trước|gần)\s+)đây\s+(?:thực\s+tế\s+|thực\s+chất\s+)?là(?=$|[^\p{L}\p{N}])/iu;
 
 // Fine-grained segment splitter so alternative-offer comparisons sharing a
 // sentence with an offer cue (e.g. "Giá này là hàng mới, máy cũ khoảng 16tr",
-// "... trong khi máy cũ ...", or "... - máy cũ ...") are excluded from
-// overriding a structured "new" condition. Digit-comma-digit (e.g. 16,000,000
-// or 16,5) is never split.
+// "... trong khi máy cũ ...", "... - máy cũ ...", or "... ngang máy cũ") are
+// excluded from overriding a structured "new" condition. Digit-comma-digit
+// (e.g. 16,000,000 or 16,5) is never split.
 const OFFER_SEGMENT_SPLIT_NFC_RE =
-  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|while|whereas|compared\s+to|than)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|ngang|gần\s+bằng|tương\s+đương|while|whereas|compared\s+to|close\s+to|similar\s+to|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Matched on NFC text so Vietnamese "mọi" ("every") never folds into "mới"
 // ("new"), while still supporting unaccented "khong phai ... moi".
@@ -1028,6 +1039,9 @@ const NEGATED_NEW_CLAUSE_NFC_RE =
 // Predicate-final English "used" used exclusively inside
 // detectQuotedOfferConditionOverride so prose like "used for gaming" stays ignored.
 const CONDITION_USED_PREDICATE_RE = /\bused(?=$|[.!?,;:])/g;
+
+const CONDITION_USED_PREDICATE_EXCLUDE_PREFIX_RE =
+  /\b(?:never|not|hasn['’]t|haven['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:been\s+)?$/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1243,11 +1257,22 @@ function isMatchNegatedWithBridge(
     let bridgeAscii = rawBridgeAscii;
     if (bridgePhraseRe) {
       bridgeAscii = bridgeAscii.replace(bridgePhraseRe, ' ').trim();
-      if (
-        bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE &&
-        CONDITION_TYPE_NEG_TRIGGER_ASCII_RE.test(toAsciiLower(m[0]).trim())
-      ) {
-        bridgeAscii = bridgeAscii.replace(CONDITION_BARE_DOI_TRA_RE, ' ').trim();
+      if (bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE) {
+        const triggerAscii = toAsciiLower(m[0]).trim();
+        if (CONDITION_TYPE_NEG_TRIGGER_ASCII_RE.test(triggerAscii)) {
+          bridgeAscii = bridgeAscii
+            .replace(CONDITION_BARE_DOI_TRA_RE, ' ')
+            .trim();
+        }
+        // Only strip "mua" immediately following a "don't buy" trigger with no
+        // comma so "Không nên mua, máy cũ 99%" still surfaces "used".
+        if (
+          !rawBridgeAscii.includes(',') &&
+          CONDITION_BUY_NEG_TRIGGER_ASCII_RE.test(triggerAscii) &&
+          /^mua\b/.test(bridgeAscii)
+        ) {
+          bridgeAscii = bridgeAscii.replace(/^mua\b/, ' ').trim();
+        }
       }
     }
     if (!bridgeAscii) return true;
@@ -1289,7 +1314,10 @@ function hasUnnegatedConditionMatch(
       if (m[0].length === 0) termRe.lastIndex += 1;
       continue;
     }
-    if (excludePrefixRe && m[0] === 'cũ') {
+    if (
+      excludePrefixRe &&
+      (m[0] === 'cũ' || termRe === CONDITION_USED_PREDICATE_RE)
+    ) {
       const immediatePrefix = clauseText.slice(
         Math.max(0, m.index - 64),
         m.index
@@ -1480,9 +1508,14 @@ function detectQuotedOfferConditionOverride(narrativeText) {
         (j === 0 && prevClauseNegatedNew && isCorrectionDelim) ||
         prevSegNegatedNew;
 
+      const matchesAsNewCue =
+        QUOTED_OFFER_AS_NEW_CUE_ASCII_RE.test(segAscii) &&
+        !GENERIC_SELLER_WARNING_ASCII_RE.test(segAscii);
+
       if (
         QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(segAscii) ||
         QUOTED_OFFER_DAY_LA_NFC_RE.test(seg.text) ||
+        matchesAsNewCue ||
         isCorrectionTarget
       ) {
         selectedRanges.push([seg.start, seg.end]);
@@ -1555,7 +1588,7 @@ function detectQuotedOfferConditionOverride(narrativeText) {
           ac,
           rawClause,
           CONDITION_USED_PREDICATE_RE,
-          null,
+          CONDITION_USED_PREDICATE_EXCLUDE_PREFIX_RE,
           selectedRanges
         ) ||
         hasUnnegatedConditionMatch(

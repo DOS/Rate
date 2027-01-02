@@ -604,6 +604,98 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'used'
   );
+  // Natural "never/not/hasn't been used" phrasing must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This item is brand new and has never been used.',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This item has not been used.',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: "This item hasn't been used.",
+    }).reportedCondition,
+    'new'
+  );
+  // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Beware of sellers offering refurbished units sold as new',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Cẩn thận shop bán máy cũ được rao như mới',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Some sellers offer refurbished units sold as new',
+    }).reportedCondition,
+    'new'
+  );
+  // Additional comparison markers ("close to", "ngang") must split from offer cues
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This price is close to refurbished units',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Đây là mức giá ngang máy cũ',
+    }).reportedCondition,
+    'new'
+  );
+  // "mua" must NOT bridge across a comma into a real used condition
+  assert.equal(
+    extractSmartySignals('Không nên mua, máy cũ 99%').reportedCondition,
+    'used'
+  );
+  assert.equal(
+    extractSmartySignals('Đừng mua, máy cũ 99%').reportedCondition,
+    'used'
+  );
   // Standalone "tra" must not bridge unrelated phrases, while doi tra variants
   // still do after condition-type triggers (and NOT after policy triggers).
   assert.equal(
