@@ -969,7 +969,7 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
 // a real used match (e.g. "không có bảo hành, máy cũ", "No box, used iPhone
 // 15", or "Không phải máy mới, máy cũ").
 const CONDITION_BRIDGE_PHRASES_RE =
-  /\b(?:doi\s+bao\s+hanh|hang\s+doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+  /\b(?:doi\s+bao\s+hanh|(?:(?:hang|may)\s+)?doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
 
 const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
   'hay',
@@ -977,6 +977,16 @@ const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
   'or',
   'nor',
 ]);
+
+// Bounded trailing qualifiers allowed at the end of a purely negative
+// disclosure list (e.g. "... cho sản phẩm này" or "... for this product").
+const DISCLOSURE_TRAILING_QUALIFIER_RE =
+  /\s+(?:cho\s+(?:san\s+pham|mau|may|don\s+hang|muc\s+gia)(?:\s+nay)?|o\s+(?:thoi\s+diem|muc\s+gia)(?:\s+nay)?|tai\s+thoi\s+diem\s+(?:nay|hien\s+tai)|hien\s+tai|for\s+(?:this|the)\s+(?:product|item|model|listing|order|device|unit)|at\s+this\s+(?:time|point|price)|right\s+now|currently|yet|here)$/;
+
+// Clause cues indicating a statement describes the quoted offer itself rather
+// than a comparison against an alternative used/refurbished listing.
+const QUOTED_OFFER_CONDITION_REF_ASCII_RE =
+  /\b(?:(?:muc\s+)?gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?(?:la|ap\s+dung\s+cho|cua)|bao\s+gia\s+(?:nay|tren|do)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|thuc\s+te\s+(?:la|chi\s+(?:co|con|ban|la)|day\s+la)|thuc\s+chat\s+(?:la|day\s+la)|(?:day|san\s+pham\s+nay|mau\s+nay|chiec\s+nay|may\s+nay|hang\s+nay|deal\s+nay|uu\s+dai\s+nay|tin\s+dang\s+nay|link\s+nay|phien\s+ban\s+nay)\s+(?:thuc\s+te\s+|thuc\s+chat\s+)?la|(?:duoc\s+)?(?:ban|rao|niem\s+yet)\s+(?:nhu|la|thanh)\s+(?:may\s+|hang\s+)?(?:moi|new)|this\s+(?:price|quote|offer|listing|deal|item|unit|product)\s+(?:is|reflects|covers)|(?:actually|effectively)\s+(?:a|an|this\s+is|for\s+(?:a|an))|(?:sold|listed|quoted|priced|marketed)\s+as\s+new)\b/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1129,7 +1139,10 @@ const CASHBACK_EFFECTIVE_NEG_NFC_RE =
  */
 function isClosingNegativeDisclosureList(tailAscii, bridgeTokens) {
   if (!tailAscii || !tailAscii.includes(',')) return false;
-  const tokens = tailAscii.split(/[\s,/\\-]+/).filter(Boolean);
+  const trimmedTail = tailAscii
+    .replace(DISCLOSURE_TRAILING_QUALIFIER_RE, '')
+    .trim();
+  const tokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
   if (tokens.length < 3) return false;
   let lastConjIdx = -1;
   for (let i = 0; i < tokens.length; i += 1) {
@@ -1368,9 +1381,7 @@ export function extractSmartySignals(text, structuredObj = null, options = {}) {
 
   if (reportedCondition === 'new') {
     // Never let a structured "new" claim mask explicit used/refurbished text
-    // inside product identity fields (e.g. matchedName: "iPhone 16 cũ 99%"),
-    // verdict, notes, or full prose text (while preserving negated warnings
-    // such as "không phải hàng cũ").
+    // inside product identity fields (e.g. matchedName: "iPhone 16 cũ 99%").
     const identityText =
       typeof options?.identityText === 'string' && options.identityText.trim()
         ? options.identityText
@@ -1381,20 +1392,44 @@ export function extractSmartySignals(text, structuredObj = null, options = {}) {
           ]
             .filter((s) => typeof s === 'string' && s.trim())
             .join('\n');
-    const overrideText = [
-      identityText,
-      structuredObj?.verdict,
-      structuredObj?.notes,
-      safeText,
-    ]
-      .filter((s) => typeof s === 'string' && s.trim())
-      .join('\n');
-    if (overrideText) {
-      const detectedOverrideCond = detectUsedConditionInText(
-        overrideText.normalize('NFC').toLowerCase()
+    if (identityText) {
+      const detectedIdentityCond = detectUsedConditionInText(
+        identityText.normalize('NFC').toLowerCase()
       );
-      if (detectedOverrideCond && detectedOverrideCond !== 'new') {
-        reportedCondition = detectedOverrideCond;
+      if (detectedIdentityCond && detectedIdentityCond !== 'new') {
+        reportedCondition = detectedIdentityCond;
+      }
+    }
+
+    // For verdict, notes, and full prose text, override "new" only on clauses
+    // that explicitly describe the quoted offer itself so alternative-offer
+    // comparisons (e.g. "Máy cũ khoảng 16 triệu") never cause false failures.
+    if (reportedCondition === 'new') {
+      const narrativeText = [
+        structuredObj?.verdict,
+        structuredObj?.notes,
+        safeText,
+      ]
+        .filter((s) => typeof s === 'string' && s.trim())
+        .join('\n');
+      if (narrativeText) {
+        const refClauses = narrativeText
+          .normalize('NFC')
+          .toLowerCase()
+          .split(SMARTY_CONTRAST_SPLIT_NFC_RE)
+          .map((c) => c.trim())
+          .filter(
+            (c) =>
+              c && QUOTED_OFFER_CONDITION_REF_ASCII_RE.test(toAsciiLower(c))
+          );
+        if (refClauses.length > 0) {
+          const detectedOfferCond = detectUsedConditionInText(
+            refClauses.join('\n')
+          );
+          if (detectedOfferCond && detectedOfferCond !== 'new') {
+            reportedCondition = detectedOfferCond;
+          }
+        }
       }
     }
   } else if (

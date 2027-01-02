@@ -395,14 +395,45 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
-  // Standalone "tra" must not bridge unrelated phrases, while "hàng đổi trả" still does.
+  // Alternative-offer comparisons in notes/prose must NOT override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Hàng mới nguyên seal. Máy cũ khoảng 16 triệu.',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Refurbished units start at 15tr.',
+    }).reportedCondition,
+    'new'
+  );
+  // Standalone "tra" must not bridge unrelated phrases, while doi tra variants still do.
   assert.equal(
     extractSmartySignals('Hàng mới 100%, không tính hàng đổi trả hay máy cũ')
       .reportedCondition,
     'new'
   );
   assert.equal(
-    extractSmartySignals('Không tính trả góp, máy cũ').reportedCondition,
+    extractSmartySignals('Mới 100%, không tính máy đổi trả hay máy cũ')
+      .reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals('Không bán hàng cũ, đổi trả hay trưng bày')
+      .reportedCondition,
+    'unknown'
+  );
+  assert.equal(
+    extractSmartySignals('Không tính trả, máy cũ').reportedCondition,
     'used'
   );
 });
@@ -515,6 +546,20 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
   assert.equal(enMixedNegNor.mentionsPriceHistoryContext, false);
   assert.equal(enMixedNegNor.mentionsPromoOrCoupon, false);
   assert.equal(enMixedNegNor.mentionsCashbackOrEffectivePrice, false);
+
+  const vnMixedNegTrailing = extractSmartySignals(
+    'Không có lịch sử giá, mã giảm giá hay hoàn tiền cho sản phẩm này.'
+  );
+  assert.equal(vnMixedNegTrailing.mentionsPriceHistoryContext, false);
+  assert.equal(vnMixedNegTrailing.mentionsPromoOrCoupon, false);
+  assert.equal(vnMixedNegTrailing.mentionsCashbackOrEffectivePrice, false);
+
+  const enMixedNegTrailing = extractSmartySignals(
+    'No price history, coupons, or cashback for this product.'
+  );
+  assert.equal(enMixedNegTrailing.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegTrailing.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegTrailing.mentionsCashbackOrEffectivePrice, false);
 
   // Mixed-family list with closing conjunction BUT positive evidence still fires
   const mixedPosEvidence = extractSmartySignals(
