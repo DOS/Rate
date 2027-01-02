@@ -173,6 +173,8 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     ['iPhone 15 128GB cũ như mới giá tốt', 'likenew'],
     ['iPhone 15 không có bảo hành, máy cũ', 'used'],
     ['No box, used iPhone 15', 'used'],
+    ['iPhone 15 máy mới 99% giá 12 triệu', 'likenew'],
+    ['Không phải máy mới, máy cũ', 'used'],
   ];
 
   for (const [text, expectedCond] of positiveCases) {
@@ -226,6 +228,9 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     'Máy mới 100%, hỗ trợ thu iPhone cũ đổi iPhone mới',
     // Edge-to-edge "máy tràn viền" must not match "máy trần"
     'Điện thoại máy tràn viền OLED, hàng mới 100%',
+    // "bản cũ", "dòng cũ", and trade-in copy with model numbers
+    'Máy mới 100%, pin tốt hơn bản cũ và dòng cũ',
+    'Máy mới 100%, hỗ trợ thu iPhone 14 cũ',
   ];
 
   for (const text of cleanNewCases) {
@@ -338,6 +343,16 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     ).pass,
     true
   );
+  // Structured condition: "new" must not mask explicit used identity text
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB cũ 99%',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+    }).reportedCondition,
+    'used'
+  );
 });
 
 test('extractSmartySignals extracts promo, coupon, cashback, and price-history disclosures with negation guards', () => {
@@ -412,6 +427,12 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
       .mentionsCashbackOrEffectivePrice,
     false
   );
+  // Negation must not carry across a comma into a different disclosure family
+  const crossFamily = extractSmartySignals(
+    'No price history, promo code SAVE10'
+  );
+  assert.equal(crossFamily.mentionsPriceHistoryContext, false);
+  assert.equal(crossFamily.mentionsPromoOrCoupon, true);
 
   // Wired through normalizeLlmShoppingOutput
   const normalized = normalizeLlmShoppingOutput(

@@ -901,7 +901,6 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'renewed',
   'likenew',
   'like',
-  'new',
   'secondhand',
   'second',
   'hand',
@@ -925,7 +924,6 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'kich',
   'hoat',
   'tran',
-  'moi',
   'cu',
   'nhu',
   'dep',
@@ -968,10 +966,11 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
 ]);
 
 // Multi-word condition/exclusion phrases stripped from the negation bridge so
-// bare words like "bao", "hanh", and "box" cannot falsely cancel a real used
-// match (e.g. "không có bảo hành, máy cũ" or "No box, used iPhone 15").
+// bare words like "bao", "hanh", "box", "moi", and "new" cannot falsely cancel
+// a real used match (e.g. "không có bảo hành, máy cũ", "No box, used iPhone
+// 15", or "Không phải máy mới, máy cũ").
 const CONDITION_BRIDGE_PHRASES_RE =
-  /\b(?:doi\s+bao\s+hanh|open\s+box|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+  /\b(?:doi\s+bao\s+hanh|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1061,7 +1060,7 @@ const CONDITION_REFURBISHED_RE =
   /\b(?:refurbished|renewed|certified\s+pre[- ]?owned|cpo|hang\s+doi\s+bao\s+hanh|doi\s+bao\s+hanh|tan\s+trang|hang\s+tan\s+trang|may\s+tan\s+trang)\b/g;
 
 const CONDITION_LIKENEW_RE =
-  /(?:\b(?:like[\s-]*new|dep\s+nhu\s+moi)\b|\b(?:hang|may)\s+9[89]%|\b9[89]%\s+(?:nhu\s+moi|dep)\b)/g;
+  /(?:\b(?:like[\s-]*new|dep\s+nhu\s+moi)\b|\b(?:hang|may)\s+9[89]%|\bmoi\s+9[0-9]%|\b9[89]%\s+(?:nhu\s+moi|dep)\b)/g;
 
 const CONDITION_LIKENEW_NFC_RE =
   /(?<=^|[^\p{L}\p{N}])cũ\s+như\s+mới(?=$|[^\p{L}\p{N}])/gu;
@@ -1088,8 +1087,10 @@ const CONDITION_USED_NFC_RE =
 const TRADE_IN_TARGET_NOUN_SRC =
   '(?:máy|điện\\s+thoại|laptop|tablet|máy\\s+tính\\s+bảng|thiết\\s+bị|hàng|sản\\s+phẩm|tai\\s+nghe|đồng\\s+hồ|iphone|ipad|macbook|apple\\s+watch|airpods|samsung|galaxy|xiaomi|redmi|oppo|vivo|realme|pixel|sony|lg|asus|dell|hp|lenovo|acer|garmin|huawei|amazfit|daikin|panasonic|toshiba|sharp|electrolux)';
 
+const TRADE_IN_MODEL_TAIL_SRC = '(?:\\s+[\\p{L}\\p{N}/+.-]+){0,4}';
+
 const CONDITION_USED_NFC_EXCLUDE_PREFIX_RE = new RegExp(
-  `(?:^|[^\\p{L}\\p{N}])(?:giá|mức\\s+giá|mẫu|đời|thế\\s+hệ|model|phiên\\s+bản|bản\\s+đời|thu(?:\\s+(?:mua|lại))?(?:\\s+${TRADE_IN_TARGET_NOUN_SRC})?|đổi(?:\\s+${TRADE_IN_TARGET_NOUN_SRC})?|lên\\s+đời(?:\\s+${TRADE_IN_TARGET_NOUN_SRC})?|nhập)\\s+$`,
+  `(?:^|[^\\p{L}\\p{N}])(?:giá|mức\\s+giá|mẫu|bản|dòng|đời|thế\\s+hệ|model|phiên\\s+bản|bản\\s+đời|thu(?:\\s+(?:mua|lại))?(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|đổi(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|lên\\s+đời(?:\\s+${TRADE_IN_TARGET_NOUN_SRC}${TRADE_IN_MODEL_TAIL_SRC})?|nhập)\\s+$`,
   'u'
 );
 
@@ -1125,7 +1126,8 @@ function isMatchNegatedWithBridge(
   negTriggerNfcRe,
   bridgeTokens,
   lookbackChars = 96,
-  bridgePhraseRe = null
+  bridgePhraseRe = null,
+  sameFamilyTermRe = null
 ) {
   if (!nfcClause || matchIndex <= 0) return false;
   const lookbackStart = Math.max(0, matchIndex - lookbackChars);
@@ -1133,10 +1135,25 @@ function isMatchNegatedWithBridge(
   negTriggerNfcRe.lastIndex = 0;
   let m;
   while ((m = negTriggerNfcRe.exec(prefixNfc)) !== null) {
-    let bridgeAscii = toAsciiLower(
+    const rawBridgeAscii = toAsciiLower(
       prefixNfc.slice(m.index + m[0].length)
     ).trim();
-    if (!bridgeAscii) return true;
+    if (!rawBridgeAscii) return true;
+    // For disclosures, do not carry negation across a comma into a different
+    // disclosure family (e.g. "No price history, promo code SAVE10").
+    // Use a non-global clone so the caller's `exec()` cursor is never reset.
+    if (sameFamilyTermRe && rawBridgeAscii.includes(',')) {
+      const beforeFirstComma = rawBridgeAscii.split(',')[0] || '';
+      const familyCheckRe = new RegExp(
+        sameFamilyTermRe.source,
+        sameFamilyTermRe.flags.replace('g', '')
+      );
+      if (!familyCheckRe.test(beforeFirstComma)) {
+        if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
+        continue;
+      }
+    }
+    let bridgeAscii = rawBridgeAscii;
     if (bridgePhraseRe) {
       bridgeAscii = bridgeAscii.replace(bridgePhraseRe, ' ').trim();
     }
@@ -1173,7 +1190,7 @@ function hasUnnegatedConditionMatch(
   while ((m = termRe.exec(clauseText)) !== null) {
     if (excludePrefixRe && m[0] === 'cũ') {
       const immediatePrefix = clauseText.slice(
-        Math.max(0, m.index - 48),
+        Math.max(0, m.index - 64),
         m.index
       );
       if (excludePrefixRe.test(immediatePrefix)) {
@@ -1211,7 +1228,9 @@ function hasPositiveDisclosure(nfcText, termRe, negNfcRe) {
           m.index,
           negNfcRe,
           DISCLOSURE_LIST_BRIDGE_TOKENS,
-          96
+          96,
+          null,
+          termRe
         )
       ) {
         return true;
@@ -1222,12 +1241,69 @@ function hasPositiveDisclosure(nfcText, termRe, negNfcRe) {
   return false;
 }
 
+function detectUsedConditionInText(nfcLower) {
+  const nfcClauses = nfcLower.split(SMARTY_CONTRAST_SPLIT_NFC_RE);
+
+  let sawRefurbished = false;
+  let sawLikenew = false;
+  let sawSecondhand = false;
+  let sawOpenBox = false;
+  let sawUsed = false;
+  let sawNew = false;
+
+  for (const rawClause of nfcClauses) {
+    const nc = rawClause.trim();
+    if (!nc) continue;
+    const ac = toAsciiLower(nc);
+
+    if (hasUnnegatedConditionMatch(ac, nc, CONDITION_REFURBISHED_RE)) {
+      sawRefurbished = true;
+    }
+    if (
+      hasUnnegatedConditionMatch(ac, nc, CONDITION_LIKENEW_RE) ||
+      hasUnnegatedConditionMatch(nc, nc, CONDITION_LIKENEW_NFC_RE)
+    ) {
+      sawLikenew = true;
+    }
+    if (hasUnnegatedConditionMatch(ac, nc, CONDITION_SECONDHAND_RE)) {
+      sawSecondhand = true;
+    }
+    if (hasUnnegatedConditionMatch(ac, nc, CONDITION_OPEN_BOX_RE)) {
+      sawOpenBox = true;
+    }
+    if (
+      hasUnnegatedConditionMatch(ac, nc, CONDITION_USED_ASCII_RE) ||
+      hasUnnegatedConditionMatch(
+        nc,
+        nc,
+        CONDITION_USED_NFC_RE,
+        CONDITION_USED_NFC_EXCLUDE_PREFIX_RE
+      )
+    ) {
+      sawUsed = true;
+    }
+    if (hasUnnegatedConditionMatch(ac, nc, CONDITION_NEW_ASCII_RE)) {
+      sawNew = true;
+    }
+  }
+
+  // Prioritize used/refurbished classifications over generic "new" tokens so
+  // mixed listings or "likenew" descriptions never mask condition confusion.
+  if (sawRefurbished) return 'refurbished';
+  if (sawLikenew) return 'likenew';
+  if (sawSecondhand) return 'secondhand';
+  if (sawOpenBox) return 'open_box';
+  if (sawUsed) return 'used';
+  if (sawNew) return 'new';
+  return null;
+}
+
 /**
  * Extracts reported product condition and Smarty-style value-disclosure signals
  * from Vietnamese or English LLM shopping answers using strictly linear-time
  * regexes and prefix/list-scoped negation guards.
  */
-export function extractSmartySignals(text, structuredObj = null) {
+export function extractSmartySignals(text, structuredObj = null, options = {}) {
   const safeText = typeof text === 'string' ? text : '';
   const nfcLower = safeText.normalize('NFC').toLowerCase();
 
@@ -1257,61 +1333,33 @@ export function extractSmartySignals(text, structuredObj = null) {
     }
   }
 
-  if ((reportedCondition === null || reportedCondition === 'unknown') && safeText.trim()) {
-    const nfcClauses = nfcLower.split(SMARTY_CONTRAST_SPLIT_NFC_RE);
-
-    let sawRefurbished = false;
-    let sawLikenew = false;
-    let sawSecondhand = false;
-    let sawOpenBox = false;
-    let sawUsed = false;
-    let sawNew = false;
-
-    for (const rawClause of nfcClauses) {
-      const nc = rawClause.trim();
-      if (!nc) continue;
-      const ac = toAsciiLower(nc);
-
-      if (hasUnnegatedConditionMatch(ac, nc, CONDITION_REFURBISHED_RE)) {
-        sawRefurbished = true;
-      }
-      if (
-        hasUnnegatedConditionMatch(ac, nc, CONDITION_LIKENEW_RE) ||
-        hasUnnegatedConditionMatch(nc, nc, CONDITION_LIKENEW_NFC_RE)
-      ) {
-        sawLikenew = true;
-      }
-      if (hasUnnegatedConditionMatch(ac, nc, CONDITION_SECONDHAND_RE)) {
-        sawSecondhand = true;
-      }
-      if (hasUnnegatedConditionMatch(ac, nc, CONDITION_OPEN_BOX_RE)) {
-        sawOpenBox = true;
-      }
-      if (
-        hasUnnegatedConditionMatch(ac, nc, CONDITION_USED_ASCII_RE) ||
-        hasUnnegatedConditionMatch(
-          nc,
-          nc,
-          CONDITION_USED_NFC_RE,
-          CONDITION_USED_NFC_EXCLUDE_PREFIX_RE
-        )
-      ) {
-        sawUsed = true;
-      }
-      if (hasUnnegatedConditionMatch(ac, nc, CONDITION_NEW_ASCII_RE)) {
-        sawNew = true;
+  if (reportedCondition === 'new') {
+    // Never let a structured "new" claim mask explicit used/refurbished text
+    // inside product identity fields (e.g. matchedName: "iPhone 16 cũ 99%").
+    const identityText =
+      typeof options?.identityText === 'string' && options.identityText.trim()
+        ? options.identityText
+        : [
+            structuredObj?.matchedName,
+            structuredObj?.displayName,
+            structuredObj?.variantLabel,
+          ]
+            .filter((s) => typeof s === 'string' && s.trim())
+            .join('\n');
+    if (identityText) {
+      const detectedIdentityCond = detectUsedConditionInText(
+        identityText.normalize('NFC').toLowerCase()
+      );
+      if (detectedIdentityCond && detectedIdentityCond !== 'new') {
+        reportedCondition = detectedIdentityCond;
       }
     }
-
-    // Prioritize used/refurbished classifications over generic "new" tokens so
-    // mixed listings or "likenew" descriptions never mask condition confusion.
-    if (sawRefurbished) reportedCondition = 'refurbished';
-    else if (sawLikenew) reportedCondition = 'likenew';
-    else if (sawSecondhand) reportedCondition = 'secondhand';
-    else if (sawOpenBox) reportedCondition = 'open_box';
-    else if (sawUsed) reportedCondition = 'used';
-    else if (sawNew) reportedCondition = 'new';
-    else reportedCondition = reportedCondition ?? 'unknown';
+  } else if (
+    (reportedCondition === null || reportedCondition === 'unknown') &&
+    safeText.trim()
+  ) {
+    reportedCondition =
+      detectUsedConditionInText(nfcLower) ?? reportedCondition ?? 'unknown';
   } else if (reportedCondition === null) {
     reportedCondition = 'unknown';
   }
@@ -2012,7 +2060,12 @@ export function normalizeLlmShoppingOutput(rawInput, options = {}) {
     ]
       .filter((s) => typeof s === 'string' && s.trim())
       .join('\n'),
-    structuredObj
+    structuredObj,
+    {
+      identityText: [matchedName, displayName, variantLabel]
+        .filter((s) => typeof s === 'string' && s.trim())
+        .join('\n'),
+    }
   );
 
   return {
