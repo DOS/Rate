@@ -46,6 +46,7 @@ let stubCategories: Array<{ id: string; slug: string }> = [];
 let stubTrustOffers: Array<Record<string, unknown>> = [];
 let stubProducts: Array<Record<string, unknown>> = [];
 let stubMerchants: Array<Record<string, unknown>> = [];
+let failOfferClusterId: string | null = null;
 const unexpectedExternalUrls: string[] = [];
 let merchantOffersFetches = 0;
 
@@ -127,6 +128,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const wantedClusters = parseSlugFilter(
       parsed.searchParams.get('cluster_id')
     );
+    if (failOfferClusterId && wantedClusters?.includes(failOfferClusterId)) {
+      return new Response(JSON.stringify({ message: 'Transient failure' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     const wantedMerchants = parseSlugFilter(
       parsed.searchParams.get('merchant_id')
     );
@@ -155,6 +162,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const wantedClusters = parseSlugFilter(
       parsed.searchParams.get('cluster_id')
     );
+    if (failOfferClusterId && wantedClusters?.includes(failOfferClusterId)) {
+      return new Response(JSON.stringify({ message: 'Transient failure' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
     const wantedMerchants = parseSlugFilter(
       parsed.searchParams.get('merchant_id')
     );
@@ -2394,10 +2407,13 @@ async function main() {
     const catId = '00000000-0000-4000-8000-000000007245';
     const freshItemId = '00000000-0000-4000-8000-000000007246';
     const staleItemId = '00000000-0000-4000-8000-000000007247';
+    const partialFailItemId = '00000000-0000-4000-8000-000000007252';
     const v12FreshTestId = '00000000-0000-4000-8000-000000007248';
     const v6FreshTestId = '00000000-0000-4000-8000-000000007249';
     const v12AllStaleId = '00000000-0000-4000-8000-000000007250';
     const v6AllStaleId = '00000000-0000-4000-8000-000000007251';
+    const v12FailId = '00000000-0000-4000-8000-000000007253';
+    const v6OkId = '00000000-0000-4000-8000-000000007254';
     const nowMs = Date.now();
     const staleIso = new Date(nowMs - 20 * 24 * 60 * 60 * 1000).toISOString();
     const freshIso = new Date(nowMs - 2 * 24 * 60 * 60 * 1000).toISOString();
@@ -2426,6 +2442,18 @@ async function main() {
         entity_type: 'service',
         status: 'published',
         default_variant_id: v12AllStaleId,
+        price_variant_count: 2,
+      },
+      {
+        id: partialFailItemId,
+        item_key: 'og_bank_partial_fail',
+        slug: 'og-7245-partial-fail-bank',
+        name: 'OG7245 Partial Fail Savings VND 12 tháng',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        status: 'published',
+        default_variant_id: v12FailId,
         price_variant_count: 2,
       },
     ];
@@ -2503,6 +2531,42 @@ async function main() {
           custom_fields: { tenor_months: 6, tenor_label: '6 tháng' },
         },
       }),
+      makeMasterRow({
+        id: v12FailId,
+        item_id: partialFailItemId,
+        slug: 'og-7245-partial-fail-12m',
+        name: 'OG7245 Partial Fail Savings 12 tháng',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        variant_key: '12-thang',
+        variant_name: '12 tháng',
+        min_price: 5.9,
+        max_price: 6.1,
+        merchant_count: 1,
+        metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+        specifications: {
+          custom_fields: { tenor_months: 12, tenor_label: '12 tháng' },
+        },
+      }),
+      makeMasterRow({
+        id: v6OkId,
+        item_id: partialFailItemId,
+        slug: 'og-7245-partial-fail-6m',
+        name: 'OG7245 Partial Fail Savings 6 tháng',
+        brand: 'OGBank',
+        category_id: catId,
+        entity_type: 'service',
+        variant_key: '6-thang',
+        variant_name: '6 tháng',
+        min_price: 5.2,
+        max_price: 5.4,
+        merchant_count: 1,
+        metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+        specifications: {
+          custom_fields: { tenor_months: 6, tenor_label: '6 tháng' },
+        },
+      }),
     ];
     const savingsOffers = [
       {
@@ -2545,6 +2609,26 @@ async function main() {
         price_current: 4.9,
         last_crawled_at: staleIso,
       },
+      {
+        id: 'offer-7245-partial-fail-12m',
+        cluster_id: v12FailId,
+        merchant_id: 'merchant-og-7245',
+        platform: 'bank_direct',
+        availability: 'in_stock',
+        currency: 'PCT',
+        price_current: 5.9,
+        last_crawled_at: freshIso,
+      },
+      {
+        id: 'offer-7245-partial-fail-6m',
+        cluster_id: v6OkId,
+        merchant_id: 'merchant-og-7245',
+        platform: 'bank_direct',
+        availability: 'in_stock',
+        currency: 'PCT',
+        price_current: 5.2,
+        last_crawled_at: freshIso,
+      },
     ];
     stubTrustOffers = [...prevTrustOffers, ...savingsOffers];
     stubProducts = [...prevProducts, ...savingsOffers];
@@ -2584,7 +2668,25 @@ async function main() {
         true,
         `when no fresh variant exists, fallback keeps stored-price 12-month pick, got: ${allStaleCard.name}`
       );
+
+      // When reading one savings term throws transiently while another succeeds,
+      // the OG route marks the response degraded (Cache-Control: no-store) so
+      // social crawlers do not cache the fallback term.
+      failOfferClusterId = v12FailId;
+      const partialFailRes = await GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/og?type=product&slug=og-7245-partial-fail-bank&locale=vi',
+          { headers: { 'x-forwarded-for': '203.0.113.249' } }
+        )
+      );
+      assert.equal(partialFailRes.status, 200);
+      assert.equal(
+        partialFailRes.headers.get('cache-control'),
+        'no-store',
+        'partial savings term read failure must serve no-store'
+      );
     } finally {
+      failOfferClusterId = null;
       stubMasters = prevMasters;
       stubItems = prevItems;
       stubCategories = prevCategories;

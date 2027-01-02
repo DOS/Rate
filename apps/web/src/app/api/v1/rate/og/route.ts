@@ -902,8 +902,12 @@ async function pickSavingsItemVariantProduct(
   readSize: (
     variant: RateItemVariant
   ) => ReturnType<typeof readItemSizeFromCache>
-) {
+): Promise<{
+  product: Awaited<ReturnType<typeof getCachedMasterProductBySlug>>;
+  readFailed: boolean;
+}> {
   const dense = collectDenseArrayItems<RateItemVariant>(variants);
+  let readFailed = false;
   const loaded = await Promise.all(
     dense.map(async (variant) => {
       try {
@@ -912,6 +916,7 @@ async function pickSavingsItemVariantProduct(
           ? { variant, product: size.product, offers: size.offers }
           : null;
       } catch {
+        readFailed = true;
         return null;
       }
     })
@@ -927,16 +932,18 @@ async function pickSavingsItemVariantProduct(
       freshMarketStats(productMarketStats(size.product), size.offers).minPrice,
     (size) => savingsTermMonths(size.product)
   );
-  if (freshPick) return freshPick.product;
+  if (freshPick) return { product: freshPick.product, readFailed };
   const fallbackVar = pickDefaultItemVariant(dense, defaultId, true);
-  if (!fallbackVar) return null;
+  if (!fallbackVar) return { product: null, readFailed };
   const loadedFallback = sizes.find(
     (entry) => entry.variant.slug === fallbackVar.slug
   );
-  return (
-    loadedFallback?.product ??
-    (await getCachedMasterProductBySlug(fallbackVar.slug))
-  );
+  return {
+    product:
+      loadedFallback?.product ??
+      (await getCachedMasterProductBySlug(fallbackVar.slug)),
+    readFailed,
+  };
 }
 
 async function defaultResolveProductTruthCardWithStatus(
@@ -964,6 +971,7 @@ async function defaultResolveProductTruthCardWithStatus(
   } | null = null;
   let product = null;
   let resolvedViaItemModel = false;
+  let savingsReadFailed = false;
   const variantFreshnessCandidates: string[] = [];
   const readItemSize = async (variant: RateItemVariant) => {
     const size = await readItemSizeFromCache(variant);
@@ -1019,11 +1027,13 @@ async function defaultResolveProductTruthCardWithStatus(
       } else {
         const isSavings = await isSavingsItem(resolution.item);
         if (isSavings) {
-          product = await pickSavingsItemVariantProduct(
+          const savingsPick = await pickSavingsItemVariantProduct(
             variants,
             resolution.item.default_variant_id,
             readItemSize
           );
+          product = savingsPick.product;
+          savingsReadFailed = savingsPick.readFailed;
           if (product) {
             displaySlug = sanitizeLoneSurrogates(resolution.item.slug);
             displayNameOverride = resolution.item.name
@@ -1065,11 +1075,13 @@ async function defaultResolveProductTruthCardWithStatus(
         );
         const isSavings = await isSavingsItem(resolution.item);
         if (isSavings) {
-          product = await pickSavingsItemVariantProduct(
+          const savingsPick = await pickSavingsItemVariantProduct(
             variants,
             resolution.item.default_variant_id,
             readItemSize
           );
+          product = savingsPick.product;
+          savingsReadFailed = savingsPick.readFailed;
           if (product) {
             displaySlug = sanitizeLoneSurrogates(
               resolution.item.slug || product.slug
@@ -1125,7 +1137,7 @@ async function defaultResolveProductTruthCardWithStatus(
     return { card: null, degraded: false };
   }
 
-  let degraded = false;
+  let degraded = savingsReadFailed;
   const [filteredCounts, categorySlugById] = await Promise.all([
     getCachedFilteredReviewCountsByMaster().catch(
       (): Record<string, number> => {
