@@ -2625,7 +2625,16 @@
     "priceHistoryLegendLowest": "Lowest level ({price})",
     "priceHistoryChartAria": "Interest rate history chart for {name}",
     "priceHistoryMerchantAuditHeading": "Recorded rate by source",
-    "priceHistoryCurrentPriceLabel": "Current rate:"
+    "priceHistoryCurrentPriceLabel": "Current rate:",
+    "shareAuditMdMinPrice": "- **Interest rate:** {price}",
+    "priceHistoryMdHeading": "### 📈 Rate interest rate history: {name}",
+    "priceHistoryMdCurrentLowest": "Current interest rate",
+    "priceHistoryMdAllTimeLowest": "Lowest rate on record",
+    "priceHistoryMdFakeAlerts": "Anomaly warnings",
+    "priceHistoryMdGenuineDeals": "Notable rates",
+    "priceHistoryMdPriceSignal": "Rate signal",
+    "priceHistoryMdColCurrentPrice": "Current rate",
+    "priceHistoryMdColVerdict": "Verdict"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Financial products ({count})",

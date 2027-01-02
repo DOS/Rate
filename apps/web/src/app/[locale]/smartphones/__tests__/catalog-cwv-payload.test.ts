@@ -1882,8 +1882,8 @@ function run() {
   );
   assert.ok(
     productCardSrc.includes('...(safeImageFallbacks') &&
-      productCardSrc.includes(
-        '...(isOrganization ? { includeWatchlist: false } : {})'
+      /\.\.\.\(isOrganization \|\| isSavings\s*\?\s*\{ includeWatchlist: false \}\s*:\s*\{\}\)/.test(
+        productCardSrc
       ) &&
       productCardSrc.includes(
         '...(compareItemCurrency ? { currency: compareItemCurrency } : {})'

@@ -942,7 +942,7 @@ describe('DOS/Rate#4513: Parallel SSR awaits on Home, PDV, and /inspect + WebApp
     // generateCategoryProductMetadata parallelizes getTranslations + resolveItemRoute.
     assert.match(
       pdvSource,
-      /const \[t, itemRoute\] = await Promise\.all\(\[\s*getTranslations\(\{ locale: lang, namespace: 'productDetail' \}\),\s*resolveItemRoute\(\{ slug, categoryBasePath \}\),\s*\]\);/
+      /const \[t, itemRoute\] = await Promise\.all\(\[\s*getDetailTranslations\(lang, categoryBasePath\),\s*resolveItemRoute\(\{ slug, categoryBasePath \}\),\s*\]\);/
     );
 
     // ProductDetailView hoists translationsRead and populatedCategorySlugsRead before loadItemPageContext.

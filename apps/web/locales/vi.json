@@ -2625,7 +2625,16 @@
     "priceHistoryLegendLowest": "Mức thấp nhất ({price})",
     "priceHistoryChartAria": "Biểu đồ lịch sử lãi suất của {name}",
     "priceHistoryMerchantAuditHeading": "Lãi suất ghi nhận theo từng nguồn",
-    "priceHistoryCurrentPriceLabel": "Lãi suất hiện tại:"
+    "priceHistoryCurrentPriceLabel": "Lãi suất hiện tại:",
+    "shareAuditMdMinPrice": "- **Lãi suất:** {price}",
+    "priceHistoryMdHeading": "### 📈 Lịch sử lãi suất trên Rate: {name}",
+    "priceHistoryMdCurrentLowest": "Lãi suất hiện tại",
+    "priceHistoryMdAllTimeLowest": "Lãi suất thấp nhất từng ghi nhận",
+    "priceHistoryMdFakeAlerts": "Cảnh báo bất thường",
+    "priceHistoryMdGenuineDeals": "Mức lãi suất nổi bật",
+    "priceHistoryMdPriceSignal": "Tín hiệu lãi suất",
+    "priceHistoryMdColCurrentPrice": "Lãi suất hiện tại",
+    "priceHistoryMdColVerdict": "Kết luận"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Sản phẩm tài chính ({count})",

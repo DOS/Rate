@@ -23,7 +23,7 @@ const TERM_RE =
   /^(\d{1,3})[ -]?(tháng|thang|months?|tuần|tuan|weeks?|ngày|ngay|days?|năm|nam|years?)$/iu;
 // A term at the end of a stored Item name ("VIB Tiết kiệm VND 7 ngày").
 const NAME_TERM_RE =
-  /\s(không\s{1,3}kỳ\s{1,3}hạn|\d{1,3}(?:-\d{1,3})?\s{1,3}(?:tháng|tuần|ngày|năm))$/iu;
+  /\s(không\s{1,3}kỳ\s{1,3}hạn|(?:(?:trên|dưới)\s{1,3}(?:\d{1,3}\s{1,3}đến\s{1,3}dưới\s{1,3})?)?\d{1,3}(?:-\d{1,3})?\s{1,3}(?:tháng|tuần|ngày|năm))$/iu;
 
 function cleanLabel(value: unknown): string {
   if (typeof value !== 'string' || value.length > MAX_LABEL_LEN) return '';

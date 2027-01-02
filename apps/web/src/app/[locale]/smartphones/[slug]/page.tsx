@@ -408,6 +408,24 @@ function isSavingsPath(categoryBasePath: string): boolean {
 }
 
 /**
+ * The term a savings page renders, picked on fresh rates like the rate itself
+ * (`freshItemFromStats`), so its name, title and rate are of one term.
+ */
+function savingsSizeSlug(
+  variants: readonly ItemPageVariant[],
+  categoryBasePath: string
+): string | null {
+  if (!isSavingsPath(categoryBasePath)) return null;
+  return (
+    pickSavingsReferenceRow(
+      variants,
+      (v) => freshMarketStats(productMarketStats(v.product), v.offers).minPrice,
+      (v) => savingsTermMonths(v.product)
+    )?.variant.slug ?? null
+  );
+}
+
+/**
  * The `productDetail` copy, with the `savingsDetail` wording on savings pages:
  * a deposit has an interest rate, not a price to drop (DOS/Rate#7223).
  */
@@ -458,7 +476,11 @@ export async function generateCategoryProductMetadata(
       : null;
   const renderedSize =
     itemPage && itemRoute?.kind === 'render'
-      ? pickRenderedSize(itemPage.variants, itemRoute.variantSlug)
+      ? pickRenderedSize(
+          itemPage.variants,
+          savingsSizeSlug(itemPage.variants, categoryBasePath) ??
+            itemRoute.variantSlug
+        )
       : null;
   const product =
     itemRoute?.kind === 'not_found'
@@ -728,7 +750,11 @@ export async function ProductDetailView({
       : null;
   const renderedSize =
     itemPage && itemRoute?.kind === 'render'
-      ? pickRenderedSize(itemPage.variants, itemRoute.variantSlug)
+      ? pickRenderedSize(
+          itemPage.variants,
+          savingsSizeSlug(itemPage.variants, categoryBasePath) ??
+            itemRoute.variantSlug
+        )
       : null;
   const productSlug =
     renderedSize?.variant.slug ??
@@ -1225,17 +1251,9 @@ export async function ProductDetailView({
         priceUnit: effectivePriceUnit,
       })
     : formatNumber(heroResolvedMinPrice, locale);
-  // The size `heroStats` took its savings rate from, for the term beside it.
-  const heroSavingsProduct = isSavings
-    ? (pickSavingsReferenceRow(
-        itemVariants,
-        (v) =>
-          freshMarketStats(productMarketStats(v.product), v.offers).minPrice,
-        (v) => savingsTermMonths(v.product)
-      )?.product ?? product)
-    : null;
-  const heroMinPriceFormatted = heroSavingsProduct
-    ? withSavingsTerm(heroPriceText, heroSavingsProduct, locale)
+  // On savings pages `product` is the size `heroStats` took its rate from.
+  const heroMinPriceFormatted = isSavings
+    ? withSavingsTerm(heroPriceText, product, locale)
     : heroPriceText;
   // Why there is no price, when there is none (DOS/Rate#1188).
   const saleState = masterSaleState({
@@ -3654,7 +3672,7 @@ export async function ProductDetailView({
                       </h3>
                     </div>
                     <div className="flex flex-wrap gap-[8px]">
-                      {!isNonRetailEntity && (
+                      {!isNonRetailEntity && !isSavings && (
                         <Button variant="outline" size="sm" asChild>
                           <IntentLink href="/deals">
                             {t('dealHub10PlatformsBtn')}
@@ -3832,7 +3850,11 @@ export async function ProductDetailView({
                                   {priceDelta !== 0 && (
                                     <Badge
                                       variant={
-                                        priceDelta < 0 ? 'success' : 'secondary'
+                                        // A higher savings rate is the better one.
+                                        (isSavings ? -priceDelta : priceDelta) <
+                                        0
+                                          ? 'success'
+                                          : 'secondary'
                                       }
                                       className="rate-tabular"
                                     >

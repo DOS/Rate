@@ -139,6 +139,11 @@ test('a term is printed on savings rows only', () => {
     savingsItemName('VIB Tiết kiệm VND 12 tháng', vib[1]),
     'VIB Tiết kiệm VND 12 tháng'
   );
+  for (const label of ['Trên 36 tháng', 'Trên 13 đến dưới 18 tháng']) {
+    const row = savingsRow('VietinBank', label, 5.5);
+    assert.equal(savingsItemName(row.name, row), row.name);
+    assert.equal(savingsItemName(row.name, acb[2]), 'VietinBank Tiết kiệm VND');
+  }
 });
 
 test('savings copy overrides existing keys and never speaks of cheap prices', () => {
