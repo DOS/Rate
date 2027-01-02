@@ -1051,7 +1051,7 @@ const QUOTED_OFFER_DAY_LA_NFC_RE =
 // excluded from overriding a structured "new" condition. Digit-comma-digit
 // (e.g. 16,000,000 or 16,5) is never split.
 const OFFER_SEGMENT_SPLIT_NFC_RE =
-  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn(?!\s+\d)|ngang|gần\s+bằng|bằng|tương\s+đương|tương\s+tự|như\s+giá|while|whereas|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|versus|vs\.?|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=(?:mới|moi|new|seal)(?:\s+(?:units?|phones?|devices?|items?|models?|products?|ones?|100%))?)\s+(?:và|va|and)\s+(?=(?:hàng\s+|hang\s+|máy\s+|may\s+)?(?:cũ|refurbished|likenew|secondhand|used|open[- ]?box)(?=$|[^\p{L}\p{N}]))|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn(?!\s+\d)|ngang|gần\s+bằng|bằng|tương\s+đương|tương\s+tự|như\s+giá|while|whereas|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|versus|vs\.?|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Matched on NFC text so Vietnamese "mọi" ("every") never folds into "mới"
 // ("new"), while still supporting unaccented "khong phai ... moi" and ignoring
@@ -1077,6 +1077,9 @@ const DA_SU_DUNG_PREDICATE_SUFFIX_RE =
 
 const SHOWROOM_TRUNG_BAY_EXCLUDE_PREFIX_RE =
   /\b(?:cua\s+hang|showroom|quay|khu(?:\s+vuc)?|phong)\s+trung\s+bay$/;
+
+const EN_TRADE_IN_EXCLUDE_PREFIX_RE =
+  /\b(?:trade[- ]in\s+(?:of|for|with)|trading\s+in|exchange\s+(?:of|for))\s+(?:an?\s+|the\s+|your\s+)?$/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1227,31 +1230,47 @@ const CASHBACK_EFFECTIVE_NEG_NFC_RE =
  * ending with a closing conjunction (`hay`, `hoac`, `or`, `nor`) and containing
  * no positive evidence or new predicate tokens.
  */
-function isClosingNegativeDisclosureList(tailAscii, bridgeTokens) {
+function isClosingNegativeDisclosureList(
+  tailAscii,
+  bridgeTokens,
+  extraBridgeTokens = null,
+  bridgePhraseRe = null,
+  checkPredicates = true
+) {
   if (!tailAscii || !tailAscii.includes(',')) return false;
-  const trimmedTail = tailAscii
-    .replace(DISCLOSURE_TRAILING_QUALIFIER_RE, '')
-    .trim();
-  const itemsAfterFirst = trimmedTail.split(',').slice(1);
-  if (
-    itemsAfterFirst.some((item) =>
-      /^(?:(?:hay|hoac|or|nor|va|and)\s+)?(?:ap\s+dung|giam\s+them|ho\s+tro|co|them|has|have|includes?|applies?|offers?)\b/.test(
-        item.trim()
+  const trimmedTail = checkPredicates
+    ? tailAscii.replace(DISCLOSURE_TRAILING_QUALIFIER_RE, '').trim()
+    : tailAscii.trim();
+  if (checkPredicates) {
+    const itemsAfterFirst = trimmedTail.split(',').slice(1);
+    if (
+      itemsAfterFirst.some((item) =>
+        /^(?:(?:hay|hoac|or|nor|va|and)\s+)?(?:ap\s+dung|giam\s+them|ho\s+tro|co|them|has|have|includes?|applies?|offers?)\b/.test(
+          item.trim()
+        )
       )
-    )
-  ) {
-    return false;
+    ) {
+      return false;
+    }
   }
-  const tokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
-  if (tokens.length < 3) return false;
+  const rawTokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
+  if (rawTokens.length < 3) return false;
   let lastConjIdx = -1;
-  for (let i = 0; i < tokens.length; i += 1) {
-    if (DISCLOSURE_CLOSING_NEG_CONJUNCTIONS.has(tokens[i])) {
+  for (let i = 0; i < rawTokens.length; i += 1) {
+    if (DISCLOSURE_CLOSING_NEG_CONJUNCTIONS.has(rawTokens[i])) {
       lastConjIdx = i;
     }
   }
-  if (lastConjIdx <= 0 || lastConjIdx >= tokens.length - 1) return false;
-  return tokens.every((t) => bridgeTokens.has(t));
+  if (lastConjIdx <= 0 || lastConjIdx >= rawTokens.length - 1) return false;
+  const sanitizedTail = bridgePhraseRe
+    ? trimmedTail.replace(bridgePhraseRe, ' ').trim()
+    : trimmedTail;
+  const tokens = sanitizedTail.split(/[\s,/\\-]+/).filter(Boolean);
+  return tokens.every(
+    (t) =>
+      bridgeTokens.has(t) ||
+      (extraBridgeTokens !== null && extraBridgeTokens.has(t))
+  );
 }
 
 /**
@@ -1305,8 +1324,19 @@ function isMatchNegatedWithBridge(
     const hasComma = rawBridgeAscii.includes(',');
     if (isConditionBridge && hasComma) {
       if (CONDITION_COMMA_SCOPED_TRIGGER_ASCII_RE.test(triggerAscii)) {
-        const hasClosingConj = /\b(?:hay|hoac|or|nor)\b/.test(rawBridgeAscii);
-        if (!hasClosingConj) {
+        const triggerEndOffset = lookbackStart + m.index + m[0].length;
+        const clauseTailAscii = toAsciiLower(
+          nfcClause.slice(triggerEndOffset)
+        ).trim();
+        if (
+          !isClosingNegativeDisclosureList(
+            clauseTailAscii,
+            CONDITION_LIST_BRIDGE_TOKENS,
+            CONDITION_PARTICIPLE_BRIDGE_TOKENS,
+            CONDITION_BRIDGE_PHRASES_RE,
+            false
+          )
+        ) {
           if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
           continue;
         }
@@ -1410,7 +1440,10 @@ function hasUnnegatedConditionMatch(
     }
     if (
       excludePrefixRe &&
-      (m[0] === 'cũ' || termRe === CONDITION_USED_PREDICATE_RE)
+      (m[0] === 'cũ' ||
+        termRe === CONDITION_USED_PREDICATE_RE ||
+        (termRe === CONDITION_USED_ASCII_RE &&
+          excludePrefixRe === EN_TRADE_IN_EXCLUDE_PREFIX_RE))
     ) {
       const immediatePrefix = clauseText.slice(
         Math.max(0, m.index - 80),
@@ -1699,7 +1732,7 @@ function detectQuotedOfferConditionOverride(narrativeText) {
           ac,
           rawClause,
           CONDITION_USED_ASCII_RE,
-          null,
+          EN_TRADE_IN_EXCLUDE_PREFIX_RE,
           selectedRanges,
           DA_SU_DUNG_PREDICATE_SUFFIX_RE
         ) ||
