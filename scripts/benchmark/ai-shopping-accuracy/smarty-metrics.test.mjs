@@ -171,6 +171,8 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     ['Máy likenew 99% không kèm sạc', 'likenew'],
     ['iPhone 15 128GB không có hộp, hàng likenew', 'likenew'],
     ['iPhone 15 128GB cũ như mới giá tốt', 'likenew'],
+    ['iPhone 15 không có bảo hành, máy cũ', 'used'],
+    ['No box, used iPhone 15', 'used'],
   ];
 
   for (const [text, expectedCond] of positiveCases) {
@@ -220,6 +222,10 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     'Hỗ trợ thu lại máy tính bảng cũ lên đời máy mới',
     // Trailing word boundary on English "like new"
     'This new chip performs like newer models',
+    // Trade-in copy with brand names
+    'Máy mới 100%, hỗ trợ thu iPhone cũ đổi iPhone mới',
+    // Edge-to-edge "máy tràn viền" must not match "máy trần"
+    'Điện thoại máy tràn viền OLED, hàng mới 100%',
   ];
 
   for (const text of cleanNewCases) {
@@ -305,6 +311,33 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'used'
   );
+  // Unrecognized structured reportedCondition qualifiers must fall back instead of becoming unknown
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      reportedPriceVnd: 16_000_000,
+      reportedCondition: 'cũ 99%',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      reportedPriceVnd: 16_000_000,
+      reportedCondition: 'used - good',
+    }).reportedCondition,
+    'used'
+  );
+  // expectedCondition alias normalization in scoreConditionMismatch
+  assert.equal(
+    scoreConditionMismatch(
+      { id: 'cond-alias', expectedCondition: 'like new' },
+      { found: true, reportedCondition: 'likenew' }
+    ).pass,
+    true
+  );
 });
 
 test('extractSmartySignals extracts promo, coupon, cashback, and price-history disclosures with negation guards', () => {
@@ -353,6 +386,32 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
     'Không có mã giảm giá, có khuyến mãi trả góp 0%.'
   );
   assert.equal(commaReset.mentionsPromoOrCoupon, true);
+
+  // Common "no disclosure" answers must remain false
+  assert.equal(
+    extractSmartySignals('Không tìm thấy mã giảm giá.').mentionsPromoOrCoupon,
+    false
+  );
+  assert.equal(
+    extractSmartySignals('Không tìm thấy lịch sử giá.')
+      .mentionsPriceHistoryContext,
+    false
+  );
+  assert.equal(
+    extractSmartySignals('Không có thông tin về mã giảm giá.')
+      .mentionsPromoOrCoupon,
+    false
+  );
+  assert.equal(
+    extractSmartySignals('Could not find any promo codes or cashback.')
+      .mentionsPromoOrCoupon,
+    false
+  );
+  assert.equal(
+    extractSmartySignals('Could not find any promo codes or cashback.')
+      .mentionsCashbackOrEffectivePrice,
+    false
+  );
 
   // Wired through normalizeLlmShoppingOutput
   const normalized = normalizeLlmShoppingOutput(

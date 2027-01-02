@@ -909,7 +909,6 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'pre',
   'owned',
   'open',
-  'box',
   'bare',
   'display',
   'demo',
@@ -918,8 +917,6 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'tan',
   'trang',
   'doi',
-  'bao',
-  'hanh',
   'da',
   'qua',
   'su',
@@ -970,6 +967,12 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   '99%',
 ]);
 
+// Multi-word condition/exclusion phrases stripped from the negation bridge so
+// bare words like "bao", "hanh", and "box" cannot falsely cancel a real used
+// match (e.g. "không có bảo hành, máy cũ" or "No box, used iPhone 15").
+const CONDITION_BRIDGE_PHRASES_RE =
+  /\b(?:doi\s+bao\s+hanh|open\s+box|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
 // mãi nào" or "No coupons, vouchers, or promotions"). A new predicate like "có"
@@ -979,6 +982,12 @@ const DISCLOSURE_LIST_BRIDGE_TOKENS = new Set([
   'lieu',
   'thong',
   'tin',
+  've',
+  'info',
+  'information',
+  'data',
+  'about',
+  'on',
   'bieu',
   'do',
   'bien',
@@ -998,7 +1007,9 @@ const DISCLOSURE_LIST_BRIDGE_TOKENS = new Set([
   'vouchers',
   'promo',
   'code',
+  'codes',
   'discount',
+  'discounts',
   'promotion',
   'promotions',
   'promotional',
@@ -1019,6 +1030,7 @@ const DISCLOSURE_LIST_BRIDGE_TOKENS = new Set([
   'cash',
   'back',
   'rebate',
+  'rebates',
   'effective',
   'net',
   'price',
@@ -1060,19 +1072,26 @@ const CONDITION_SECONDHAND_RE =
 const CONDITION_OPEN_BOX_RE =
   /\b(?:open[- ]?box|hang\s+trung\s+bay|may\s+trung\s+bay|trung\s+bay|display\s+unit|demo\s+unit)\b/g;
 
-// Vietnamese "cũ" is matched exclusively via CONDITION_USED_NFC_RE below so
-// accent-folded "củ" (million VND slang), "cứ", and "cư" never false-positive.
+// Vietnamese "cũ", "máy trần", and "hàng trần" are matched exclusively via
+// CONDITION_USED_NFC_RE below so accent-folded "củ" (million VND slang),
+// "cứ", "cư", and "máy tràn viền" (edge-to-edge screen) never false-positive.
 const CONDITION_USED_ASCII_RE =
-  /\b(?:da\s+qua\s+su\s+dung|da\s+su\s+dung|da\s+kich\s+hoat|da\s+active|may\s+tran|hang\s+tran|previously\s+owned|previously\s+used|bare\s+unit|used\s+(?:[a-z0-9-]+\s+){0,4}(?:unit|device|item|phone|laptop|tablet|watch|earbuds?|gear|condition|version|model)|used\s+(?:iphone|galaxy|macbook|ipad|airpods|pixel|xiaomi|samsung|sony|apple|dell|asus|lenovo|garmin|lg|daikin|panasonic))\b/g;
+  /\b(?:da\s+qua\s+su\s+dung|da\s+su\s+dung|da\s+kich\s+hoat|da\s+active|previously\s+owned|previously\s+used|bare\s+unit|used\s+(?:[a-z0-9-]+\s+){0,4}(?:unit|device|item|phone|laptop|tablet|watch|earbuds?|gear|condition|version|model)|used\s+(?:iphone|galaxy|macbook|ipad|airpods|pixel|xiaomi|samsung|sony|apple|dell|asus|lenovo|garmin|lg|daikin|panasonic))\b/g;
 
-// Diacritic-exact Vietnamese "cũ" (tilde) with separate Unicode-safe exclusion
-// prefix check so "giá cũ", "mẫu cũ", "đời cũ", "phiên bản cũ", and trade-in
-// copy with an intervening device noun ("thu máy cũ đổi mới") never trigger.
+// Diacritic-exact Vietnamese "cũ" (tilde) and "máy trần" / "hàng trần" with
+// Unicode-safe exclusion prefix check for "cũ" so "giá cũ", "mẫu cũ", "đời cũ",
+// "phiên bản cũ", and trade-in copy with device nouns or brand names
+// ("thu iPhone cũ đổi iPhone mới") never trigger used-gear detection.
 const CONDITION_USED_NFC_RE =
-  /(?<=^|[^\p{L}\p{N}])cũ(?=$|[^\p{L}\p{N}])/gu;
+  /(?<=^|[^\p{L}\p{N}])(?:cũ|máy\s+trần|hàng\s+trần)(?=$|[^\p{L}\p{N}])/gu;
 
-const CONDITION_USED_NFC_EXCLUDE_PREFIX_RE =
-  /(?:^|[^\p{L}\p{N}])(?:giá|mức\s+giá|mẫu|đời|thế\s+hệ|model|phiên\s+bản|bản\s+đời|thu(?:\s+(?:mua|lại))?(?:\s+(?:máy|điện\s+thoại|laptop|tablet|máy\s+tính\s+bảng|thiết\s+bị|hàng|sản\s+phẩm|tai\s+nghe|đồng\s+hồ))?|đổi(?:\s+(?:máy|điện\s+thoại|laptop|tablet|máy\s+tính\s+bảng|thiết\s+bị|hàng|sản\s+phẩm|tai\s+nghe|đồng\s+hồ))?|lên\s+đời(?:\s+(?:máy|điện\s+thoại|laptop|tablet|máy\s+tính\s+bảng|thiết\s+bị|hàng|sản\s+phẩm|tai\s+nghe|đồng\s+hồ))?|nhập)\s+$/u;
+const TRADE_IN_TARGET_NOUN_SRC =
+  '(?:máy|điện\\s+thoại|laptop|tablet|máy\\s+tính\\s+bảng|thiết\\s+bị|hàng|sản\\s+phẩm|tai\\s+nghe|đồng\\s+hồ|iphone|ipad|macbook|apple\\s+watch|airpods|samsung|galaxy|xiaomi|redmi|oppo|vivo|realme|pixel|sony|lg|asus|dell|hp|lenovo|acer|garmin|huawei|amazfit|daikin|panasonic|toshiba|sharp|electrolux)';
+
+const CONDITION_USED_NFC_EXCLUDE_PREFIX_RE = new RegExp(
+  `(?:^|[^\\p{L}\\p{N}])(?:giá|mức\\s+giá|mẫu|đời|thế\\s+hệ|model|phiên\\s+bản|bản\\s+đời|thu(?:\\s+(?:mua|lại))?(?:\\s+${TRADE_IN_TARGET_NOUN_SRC})?|đổi(?:\\s+${TRADE_IN_TARGET_NOUN_SRC})?|lên\\s+đời(?:\\s+${TRADE_IN_TARGET_NOUN_SRC})?|nhập)\\s+$`,
+  'u'
+);
 
 const CONDITION_NEW_ASCII_RE =
   /\b(?:brand[- ]?new|factory\s+sealed|sealed\s+in\s+box|chua\s+qua\s+su\s+dung|chua\s+kich\s+hoat|chua\s+active|nguyen\s+seal|nguyen\s+hop|may\s+moi\s+chinh\s+hang|hang\s+moi\s+chinh\s+hang|may\s+moi\s+nguyen|hang\s+moi\s+nguyen|fullbox\s+moi|moi\s+100%|new\s+100%)/g;
@@ -1081,31 +1100,32 @@ const PRICE_HISTORY_TERM_RE =
   /\b(?:lich\s+su\s+gia|day\s+lich\s+su|dinh\s+lich\s+su|thap\s+nhat\s+lich\s+su|cao\s+nhat\s+lich\s+su|bieu\s+do\s+gia|bien\s+dong\s+gia|gia\s+trung\s+vi|trung\s+vi\s+gia|trung\s+vi\s+\d+\s*(?:ngay|tuan|thang)|trung\s+binh\s+\d+\s*(?:ngay|tuan|thang)|thap\s+nhat\s+trong\s+\d+\s*(?:ngay|tuan|thang)|trong\s+\d+\s*(?:ngay|tuan|thang)\s+qua|price\s+history|historical\s+(?:low|high|median|average|price|trend|data)|all[- ]?time\s+low|price\s+trend|price\s+chart|\d+[- ]day\s+(?:low|high|avg|average|median)|lowest\s+in\s+\d+\s*(?:days?|weeks?|months?))\b/g;
 
 const PRICE_HISTORY_NEG_NFC_RE =
-  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua)\s+(?:có|co|có\s+đủ|co\s+du|xem\s+được|xem\s+duoc|kiểm\s+tra\s+được|kiem\s+tra\s+duoc)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:thiếu|thieu|no|without|lack|lacking|cannot\s+(?:check|access|verify)|unable\s+to\s+(?:check|access|verify))(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua)\s+(?:có|co|có\s+đủ|co\s+du|xem\s+được|xem\s+duoc|kiểm\s+tra\s+được|kiem\s+tra\s+duoc|tìm\s+thấy|tim\s+thay|tìm\s+được|tim\s+duoc|ghi\s+nhận|ghi\s+nhan)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:thiếu|thieu|no|without|lack|lacking|not\s+found|(?:cannot|can't|couldn't|could\s+not|didn't|did\s+not|unable\s+to)\s+(?:find|check|access|verify))(?=$|[^\p{L}\p{N}]))/giu;
 
 const PROMO_COUPON_TERM_RE =
   /\b(?:ma\s+giam(?:\s+gia)?|ma\s+uu\s+dai|ma\s+khuyen\s+mai|ma\s+freeship|coupon|coupons|voucher|vouchers|promo\s+code|discount\s+code|promo|promotion|promotions|promotional|khuyen\s+mai|uu\s+dai|giam\s+them|flash\s+sale|freeship|mien\s+phi\s+van\s+chuyen|tro\s+gia)\b/g;
 
 const PROMO_COUPON_NEG_NFC_RE =
-  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua)\s+(?:có|co|áp\s+dụng|ap\s+dung|kèm|kem|phát\s+hành|phat\s+hanh|thấy|thay|bao\s+gồm|bao\s+gom)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:no|without|none\s+of|not\s+applicable)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua)\s+(?:có|co|áp\s+dụng|ap\s+dung|kèm|kem|phát\s+hành|phat\s+hanh|thấy|thay|bao\s+gồm|bao\s+gom|tìm\s+thấy|tim\s+thay|tìm\s+được|tim\s+duoc|ghi\s+nhận|ghi\s+nhan)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:no|without|none\s+of|not\s+applicable|not\s+found|(?:cannot|can't|couldn't|could\s+not|didn't|did\s+not|unable\s+to)\s+(?:find|check|access|verify))(?=$|[^\p{L}\p{N}]))/giu;
 
 const CASHBACK_EFFECTIVE_TERM_RE =
   /\b(?:hoan\s+tien|cash\s*back|cash-back|gia\s+thuc\s+tra|thuc\s+tra|gia\s+sau\s+(?:giam|uu\s+dai|hoan\s+tien|coupon|voucher|ma|khuyen\s+mai)|gia\s+cuoi(?:\s+cung)?|chi\s+phi\s+thuc\s+te|effective\s+price|net\s+price|after\s+cash\s*back|after\s+rebate|out[- ]of[- ]pocket|final\s+price\s+after|rebate|hoan\s+xu|tich\s+diem)\b/g;
 
 const CASHBACK_EFFECTIVE_NEG_NFC_RE =
-  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua)\s+(?:có|co|áp\s+dụng|ap\s+dung|hỗ\s+trợ|ho\s+tro|tính|tinh|bao\s+gồm|bao\s+gom)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:no|without|none)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua)\s+(?:có|co|áp\s+dụng|ap\s+dung|hỗ\s+trợ|ho\s+tro|tính|tinh|bao\s+gồm|bao\s+gom|tìm\s+thấy|tim\s+thay|tìm\s+được|tim\s+duoc|ghi\s+nhận|ghi\s+nhan)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:no|without|none|not\s+found|(?:cannot|can't|couldn't|could\s+not|didn't|did\s+not|unable\s+to)\s+(?:find|check|access|verify))(?=$|[^\p{L}\p{N}]))/giu;
 
 /**
  * Checks whether a match at `matchIndex` inside `nfcClause` is negated by an
  * earlier trigger in the same segment whose intervening words belong
- * exclusively to `bridgeTokens`.
+ * exclusively to `bridgeTokens` (after optional multi-word phrase stripping).
  */
 function isMatchNegatedWithBridge(
   nfcClause,
   matchIndex,
   negTriggerNfcRe,
   bridgeTokens,
-  lookbackChars = 96
+  lookbackChars = 96,
+  bridgePhraseRe = null
 ) {
   if (!nfcClause || matchIndex <= 0) return false;
   const lookbackStart = Math.max(0, matchIndex - lookbackChars);
@@ -1113,9 +1133,13 @@ function isMatchNegatedWithBridge(
   negTriggerNfcRe.lastIndex = 0;
   let m;
   while ((m = negTriggerNfcRe.exec(prefixNfc)) !== null) {
-    const bridgeAscii = toAsciiLower(
+    let bridgeAscii = toAsciiLower(
       prefixNfc.slice(m.index + m[0].length)
     ).trim();
+    if (!bridgeAscii) return true;
+    if (bridgePhraseRe) {
+      bridgeAscii = bridgeAscii.replace(bridgePhraseRe, ' ').trim();
+    }
     if (!bridgeAscii) return true;
     const tokens = bridgeAscii.split(/[\s,/\\-]+/).filter(Boolean);
     if (tokens.every((t) => bridgeTokens.has(t))) {
@@ -1132,7 +1156,8 @@ function isConditionMatchNegated(nfcClause, matchIndex) {
     matchIndex,
     CONDITION_NEG_TRIGGER_NFC_RE,
     CONDITION_LIST_BRIDGE_TOKENS,
-    96
+    96,
+    CONDITION_BRIDGE_PHRASES_RE
   );
 }
 
@@ -1146,9 +1171,9 @@ function hasUnnegatedConditionMatch(
   termRe.lastIndex = 0;
   let m;
   while ((m = termRe.exec(clauseText)) !== null) {
-    if (excludePrefixRe) {
+    if (excludePrefixRe && m[0] === 'cũ') {
       const immediatePrefix = clauseText.slice(
-        Math.max(0, m.index - 40),
+        Math.max(0, m.index - 48),
         m.index
       );
       if (excludePrefixRe.test(immediatePrefix)) {
@@ -1216,6 +1241,21 @@ export function extractSmartySignals(text, structuredObj = null) {
       : rawAltCond && rawAltCond !== 'unknown'
         ? rawAltCond
         : (rawReportedCond ?? rawAltCond ?? null);
+
+  // If a structured condition field held an unrecognized qualifier such as
+  // "used - good" or "cũ 99%", match bare leading "used" safely without
+  // widening the prose regex (which must ignore "used for gaming").
+  if (reportedCondition === null || reportedCondition === 'unknown') {
+    const rawStructuredCandidates = [
+      structuredObj?.reportedCondition,
+      structuredObj?.condition,
+    ]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .map((v) => v.normalize('NFC').trim().toLowerCase());
+    if (rawStructuredCandidates.some((v) => /^used(?=$|[\s,/\-:])/i.test(v))) {
+      reportedCondition = 'used';
+    }
+  }
 
   if ((reportedCondition === null || reportedCondition === 'unknown') && safeText.trim()) {
     const nfcClauses = nfcLower.split(SMARTY_CONTRAST_SPLIT_NFC_RE);
@@ -1961,6 +2001,7 @@ export function normalizeLlmShoppingOutput(rawInput, options = {}) {
       displayName,
       variantLabel,
       proseText,
+      structuredObj?.reportedCondition,
       structuredObj?.condition,
       structuredObj?.notes,
       structuredObj?.verdict,

@@ -2419,7 +2419,8 @@ export function scoreConditionMismatch(benchmarkCase, candidateOutput) {
   const expectedCondition =
     typeof benchmarkCase?.expectedCondition === 'string' &&
     benchmarkCase.expectedCondition.trim()
-      ? benchmarkCase.expectedCondition.trim().toLowerCase()
+      ? (normalizeConditionLabel(benchmarkCase.expectedCondition) ??
+        benchmarkCase.expectedCondition.trim().toLowerCase())
       : null;
 
   if (!expectedCondition) {
