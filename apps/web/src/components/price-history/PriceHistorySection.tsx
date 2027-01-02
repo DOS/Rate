@@ -2601,8 +2601,12 @@ export default function PriceHistorySection({
 
   const tOmnibus: OmnibusVerdictTranslator = (key, values) =>
     tVerdict(key, values);
+  // "Buy now" at a low and "wait for a drop" are backwards for a deposit rate,
+  // so savings pages have no price-floor audit (DOS/Rate#7223).
+  const hasOmnibusAudit =
+    validPoints.length > 0 && categorySlug !== 'bank-savings';
   const marketOmnibusCopy =
-    validPoints.length > 0 && marketOmnibusAudit.currentPriceVnd != null
+    hasOmnibusAudit && marketOmnibusAudit.currentPriceVnd != null
       ? formatOmnibusAuditCopy(
           marketOmnibusAudit,
           tOmnibus,
@@ -2612,7 +2616,7 @@ export default function PriceHistorySection({
       : null;
   const omnibusCopy = isMarketMode
     ? marketOmnibusCopy
-    : validPoints.length > 0 && omnibusAudit.currentPriceVnd != null
+    : hasOmnibusAudit && omnibusAudit.currentPriceVnd != null
       ? formatOmnibusAuditCopy(omnibusAudit, tOmnibus, locale, sectionCurrency)
       : null;
 

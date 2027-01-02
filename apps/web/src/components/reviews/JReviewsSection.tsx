@@ -481,7 +481,7 @@ export interface JReviewsSectionProps {
   expertCitations?: readonly ExpertCitationItem[];
   /** True when the score comes strictly from Rate's automated benchmark (DOS/Rate#4170). */
   isAutomatedBenchmarkOnly?: boolean;
-  /** Raw 0-10 objective benchmark criteria scores (`master_products.expert_criteria_scores`, converted via `/ 2` inside JReviews) for automated-benchmark-only items (DOS/Rate#4175). */
+  /** Stored 0-5 objective benchmark criteria scores (`master_products.expert_criteria_scores`, never halved, DOS/Rate#7222) for automated-benchmark-only items (DOS/Rate#4175). */
   expertCriteriaScores?: Record<string, unknown> | null;
   /** Stored community criterion aggregates (`product.criteria_scores`) used when review pagination omits older pages (DOS/Rate#4175). */
   communityCriteriaScores?: Record<string, unknown> | null;

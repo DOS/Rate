@@ -917,12 +917,24 @@ export function filterExpertCriteriaScoresForOrigin(
 }
 
 /**
- * Extracts objective automated benchmark criterion scores from stored 0-10
- * `master_products.expert_criteria_scores` and normalizes them to the strict
- * 5-star scale (`0 < stars <= 5`, deterministically converting 0-10 inputs via
- * `score10 / 2`, so `5.0/10` becomes `2.5` stars). Preserves the unrounded 0-5
- * value so display formatters round once (AGENTS.md 0.8). Subjective human
- * criteria are always excluded.
+ * Stars out of 5 for one stored `expert_criteria_scores` value, unrounded.
+ *
+ * The stored unit is 0-5 for every origin, automated benchmarks included:
+ * `rate.expert_criteria_scores_valid` rejects a citation criterion above 5 and
+ * the database aggregate clamps to 5, so a stored value is never halved
+ * (DOS/Rate#7222). Only a value above 5, which that contract cannot produce,
+ * is still read as a legacy 0-10 score.
+ */
+export function expertCriterionToStars5(value: number): number | null {
+  if (!Number.isFinite(value) || value <= 0 || value > 10) return null;
+  return normalizeZero(value > 5 ? value / 2 : value);
+}
+
+/**
+ * Extracts objective automated benchmark criterion scores (stars out of 5)
+ * from the stored `expert_criteria_scores`. Keeps the stored precision so
+ * display formatters round once (AGENTS.md 0.8). Subjective human criteria
+ * are always excluded.
  */
 export function extractObjectiveAutomatedBenchmarkCriteria5(
   rawScores: unknown,
@@ -948,11 +960,8 @@ export function extractObjectiveAutomatedBenchmarkCriteria5(
     if (UNSAFE_KEYS.has(key)) continue;
     if (isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key)) continue;
     const num = parsePositiveFiniteNumber(ownProp(rawScores, key));
-    if (num === null || num > 10) continue;
-    const stars5 = Math.min(5, num / 2);
-    if (stars5 > 0) {
-      setOwnProperty(out, key, normalizeZero(stars5));
-    }
+    const stars5 = num === null ? null : expertCriterionToStars5(num);
+    if (stars5 !== null) setOwnProperty(out, key, stars5);
   }
   return out;
 }

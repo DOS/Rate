@@ -4,6 +4,12 @@ import {
   cleanPlaceBrand,
 } from '@repo/shared-data/rules';
 import { isServiceCategorySlug } from './rate-domain-shell';
+import {
+  isBankSavingsRow,
+  isCloserSavingsTerm,
+  savingsItemName,
+  savingsTermMonths,
+} from './savings-term';
 import { trimOuterChars } from './string-trim';
 import {
   appendItem,
@@ -286,7 +292,8 @@ function sanitizeVariantChips(rawVariants: unknown): ItemVariantChip[] {
  * One row per Item, in the order of each Item's first (best-ranked) variant;
  * a row with no Item stays as it is. The price range covers the variants
  * this read returned, so a `?storage=` filter shows the matching sizes'
- * prices (the filter means "has a variant of that size").
+ * prices (the filter means "has a variant of that size"). A savings Item has
+ * no such range: it shows the one rate of its reference term (DOS/Rate#7223).
  */
 export function groupRowsByItem<T extends MasterProduct>(
   rows: readonly T[],
@@ -312,9 +319,11 @@ export function groupRowsByItem<T extends MasterProduct>(
     const min = positivePrice(ownProp(row, 'min_price'));
     const max = Math.max(positivePrice(ownProp(row, 'max_price')), min);
     const at = byItem.get(itemId);
+    const isSavings = isBankSavingsRow(row);
+    const storedName = ownString(linkItem, 'name') || ownString(row, 'name');
+    const itemName = isSavings ? savingsItemName(storedName, row) : storedName;
     if (at === undefined) {
       byItem.set(itemId, out.length);
-      const itemName = ownString(linkItem, 'name') || ownString(row, 'name');
       const itemSlug = ownString(linkItem, 'slug');
       const itemDescription = ownString(linkItem, 'description').trim();
       const merchantCount = Math.max(
@@ -350,12 +359,20 @@ export function groupRowsByItem<T extends MasterProduct>(
     const incomingDesc =
       ownString(linkItem, 'description').trim() ||
       ownString(row, 'description').trim();
-    if (min > 0 && (cardMin === 0 || min < cardMin)) {
+    const standsForItem = isSavings
+      ? isCloserSavingsTerm(savingsTermMonths(row), savingsTermMonths(card))
+      : min < cardMin;
+    if (min > 0 && (cardMin === 0 || standsForItem)) {
       // The cheapest size stands for the Item: its slug is what compare and
       // the watchlist save, so the card's "from" price is that size's price.
+      // For savings it is the reference term, whose rate the card shows.
       const replaced = copyOwnPlainProps(row as Record<string, unknown>) as T &
         ItemCatalogRow;
-      setOwnProperty(replaced, 'name', ownString(card, 'name'));
+      setOwnProperty(
+        replaced,
+        'name',
+        isSavings ? itemName : ownString(card, 'name')
+      );
       const preferredDesc =
         ownString(linkItem, 'description').trim() ||
         ownString(replaced, 'description').trim() ||
@@ -364,7 +381,7 @@ export function groupRowsByItem<T extends MasterProduct>(
         setOwnProperty(replaced, 'description', preferredDesc);
       }
       setOwnProperty(replaced, 'min_price', min);
-      setOwnProperty(replaced, 'max_price', cardMax);
+      setOwnProperty(replaced, 'max_price', isSavings ? max : cardMax);
       setOwnProperty(
         replaced,
         'merchant_count',
@@ -381,7 +398,7 @@ export function groupRowsByItem<T extends MasterProduct>(
       setOwnProperty(replaced, 'item_variants', ownProp(card, 'item_variants'));
       setOwnProperty(out, at, replaced);
     } else {
-      setOwnProperty(card, 'max_price', cardMax);
+      if (!isSavings) setOwnProperty(card, 'max_price', cardMax);
       if (mergedExpertReviewCount > 0) {
         setOwnProperty(card, 'expert_review_count', mergedExpertReviewCount);
       }

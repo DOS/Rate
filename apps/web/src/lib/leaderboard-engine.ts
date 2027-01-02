@@ -14,6 +14,7 @@ import type { ItemCatalogRow } from './item-directory';
 import { canonicalVersusOrder } from './item-compare';
 import { displayedScore5, roundScore } from './rating-display';
 import {
+  expertCriterionToStars5,
   filterExpertCriteriaScoresForOrigin,
   isRecordAutomatedBenchmarkOnly,
   isSubjectiveAutomatedBenchmarkCriterion,
@@ -620,8 +621,7 @@ function readCriterionScoreFromStores(
   community: unknown,
   expert: unknown,
   keys: readonly string[],
-  minWriters: number,
-  expertScale10Only = false
+  minWriters: number
 ): number | null {
   if (isPlainRecord(community)) {
     for (const k of keys) {
@@ -637,9 +637,8 @@ function readCriterionScoreFromStores(
   if (isPlainRecord(expert)) {
     for (const k of keys) {
       const v = toSafePositiveNumber(ownEntry(expert, k));
-      if (v > 0 && v <= 10) {
-        return clampScore5(expertScale10Only ? v / 2 : v > 5 ? v / 2 : v);
-      }
+      const stars5 = expertCriterionToStars5(v);
+      if (stars5 !== null) return clampScore5(stars5);
     }
   }
   return null;
@@ -706,8 +705,7 @@ export function computeCategoryCriteriaScores(
         community,
         effectiveExpert,
         keys,
-        effectiveMinWriters,
-        isAutomatedOnly
+        effectiveMinWriters
       )
     );
   }
@@ -719,16 +717,14 @@ function readJReviewsCriterion(
   community: unknown,
   expert: unknown,
   criterion: LeaderboardScoreCriterion,
-  effectiveMinWriters: number,
-  expertScale10Only = false
+  effectiveMinWriters: number
 ): number | null {
   if (!applies.has(criterion)) return null;
   return readCriterionScoreFromStores(
     community,
     expert,
     CRITERION_SCORE_KEYS[criterion],
-    effectiveMinWriters,
-    expertScale10Only
+    effectiveMinWriters
   );
 }
 
@@ -794,8 +790,7 @@ export function computeJReviewsCriteriaScores(
         'screen'
       ),
       'screen',
-      effectiveMinWriters,
-      isAutomatedOnly
+      effectiveMinWriters
     ),
     performance: readJReviewsCriterion(
       applies,
@@ -807,8 +802,7 @@ export function computeJReviewsCriteriaScores(
         'performance'
       ),
       'performance',
-      effectiveMinWriters,
-      isAutomatedOnly
+      effectiveMinWriters
     ),
     camera: readJReviewsCriterion(
       applies,
@@ -820,8 +814,7 @@ export function computeJReviewsCriteriaScores(
         'camera'
       ),
       'camera',
-      effectiveMinWriters,
-      isAutomatedOnly
+      effectiveMinWriters
     ),
     battery: readJReviewsCriterion(
       applies,
@@ -833,8 +826,7 @@ export function computeJReviewsCriteriaScores(
         'battery'
       ),
       'battery',
-      effectiveMinWriters,
-      isAutomatedOnly
+      effectiveMinWriters
     ),
     value: readJReviewsCriterion(
       applies,
@@ -846,8 +838,7 @@ export function computeJReviewsCriteriaScores(
         'value'
       ),
       'value',
-      effectiveMinWriters,
-      isAutomatedOnly
+      effectiveMinWriters
     ),
   };
 }
@@ -1242,7 +1233,11 @@ export function rankMasterProductsForLeaderboard(
       return b.authenticReviewCount - a.authenticReviewCount;
     }
     if (a.minPrice > 0 && b.minPrice > 0 && a.minPrice !== b.minPrice) {
-      return a.minPrice - b.minPrice;
+      // The lower price wins a tie, the higher savings rate (DOS/Rate#7223).
+      return a.categorySlug === 'bank-savings' &&
+        b.categorySlug === 'bank-savings'
+        ? b.minPrice - a.minPrice
+        : a.minPrice - b.minPrice;
     }
     if (a.minPrice > 0 && b.minPrice <= 0) {
       return -1;

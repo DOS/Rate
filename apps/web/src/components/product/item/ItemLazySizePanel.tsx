@@ -20,6 +20,7 @@ import {
   PriceStripValue,
 } from '@/components/ui/card';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
+import { BANK_SAVINGS_CATEGORY_SLUG } from '@/lib/savings-term';
 import {
   cancelStreamReaderBestEffort,
   cancelUnreadResponseBody,
@@ -946,6 +947,8 @@ export function ItemSizePriceStrip({
   const sellerCount = Math.trunc(safeFiniteNonNegative(stats?.sellerCount));
   const lowestEverPrice = safeFiniteNonNegative(priceHistory?.lowestEverPrice);
   const categorySlug = sanitizeSizePanelCategorySlug(context?.categoryPath);
+  // A deposit has no price drop to wait for (DOS/Rate#7223).
+  const isSavings = categorySlug === BANK_SAVINGS_CATEGORY_SLUG;
   const priceFormatOptions = {
     categorySlug,
     priceUnit: context?.priceUnit,
@@ -997,7 +1000,7 @@ export function ItemSizePriceStrip({
               )}
             </PriceStripRange>
           )}
-          {lowestEverPrice > 0 && (
+          {!isSavings && lowestEverPrice > 0 && (
             <Badge variant="success">
               {hasListingUnitSuffix(
                 effectiveCurrency,
@@ -1020,7 +1023,7 @@ export function ItemSizePriceStrip({
         </PriceStripRow>
       </PriceStripHeader>
       <PriceStripActions>
-        {minPrice > 0 && (
+        {!isSavings && minPrice > 0 && (
           <PriceWatchButton
             slug={product.slug}
             name={resolveSizePanelName(product, locale)}

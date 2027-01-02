@@ -1302,11 +1302,11 @@ async function main() {
   );
   assert.match(
     pdvSrc,
-    /\{isItemGroup && v\.stats\.minPrice > 0 && \(\s*<PriceWatchButton/
+    /\{isItemGroup && !isSavings && v\.stats\.minPrice > 0 && \(\s*<PriceWatchButton/
   );
   assert.match(
     pdvSrc,
-    /\{!isOrganization &&\s+!isItemGroup &&\s+heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/
+    /\{!isOrganization &&\s+!isItemGroup &&\s+!isSavings &&\s+heroStats\.minPrice > 0 && \(\s*<PriceWatchButton/
   );
   assert.doesNotMatch(
     pdvSrc,

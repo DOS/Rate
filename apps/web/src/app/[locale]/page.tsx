@@ -94,6 +94,7 @@ import LazyHeroSearchInspector from '@/components/home/LazyHeroSearchInspector';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import ProductCard from '@/components/product/ProductCard';
 import { saleStateOfMaster } from '@/lib/sale-state';
+import { isBankSavingsRow, savingsTermLabel } from '@/lib/savings-term';
 import {
   buildRadarIndex,
   getRadarSignal,
@@ -1981,6 +1982,9 @@ export default async function Home({
                           metadata: item.metadata,
                         })}
                         priceUnit={homePlaceSummary?.price_unit ?? null}
+                        {...(isBankSavingsRow(item)
+                          ? { savingsTerm: savingsTermLabel(item, locale) }
+                          : {})}
                         merchantCount={item.merchant_count || 0}
                         saleState={cardSaleState}
                         entityType={item.entity_type}
