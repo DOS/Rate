@@ -611,6 +611,20 @@ export async function captureRetailerOfferUrl(
           availability: matchingOutOfStock.availability,
         };
       }
+      const matchingAny = variantCriteria
+        ? offers.find(matchesCriteria)
+        : undefined;
+      if (matchingAny) {
+        return {
+          ...baseObs,
+          httpStatus: 200,
+          finalUrl: currentUrl,
+          status: 'no_structured_jsonld_price',
+          title: matchingAny.title ?? null,
+          priceVnd: matchingAny.priceVnd ?? null,
+          availability: matchingAny.availability ?? null,
+        };
+      }
 
       const inStock = inStockOffers[0];
       if (inStock) {
@@ -1894,6 +1908,24 @@ function selectPreferredCandidate(items, variantCriteria) {
       effectivePriceCashbackDetailCount,
       effectivePriceSavingsOrCashbackCount,
       effectivePriceBaseEstimateOnlyCount,
+      effectivePriceSavingsOrCashbackRatePct:
+        smartySummary.disclosures.mentionsCashbackOrEffectivePrice.applicable > 0
+          ? Math.round(
+              (effectivePriceSavingsOrCashbackCount /
+                smartySummary.disclosures.mentionsCashbackOrEffectivePrice
+                  .applicable) *
+                10_000
+            ) / 100
+          : null,
+      effectivePriceBaseEstimateOnlyRatePct:
+        smartySummary.disclosures.mentionsCashbackOrEffectivePrice.applicable > 0
+          ? Math.round(
+              (effectivePriceBaseEstimateOnlyCount /
+                smartySummary.disclosures.mentionsCashbackOrEffectivePrice
+                  .applicable) *
+                10_000
+            ) / 100
+          : null,
       effectivePriceErrorCount,
       mcpErrorCount,
       groundTruthCapturedCount,

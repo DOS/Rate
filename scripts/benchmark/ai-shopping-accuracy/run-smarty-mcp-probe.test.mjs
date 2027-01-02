@@ -1045,6 +1045,30 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
     </html>
   `;
 
+  const htmlRelatedInStockTargetNoAvail = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "Samsung Galaxy S24 FE",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 256GB",
+            "offers": {
+              "price": 29990000
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
   const mockFetch = async (url) => {
     if (url.includes('variant-512')) {
       return new Response(htmlDifferentVariant, { status: 200, headers: { 'Content-Type': 'text/html' } });
@@ -1063,6 +1087,9 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
     }
     if (url.includes('related-instock-target-oos')) {
       return new Response(htmlRelatedInStockTargetOos, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('related-instock-target-no-avail')) {
+      return new Response(htmlRelatedInStockTargetNoAvail, { status: 200, headers: { 'Content-Type': 'text/html' } });
     }
     return new Response(htmlUnnamedRelated, { status: 200, headers: { 'Content-Type': 'text/html' } });
   };
@@ -1100,6 +1127,7 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
       { id: 'c-only-unnamed', category: 'smartphones' },
       { id: 'c-match-second', category: 'smartphones' },
       { id: 'c-target-oos', category: 'smartphones' },
+      { id: 'c-target-no-avail', category: 'smartphones' },
     ],
     new Map([
       [
@@ -1151,6 +1179,13 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
           variantCriteria: criteria,
         },
       ],
+      [
+        'c-target-no-avail',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=related-instock-target-no-avail' }],
+          variantCriteria: criteria,
+        },
+      ],
     ]),
     { fetchImpl: mockFetch, delayMs: 0 }
   );
@@ -1185,6 +1220,12 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
   assert.equal(gtMap.get('c-target-oos').referencePriceVnd, null);
   assert.equal(gtMap.get('c-target-oos').observations[0].status, 'out_of_stock');
   assert.equal(gtMap.get('c-target-oos').observations[0].title, 'iPhone 16 Pro Max 256GB');
+
+  // Matching offer with missing availability is NOT masked by a preceding related in-stock offer
+  assert.equal(gtMap.get('c-target-no-avail').groundTruthStatus, 'pending_live_capture');
+  assert.equal(gtMap.get('c-target-no-avail').referencePriceVnd, null);
+  assert.equal(gtMap.get('c-target-no-avail').observations[0].status, 'no_structured_jsonld_price');
+  assert.equal(gtMap.get('c-target-no-avail').observations[0].title, 'iPhone 16 Pro Max 256GB');
 });
 
 test('calculate_effective_price runs on cashbackOrEffectivePrice expectation hits and falls back gracefully when unavailable or empty', async () => {
@@ -1368,6 +1409,8 @@ test('calculate_effective_price runs on cashbackOrEffectivePrice expectation hit
   assert.equal(res.coverage.effectivePriceCashbackDetailCount, 0);
   assert.equal(res.coverage.effectivePriceSavingsOrCashbackCount, 0);
   assert.equal(res.coverage.effectivePriceBaseEstimateOnlyCount, 1);
+  assert.equal(res.coverage.effectivePriceSavingsOrCashbackRatePct, 0);
+  assert.equal(res.coverage.effectivePriceBaseEstimateOnlyRatePct, 25);
   assert.equal(res.coverage.effectivePriceErrorCount, 1);
   assert.equal(res.coverage.mcpErrorCount, 1);
 
