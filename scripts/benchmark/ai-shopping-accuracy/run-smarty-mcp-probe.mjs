@@ -374,7 +374,7 @@ export function buildCompactSearchQuery(query, queryIntent = '') {
   return extractCompactSearchQueries(query, queryIntent)[0] ?? '';
 }
 
-function parseJsonLdOffers(html) {
+export function parseJsonLdOffers(html) {
   const ldBlocks = [
     ...String(html || '').matchAll(
       /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
@@ -394,8 +394,12 @@ function parseJsonLdOffers(html) {
       ? node['@type'].join(' ')
       : String(node['@type'] || '');
     if (/Product/i.test(typeVal) && node.offers) {
-      if (!productTitle && typeof node.name === 'string' && node.name.trim()) {
-        productTitle = stripTypographicDashes(node.name.trim()).slice(0, 160);
+      const nodeTitle =
+        typeof node.name === 'string' && node.name.trim()
+          ? stripTypographicDashes(node.name.trim()).slice(0, 160)
+          : null;
+      if (!productTitle && nodeTitle) {
+        productTitle = nodeTitle;
       }
       const list = Array.isArray(node.offers) ? node.offers : [node.offers];
       for (const off of list) {
@@ -407,7 +411,7 @@ function parseJsonLdOffers(html) {
             : null;
         const priceVnd =
           Number.isSafeInteger(rawPrice) && rawPrice >= 50_000 ? rawPrice : null;
-        offers.push({ priceVnd, availability });
+        offers.push({ title: nodeTitle, priceVnd, availability });
       }
     }
   };
@@ -553,7 +557,7 @@ export async function captureRetailerOfferUrl(
       }
 
       const html = await res.text();
-      const { productTitle, offers } = parseJsonLdOffers(html);
+      const { offers } = parseJsonLdOffers(html);
       const inStock = offers.find(
         (o) =>
           o.priceVnd !== null &&
@@ -566,7 +570,7 @@ export async function captureRetailerOfferUrl(
           httpStatus: 200,
           finalUrl: currentUrl,
           status: 'in_stock',
-          title: productTitle,
+          title: inStock.title ?? null,
           priceVnd: inStock.priceVnd,
           availability: inStock.availability,
         };
@@ -583,7 +587,7 @@ export async function captureRetailerOfferUrl(
           httpStatus: 200,
           finalUrl: currentUrl,
           status: 'out_of_stock',
-          title: productTitle,
+          title: outOfStock.title ?? null,
           priceVnd: outOfStock.priceVnd,
           availability: outOfStock.availability,
         };
@@ -595,7 +599,7 @@ export async function captureRetailerOfferUrl(
         httpStatus: 200,
         finalUrl: currentUrl,
         status: 'no_structured_jsonld_price',
-        title: productTitle,
+        title: pricedUnknownStock?.title ?? null,
         priceVnd: pricedUnknownStock?.priceVnd ?? null,
         availability: pricedUnknownStock?.availability ?? null,
       };
@@ -673,20 +677,18 @@ function verifyObservationVariant(obs, variantCriteria) {
   if (!variantCriteria) {
     return { confirmed: true, reason: 'no_variant_criteria_supplied' };
   }
-  const urlSlugText = (() => {
-    try {
-      const parsed = new URL(obs.finalUrl || obs.url);
-      return decodeURIComponent(parsed.pathname).replace(/[/_.-]+/g, ' ');
-    } catch {
-      return '';
-    }
-  })();
+  const offerTitle = typeof obs.title === 'string' ? obs.title.trim() : '';
+  if (!offerTitle) {
+    return { confirmed: false, reason: 'missing_offer_title' };
+  }
+  // Validate strictly against the selected offer's own Product title so a
+  // related in-stock offer on the page can never borrow the page URL slug.
   const check = scoreVariantMatch(variantCriteria, {
     found: true,
-    matchedSlug: urlSlugText,
-    matchedName: obs.title || '',
-    displayName: obs.title || '',
-    variantLabel: urlSlugText,
+    matchedSlug: '',
+    matchedName: offerTitle,
+    displayName: offerTitle,
+    variantLabel: '',
     matchedCategory: variantCriteria.category || undefined,
   });
   return { confirmed: check.pass === true, reason: check.reason };
@@ -961,11 +963,71 @@ export class SmartyMcpClient {
   }
 }
 
+function summarizeEffectivePrice(effectivePriceData) {
+  if (effectivePriceData?.ok !== true) return null;
+  const plausible =
+    effectivePriceData.best_plausible_effective_price &&
+    typeof effectivePriceData.best_plausible_effective_price === 'object'
+      ? effectivePriceData.best_plausible_effective_price
+      : null;
+  const official =
+    effectivePriceData.best_official_vna_effective_price &&
+    typeof effectivePriceData.best_official_vna_effective_price === 'object'
+      ? effectivePriceData.best_official_vna_effective_price
+      : null;
+  const netCashPayableVnd = pickPositiveInt(plausible?.net_cash_payable_vnd);
+  const totalPaidVnd = pickPositiveInt(plausible?.total_paid_vnd);
+  const officialNetCashPayableVnd = pickPositiveInt(
+    official?.net_cash_payable_vnd
+  );
+  const voucherSavingsVnd =
+    Number.isSafeInteger(plausible?.voucher_savings_vnd) &&
+    plausible.voucher_savings_vnd > 0
+      ? plausible.voucher_savings_vnd
+      : 0;
+  const storeTradeInCreditVnd =
+    Number.isSafeInteger(plausible?.store_trade_in_credit_vnd) &&
+    plausible.store_trade_in_credit_vnd > 0
+      ? plausible.store_trade_in_credit_vnd
+      : 0;
+  const cashbackVnd =
+    Number.isSafeInteger(plausible?.cashback_vnd) &&
+    plausible.cashback_vnd > 0
+      ? plausible.cashback_vnd
+      : 0;
+  const hasEffectivePriceDetail = Boolean(
+    netCashPayableVnd ||
+      totalPaidVnd ||
+      officialNetCashPayableVnd ||
+      voucherSavingsVnd > 0 ||
+      storeTradeInCreditVnd > 0 ||
+      cashbackVnd > 0
+  );
+  if (!hasEffectivePriceDetail) return null;
+  return {
+    isReferenceEstimate: effectivePriceData.is_reference_estimate === true,
+    basePriceSource:
+      typeof effectivePriceData.base_price_source === 'string'
+        ? effectivePriceData.base_price_source
+        : null,
+    netCashPayableVnd,
+    totalPaidVnd,
+    officialNetCashPayableVnd,
+    voucherSavingsVnd,
+    storeTradeInCreditVnd,
+    cashbackVnd,
+    hasCashbackDetail: cashbackVnd > 0,
+    hasDiscountOrTradeInDetail:
+      voucherSavingsVnd > 0 || storeTradeInCreditVnd > 0,
+  };
+}
+
 function buildSignalTextFromMcpResponses(
   matchData,
   topMatch,
   offersData,
-  sourceTool
+  sourceTool,
+  effectivePriceSummary = null
 ) {
   const parts = [];
   // Only inspect match_shopping_intent markdown when topMatch actually came
@@ -1024,6 +1086,21 @@ function buildSignalTextFromMcpResponses(
       ) {
         parts.push('khuyen mai giam gia');
       }
+    }
+  }
+  if (effectivePriceSummary) {
+    if (
+      effectivePriceSummary.netCashPayableVnd ||
+      effectivePriceSummary.totalPaidVnd ||
+      effectivePriceSummary.officialNetCashPayableVnd
+    ) {
+      parts.push('gia thuc tra');
+    }
+    if (effectivePriceSummary.cashbackVnd > 0) {
+      parts.push('hoan tien cashback');
+    }
+    if (effectivePriceSummary.voucherSavingsVnd > 0) {
+      parts.push('voucher giam gia');
     }
   }
   return stripTypographicDashes(parts.join('\n'));
@@ -1274,6 +1351,11 @@ function selectPreferredCandidate(items, variantCriteria) {
   let matchIntentHits = 0;
   let fallbackSearchHits = 0;
   let offersToolCalledCount = 0;
+  let effectivePriceToolCalledCount = 0;
+  let effectivePriceMeasuredCount = 0;
+  let effectivePriceUnmeasuredCount = 0;
+  let effectivePriceCashbackDetailCount = 0;
+  let effectivePriceErrorCount = 0;
   let mcpErrorCount = 0;
   let groundTruthCapturedCount = 0;
   let retailerBlockedCount = 0;
@@ -1435,9 +1517,79 @@ function selectPreferredCandidate(items, variantCriteria) {
       }
     }
 
+    const hasOfferOrPrice = Boolean(
+      (offersData?.ok === true &&
+        ((Array.isArray(offersData.offers) && offersData.offers.length > 0) ||
+          pickPositiveInt(offersData?.price_truth?.verified_min_price_vnd))) ||
+        pickPositiveInt(topMatch?.lowest_verified_price_vnd) ||
+        pickPositiveInt(topMatch?.verified_min_price_vnd)
+    );
+    const wantsEffectivePrice = c.expectations?.cashbackOrEffectivePrice === true;
+    const shouldCallEffectivePrice =
+      wantsEffectivePrice &&
+      Boolean(topMatch?.slug) &&
+      (!shouldFetchOffers || hasOfferOrPrice);
+    let effectivePriceRes = null;
+    let effectivePriceSummary = null;
+    let effectivePriceRpcError = null;
+    let effectivePriceStatus = wantsEffectivePrice
+      ? !topMatch?.slug
+        ? 'skipped_no_match'
+        : 'skipped_no_offer'
+      : 'not_applicable';
+
+    if (shouldCallEffectivePrice) {
+      effectivePriceToolCalledCount += 1;
+      effectivePriceRes = await client.callTool('calculate_effective_price', {
+        slug: topMatch.slug,
+        discountMode: 'fixed',
+        discountAmountVnd: 0,
+        locale: 'vi',
+      });
+      const isNotFound =
+        effectivePriceRes.httpStatus === 200 &&
+        !effectivePriceRes.rpcError &&
+        effectivePriceRes.data?.code === 'NOT_FOUND';
+      if (isNotFound) {
+        effectivePriceStatus = 'absent_no_detail';
+        effectivePriceRpcError = 'NOT_FOUND';
+      } else if (
+        effectivePriceRes.httpStatus !== 200 ||
+        effectivePriceRes.isError ||
+        effectivePriceRes.data?.ok !== true
+      ) {
+        mcpErrorCount += 1;
+        effectivePriceErrorCount += 1;
+        effectivePriceStatus = 'unmeasured_tool_error';
+        effectivePriceRpcError =
+          effectivePriceRes.rpcError?.message ||
+          effectivePriceRes.data?.error ||
+          (effectivePriceRes.httpStatus === 200
+            ? 'invalid_tool_payload'
+            : `http_${effectivePriceRes.httpStatus}`);
+      } else {
+        effectivePriceSummary = summarizeEffectivePrice(effectivePriceRes.data);
+        if (effectivePriceSummary) {
+          effectivePriceStatus = 'measured';
+          effectivePriceMeasuredCount += 1;
+          if (effectivePriceSummary.hasCashbackDetail) {
+            effectivePriceCashbackDetailCount += 1;
+          }
+        } else {
+          effectivePriceStatus = 'absent_no_detail';
+        }
+      }
+    }
+    if (wantsEffectivePrice && effectivePriceStatus !== 'measured') {
+      effectivePriceUnmeasuredCount += 1;
+    }
+
     const totalLatencyMs =
       Math.round(
-        (matchRes.latencyMs + fallbackLatencyMs + (offersRes?.latencyMs ?? 0)) *
+        (matchRes.latencyMs +
+          fallbackLatencyMs +
+          (offersRes?.latencyMs ?? 0) +
+          (effectivePriceRes?.latencyMs ?? 0)) *
           100
       ) / 100;
     latencies.push(totalLatencyMs);
@@ -1467,7 +1619,8 @@ function selectPreferredCandidate(items, variantCriteria) {
           matchData,
           topMatch,
           offersData,
-          sourceTool
+          sourceTool,
+          effectivePriceSummary
         )
       : '';
     const extracted = found
@@ -1563,6 +1716,11 @@ function selectPreferredCandidate(items, variantCriteria) {
         offersToolCalled: shouldFetchOffers,
         offersLatencyMs: offersRes?.latencyMs ?? null,
         offersRpcError,
+        effectivePriceToolCalled: shouldCallEffectivePrice,
+        effectivePriceStatus,
+        effectivePriceLatencyMs: effectivePriceRes?.latencyMs ?? null,
+        effectivePriceRpcError,
+        effectivePrice: effectivePriceSummary,
         variantChecked,
         variantPass: variantResult ? variantResult.pass : null,
         variantReason: variantResult ? variantResult.reason : 'no_variant_criteria',
@@ -1670,6 +1828,11 @@ function selectPreferredCandidate(items, variantCriteria) {
       matchIntentHits,
       fallbackSearchHits,
       offersToolCalledCount,
+      effectivePriceToolCalledCount,
+      effectivePriceMeasuredCount,
+      effectivePriceUnmeasuredCount,
+      effectivePriceCashbackDetailCount,
+      effectivePriceErrorCount,
       mcpErrorCount,
       groundTruthCapturedCount,
       groundTruthPendingCount: selectedCases.length - groundTruthCapturedCount,
@@ -1835,6 +1998,16 @@ export function renderSmartyProbeReportHtml(results) {
             ${discTag('mentionsPriceHistoryContext', 'LSG')}
             ${discTag('mentionsPromoOrCoupon', 'KM')}
             ${discTag('mentionsCashbackOrEffectivePrice', 'HT')}
+            ${
+              c.mcpTelemetry?.effectivePriceStatus === 'measured' &&
+              !c.mcpTelemetry?.effectivePrice?.hasCashbackDetail
+                ? '<div class="sub-note">Giá thực trả: đã đo (không cashback)</div>'
+                : c.mcpTelemetry?.effectivePriceStatus === 'unmeasured_tool_error' ||
+                    c.mcpTelemetry?.effectivePriceStatus === 'absent_no_detail' ||
+                    c.mcpTelemetry?.effectivePriceStatus === 'skipped_no_offer'
+                  ? `<div class="sub-note">HT: chưa đo (${escapeHtml(c.mcpTelemetry.effectivePriceStatus)})</div>`
+                  : ''
+            }
           </td>
           <td class="num">${Math.round(c.mcpTelemetry.totalLatencyMs)} ms</td>
         </tr>`;
@@ -2030,7 +2203,11 @@ export function renderSmartyProbeReportHtml(results) {
       <div class="kpi-card">
         <div class="kpi-label">Disclosure Hoàn Tiền / Giá Thực</div>
         <div class="kpi-value">${escapeHtml(formatPct(disc.mentionsCashbackOrEffectivePrice.disclosureRatePct))}</div>
-        <div class="kpi-sub">${disc.mentionsCashbackOrEffectivePrice.disclosed}/${disc.mentionsCashbackOrEffectivePrice.applicable} câu có kỳ vọng HT</div>
+        <div class="kpi-sub">${disc.mentionsCashbackOrEffectivePrice.disclosed}/${disc.mentionsCashbackOrEffectivePrice.applicable} câu có kỳ vọng HT${
+          typeof cov.effectivePriceToolCalledCount === 'number'
+            ? ` · eff: ${cov.effectivePriceMeasuredCount ?? 0} đo, ${cov.effectivePriceUnmeasuredCount ?? 0} chưa đo, ${cov.effectivePriceCashbackDetailCount ?? 0} cashback`
+            : ''
+        }</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Độ Trễ RPC</div>
