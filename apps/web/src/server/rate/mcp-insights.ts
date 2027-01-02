@@ -67,7 +67,11 @@ import {
   expertScore10ToStars5,
   roundScore,
 } from '@/lib/rating-display';
-import { extractWriterReviewPoints } from '@/lib/review-display';
+import {
+  extractWriterReviewPoints,
+  resolveReviewWrittenAt,
+  sanitizeReviewTimestamp,
+} from '@/lib/review-display';
 import {
   evaluateReviewTrustAssessment,
   toSafeNonNegativeVoteCount,
@@ -3585,8 +3589,9 @@ export function selectVerifiedReviewHighlights(
     ) {
       latestReviewIso = freshestReviewIso;
     }
-    const createdMs = createdIso
-      ? (parseValidIsoTimestampMs(createdIso) ?? 0)
+    const writtenIso = resolveValidIsoTimestamp(resolveReviewWrittenAt(entry));
+    const createdMs = writtenIso
+      ? (parseValidIsoTimestampMs(writtenIso) ?? 0)
       : 0;
     const storedWeight = toSafeFiniteNumberOrNull(
       safeGetOwn(entry, 'helpfulness_weight')
@@ -3626,7 +3631,7 @@ export function selectVerifiedReviewHighlights(
         writer_pros: writerPros,
         writer_cons: writerCons,
         variation: rawVariation || null,
-        created_at: createdIso,
+        created_at: writtenIso,
         canonical_citation_url: reviewAnchorUrl,
       },
       verifiedRank: explicitlyVerified ? 1 : 0,
@@ -3724,13 +3729,13 @@ const VALID_HIGHLIGHT_FLAG_CATEGORIES = new Set<ReviewFlagCategory>([
 ]);
 
 const HIGHLIGHT_LISTING_ANALYZED_REVIEW_SELECT =
-  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+  'id, rating_star, rating_exact, comment, variation, created_at, platform_created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
 const HIGHLIGHT_LISTING_EXPERT_REVIEW_SELECT =
-  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+  'id, rating_star, rating_exact, comment, variation, created_at, platform_created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, products!inner(cluster_id), review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
 const HIGHLIGHT_ITEM_DIRECT_ANALYZED_REVIEW_SELECT =
-  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+  'id, rating_star, rating_exact, comment, variation, created_at, platform_created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags!inner(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
 const HIGHLIGHT_ITEM_DIRECT_EXPERT_REVIEW_SELECT =
-  'id, rating_star, rating_exact, comment, variation, created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
+  'id, rating_star, rating_exact, comment, variation, created_at, platform_created_at, edited_at, origin, reviewer_type, is_verified_buyer, upvotes, downvotes, report_count, helpfulness_weight, verdict, review_flags(verdict, fake_probability, flag_category, include_in_rating, signals), review_points(kind, criterion_key, body, method)';
 
 const EMPTY_REVIEW_HIGHLIGHTS_RESULT: SelectVerifiedReviewHighlightsResult =
   Object.freeze({
@@ -4226,6 +4231,9 @@ function mapRawHighlightReviewRowToItem(
     comment,
     variation,
     created_at: createdAt,
+    platform_created_at:
+      sanitizeReviewTimestamp(safeGetOwn(rawRow, 'platform_created_at')) ??
+      undefined,
     edited_at: editedAt,
     seller_reply: null,
     seller_reply_at: null,

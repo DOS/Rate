@@ -7166,6 +7166,7 @@ export async function getMerchantProfileBase(
             includeInRating,
           });
     const prod = prodById.get(r.product_id);
+    const platformCreatedAt = sanitizeReviewTimestamp(r.platform_created_at);
 
     const item: MerchantProfileDetail['recent_reviews'][number] = {
       id: r.id,
@@ -7181,6 +7182,9 @@ export async function getMerchantProfileBase(
       comment: r.comment || '',
       variation: r.variation || null,
       created_at: r.created_at,
+      ...(platformCreatedAt ? { platform_created_at: platformCreatedAt } : {}),
+      origin:
+        r.origin === 'community' || r.origin === 'crawl' ? r.origin : null,
       reviewer_type: r.reviewer_type === 'expert' ? 'expert' : 'user',
       upvotes,
       downvotes,

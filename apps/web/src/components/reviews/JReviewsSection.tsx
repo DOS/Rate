@@ -86,6 +86,7 @@ import {
   sponsorshipBadgeKey,
   submitErrorKey,
   type ReviewBadgeKind,
+  resolveReviewWrittenAt,
 } from '@/lib/review-display';
 import AnalyzerText, { analyzerText } from './AnalyzerText';
 import ProductPointsBlock from './ProductPointsBlock';
@@ -5999,9 +6000,7 @@ export default function JReviewsSection({
             const useV2Editor =
               hasRatingCriteria(cleanReviewCategorySlug) ||
               rev.criteria_version != null;
-            const createdAtIso =
-              sanitizeReviewTimestamp(rev.platform_created_at) ??
-              sanitizeReviewTimestamp(rev.created_at);
+            const createdAtIso = resolveReviewWrittenAt(rev);
             const createdAtDate = createdAtIso
               ? formatDate(createdAtIso, locale, {
                   timeZone: 'Asia/Ho_Chi_Minh',
