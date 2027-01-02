@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import {
+  linkSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -1422,6 +1423,26 @@ test('--out-md and --out-json reject conflicts, identical paths, missing values,
     );
     assert.equal(sameAbs.ok, false);
     assert.match(sameAbs.error, /distinct paths/);
+
+    // Case-insensitive collision rejected (protects macOS/Windows filesystems)
+    const sameCase = parseCliArgs(
+      ['--out-md', 'dir/Out.txt', '--out-json', 'dir/out.txt'],
+      { cwd: root }
+    );
+    assert.equal(sameCase.ok, false);
+    assert.match(sameCase.error, /distinct paths/);
+
+    // Hardlink alias to the same existing inode rejected
+    const hardOrig = join(root, 'hard-orig.md');
+    const hardAlias = join(root, 'hard-alias.json');
+    writeFileSync(hardOrig, 'orig', 'utf8');
+    linkSync(hardOrig, hardAlias);
+    const sameInode = parseCliArgs(
+      ['--out-md', 'hard-orig.md', '--out-json', 'hard-alias.json'],
+      { cwd: root }
+    );
+    assert.equal(sameInode.ok, false);
+    assert.match(sameInode.error, /distinct paths/);
 
     // Missing value rejected
     assert.equal(parseCliArgs(['--out-md'], { cwd: root }).ok, false);

@@ -383,6 +383,19 @@ export function resolveSafeOutputPath(
   }
 }
 
+function targetsSameFile(pathA, pathB) {
+  if (pathA === pathB || pathA.toLowerCase() === pathB.toLowerCase()) {
+    return true;
+  }
+  try {
+    const statA = lstatSync(pathA);
+    const statB = lstatSync(pathB);
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
 function validateOutputOptions(
   { out, outMd, outJson },
   cwd,
@@ -426,7 +439,7 @@ function validateOutputOptions(
     outJsonPath = checkedJson.path;
   }
 
-  if (outMdPath && outJsonPath && outMdPath === outJsonPath) {
+  if (outMdPath && outJsonPath && targetsSameFile(outMdPath, outJsonPath)) {
     return {
       ok: false,
       exitCode: 2,
