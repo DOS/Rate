@@ -962,6 +962,89 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
     </html>
   `;
 
+  const htmlRelatedFirstInStockSecond = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 512GB",
+            "offers": {
+              "price": 35990000,
+              "availability": "https://schema.org/InStock"
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 256GB",
+            "offers": {
+              "price": 29990000,
+              "availability": "https://schema.org/InStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlRelatedInStockTargetOos = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "Samsung Galaxy S24 FE",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          },
+          {
+            "@type": "Product",
+            "name": "iPhone 16 Pro Max 256GB",
+            "offers": {
+              "price": 29990000,
+              "availability": "https://schema.org/OutOfStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlOnlyUnrelatedInStock = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "name": "Samsung Galaxy S24 FE",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
+  const htmlOnlyUnnamedInStock = `
+    <html>
+      <script type="application/ld+json">
+        [
+          {
+            "@type": "Product",
+            "offers": {
+              "price": 12990000,
+              "availability": "https://schema.org/InStock"
+            }
+          }
+        ]
+      </script>
+    </html>
+  `;
+
   const mockFetch = async (url) => {
     if (url.includes('variant-512')) {
       return new Response(htmlDifferentVariant, { status: 200, headers: { 'Content-Type': 'text/html' } });
@@ -969,8 +1052,37 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
     if (url.includes('unrelated-model')) {
       return new Response(htmlUnrelatedModel, { status: 200, headers: { 'Content-Type': 'text/html' } });
     }
+    if (url.includes('only-unrelated-instock')) {
+      return new Response(htmlOnlyUnrelatedInStock, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('only-unnamed-instock')) {
+      return new Response(htmlOnlyUnnamedInStock, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('related-first-match-second')) {
+      return new Response(htmlRelatedFirstInStockSecond, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (url.includes('related-instock-target-oos')) {
+      return new Response(htmlRelatedInStockTargetOos, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
     return new Response(htmlUnnamedRelated, { status: 200, headers: { 'Content-Type': 'text/html' } });
   };
+
+  // Direct captureRetailerOfferUrl (no variantCriteria) still stamps the selected offer's own title
+  const direct512 = await captureRetailerOfferUrl(
+    'fptshop',
+    'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=variant-512',
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(direct512.status, 'in_stock');
+  assert.equal(direct512.title, 'iPhone 16 Pro Max 512GB');
+
+  const directUnnamed = await captureRetailerOfferUrl(
+    'fptshop',
+    'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=unnamed',
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(directUnnamed.status, 'in_stock');
+  assert.equal(directUnnamed.title, null);
 
   const criteria = {
     category: 'smartphones',
@@ -984,6 +1096,10 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
       { id: 'c-512', category: 'smartphones' },
       { id: 'c-unrelated', category: 'smartphones' },
       { id: 'c-unnamed', category: 'smartphones' },
+      { id: 'c-only-unrelated', category: 'smartphones' },
+      { id: 'c-only-unnamed', category: 'smartphones' },
+      { id: 'c-match-second', category: 'smartphones' },
+      { id: 'c-target-oos', category: 'smartphones' },
     ],
     new Map([
       [
@@ -1007,27 +1123,68 @@ test('multi-Product JSON-LD scopes titles per Product and never misattributes re
           variantCriteria: criteria,
         },
       ],
+      [
+        'c-only-unrelated',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=only-unrelated-instock' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-only-unnamed',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=only-unnamed-instock' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-match-second',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=related-first-match-second' }],
+          variantCriteria: criteria,
+        },
+      ],
+      [
+        'c-target-oos',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max-256gb?case=related-instock-target-oos' }],
+          variantCriteria: criteria,
+        },
+      ],
     ]),
     { fetchImpl: mockFetch, delayMs: 0 }
   );
 
-  // Related 512GB offer keeps its own title and fails forbidden token check
-  assert.equal(gtMap.get('c-512').groundTruthStatus, 'variant_unconfirmed');
-  assert.equal(gtMap.get('c-512').referencePriceVnd, null);
-  assert.equal(gtMap.get('c-512').observations[0].title, 'iPhone 16 Pro Max 512GB');
-  assert.equal(gtMap.get('c-512').observations[0].variantReason, 'forbidden_token_matched');
+  // Target OOS 256GB is accurately preserved instead of misattributing related 512GB/Samsung/unnamed offers
+  for (const id of ['c-512', 'c-unrelated', 'c-unnamed']) {
+    assert.equal(gtMap.get(id).groundTruthStatus, 'pending_live_capture');
+    assert.equal(gtMap.get(id).referencePriceVnd, null);
+    assert.equal(gtMap.get(id).observations[0].status, 'out_of_stock');
+    assert.equal(gtMap.get(id).observations[0].title, 'iPhone 16 Pro Max 256GB');
+  }
 
-  // Related Samsung model cannot borrow the iphone-16-pro-max-256gb URL slug
-  assert.equal(gtMap.get('c-unrelated').groundTruthStatus, 'variant_unconfirmed');
-  assert.equal(gtMap.get('c-unrelated').referencePriceVnd, null);
-  assert.equal(gtMap.get('c-unrelated').observations[0].title, 'Samsung Galaxy S24 FE');
-  assert.equal(gtMap.get('c-unrelated').observations[0].variantReason, 'wrong_model');
+  // Only-unrelated Samsung offer cannot borrow the iphone-16-pro-max-256gb URL slug
+  assert.equal(gtMap.get('c-only-unrelated').groundTruthStatus, 'variant_unconfirmed');
+  assert.equal(gtMap.get('c-only-unrelated').referencePriceVnd, null);
+  assert.equal(gtMap.get('c-only-unrelated').observations[0].title, 'Samsung Galaxy S24 FE');
+  assert.equal(gtMap.get('c-only-unrelated').observations[0].variantReason, 'wrong_model');
 
-  // Unnamed related offer never borrows the main product's title or URL slug
-  assert.equal(gtMap.get('c-unnamed').groundTruthStatus, 'variant_unconfirmed');
-  assert.equal(gtMap.get('c-unnamed').referencePriceVnd, null);
-  assert.equal(gtMap.get('c-unnamed').observations[0].title, null);
-  assert.equal(gtMap.get('c-unnamed').observations[0].variantReason, 'missing_offer_title');
+  // Only-unnamed offer cannot borrow the URL slug
+  assert.equal(gtMap.get('c-only-unnamed').groundTruthStatus, 'variant_unconfirmed');
+  assert.equal(gtMap.get('c-only-unnamed').referencePriceVnd, null);
+  assert.equal(gtMap.get('c-only-unnamed').observations[0].title, null);
+  assert.equal(gtMap.get('c-only-unnamed').observations[0].variantReason, 'missing_offer_title');
+
+  // Matching in-stock offer listed after a related in-stock offer is selected and captured
+  assert.equal(gtMap.get('c-match-second').groundTruthStatus, 'captured');
+  assert.equal(gtMap.get('c-match-second').referencePriceVnd, 29_990_000);
+  assert.equal(gtMap.get('c-match-second').observations[0].title, 'iPhone 16 Pro Max 256GB');
+
+  // Matching out-of-stock offer is NOT masked by a preceding related in-stock offer
+  assert.equal(gtMap.get('c-target-oos').groundTruthStatus, 'pending_live_capture');
+  assert.equal(gtMap.get('c-target-oos').referencePriceVnd, null);
+  assert.equal(gtMap.get('c-target-oos').observations[0].status, 'out_of_stock');
+  assert.equal(gtMap.get('c-target-oos').observations[0].title, 'iPhone 16 Pro Max 256GB');
 });
 
 test('calculate_effective_price runs on cashbackOrEffectivePrice expectation hits and falls back gracefully when unavailable or empty', async () => {
@@ -1209,6 +1366,8 @@ test('calculate_effective_price runs on cashbackOrEffectivePrice expectation hit
   assert.equal(res.coverage.effectivePriceMeasuredCount, 1);
   assert.equal(res.coverage.effectivePriceUnmeasuredCount, 3);
   assert.equal(res.coverage.effectivePriceCashbackDetailCount, 0);
+  assert.equal(res.coverage.effectivePriceSavingsOrCashbackCount, 0);
+  assert.equal(res.coverage.effectivePriceBaseEstimateOnlyCount, 1);
   assert.equal(res.coverage.effectivePriceErrorCount, 1);
   assert.equal(res.coverage.mcpErrorCount, 1);
 
@@ -1238,7 +1397,7 @@ test('calculate_effective_price runs on cashbackOrEffectivePrice expectation hit
   assert.equal(nf.candidateOutput.mentionsCashbackOrEffectivePrice, false);
 
   const html = renderSmartyProbeReportHtml(res);
-  assert.ok(html.includes('eff: 1 đo, 3 chưa đo, 0 cashback'));
+  assert.ok(html.includes('gồm ước tính giá gốc 0đ giảm: 1; có giảm/cashback thực: 0; chưa đo: 3; cashback: 0'));
   assert.ok(html.includes('Giá thực trả: đã đo (không cashback)'));
   assert.ok(html.includes('HT: chưa đo (unmeasured_tool_error)'));
   assert.equal(/[\u2013\u2014]|&(?:m|n)dash;/i.test(html), false);

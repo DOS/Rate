@@ -433,7 +433,12 @@ export function parseJsonLdOffers(html) {
 export async function captureRetailerOfferUrl(
   retailer,
   offerUrl,
-  { fetchImpl = globalThis.fetch, timeoutMs = 12_000, maxRedirects = 3 } = {}
+  {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 12_000,
+    maxRedirects = 3,
+    variantCriteria = null,
+  } = {}
 ) {
   const capturedAt = new Date().toISOString();
   const baseObs = {
@@ -558,12 +563,56 @@ export async function captureRetailerOfferUrl(
 
       const html = await res.text();
       const { offers } = parseJsonLdOffers(html);
-      const inStock = offers.find(
+      const matchesCriteria = (o) =>
+        variantCriteria
+          ? verifyObservationVariant({ title: o.title }, variantCriteria)
+              .confirmed === true
+          : true;
+      const inStockOffers = offers.filter(
         (o) =>
           o.priceVnd !== null &&
           typeof o.availability === 'string' &&
           /\bInStock\b/i.test(o.availability)
       );
+      const outOfStockOffers = offers.filter(
+        (o) =>
+          typeof o.availability === 'string' &&
+          /\b(?:OutOfStock|SoldOut|Discontinued)\b/i.test(o.availability)
+      );
+      const matchingInStock = variantCriteria
+        ? inStockOffers.find(matchesCriteria)
+        : undefined;
+      const matchingOutOfStock = variantCriteria
+        ? outOfStockOffers.find(matchesCriteria)
+        : undefined;
+
+      // Prefer the matching Product's own offer when variantCriteria is supplied
+      // so a preceding related in-stock item never masks either an in-stock or
+      // out-of-stock target Product.
+      if (matchingInStock) {
+        return {
+          ...baseObs,
+          httpStatus: 200,
+          finalUrl: currentUrl,
+          status: 'in_stock',
+          title: matchingInStock.title ?? null,
+          priceVnd: matchingInStock.priceVnd,
+          availability: matchingInStock.availability,
+        };
+      }
+      if (matchingOutOfStock) {
+        return {
+          ...baseObs,
+          httpStatus: 200,
+          finalUrl: currentUrl,
+          status: 'out_of_stock',
+          title: matchingOutOfStock.title ?? null,
+          priceVnd: matchingOutOfStock.priceVnd,
+          availability: matchingOutOfStock.availability,
+        };
+      }
+
+      const inStock = inStockOffers[0];
       if (inStock) {
         return {
           ...baseObs,
@@ -576,11 +625,7 @@ export async function captureRetailerOfferUrl(
         };
       }
 
-      const outOfStock = offers.find(
-        (o) =>
-          typeof o.availability === 'string' &&
-          /\b(?:OutOfStock|SoldOut|Discontinued)\b/i.test(o.availability)
-      );
+      const outOfStock = outOfStockOffers[0];
       if (outOfStock) {
         return {
           ...baseObs,
@@ -593,7 +638,11 @@ export async function captureRetailerOfferUrl(
         };
       }
 
-      const pricedUnknownStock = offers.find((o) => o.priceVnd !== null);
+      const pricedUnknownOffers = offers.filter((o) => o.priceVnd !== null);
+      const pricedUnknownStock =
+        (variantCriteria
+          ? pricedUnknownOffers.find(matchesCriteria)
+          : undefined) ?? pricedUnknownOffers[0];
       return {
         ...baseObs,
         httpStatus: 200,
@@ -733,6 +782,7 @@ export async function captureIndependentGroundTruthForCases(
       }
       const obs = await captureRetailerOfferUrl(target.retailer, target.url, {
         fetchImpl,
+        variantCriteria,
       });
       if (obs.status === 'in_stock') {
         const vCheck = verifyObservationVariant(obs, variantCriteria);
@@ -1355,6 +1405,8 @@ function selectPreferredCandidate(items, variantCriteria) {
   let effectivePriceMeasuredCount = 0;
   let effectivePriceUnmeasuredCount = 0;
   let effectivePriceCashbackDetailCount = 0;
+  let effectivePriceSavingsOrCashbackCount = 0;
+  let effectivePriceBaseEstimateOnlyCount = 0;
   let effectivePriceErrorCount = 0;
   let mcpErrorCount = 0;
   let groundTruthCapturedCount = 0;
@@ -1574,6 +1626,14 @@ function selectPreferredCandidate(items, variantCriteria) {
           effectivePriceMeasuredCount += 1;
           if (effectivePriceSummary.hasCashbackDetail) {
             effectivePriceCashbackDetailCount += 1;
+          }
+          if (
+            effectivePriceSummary.hasCashbackDetail ||
+            effectivePriceSummary.hasDiscountOrTradeInDetail
+          ) {
+            effectivePriceSavingsOrCashbackCount += 1;
+          } else {
+            effectivePriceBaseEstimateOnlyCount += 1;
           }
         } else {
           effectivePriceStatus = 'absent_no_detail';
@@ -1832,6 +1892,8 @@ function selectPreferredCandidate(items, variantCriteria) {
       effectivePriceMeasuredCount,
       effectivePriceUnmeasuredCount,
       effectivePriceCashbackDetailCount,
+      effectivePriceSavingsOrCashbackCount,
+      effectivePriceBaseEstimateOnlyCount,
       effectivePriceErrorCount,
       mcpErrorCount,
       groundTruthCapturedCount,
@@ -2205,7 +2267,7 @@ export function renderSmartyProbeReportHtml(results) {
         <div class="kpi-value">${escapeHtml(formatPct(disc.mentionsCashbackOrEffectivePrice.disclosureRatePct))}</div>
         <div class="kpi-sub">${disc.mentionsCashbackOrEffectivePrice.disclosed}/${disc.mentionsCashbackOrEffectivePrice.applicable} câu có kỳ vọng HT${
           typeof cov.effectivePriceToolCalledCount === 'number'
-            ? ` · eff: ${cov.effectivePriceMeasuredCount ?? 0} đo, ${cov.effectivePriceUnmeasuredCount ?? 0} chưa đo, ${cov.effectivePriceCashbackDetailCount ?? 0} cashback`
+            ? ` (gồm ước tính giá gốc 0đ giảm: ${cov.effectivePriceBaseEstimateOnlyCount ?? 0}; có giảm/cashback thực: ${cov.effectivePriceSavingsOrCashbackCount ?? 0}; chưa đo: ${cov.effectivePriceUnmeasuredCount ?? 0}; cashback: ${cov.effectivePriceCashbackDetailCount ?? 0})`
             : ''
         }</div>
       </div>
