@@ -874,7 +874,7 @@ const SMARTY_CONTRAST_SPLIT_NFC_CAPTURE_RE = new RegExp(
 // Negation triggers matched on NFC lowercase so Vietnamese "nó"/"nở"/"nợ" never
 // collapse into English "no".
 const CONDITION_NEG_TRIGGER_NFC_RE =
-  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua|chẳng|chang)\s+(?:hề\s+|he\s+)?(?:phải|bán|có|áp\s+dụng|nên|muốn(?:\s+mua)?|mua|dùng|tính|là|lấy|báo|nhầm|bao\s+gồm|nhận|từng|bị|qua|phai|ban|co|ap\s+dung|nen|muon(?:\s+mua)?|mua|dung|tinh|la|lay|bao|nham|bao\s+gom|nhan|tung|bi)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:đừng|dung|tránh|cẩn\s+thận|lưu\s+ý\s+tránh|nói\s+không\s+với|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:apply\s+to|include|cover|want|buy)|not\s+(?:applicable\s+to|valid\s+for)|(?:is|are|was|were|has|have|had)n['’]t|not|never|avoid|beware|excludes?|excluded|excluding|without|no)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua|chẳng|chang)\s+(?:hề\s+|he\s+)?(?:phải|bán|có|áp\s+dụng|nên|muốn(?:\s+mua)?|mua|dùng|tính|là|lấy|báo|nhầm|bao\s+gồm|nhận|từng|bị|qua|phai|ban|co|ap\s+dung|nen|muon(?:\s+mua)?|mua|dung|tinh|la|lay|bao|nham|bao\s+gom|nhan|tung|bi)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:đừng|dung|tránh|cẩn\s+thận|lưu\s+ý\s+tránh|nói\s+không\s+với|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:apply\s+to|include|cover|want|buy)|not\s+(?:applicable\s+to|valid\s+for)|(?:is|are|was|were|has|have|had)n['’]t|neither|not|never|avoid|beware|excludes?|excluded|excluding|without|no)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Tokens permitted between a negation trigger and a condition match inside a
 // comma-separated list (e.g. "không phải hàng cũ, likenew hay trưng bày" or
@@ -940,6 +940,7 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'hay',
   'hoac',
   'va',
+  'cua',
   'cung',
   'cho',
   'nham',
@@ -984,7 +985,7 @@ const CONDITION_BRIDGE_PHRASES_RE =
   /\b(?:doi\s+bao\s+hanh|(?:hang|may)\s+doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
 
 const CONDITION_TYPE_NEG_TRIGGER_ASCII_RE =
-  /^(?:(?:khong|chua|chang)\s+(?:he\s+)?(?:phai|ban|tinh|lay|bao|nham|mua|nen)|dung|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|avoid|beware|not|never|excludes?|excluded|excluding)$/;
+  /^(?:(?:khong|chua|chang)\s+(?:he\s+)?(?:phai|ban|tinh|lay|bao|nham|mua|nen)|dung|tranh|can\s+than|luu\s+y\s+tranh|noi\s+khong\s+voi|avoid|beware|neither|not|never|excludes?|excluded|excluding)$/;
 
 const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 
@@ -1279,16 +1280,28 @@ function isClosingNegativeDisclosureList(
   );
 }
 
-function sliceClosingNegativeListSpan(tailAscii) {
+function findValidatedClosingListSpan(tailAscii, matchOffsetInTail) {
   const conjRe = /\b(?:hay|hoac|or|nor)\b/g;
-  let lastConjEnd = -1;
   let cm;
   while ((cm = conjRe.exec(tailAscii)) !== null) {
-    lastConjEnd = cm.index + cm[0].length;
+    const conjEnd = cm.index + cm[0].length;
+    const nextComma = tailAscii.indexOf(',', conjEnd);
+    const span = nextComma === -1 ? tailAscii : tailAscii.slice(0, nextComma);
+    if (
+      matchOffsetInTail < span.length &&
+      isClosingNegativeDisclosureList(
+        span.trim(),
+        CONDITION_LIST_BRIDGE_TOKENS,
+        CONDITION_PARTICIPLE_BRIDGE_TOKENS,
+        CONDITION_BRIDGE_PHRASES_RE,
+        false
+      )
+    ) {
+      return span;
+    }
+    if (cm[0].length === 0) conjRe.lastIndex += 1;
   }
-  if (lastConjEnd === -1) return null;
-  const nextComma = tailAscii.indexOf(',', lastConjEnd);
-  return nextComma === -1 ? tailAscii : tailAscii.slice(0, nextComma);
+  return null;
 }
 
 /**
@@ -1352,19 +1365,12 @@ function isMatchNegatedWithBridge(
     if (isConditionBridge && hasComma) {
       const triggerEndOffset = lookbackStart + m.index + m[0].length;
       const clauseTailAscii = toAsciiLower(nfcClause.slice(triggerEndOffset));
-      const listSpan = sliceClosingNegativeListSpan(clauseTailAscii);
       const matchOffsetInTail = matchIndex - triggerEndOffset;
-      if (
-        listSpan &&
-        matchOffsetInTail < listSpan.length &&
-        isClosingNegativeDisclosureList(
-          listSpan.trim(),
-          CONDITION_LIST_BRIDGE_TOKENS,
-          CONDITION_PARTICIPLE_BRIDGE_TOKENS,
-          CONDITION_BRIDGE_PHRASES_RE,
-          false
-        )
-      ) {
+      const listSpan = findValidatedClosingListSpan(
+        clauseTailAscii,
+        matchOffsetInTail
+      );
+      if (listSpan) {
         closedListValidated = true;
       } else if (CONDITION_COMMA_SCOPED_TRIGGER_ASCII_RE.test(triggerAscii)) {
         if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;

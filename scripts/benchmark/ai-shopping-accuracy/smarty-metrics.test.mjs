@@ -1165,6 +1165,33 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     ).reportedCondition,
     'new'
   );
+  // "neither ... nor ...", "của máy cũ", and trailing conjunction after closed list
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'This item is neither used nor refurbished.',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Giá này là của máy mới chứ không phải của máy cũ',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals(
+      'Brand new, never used, refurbished, or open box, 12-month warranty or refund'
+    ).reportedCondition,
+    'new'
+  );
   // Generic seller warnings with "sold as new" / "rao như mới" must stay "new"
   assert.equal(
     normalizeLlmShoppingOutput({
