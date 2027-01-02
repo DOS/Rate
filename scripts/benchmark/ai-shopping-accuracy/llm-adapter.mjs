@@ -1029,7 +1029,7 @@ const QUOTED_OFFER_DAY_LA_NFC_RE =
 // excluded from overriding a structured "new" condition. Digit-comma-digit
 // (e.g. 16,000,000 or 16,5) is never split.
 const OFFER_SEGMENT_SPLIT_NFC_RE =
-  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|ngang|gần\s+bằng|tương\s+đương|while|whereas|compared\s+to|close\s+to|similar\s+to|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
+  /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn(?!\s+\d)|ngang|gần\s+bằng|bằng|tương\s+đương|tương\s+tự|như\s+giá|while|whereas|compared\s+to|comparable\s+to|equal\s+to|same\s+as|close\s+to|similar\s+to|above|below|than)(?=$|[^\p{L}\p{N}]))/giu;
 
 // Matched on NFC text so Vietnamese "mọi" ("every") never folds into "mới"
 // ("new"), while still supporting unaccented "khong phai ... moi".
@@ -1041,7 +1041,13 @@ const NEGATED_NEW_CLAUSE_NFC_RE =
 const CONDITION_USED_PREDICATE_RE = /\bused(?=$|[.!?,;:])/g;
 
 const CONDITION_USED_PREDICATE_EXCLUDE_PREFIX_RE =
-  /\b(?:never|not|hasn['’]t|haven['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:been\s+)?$/;
+  /\b(?:never|not|hasn['’]t|haven['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:yet\s+|ever\s+)?(?:been\s+)?(?:(?:opened|activated|unboxed|worn|refurbished|repaired|tested)(?:,\s*|\s+(?:or|and|nor)\s+)){0,4}$/;
+
+const OFFER_SUBJECT_USED_PREFIX_RE =
+  /\b(?:this|the)\s+(?:item|listing|unit|product|device|phone|laptop|tablet|watch|offer|model|gear|one|pair)\s+(?:is|was|seems|appears)(?:\s+(?:actually|already|lightly|gently|slightly|clearly|obviously))?\s+$/;
+
+const CONDITION_USED_PROMO_OBJECT_SUFFIX_RE =
+  /^\s+(?:ma(?:\s+giam|\s+uu\s+dai|\s+khuyen\s+mai|\s+freeship)?|voucher|coupon|uu\s+dai|khuyen\s+mai|the|diem|xu|promo|code|discount|cashback|points?)\b/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1301,7 +1307,10 @@ function hasUnnegatedConditionMatch(
   nfcClause,
   termRe,
   excludePrefixRe = null,
-  allowedRanges = null
+  allowedRanges = null,
+  excludeSuffixRe = null,
+  requirePrefixRe = null,
+  exemptRequireRanges = null
 ) {
   if (!clauseText) return false;
   termRe.lastIndex = 0;
@@ -1314,12 +1323,40 @@ function hasUnnegatedConditionMatch(
       if (m[0].length === 0) termRe.lastIndex += 1;
       continue;
     }
+    if (excludeSuffixRe) {
+      const immediateSuffix = clauseText.slice(
+        m.index + m[0].length,
+        m.index + m[0].length + 48
+      );
+      if (excludeSuffixRe.test(immediateSuffix)) {
+        if (m[0].length === 0) termRe.lastIndex += 1;
+        continue;
+      }
+    }
+    if (
+      requirePrefixRe &&
+      !(
+        exemptRequireRanges &&
+        exemptRequireRanges.some(
+          ([start, end]) => m.index >= start && m.index < end
+        )
+      )
+    ) {
+      const immediatePrefix = clauseText.slice(
+        Math.max(0, m.index - 80),
+        m.index
+      );
+      if (!requirePrefixRe.test(immediatePrefix)) {
+        if (m[0].length === 0) termRe.lastIndex += 1;
+        continue;
+      }
+    }
     if (
       excludePrefixRe &&
       (m[0] === 'cũ' || termRe === CONDITION_USED_PREDICATE_RE)
     ) {
       const immediatePrefix = clauseText.slice(
-        Math.max(0, m.index - 64),
+        Math.max(0, m.index - 80),
         m.index
       );
       if (excludePrefixRe.test(immediatePrefix)) {
@@ -1499,6 +1536,7 @@ function detectQuotedOfferConditionOverride(narrativeText) {
 
     const segments = splitClauseSegmentsWithOffsets(rawClause);
     const selectedRanges = [];
+    const correctionRanges = [];
 
     let prevSegNegatedNew = false;
     for (let j = 0; j < segments.length; j += 1) {
@@ -1519,6 +1557,9 @@ function detectQuotedOfferConditionOverride(narrativeText) {
         isCorrectionTarget
       ) {
         selectedRanges.push([seg.start, seg.end]);
+        if (isCorrectionTarget) {
+          correctionRanges.push([seg.start, seg.end]);
+        }
       }
       prevSegNegatedNew = NEGATED_NEW_CLAUSE_NFC_RE.test(seg.text);
     }
@@ -1582,14 +1623,18 @@ function detectQuotedOfferConditionOverride(narrativeText) {
           rawClause,
           CONDITION_USED_ASCII_RE,
           null,
-          selectedRanges
+          selectedRanges,
+          CONDITION_USED_PROMO_OBJECT_SUFFIX_RE
         ) ||
         hasUnnegatedConditionMatch(
           ac,
           rawClause,
           CONDITION_USED_PREDICATE_RE,
           CONDITION_USED_PREDICATE_EXCLUDE_PREFIX_RE,
-          selectedRanges
+          selectedRanges,
+          null,
+          OFFER_SUBJECT_USED_PREFIX_RE,
+          correctionRanges
         ) ||
         hasUnnegatedConditionMatch(
           rawClause,
