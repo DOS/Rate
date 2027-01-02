@@ -1153,20 +1153,370 @@ test('daily-shorts-digest workflow satisfies security, pinning, input-env, and o
     }
   }
 
-  // Inputs passed via env:, schedule defaults applied, category conditional, outputs & artifact upload.
+  // Inputs passed via env:, schedule defaults applied, category conditional,
+  // single invocation per locale, per-locale resilience, summary/artifact guards.
   assert.match(clean, /SHORTS_LIMIT:\s*\$\{\{\s*inputs\.limit\s*\}\}/);
   assert.match(clean, /SHORTS_CATEGORY:\s*\$\{\{\s*inputs\.category\s*\}\}/);
   assert.match(clean, /SHORTS_MIN_SCRIPTS:\s*\$\{\{\s*inputs\.min_scripts\s*\}\}/);
   assert.match(clean, /SHORTS_LIMIT="\$\{SHORTS_LIMIT:-5\}"/);
   assert.match(clean, /SHORTS_MIN_SCRIPTS="\$\{SHORTS_MIN_SCRIPTS:-1\}"/);
   assert.match(clean, /--category=\$\{SHORTS_CATEGORY\}/);
+  assert.match(clean, /^\s*id:\s*generate\s*$/m);
+  assert.match(clean, /failed=0/);
   assert.match(clean, /for locale in vi en;/);
-  assert.match(clean, /for out_format in md json;/);
-  assert.match(clean, /daily-shorts-out\/daily-shorts-\$\{locale\}\.\$\{out_format\}/);
+  assert.equal(
+    /for out_format in md json;/.test(clean),
+    false,
+    'workflow must invoke daily-shorts.mjs once per locale instead of looping formats'
+  );
+  const scriptInvocations = [
+    ...clean.matchAll(/node scripts\/ops\/daily-shorts\.mjs/g),
+  ];
+  assert.equal(
+    scriptInvocations.length,
+    1,
+    'workflow must contain a single daily-shorts.mjs invocation inside the locale loop'
+  );
+  assert.match(clean, /if ! node scripts\/ops\/daily-shorts\.mjs/);
+  assert.match(clean, /--out-md=daily-shorts-out\/daily-shorts-\$\{locale\}\.md/);
+  assert.match(clean, /--out-json=daily-shorts-out\/daily-shorts-\$\{locale\}\.json/);
+  assert.match(clean, /failed=1/);
+  assert.match(clean, /if \[ -f daily-shorts-out\/daily-shorts-vi\.md \]; then/);
   assert.match(clean, /cat daily-shorts-out\/daily-shorts-vi\.md/);
   assert.match(clean, />> "\$GITHUB_STEP_SUMMARY"/);
+  assert.match(clean, /has_outputs=false/);
+  assert.match(clean, /find daily-shorts-out -maxdepth 1 -type f -print -quit/);
+  assert.match(clean, /echo "has_outputs=\$\{has_outputs\}" >> "\$GITHUB_OUTPUT"/);
+  assert.match(clean, /if \[ "\$\{failed\}" -ne 0 \]; then\s*\n\s*echo "::error::/);
+  assert.match(clean, /exit 1/);
+  assert.match(
+    clean,
+    /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*steps\.generate\.outputs\.has_outputs\s*==\s*'true'\s*\}\}/
+  );
   assert.match(clean, /name:\s*daily-shorts-pack\s*$/m);
   assert.match(clean, /path:\s*daily-shorts-out\/\s*$/m);
   assert.match(clean, /retention-days:\s*14\s*$/m);
   assert.match(clean, /if-no-files-found:\s*error\s*$/m);
+});
+
+test('--out-md and --out-json write both formats from a single fetch with full parity', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rate-daily-shorts-multi-'));
+  try {
+    const pack = makeValidPack({ locale: 'vi' });
+    let fetchCount = 0;
+    const res = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'md',
+        timeoutS: 10,
+        outMd: 'out/daily-shorts-vi.md',
+        outJson: 'out/daily-shorts-vi.json',
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => {
+          fetchCount += 1;
+          return makeJsonResponse(pack);
+        },
+      }
+    );
+    assert.equal(res.exitCode, 0);
+    assert.equal(fetchCount, 1);
+    assert.ok(res.outMdPath);
+    assert.ok(res.outJsonPath);
+    assert.equal(res.outPath, undefined);
+
+    const mdContent = readFileSync(res.outMdPath, 'utf8');
+    const jsonContent = JSON.parse(readFileSync(res.outJsonPath, 'utf8'));
+    assert.equal(mdContent, formatDailyShortsMarkdown(res.pack));
+    assert.deepEqual(jsonContent, res.pack);
+    assert.equal(jsonContent.scripts.length, 1);
+    assert.equal(mdContent.includes(jsonContent.scripts[0].title), true);
+    assert.equal(mdContent.includes(jsonContent.scripts[0].canonicalUrl), true);
+
+    // Single --out-json writes JSON even when default outFormat is md
+    let jsonOnlyFetches = 0;
+    const jsonOnlyRes = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'en',
+        outFormat: 'md',
+        timeoutS: 10,
+        outJson: 'out/only-en.json',
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => {
+          jsonOnlyFetches += 1;
+          return makeJsonResponse(makeValidPack({ locale: 'en' }));
+        },
+      }
+    );
+    assert.equal(jsonOnlyRes.exitCode, 0);
+    assert.equal(jsonOnlyFetches, 1);
+    assert.equal(jsonOnlyRes.outMdPath, undefined);
+    assert.ok(jsonOnlyRes.outJsonPath);
+    assert.deepEqual(JSON.parse(readFileSync(jsonOnlyRes.outJsonPath, 'utf8')), jsonOnlyRes.pack);
+
+    // Single --out-md writes Markdown even when outFormat is json
+    let mdOnlyFetches = 0;
+    const mdOnlyRes = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'json',
+        timeoutS: 10,
+        outMd: 'out/only-vi.md',
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => {
+          mdOnlyFetches += 1;
+          return makeJsonResponse(pack);
+        },
+      }
+    );
+    assert.equal(mdOnlyRes.exitCode, 0);
+    assert.equal(mdOnlyFetches, 1);
+    assert.ok(mdOnlyRes.outMdPath);
+    assert.equal(mdOnlyRes.outJsonPath, undefined);
+    assert.equal(readFileSync(mdOnlyRes.outMdPath, 'utf8'), formatDailyShortsMarkdown(mdOnlyRes.pack));
+
+    // --dry-run includes outMd and outJson without fetching
+    const dryRes = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'md',
+        timeoutS: 10,
+        outMd: 'out/dry.md',
+        outJson: 'out/dry.json',
+        dryRun: true,
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => {
+          throw new Error('must not fetch on dry-run');
+        },
+      }
+    );
+    assert.equal(dryRes.exitCode, 0);
+    assert.equal(dryRes.dryRun, true);
+    const drySummary = JSON.parse(dryRes.output);
+    assert.equal(drySummary.outMd, 'out/dry.md');
+    assert.equal(drySummary.outJson, 'out/dry.json');
+
+    // End-to-end CLI check against local HTTP server confirms exactly 1 request
+    let serverHits = 0;
+    const server = createServer((_req, serverRes) => {
+      serverHits += 1;
+      serverRes.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      serverRes.end(JSON.stringify(pack));
+    });
+    await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+    try {
+      const addr = server.address();
+      const cliRes = await new Promise((resolveChild, rejectChild) => {
+        const proc = spawn(
+          process.execPath,
+          [
+            SCRIPT_PATH,
+            '--base-url',
+            `http://127.0.0.1:${addr.port}`,
+            '--locale',
+            'vi',
+            '--out-md',
+            'cli/shorts.md',
+            '--out-json',
+            'cli/shorts.json',
+          ],
+          { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }
+        );
+        let stdout = '';
+        let stderr = '';
+        proc.stdout.setEncoding('utf8');
+        proc.stderr.setEncoding('utf8');
+        proc.stdout.on('data', (chunk) => {
+          stdout += chunk;
+        });
+        proc.stderr.on('data', (chunk) => {
+          stderr += chunk;
+        });
+        proc.on('error', rejectChild);
+        proc.on('close', (status) => resolveChild({ status, stdout, stderr }));
+      });
+      assert.equal(cliRes.status, 0);
+      assert.equal(serverHits, 1);
+      assert.equal(cliRes.stderr, '');
+      assert.match(cliRes.stdout, /cli\/shorts\.md/);
+      assert.match(cliRes.stdout, /cli\/shorts\.json/);
+      const cliMd = readFileSync(join(root, 'cli/shorts.md'), 'utf8');
+      const cliJson = JSON.parse(readFileSync(join(root, 'cli/shorts.json'), 'utf8'));
+      assert.equal(cliMd, formatDailyShortsMarkdown(cliJson));
+    } finally {
+      await new Promise((resolveClose) => server.close(resolveClose));
+    }
+
+    // Unmet minScripts leaves pre-existing --out-md and --out-json untouched
+    const preMd = join(root, 'keep.md');
+    const preJson = join(root, 'keep.json');
+    writeFileSync(preMd, 'keep-md\n', 'utf8');
+    writeFileSync(preJson, '{"keep":true}\n', 'utf8');
+    const unmet = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        minScripts: 3,
+        outFormat: 'md',
+        timeoutS: 10,
+        outMd: 'keep.md',
+        outJson: 'keep.json',
+      },
+      {
+        cwd: root,
+        fetchImpl: async () => makeJsonResponse(pack),
+      }
+    );
+    assert.equal(unmet.exitCode, 1);
+    assert.equal(readFileSync(preMd, 'utf8'), 'keep-md\n');
+    assert.equal(readFileSync(preJson, 'utf8'), '{"keep":true}\n');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('--out-md and --out-json reject conflicts, identical paths, missing values, and traversal with exit code 2', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rate-daily-shorts-conflicts-'));
+  const outside = mkdtempSync(join(tmpdir(), 'rate-daily-shorts-conflicts-out-'));
+  try {
+    const escapeLink = join(root, 'escape-dir');
+    symlinkSync(outside, escapeLink);
+
+    // Combining --out with --out-md or --out-json rejected
+    const bothOutAndMd = parseCliArgs(
+      ['--out', 'a.md', '--out-md', 'b.md'],
+      { cwd: root }
+    );
+    assert.equal(bothOutAndMd.ok, false);
+    assert.match(bothOutAndMd.error, /--out cannot be combined/);
+
+    const bothOutAndJson = parseCliArgs(
+      ['--out', 'a.json', '--out-json', 'b.json'],
+      { cwd: root }
+    );
+    assert.equal(bothOutAndJson.ok, false);
+    assert.match(bothOutAndJson.error, /--out cannot be combined/);
+
+    // Identical resolved paths rejected (relative alias, ./ prefix, absolute path)
+    const sameRel = parseCliArgs(
+      ['--out-md', 'dir/out.txt', '--out-json', './dir/out.txt'],
+      { cwd: root }
+    );
+    assert.equal(sameRel.ok, false);
+    assert.match(sameRel.error, /distinct paths/);
+
+    const sameAbs = parseCliArgs(
+      ['--out-md', 'dir/out.txt', '--out-json', join(root, 'dir/out.txt')],
+      { cwd: root }
+    );
+    assert.equal(sameAbs.ok, false);
+    assert.match(sameAbs.error, /distinct paths/);
+
+    // Missing value rejected
+    assert.equal(parseCliArgs(['--out-md'], { cwd: root }).ok, false);
+    assert.equal(parseCliArgs(['--out-json'], { cwd: root }).ok, false);
+
+    // Traversal, outside absolute path, and symlink escape rejected
+    for (const badPath of [
+      '../escape.md',
+      'sub/../../escape.md',
+      join(outside, 'abs.md'),
+      'escape-dir/out.md',
+      '',
+    ]) {
+      assert.equal(
+        parseCliArgs(['--out-md', badPath], { cwd: root }).ok,
+        false,
+        `expected --out-md reject for ${badPath}`
+      );
+      assert.equal(
+        parseCliArgs(['--out-json', badPath], { cwd: root }).ok,
+        false,
+        `expected --out-json reject for ${badPath}`
+      );
+    }
+
+    // runDailyShorts rejects conflict and identical paths with exitCode 2 without fetching
+    let fetchCalls = 0;
+    const noFetch = async () => {
+      fetchCalls += 1;
+      throw new Error('must not fetch');
+    };
+    const conflictRun = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'md',
+        timeoutS: 10,
+        out: 'a.md',
+        outMd: 'b.md',
+      },
+      { cwd: root, fetchImpl: noFetch }
+    );
+    assert.equal(conflictRun.exitCode, 2);
+    assert.equal(fetchCalls, 0);
+
+    const samePathRun = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'md',
+        timeoutS: 10,
+        outMd: 'same.out',
+        outJson: './same.out',
+      },
+      { cwd: root, fetchImpl: noFetch }
+    );
+    assert.equal(samePathRun.exitCode, 2);
+    assert.equal(fetchCalls, 0);
+
+    const traversalRun = await runDailyShorts(
+      {
+        baseUrl: 'https://rate.vn',
+        locale: 'vi',
+        outFormat: 'md',
+        timeoutS: 10,
+        outJson: '../escape.json',
+      },
+      { cwd: root, fetchImpl: noFetch }
+    );
+    assert.equal(traversalRun.exitCode, 2);
+    assert.equal(fetchCalls, 0);
+
+    // CLI exit code 2 on conflict, identical paths, missing value, and traversal
+    for (const args of [
+      ['--out', 'a.md', '--out-md', 'b.md'],
+      ['--out', 'a.json', '--out-json', 'b.json'],
+      ['--out-md', 'dup.out', '--out-json', './dup.out'],
+      ['--out-md'],
+      ['--out-json'],
+      ['--out-md', '../escape.md'],
+      ['--out-json', '../escape.json'],
+    ]) {
+      let status = 0;
+      try {
+        execFileSync(process.execPath, [SCRIPT_PATH, ...args], {
+          cwd: root,
+          stdio: 'pipe',
+        });
+      } catch (err) {
+        status = err.status;
+      }
+      assert.equal(status, 2, `expected exit code 2 for ${args.join(' ')}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
 });
