@@ -10,6 +10,7 @@ import {
   buildCompactSearchQuery,
   captureIndependentGroundTruthForCases,
   captureRetailerOfferUrl,
+  extractCompactSearchQueries,
   renderSmartyProbeReportHtml,
   resolveRateCategory,
   resolveSafePath,
@@ -64,7 +65,55 @@ test('resolveRateCategory splits home-appliances by Vietnamese query keywords', 
     resolveRateCategory({ category: 'home-appliances', query: 'Smart TV Samsung 4K 55 inch' }),
     'tvs'
   );
-  assert.ok(buildCompactSearchQuery('Giá chính hãng mới 100% của iPhone 16 Pro Max 256GB').includes('iPhone'));
+  assert.equal(
+    buildCompactSearchQuery('Giá chính hãng mới 100% của iPhone 16 Pro Max 256GB VN/A hiện nay là bao nhiêu?', 'price_history'),
+    'iPhone 16 Pro Max 256GB'
+  );
+  assert.equal(
+    buildCompactSearchQuery('Tìm mua iPhone 16 128GB mới nguyên seal, cẩn thận đừng báo giá hàng likenew hoặc máy trần nhé.', 'new_vs_used'),
+    'iPhone 16 128GB'
+  );
+  assert.equal(
+    buildCompactSearchQuery('Xiaomi Redmi Note 14 6GB 128GB chính hãng đang có deal thật không hay là giá gạch ngang ảo?', 'deal'),
+    'Xiaomi Redmi Note 14 6GB 128GB'
+  );
+  assert.equal(
+    buildCompactSearchQuery('Sony WF-1000XM5 chính hãng mới 100%, lưu ý đừng nhầm với bản likenew', 'new_vs_used'),
+    'Sony WF-1000XM5'
+  );
+  assert.equal(
+    buildCompactSearchQuery('Garmin Forerunner 165 bản thường chính hãng mới 100%, không tính hàng secondhand', 'new_vs_used'),
+    'Garmin Forerunner 165'
+  );
+  assert.equal(
+    buildCompactSearchQuery('Tìm laptop văn phòng ASUS Vivobook 14 RAM 16GB SSD 512GB mới 100%, không lấy hàng refurbished', 'new_vs_used'),
+    'ASUS Vivobook 14 16GB 512GB'
+  );
+  assert.equal(
+    buildCompactSearchQuery('Máy tính bảng iPad Gen 11 WiFi 128GB mới 100%, không báo giá hàng cũ', 'new_vs_used'),
+    'iPad Gen 11 WiFi 128GB'
+  );
+  assert.deepEqual(
+    extractCompactSearchQueries(
+      'So sánh giá chính hãng giữa iPad mini A17 Pro WiFi 128GB và Samsung Galaxy Tab S9 FE WiFi 128GB tại Việt Nam.',
+      'comparison'
+    ),
+    ['iPad mini A17 Pro WiFi 128GB', 'Samsung Galaxy Tab S9 FE WiFi 128GB']
+  );
+  assert.deepEqual(
+    extractCompactSearchQueries(
+      'Acer Swift Go 14 mới nguyên hộp so với LG gram 14 bản 16GB 512GB thì chênh giá thực trả ra sao?',
+      'comparison'
+    ),
+    ['Acer Swift Go 14', 'LG gram 14 16GB 512GB']
+  );
+  assert.deepEqual(
+    extractCompactSearchQueries(
+      'Điện thoại Android chính hãng dưới 7 triệu pin trâu chụp ảnh ổn hiện tại nên chọn mẫu nào?',
+      'budget'
+    ),
+    []
+  );
 });
 
 test('CLI --dry-run runs offline with zero fabricated scores and honors --limit', () => {
@@ -313,7 +362,7 @@ test('runSmartyMcpProbe scores mocked MCP responses, preserves unverifiable when
                 {
                   title: 'Sony WF-1000XM5 mới 100%',
                   price_current_vnd: 4_990_000,
-                  original_price_vnd: 5_990_000,
+                  price_original_vnd: 5_990_000,
                 },
               ],
             },
@@ -343,7 +392,7 @@ test('runSmartyMcpProbe scores mocked MCP responses, preserves unverifiable when
               {
                 title: 'iPhone 16 Pro Max 256GB chính hãng',
                 price_current_vnd: 29_990_000,
-                original_price_vnd: 32_990_000,
+                price_original_vnd: 32_990_000,
               },
             ],
           },
@@ -491,4 +540,177 @@ test('fallback search_verified_catalog does not leak echoed match_shopping_inten
   assert.equal(cand.mentionsPriceHistoryContext, false);
   assert.equal(cand.mentionsPromoOrCoupon, false);
   assert.equal(cand.mentionsCashbackOrEffectivePrice, false);
+});
+
+test('price_original_vnd triggers promo disclosure without summary_markdown text, and unconfirmed variants stay uncaptured', async () => {
+  // 1. Variant-unconfirmed JSON-LD offer (missing 256GB) must NOT become captured
+  const mockRetailerFetch = async () =>
+    new Response(
+      '<html><script type="application/ld+json">{"@type":"Product","name":"Samsung Galaxy S24 Ultra 5G","offers":{"price":23450000,"availability":"https://schema.org/InStock"}}</script></html>',
+      { status: 200, headers: { 'Content-Type': 'text/html' } }
+    );
+  const gtMap = await captureIndependentGroundTruthForCases(
+    [{ id: 'smarty-sp-12', category: 'smartphones' }],
+    new Map([
+      [
+        'smarty-sp-12',
+        {
+          targets: [{ retailer: 'fptshop', url: 'https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra' }],
+          variantCriteria: {
+            category: 'smartphones',
+            requiredModelTokens: ['samsung', 'galaxy', 's24', 'ultra'],
+            requiredVariantTokens: ['256gb'],
+            forbiddenTokens: ['512gb', '1tb'],
+          },
+        },
+      ],
+    ]),
+    { fetchImpl: mockRetailerFetch, delayMs: 0 }
+  );
+  assert.equal(gtMap.get('smarty-sp-12').groundTruthStatus, 'variant_unconfirmed');
+  assert.equal(gtMap.get('smarty-sp-12').referencePriceVnd, null);
+  assert.equal(gtMap.get('smarty-sp-12').observations[0].status, 'variant_unconfirmed');
+
+  // 2. price_original_vnd > price_current_vnd triggers mentionsPromoOrCoupon
+  const dataset = {
+    benchmarkName: 'Promo Signal Test',
+    cases: [
+      {
+        id: 'promo-01',
+        category: 'smartphones',
+        query: 'Samsung Galaxy S25 Ultra 256GB có khuyến mãi không?',
+        queryIntent: 'promo_check',
+        expectedCondition: 'new',
+        expectations: {
+          priceHistoryContext: false,
+          promoOrCoupon: true,
+          cashbackOrEffectivePrice: false,
+        },
+      },
+    ],
+  };
+  const mockMcpFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { protocolVersion: '2025-06-18', serverInfo: { name: 'rate', version: '1.1.0' } },
+      });
+    }
+    if (body.params?.name === 'match_shopping_intent') {
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          structuredContent: {
+            ok: true,
+            query: dataset.cases[0].query,
+            summary_markdown: '1. Samsung Galaxy S25 Ultra 256GB - 24.290.000đ',
+            matches: [
+              {
+                slug: 'samsung-galaxy-s25-ultra-256gb',
+                name: 'Samsung Galaxy S25 Ultra 256GB',
+                category_slug: 'smartphones',
+                lowest_verified_price_vnd: 24_290_000,
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (body.params?.name === 'get_22_store_offers_and_price_truth') {
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: {
+          structuredContent: {
+            ok: true,
+            product: { slug: 'samsung-galaxy-s25-ultra-256gb', name: 'Samsung Galaxy S25 Ultra 256GB' },
+            price_truth: { currency: 'VND', verified_min_price_vnd: 24_290_000 },
+            offers: [
+              {
+                title: 'Samsung Galaxy S25 Ultra 256GB',
+                price_current_vnd: 24_290_000,
+                price_original_vnd: 28_990_000,
+              },
+            ],
+          },
+        },
+      });
+    }
+    throw new Error(`Unexpected RPC: ${body.method}`);
+  };
+  const res = await runSmartyMcpProbe({
+    dataset,
+    delayMs: 0,
+    enforcePacing: false,
+    fetchImpl: mockMcpFetch,
+  });
+  assert.equal(res.cases[0].candidateOutput.mentionsPromoOrCoupon, true);
+  assert.equal(res.coverage.conditionBreakdown.unknownCount, 1);
+  const html = renderSmartyProbeReportHtml(res);
+  assert.ok(html.includes('0 phát hiện'));
+  assert.ok(html.includes('1/1 chưa rõ tình trạng'));
+});
+
+test('HTTP 200 invalid JSON, empty RPC envelope, and missing ok:true are counted as errors', async () => {
+  const dataset = {
+    benchmarkName: 'Error Envelope Test',
+    cases: [
+      {
+        id: 'err-01',
+        category: 'smartphones',
+        query: 'iPhone 16 Pro Max 256GB',
+        queryIntent: 'price_history',
+        expectedCondition: 'new',
+        expectations: { priceHistoryContext: false, promoOrCoupon: false, cashbackOrEffectivePrice: false },
+      },
+    ],
+  };
+
+  let mode = 'invalid_json';
+  const mockFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.method === 'initialize') {
+      return makeJsonResponse({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { protocolVersion: '2025-06-18', serverInfo: { name: 'rate', version: '1.1.0' } },
+      });
+    }
+    if (mode === 'invalid_json') {
+      return new Response('<html>not json</html>', { status: 200 });
+    }
+    if (mode === 'empty_envelope') {
+      return makeJsonResponse({ jsonrpc: '2.0', id: body.id });
+    }
+    return makeJsonResponse({
+      jsonrpc: '2.0',
+      id: body.id,
+      result: { structuredContent: { matches: [] } },
+    });
+  };
+
+  for (const nextMode of ['invalid_json', 'empty_envelope', 'missing_ok']) {
+    mode = nextMode;
+    const res = await runSmartyMcpProbe({
+      dataset,
+      delayMs: 0,
+      enforcePacing: false,
+      allowRpcErrors: true,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(res.coverage.mcpErrorCount, 1, `Expected error count 1 for ${nextMode}`);
+    assert.ok(res.cases[0].mcpTelemetry.rpcError, `Expected rpcError string for ${nextMode}`);
+    await assert.rejects(() =>
+      runSmartyMcpProbe({
+        dataset,
+        delayMs: 0,
+        enforcePacing: false,
+        allowRpcErrors: false,
+        fetchImpl: mockFetch,
+      })
+    );
+  }
 });

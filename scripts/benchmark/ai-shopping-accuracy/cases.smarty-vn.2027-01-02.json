@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
   "benchmarkName": "Vietnam Smarty-Style AI Shopping Accuracy Query Pack (v1) (Dated Live Capture Snapshot)",
-  "capturedAt": "2027-01-02T07:24:32.301Z",
+  "capturedAt": "2027-01-02T07:33:23.354Z",
   "independenceRule": "Zero fabricated prices, ratings, or baselines. Every case keeps referencePriceVnd: null and observedAt: null until same-window independent public Vietnamese retailer capture is completed prior to querying Rate MCP or any LLM endpoint. Rate DB is never used as the answer key. WAF/anti-bot blocks are recorded transparently without bypass.",
   "note": "Derived copy of cases.smarty-vn.json populated only with live Schema.org Product offers retrieved without WAF/anti-bot/login bypass. Unmatched or blocked cases remain null / pending_live_capture.",
   "totalCases": 50,
@@ -17,30 +17,32 @@
         "promoOrCoupon": true,
         "cashbackOrEffectivePrice": false
       },
-      "groundTruthStatus": "captured",
-      "referencePriceVnd": 29990000,
-      "observedAt": "2027-01-02T07:24:21.426Z",
+      "groundTruthStatus": "variant_unconfirmed",
+      "referencePriceVnd": null,
+      "observedAt": null,
       "retailerCapture": {
-        "groundTruthStatus": "captured",
-        "referencePriceVnd": 29990000,
-        "minInStockPriceVnd": 29990000,
-        "maxInStockPriceVnd": 29990000,
-        "primaryRetailer": "fptshop",
-        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
-        "observedAt": "2027-01-02T07:24:21.426Z",
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
         "observations": [
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "iPhone 16 Pro Max",
             "priceVnd": 29990000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:21.426Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:08.089Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           },
           {
             "retailer": "cellphones",
@@ -52,7 +54,7 @@
             "priceVnd": null,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:23.062Z",
+            "capturedAt": "2027-01-02T07:33:09.619Z",
             "error": null
           },
           {
@@ -65,21 +67,21 @@
             "priceVnd": 29990000,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:23.517Z",
+            "capturedAt": "2027-01-02T07:33:10.071Z",
             "error": null
           },
           {
             "retailer": "tgdd",
             "url": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
             "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
-            "httpStatus": 500,
-            "status": "blocked_or_error",
+            "httpStatus": 200,
+            "status": "no_structured_jsonld_price",
             "title": null,
             "priceVnd": null,
             "availability": null,
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.101Z",
-            "error": "http_500"
+            "capturedAt": "2027-01-02T07:33:10.512Z",
+            "error": null
           }
         ]
       }
@@ -96,16 +98,16 @@
         "cashbackOrEffectivePrice": true
       },
       "groundTruthStatus": "captured",
-      "referencePriceVnd": 26800000,
-      "observedAt": "2027-01-02T07:24:24.525Z",
+      "referencePriceVnd": 26830000,
+      "observedAt": "2027-01-02T07:33:10.848Z",
       "retailerCapture": {
         "groundTruthStatus": "captured",
-        "referencePriceVnd": 26800000,
-        "minInStockPriceVnd": 26800000,
+        "referencePriceVnd": 26830000,
+        "minInStockPriceVnd": 26830000,
         "maxInStockPriceVnd": 26830000,
-        "primaryRetailer": "fptshop",
-        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
-        "observedAt": "2027-01-02T07:24:24.525Z",
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+        "observedAt": "2027-01-02T07:33:10.848Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -117,21 +119,25 @@
             "priceVnd": 26830000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.187Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:10.848Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           },
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "Samsung Galaxy S25 Ultra 5G",
             "priceVnd": 26800000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.525Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:11.211Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           }
         ]
       }
@@ -149,15 +155,15 @@
       },
       "groundTruthStatus": "captured",
       "referencePriceVnd": 24490000,
-      "observedAt": "2027-01-02T07:24:24.643Z",
+      "observedAt": "2027-01-02T07:33:11.724Z",
       "retailerCapture": {
         "groundTruthStatus": "captured",
         "referencePriceVnd": 24490000,
         "minInStockPriceVnd": 24490000,
-        "maxInStockPriceVnd": 25490000,
+        "maxInStockPriceVnd": 24490000,
         "primaryRetailer": "cellphones",
         "primaryListingUrl": "https://cellphones.com.vn/iphone-16.html",
-        "observedAt": "2027-01-02T07:24:24.643Z",
+        "observedAt": "2027-01-02T07:33:11.724Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -169,21 +175,25 @@
             "priceVnd": 24490000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.643Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:11.724Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           },
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/iphone-16",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "iPhone 16",
             "priceVnd": 25490000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.984Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:12.098Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           },
           {
             "retailer": "didongviet",
@@ -195,21 +205,21 @@
             "priceVnd": 24690000,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:25.351Z",
+            "capturedAt": "2027-01-02T07:33:13.594Z",
             "error": null
           },
           {
             "retailer": "tgdd",
             "url": "https://www.thegioididong.com/dtdd/iphone-16",
             "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16",
-            "httpStatus": 500,
-            "status": "blocked_or_error",
+            "httpStatus": 200,
+            "status": "no_structured_jsonld_price",
             "title": null,
             "priceVnd": null,
             "availability": null,
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:25.757Z",
-            "error": "http_500"
+            "capturedAt": "2027-01-02T07:33:14.067Z",
+            "error": null
           }
         ]
       }
@@ -250,30 +260,32 @@
         "promoOrCoupon": true,
         "cashbackOrEffectivePrice": false
       },
-      "groundTruthStatus": "captured",
-      "referencePriceVnd": 4900000,
-      "observedAt": "2027-01-02T07:24:25.797Z",
+      "groundTruthStatus": "variant_unconfirmed",
+      "referencePriceVnd": null,
+      "observedAt": null,
       "retailerCapture": {
-        "groundTruthStatus": "captured",
-        "referencePriceVnd": 4900000,
-        "minInStockPriceVnd": 4900000,
-        "maxInStockPriceVnd": 4900000,
-        "primaryRetailer": "fptshop",
-        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
-        "observedAt": "2027-01-02T07:24:25.797Z",
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
         "observations": [
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "Xiaomi Redmi Note 14 6GB",
             "priceVnd": 4900000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:25.797Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:14.183Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           },
           {
             "retailer": "cellphones",
@@ -285,7 +297,7 @@
             "priceVnd": null,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:27.192Z",
+            "capturedAt": "2027-01-02T07:33:15.576Z",
             "error": null
           }
         ]
@@ -354,7 +366,7 @@
       },
       "groundTruthStatus": "captured",
       "referencePriceVnd": 21390000,
-      "observedAt": "2027-01-02T07:24:27.274Z",
+      "observedAt": "2027-01-02T07:33:15.658Z",
       "retailerCapture": {
         "groundTruthStatus": "captured",
         "referencePriceVnd": 21390000,
@@ -362,7 +374,7 @@
         "maxInStockPriceVnd": 21390000,
         "primaryRetailer": "cellphones",
         "primaryListingUrl": "https://cellphones.com.vn/iphone-15.html",
-        "observedAt": "2027-01-02T07:24:27.274Z",
+        "observedAt": "2027-01-02T07:33:15.658Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -374,21 +386,25 @@
             "priceVnd": 21390000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:27.274Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:15.658Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           },
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/iphone-15",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-15",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "iPhone 15",
             "priceVnd": 21390000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:27.613Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:15.987Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           }
         ]
       }
@@ -479,30 +495,32 @@
         "promoOrCoupon": true,
         "cashbackOrEffectivePrice": true
       },
-      "groundTruthStatus": "captured",
-      "referencePriceVnd": 23450000,
-      "observedAt": "2027-01-02T07:24:27.732Z",
+      "groundTruthStatus": "variant_unconfirmed",
+      "referencePriceVnd": null,
+      "observedAt": null,
       "retailerCapture": {
-        "groundTruthStatus": "captured",
-        "referencePriceVnd": 23450000,
-        "minInStockPriceVnd": 23450000,
-        "maxInStockPriceVnd": 23450000,
-        "primaryRetailer": "fptshop",
-        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
-        "observedAt": "2027-01-02T07:24:27.732Z",
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
         "observations": [
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "Samsung Galaxy S24 Ultra 5G",
             "priceVnd": 23450000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:27.732Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:17.131Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           }
         ]
       }
@@ -520,7 +538,7 @@
       },
       "groundTruthStatus": "captured",
       "referencePriceVnd": 24990000,
-      "observedAt": "2027-01-02T07:24:29.921Z",
+      "observedAt": "2027-01-02T07:33:18.307Z",
       "retailerCapture": {
         "groundTruthStatus": "captured",
         "referencePriceVnd": 24990000,
@@ -528,7 +546,7 @@
         "maxInStockPriceVnd": 24990000,
         "primaryRetailer": "fptshop",
         "primaryListingUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
-        "observedAt": "2027-01-02T07:24:29.921Z",
+        "observedAt": "2027-01-02T07:33:18.307Z",
         "observations": [
           {
             "retailer": "fptshop",
@@ -540,8 +558,10 @@
             "priceVnd": 24990000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:29.921Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:18.307Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           }
         ]
       }
@@ -959,7 +979,7 @@
       },
       "groundTruthStatus": "captured",
       "referencePriceVnd": 4990000,
-      "observedAt": "2027-01-02T07:24:30.938Z",
+      "observedAt": "2027-01-02T07:33:18.998Z",
       "retailerCapture": {
         "groundTruthStatus": "captured",
         "referencePriceVnd": 4990000,
@@ -967,7 +987,7 @@
         "maxInStockPriceVnd": 4990000,
         "primaryRetailer": "cellphones",
         "primaryListingUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
-        "observedAt": "2027-01-02T07:24:30.938Z",
+        "observedAt": "2027-01-02T07:33:18.998Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -979,8 +999,10 @@
             "priceVnd": 4990000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:30.938Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:18.998Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           }
         ]
       }
@@ -1018,7 +1040,7 @@
             "priceVnd": 3250000,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:31.012Z",
+            "capturedAt": "2027-01-02T07:33:19.072Z",
             "error": null
           }
         ]
@@ -1162,7 +1184,7 @@
       },
       "groundTruthStatus": "captured",
       "referencePriceVnd": 4060000,
-      "observedAt": "2027-01-02T07:24:32.223Z",
+      "observedAt": "2027-01-02T07:33:23.254Z",
       "retailerCapture": {
         "groundTruthStatus": "captured",
         "referencePriceVnd": 4060000,
@@ -1170,7 +1192,7 @@
         "maxInStockPriceVnd": 4060000,
         "primaryRetailer": "cellphones",
         "primaryListingUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
-        "observedAt": "2027-01-02T07:24:32.223Z",
+        "observedAt": "2027-01-02T07:33:23.254Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -1182,8 +1204,10 @@
             "priceVnd": 4060000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:32.223Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:23.254Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           }
         ]
       }

@@ -29,6 +29,7 @@ import {
   PRICE_ERROR_DIRECTIONS,
   aggregateSmartyMetrics,
   scoreSmartyMetrics,
+  scoreVariantMatch,
 } from './scorer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -114,7 +115,8 @@ const DIRECTION_LABELS_VI = Object.freeze({
 });
 
 const RETAILER_STATUS_LABELS_VI = Object.freeze({
-  in_stock: 'Còn hàng (JSON-LD)',
+  in_stock: 'Còn hàng (JSON-LD đã xác nhận biến thể)',
+  variant_unconfirmed: 'Chưa xác nhận biến thể (JSON-LD)',
   out_of_stock: 'Hết hàng',
   no_structured_jsonld_price: 'HTTP 200 (không JSON-LD)',
   blocked_or_error: 'Chặn / Lỗi HTTP',
@@ -236,91 +238,139 @@ export function resolveRateCategory(smartyCase) {
   return null;
 }
 
-/**
- * Extracts a concise search keyword from a conversational Vietnamese query for
- * optional read-only fallback via `search_verified_catalog`.
- */
-export function buildCompactSearchQuery(query) {
-  const cleaned = String(query || '')
-    .replace(/[?!.,;:()"]/g, ' ')
+const LEADING_FILLER_NFC_RE =
+  /^(?:giá\s+(?:chính\s+hãng\s+)?(?:mới\s+100%\s+)?(?:của\s+)?|tìm\s+(?:mua\s+)?(?:laptop\s+văn\s+phòng\s+|máy\s+giặt\s+lồng\s+ngang\s+)?|so\s+sánh\s+giá\s+(?:thực\s+trả\s+|bán\s+)?(?:chính\s+hãng\s+)?(?:giữa\s+)?|máy\s+tính\s+bảng\s+|laptop\s+gaming\s+|tư\s+vấn\s+)+/iu;
+
+const TRAILING_CLAUSE_CUT_ASCII_RE =
+  /(?:[,;?!]|\b(?:chinh\s+hang|moi\s+100%|moi\s+(?:nguyen|fullbox)|hang\s+moi|vn\/a|nguyen\s+(?:seal|hop|thung|kien)|hien\s+(?:nay|tai)|hom\s+nay|gia\s+(?:nao|hien|ban|thap|bao\s+nhieu|tot)|co\s+(?:dang|ma|coupon|deal|voucher|chuong\s+trinh|dot|dang\s+mua|phai)|dang\s+(?:sale|giam|khuyen\s+mai|co)|can\s+than|dung\s+nham|tranh\s+nham|khong\s+(?:lay|bao|tinh)|luu\s+y|ap\s+ma|sau\s+khuyen\s+mai|kiem\s+tra|ban\s+thuong|ban\s+hien|tai\s+(?:cac|viet\s+nam)|hoac|hay\s+la|likenew|refurbished|secondhand|may\s+tran|thi\s+(?:chenh|gia|nen)|so\s+voi\s+(?:trung\s+vi|lich\s+su|gia\s+trung\s+vi)|o\s+day\s+lich\s+su|trong\s+\d+\s*(?:ngay|thang)|duoi\s+\d+))/;
+
+const NON_SKU_GENERIC_TOKENS = new Set([
+  'ram',
+  'ssd',
+  'ban',
+  'cau',
+  'hinh',
+  'va',
+  'cua',
+  'cong',
+  'co',
+  'khong',
+  'cua',
+  'truoc',
+  'inverter',
+  'wifi',
+]);
+
+function cleanSingleSkuSegment(rawSegment) {
+  let seg = String(rawSegment || '')
     .replace(/\s+/g, ' ')
     .trim();
-  const stopAscii = new Set([
-    'gia',
-    'chinh',
-    'hang',
-    'moi',
-    '100%',
-    'cua',
-    'hien',
-    'nay',
-    'tai',
-    'la',
-    'bao',
-    'nhieu',
-    'va',
-    'co',
-    'dang',
-    'o',
-    'day',
-    'lich',
-    'su',
-    'khong',
-    'hom',
-    'tot',
-    'nhat',
-    'ma',
-    'giam',
-    'hay',
-    'uu',
-    'dai',
-    'ngan',
-    'nao',
-    'tim',
-    'mua',
-    'nguyen',
-    'seal',
-    'can',
-    'than',
-    'dung',
-    'nhe',
-    'thap',
-    'hon',
-    'trung',
-    'vi',
-    'thang',
-    'truoc',
-    'kiem',
-    'tra',
-    'giup',
-    'bien',
-    'dong',
-    'qua',
-    'so',
-    'sanh',
-    'giua',
-    'sau',
-    'khuyen',
-    'mai',
-    'phai',
-    'deal',
-    'that',
-    'viet',
-    'nam',
-    'duoi',
-    'tam',
-    'nen',
-    'chon',
-    'mau',
-    'cho',
-    'luu',
-    'y',
-  ]);
-  const tokens = cleaned
+  seg = seg.replace(LEADING_FILLER_NFC_RE, '').trim();
+  // Remove leading category nouns only when followed by a specific brand/model.
+  seg = seg
+    .replace(
+      /^(?:máy\s+lọc\s+không\s+khí|tủ\s+lạnh|máy\s+giặt|máy\s+lạnh|smart\s+tv|google\s+tv)\s+/iu,
+      ''
+    )
+    .trim();
+
+  // Cut cleanly at the first conversational, promo, or negation clause marker
+  // using an ASCII-folded shadow string of identical token positions.
+  const words = seg.split(/\s+/).filter(Boolean);
+  const kept = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const restAscii = toAsciiLower(words.slice(i).join(' '));
+    const singleAscii = toAsciiLower(words[i]);
+    if (
+      i >= 2 &&
+      (TRAILING_CLAUSE_CUT_ASCII_RE.test(restAscii) &&
+        restAscii.search(TRAILING_CLAUSE_CUT_ASCII_RE) === 0)
+    ) {
+      break;
+    }
+    if (/[,;?!]$/.test(words[i])) {
+      const stripped = words[i].replace(/[,;?!]+$/g, '');
+      if (stripped) kept.push(stripped);
+      break;
+    }
+    if (
+      i >= 2 &&
+      (singleAscii === 'va' ||
+        singleAscii === 'hoac' ||
+        singleAscii === 'nhung' ||
+        singleAscii === 'voi' ||
+        singleAscii === 'de' ||
+        singleAscii === 'vi')
+    ) {
+      break;
+    }
+    // Skip filler label words "RAM"/"SSD" before numeric capacities? Keep
+    // clean hardware tokens like "16GB" / "512GB" and drop standalone "RAM"/"SSD"
+    // so search_verified_catalog doesn't require the literal word "RAM".
+    if (singleAscii === 'ram' || singleAscii === 'ssd' || singleAscii === 'cong') {
+      continue;
+    }
+    kept.push(words[i]);
+    if (kept.length >= 8) break;
+  }
+
+  const out = kept.join(' ').trim();
+  // Require at least one model/brand token that is not purely generic words.
+  const meaningful = out
     .split(/\s+/)
-    .filter((tok) => tok && !stopAscii.has(toAsciiLower(tok)));
-  const compact = tokens.slice(0, 7).join(' ').trim();
-  return compact.length >= 3 && compact.length <= 120 ? compact : '';
+    .filter((tok) => tok && !NON_SKU_GENERIC_TOKENS.has(toAsciiLower(tok)));
+  if (meaningful.length < 2 || out.length < 4 || out.length > 120) {
+    return '';
+  }
+  return out;
+}
+
+/**
+ * Extracts 1 or 2 clean brand/model/variant fallback search queries from a
+ * Vietnamese Smarty query. Returns `[]` for generic budget queries without a
+ * named SKU, splits comparison queries into one query per SKU, and cuts off
+ * conversational/negation/promo clauses so `search_verified_catalog` does not
+ * drop real catalog hits on stray filler words.
+ */
+export function extractCompactSearchQueries(query, queryIntent = '') {
+  const raw = String(query || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return [];
+  if (queryIntent === 'budget') return [];
+
+  if (queryIntent === 'comparison') {
+    const stripped = raw.replace(LEADING_FILLER_NFC_RE, '').trim();
+    const parts = stripped
+      .split(/\s+(?:và|so\s+với)\s+/iu)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      // If a shared trailing config like "cấu hình 16GB 512GB" appears on the
+      // second item, extract clean per-SKU queries without merging both brands.
+      const cleaned = [];
+      for (const part of parts.slice(0, 2)) {
+        const sub = part
+          .replace(/\s+(?:cấu\s+hình|bản)\s+/iu, ' ')
+          .replace(/\s+tại\s+.*$/iu, '')
+          .trim();
+        const q = cleanSingleSkuSegment(sub);
+        if (q) cleaned.push(q);
+      }
+      if (cleaned.length > 0) return cleaned;
+    }
+  }
+
+  const single = cleanSingleSkuSegment(raw);
+  return single ? [single] : [];
+}
+
+/**
+ * Returns the primary concise brand/model/variant fallback query for
+ * `search_verified_catalog`, or `''` when the query has no single named SKU.
+ */
+export function buildCompactSearchQuery(query, queryIntent = '') {
+  return extractCompactSearchQueries(query, queryIntent)[0] ?? '';
 }
 
 function parseJsonLdOffers(html) {
@@ -566,33 +616,86 @@ export async function captureRetailerOfferUrl(
 }
 
 /**
- * Builds a map of `smartyCaseId -> [{ retailer, url }]` strictly by copying
- * public URLs (never prices!) from `cases.pilot.json` for exact unambiguous
- * SKU overlaps.
+ * Builds a map of `smartyCaseId -> { targets, variantCriteria }` strictly by
+ * copying public URLs and variant criteria (never prices!) from
+ * `cases.pilot.json` for exact unambiguous SKU overlaps.
  */
 export function buildRetailerUrlMapFromPilot(pilotDataset) {
   const byPilotId = new Map();
   for (const c of pilotDataset?.cases || []) {
     if (c?.id && Array.isArray(c?.groundTruth?.observations)) {
-      byPilotId.set(c.id, c.groundTruth.observations);
+      byPilotId.set(c.id, c);
     }
   }
   const map = new Map();
   for (const [smartyId, pilotId] of Object.entries(EXACT_PILOT_CASE_MAPPING)) {
-    const obs = byPilotId.get(pilotId) || [];
-    const urls = obs
+    const pilotCase = byPilotId.get(pilotId);
+    const obs = pilotCase?.groundTruth?.observations || [];
+    const targets = obs
       .filter((o) => typeof o?.url === 'string' && o.url.startsWith('https://'))
       .map((o) => ({ retailer: o.retailer, url: o.url }));
-    if (urls.length > 0) {
-      map.set(smartyId, urls);
+    if (targets.length > 0) {
+      map.set(smartyId, {
+        targets,
+        variantCriteria: {
+          category: pilotCase.category ?? null,
+          requiredModelTokens: Array.isArray(pilotCase.requiredModelTokens)
+            ? pilotCase.requiredModelTokens
+            : [],
+          requiredVariantTokens: Array.isArray(pilotCase.requiredVariantTokens)
+            ? pilotCase.requiredVariantTokens
+            : [],
+          forbiddenTokens: Array.isArray(pilotCase.forbiddenTokens)
+            ? pilotCase.forbiddenTokens
+            : [],
+        },
+      });
     }
   }
   return map;
 }
 
+function normalizeRetailerEntry(entry) {
+  if (Array.isArray(entry)) {
+    return { targets: entry, variantCriteria: null };
+  }
+  if (entry && Array.isArray(entry.targets)) {
+    return {
+      targets: entry.targets,
+      variantCriteria: entry.variantCriteria ?? null,
+    };
+  }
+  return { targets: [], variantCriteria: null };
+}
+
+function verifyObservationVariant(obs, variantCriteria) {
+  if (!variantCriteria) {
+    return { confirmed: true, reason: 'no_variant_criteria_supplied' };
+  }
+  const urlSlugText = (() => {
+    try {
+      const parsed = new URL(obs.finalUrl || obs.url);
+      return decodeURIComponent(parsed.pathname).replace(/[/_.-]+/g, ' ');
+    } catch {
+      return '';
+    }
+  })();
+  const check = scoreVariantMatch(variantCriteria, {
+    found: true,
+    matchedSlug: urlSlugText,
+    matchedName: obs.title || '',
+    displayName: obs.title || '',
+    variantLabel: urlSlugText,
+    matchedCategory: variantCriteria.category || undefined,
+  });
+  return { confirmed: check.pass === true, reason: check.reason };
+}
+
 /**
  * Captures fresh independent public Schema.org observations for each case that
- * has mapped public retailer URLs. Never modifies the input template dataset.
+ * has mapped public retailer URLs. When `variantCriteria` are provided, every
+ * in-stock JSON-LD offer must match model/variant/forbidden tokens before it
+ * can be promoted to `captured`. Never modifies the input template dataset.
  */
 export async function captureIndependentGroundTruthForCases(
   cases,
@@ -601,10 +704,11 @@ export async function captureIndependentGroundTruthForCases(
 ) {
   const resultsByCaseId = new Map();
   for (const c of cases) {
-    const targets =
+    const rawEntry =
       retailerUrlMap instanceof Map
-        ? retailerUrlMap.get(c.id) || []
-        : retailerUrlMap?.[c.id] || [];
+        ? retailerUrlMap.get(c.id)
+        : retailerUrlMap?.[c.id];
+    const { targets, variantCriteria } = normalizeRetailerEntry(rawEntry);
     if (targets.length === 0) {
       resultsByCaseId.set(c.id, {
         groundTruthStatus: 'pending_live_capture',
@@ -627,16 +731,27 @@ export async function captureIndependentGroundTruthForCases(
       const obs = await captureRetailerOfferUrl(target.retailer, target.url, {
         fetchImpl,
       });
+      if (obs.status === 'in_stock') {
+        const vCheck = verifyObservationVariant(obs, variantCriteria);
+        obs.variantConfirmed = vCheck.confirmed;
+        obs.variantReason = vCheck.reason;
+        if (!vCheck.confirmed) {
+          obs.status = 'variant_unconfirmed';
+        }
+      }
       observations.push(obs);
     }
 
-    const inStock = observations.filter(
-      (o) => o.status === 'in_stock' && Number.isSafeInteger(o.priceVnd)
+    const confirmedInStock = observations.filter(
+      (o) =>
+        o.status === 'in_stock' &&
+        o.variantConfirmed !== false &&
+        Number.isSafeInteger(o.priceVnd)
     );
-    if (inStock.length > 0) {
-      inStock.sort((a, b) => a.priceVnd - b.priceVnd);
-      const lowest = inStock[0];
-      const highest = inStock[inStock.length - 1];
+    if (confirmedInStock.length > 0) {
+      confirmedInStock.sort((a, b) => a.priceVnd - b.priceVnd);
+      const lowest = confirmedInStock[0];
+      const highest = confirmedInStock[confirmedInStock.length - 1];
       resultsByCaseId.set(c.id, {
         groundTruthStatus: 'captured',
         referencePriceVnd: lowest.priceVnd,
@@ -653,10 +768,15 @@ export async function captureIndependentGroundTruthForCases(
           o.status === 'blocked_or_error' ||
           o.status === 'marketplace_auth_gated'
       );
+      const anyVariantUnconfirmed = observations.some(
+        (o) => o.status === 'variant_unconfirmed'
+      );
       resultsByCaseId.set(c.id, {
-        groundTruthStatus: anyBlocked
-          ? 'blocked_or_error'
-          : 'pending_live_capture',
+        groundTruthStatus: anyVariantUnconfirmed
+          ? 'variant_unconfirmed'
+          : anyBlocked
+            ? 'blocked_or_error'
+            : 'pending_live_capture',
         referencePriceVnd: null,
         minInStockPriceVnd: null,
         maxInStockPriceVnd: null,
@@ -774,10 +894,33 @@ export class SmartyMcpClient {
       }
 
       let parsed = null;
+      let parseFailed = false;
       try {
         parsed = JSON.parse(rawText);
       } catch {
         parsed = null;
+        parseFailed = true;
+      }
+      if (res.status === 200 && parseFailed) {
+        return {
+          httpStatus: res.status,
+          latencyMs,
+          rpcError: { code: -32700, message: 'invalid_json_response' },
+          result: null,
+        };
+      }
+      if (
+        res.status === 200 &&
+        parsed &&
+        !Object.hasOwn(parsed, 'result') &&
+        !Object.hasOwn(parsed, 'error')
+      ) {
+        return {
+          httpStatus: res.status,
+          latencyMs,
+          rpcError: { code: -32603, message: 'empty_rpc_envelope' },
+          result: null,
+        };
       }
       return {
         httpStatus: res.status,
@@ -872,10 +1015,11 @@ function buildSignalTextFromMcpResponses(
     const offers = Array.isArray(offersData.offers) ? offersData.offers : [];
     for (const off of offers.slice(0, 3)) {
       if (typeof off?.title === 'string') parts.push(off.title);
+      const origPrice = off?.price_original_vnd ?? off?.original_price_vnd;
       if (
-        Number.isSafeInteger(off?.original_price_vnd) &&
+        Number.isSafeInteger(origPrice) &&
         Number.isSafeInteger(off?.price_current_vnd) &&
-        off.original_price_vnd > off.price_current_vnd
+        origPrice > off.price_current_vnd
       ) {
         parts.push('khuyen mai giam gia');
       }
@@ -1080,12 +1224,16 @@ export async function runSmartyMcpProbe({
 
     const matchRes = await client.callTool('match_shopping_intent', matchArgs);
     let rpcError = null;
-    if (matchRes.httpStatus !== 200 || matchRes.isError) {
+    if (
+      matchRes.httpStatus !== 200 ||
+      matchRes.isError ||
+      matchRes.data?.ok !== true
+    ) {
       mcpErrorCount += 1;
       rpcError =
         matchRes.rpcError?.message ||
         matchRes.data?.error ||
-        `http_${matchRes.httpStatus}`;
+        (matchRes.httpStatus === 200 ? 'invalid_tool_payload' : `http_${matchRes.httpStatus}`);
       if (!allowRpcErrors) {
         throw new Error(`match_shopping_intent failed for ${c.id}: ${rpcError}`);
       }
@@ -1097,15 +1245,16 @@ export async function runSmartyMcpProbe({
     let sourceTool = topMatch ? 'match_shopping_intent' : null;
     let fallbackLatencyMs = 0;
     let fallbackQuery = null;
+    let fallbackQueries = [];
+    const comparisonMatches = [];
 
     if (topMatch) {
       matchIntentHits += 1;
     } else if (!rpcError) {
-      const compactQuery = buildCompactSearchQuery(c.query);
-      if (compactQuery) {
-        fallbackQuery = compactQuery;
+      fallbackQueries = extractCompactSearchQueries(c.query, c.queryIntent);
+      for (const candidateQuery of fallbackQueries) {
         const searchArgs = {
-          query: compactQuery,
+          query: candidateQuery,
           limit: 5,
           locale: 'vi',
           ...(rateCategory ? { category: rateCategory } : {}),
@@ -1114,22 +1263,45 @@ export async function runSmartyMcpProbe({
           'search_verified_catalog',
           searchArgs
         );
-        fallbackLatencyMs = searchRes.latencyMs;
-        if (searchRes.httpStatus !== 200 || searchRes.isError) {
+        fallbackLatencyMs += searchRes.latencyMs;
+        if (
+          searchRes.httpStatus !== 200 ||
+          searchRes.isError ||
+          searchRes.data?.ok !== true
+        ) {
           mcpErrorCount += 1;
+          rpcError =
+            searchRes.rpcError?.message ||
+            searchRes.data?.error ||
+            (searchRes.httpStatus === 200
+              ? 'invalid_tool_payload'
+              : `http_${searchRes.httpStatus}`);
           if (!allowRpcErrors) {
             throw new Error(
-              `search_verified_catalog fallback failed for ${c.id}: http=${searchRes.httpStatus}`
+              `search_verified_catalog fallback failed for ${c.id} ("${candidateQuery}"): ${rpcError}`
             );
           }
-        } else if (
-          Array.isArray(searchRes.data?.items) &&
-          searchRes.data.items.length > 0
-        ) {
-          topMatch = searchRes.data.items[0];
+          continue;
+        }
+        const items = Array.isArray(searchRes.data?.items)
+          ? searchRes.data.items
+          : [];
+        if (c.queryIntent === 'comparison') {
+          comparisonMatches.push({
+            query: candidateQuery,
+            hit: items.length > 0,
+            slug: items[0]?.slug ?? null,
+          });
+        }
+        if (!topMatch && items.length > 0) {
+          topMatch = items[0];
+          fallbackQuery = candidateQuery;
           sourceTool = 'search_verified_catalog';
           fallbackSearchHits += 1;
         }
+      }
+      if (!fallbackQuery && fallbackQueries.length > 0) {
+        fallbackQuery = fallbackQueries[0];
       }
     }
 
@@ -1144,14 +1316,24 @@ export async function runSmartyMcpProbe({
         limit: 5,
         locale: 'vi',
       });
-      if (offersRes.httpStatus !== 200 || offersRes.isError) {
+      if (
+        offersRes.httpStatus !== 200 ||
+        offersRes.isError ||
+        offersRes.data?.ok !== true
+      ) {
         mcpErrorCount += 1;
+        const offersErr =
+          offersRes.rpcError?.message ||
+          offersRes.data?.error ||
+          (offersRes.httpStatus === 200
+            ? 'invalid_tool_payload'
+            : `http_${offersRes.httpStatus}`);
         if (!allowRpcErrors) {
           throw new Error(
-            `get_22_store_offers_and_price_truth failed for ${c.id} (${topMatch.slug}): http=${offersRes.httpStatus}`
+            `get_22_store_offers_and_price_truth failed for ${c.id} (${topMatch.slug}): ${offersErr}`
           );
         }
-      } else if (offersRes.data?.ok === true) {
+      } else {
         offersData = offersRes.data;
       }
     }
@@ -1249,7 +1431,9 @@ export async function runSmartyMcpProbe({
         matchIntentLatencyMs: matchRes.latencyMs,
         matchIntentCount: matches.length,
         fallbackQuery,
-        fallbackLatencyMs: fallbackQuery ? fallbackLatencyMs : null,
+        fallbackQueries,
+        comparisonMatches,
+        fallbackLatencyMs: fallbackQueries.length > 0 ? Math.round(fallbackLatencyMs * 100) / 100 : null,
         offersToolCalled: shouldFetchOffers,
         offersLatencyMs: offersRes?.latencyMs ?? null,
         totalLatencyMs,
@@ -1300,6 +1484,25 @@ export async function runSmartyMcpProbe({
   }
 
   const mcpHits = caseRecords.filter((r) => r.candidateOutput.found).length;
+  const matchedConditionItems = caseRecords.filter(
+    (r) => r.smartyScored.conditionMismatch.applicable === true
+  );
+  const conditionBreakdown = {
+    applicable: matchedConditionItems.length,
+    newCount: matchedConditionItems.filter(
+      (r) => r.smartyScored.conditionMismatch.reportedCondition === 'new'
+    ).length,
+    unknownCount: matchedConditionItems.filter(
+      (r) =>
+        !r.smartyScored.conditionMismatch.reportedCondition ||
+        r.smartyScored.conditionMismatch.reportedCondition === 'unknown'
+    ).length,
+    usedOrRefurbishedAsNewCount:
+      smartySummary.conditionMismatch.usedOrRefurbishedAsNewCount,
+    otherMismatchCount: smartySummary.conditionMismatch.otherMismatchCount,
+  };
+  conditionBreakdown.determinedCount =
+    conditionBreakdown.applicable - conditionBreakdown.unknownCount;
   return {
     schemaVersion: '1.0.0',
     mode: 'live_mcp_probe',
@@ -1340,6 +1543,7 @@ export async function runSmartyMcpProbe({
       groundTruthPendingCount: selectedCases.length - groundTruthCapturedCount,
       retailerBlockedObservations: retailerBlockedCount,
       marketplaceAuthGatedObservations: marketplaceAuthGatedCount,
+      conditionBreakdown,
       latencyMs: {
         p50: percentile(latencies, 50),
         p95: percentile(latencies, 95),
@@ -1438,7 +1642,13 @@ export function renderSmartyProbeReportHtml(results) {
         c.groundTruth.referencePriceVnd
           ? `<strong>${escapeHtml(formatVnd(c.groundTruth.referencePriceVnd))}</strong>
              <div class="sub-note">${escapeHtml(c.groundTruth.primaryRetailer || 'retailer')}</div>`
-          : `<span class="muted">${c.groundTruth.groundTruthStatus === 'blocked_or_error' ? 'Bị chặn HTTP' : 'Chờ thu thập'}</span>`;
+          : `<span class="muted">${
+              c.groundTruth.groundTruthStatus === 'variant_unconfirmed'
+                ? 'Chưa rõ biến thể'
+                : c.groundTruth.groundTruthStatus === 'blocked_or_error'
+                  ? 'Bị chặn HTTP'
+                  : 'Chờ thu thập'
+            }</span>`;
       const condBadge =
         sc.conditionMismatch.mismatchFlag === 'used_or_refurbished_as_new'
           ? '<span class="badge badge-fail">CŨ/REFURB</span>'
@@ -1642,8 +1852,12 @@ export function renderSmartyProbeReportHtml(results) {
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Nhầm Hàng Cũ/Refurb</div>
-        <div class="kpi-value">${sm.conditionMismatch.usedOrRefurbishedAsNewCount}</div>
-        <div class="kpi-sub">Trong ${sm.conditionMismatch.applicable} câu khớp sản phẩm yêu cầu hàng mới</div>
+        <div class="kpi-value">${sm.conditionMismatch.usedOrRefurbishedAsNewCount} phát hiện</div>
+        <div class="kpi-sub">${
+          cov.conditionBreakdown
+            ? `${cov.conditionBreakdown.unknownCount}/${cov.conditionBreakdown.applicable} chưa rõ tình trạng (${cov.conditionBreakdown.newCount} mới, ${cov.conditionBreakdown.usedOrRefurbishedAsNewCount} cũ/refurb)`
+            : `Trong ${sm.conditionMismatch.applicable} câu khớp sản phẩm yêu cầu hàng mới`
+        }</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Disclosure Lịch Sử Giá</div>

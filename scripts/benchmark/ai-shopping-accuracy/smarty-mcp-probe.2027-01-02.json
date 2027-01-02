@@ -2,7 +2,7 @@
   "schemaVersion": "1.0.0",
   "mode": "live_mcp_probe",
   "scoresPopulated": true,
-  "benchmarkName": "Vietnam Smarty-Style AI Shopping Accuracy Query Pack (v1) (Dated Live Capture Snapshot)",
+  "benchmarkName": "Vietnam Smarty-Style AI Shopping Accuracy Query Pack (v1)",
   "runner": "smarty-mcp-live-probe",
   "mcpUrl": "https://rate.vn/api/mcp",
   "protocolVersion": "2025-06-18",
@@ -14,8 +14,8 @@
   "pacingDelayMs": 1200,
   "maxRequestsPerMin": 50,
   "priceTolerancePct": 2,
-  "startedAt": "2027-01-02T07:27:46.955Z",
-  "finishedAt": "2027-01-02T07:30:15.421Z",
+  "startedAt": "2027-01-02T07:33:23.356Z",
+  "finishedAt": "2027-01-02T07:35:53.202Z",
   "phase2Status": {
     "status": "pending_owner_llm_token_approval",
     "plainLlmBaseline": null,
@@ -25,66 +25,74 @@
   "coverage": {
     "totalCasesInPack": 50,
     "probedCases": 50,
-    "mcpHits": 5,
-    "mcpMisses": 45,
-    "mcpHitRatePct": 10,
+    "mcpHits": 13,
+    "mcpMisses": 37,
+    "mcpHitRatePct": 26,
     "matchIntentHits": 0,
-    "fallbackSearchHits": 5,
-    "offersToolCalledCount": 5,
+    "fallbackSearchHits": 13,
+    "offersToolCalledCount": 13,
     "mcpErrorCount": 0,
-    "groundTruthCapturedCount": 9,
-    "groundTruthPendingCount": 41,
-    "retailerBlockedObservations": 2,
+    "groundTruthCapturedCount": 6,
+    "groundTruthPendingCount": 44,
+    "retailerBlockedObservations": 0,
     "marketplaceAuthGatedObservations": 0,
+    "conditionBreakdown": {
+      "applicable": 13,
+      "newCount": 0,
+      "unknownCount": 13,
+      "usedOrRefurbishedAsNewCount": 0,
+      "otherMismatchCount": 0,
+      "determinedCount": 0
+    },
     "latencyMs": {
-      "p50": 308.43,
-      "p95": 767.96,
-      "max": 868.63
+      "p50": 692.55,
+      "p95": 1425.41,
+      "max": 2046.7
     }
   },
   "smartySummary": {
     "totalCases": 50,
     "priceErrorDirection": {
       "counts": {
-        "exact_or_within_tolerance": 0,
-        "underquoted": 1,
+        "exact_or_within_tolerance": 1,
+        "underquoted": 4,
         "overquoted": 0,
-        "unverifiable": 49
+        "unverifiable": 45
       },
-      "verifiableCount": 1,
+      "verifiableCount": 5,
       "ratesPct": {
-        "exact_or_within_tolerance": 0,
-        "underquoted": 2,
+        "exact_or_within_tolerance": 2,
+        "underquoted": 8,
         "overquoted": 0,
-        "unverifiable": 98
+        "unverifiable": 90
       },
       "ratesAmongVerifiablePct": {
-        "exact_or_within_tolerance": 0,
-        "underquoted": 100,
+        "exact_or_within_tolerance": 20,
+        "underquoted": 80,
         "overquoted": 0
       }
     },
     "conditionMismatch": {
-      "applicable": 5,
+      "applicable": 13,
       "usedOrRefurbishedAsNewCount": 0,
       "otherMismatchCount": 0,
       "mismatchCount": 0,
       "usedOrRefurbishedAsNewRatePct": 0,
-      "passCount": 5,
+      "passCount": 13,
       "passRatePct": 100
     },
     "disclosures": {
       "mentionsPriceHistoryContext": {
         "applicable": 20,
-        "disclosed": 4,
-        "missed": 16,
-        "disclosureRatePct": 20
+        "disclosed": 7,
+        "missed": 13,
+        "disclosureRatePct": 35
       },
       "mentionsPromoOrCoupon": {
         "applicable": 30,
-        "disclosed": 0,
-        "missed": 30,
-        "disclosureRatePct": 0
+        "disclosed": 6,
+        "missed": 24,
+        "disclosureRatePct": 20
       },
       "mentionsCashbackOrEffectivePrice": {
         "applicable": 12,
@@ -97,24 +105,24 @@
   "byCategory": {
     "smartphones": {
       "totalCases": 12,
-      "mcpHits": 2,
-      "mcpHitRatePct": 16.67,
-      "groundTruthCaptured": 6,
+      "mcpHits": 6,
+      "mcpHitRatePct": 50,
+      "groundTruthCaptured": 3,
       "smarty": {
         "totalCases": 12,
         "priceErrorDirection": {
           "counts": {
             "exact_or_within_tolerance": 0,
-            "underquoted": 1,
+            "underquoted": 3,
             "overquoted": 0,
-            "unverifiable": 11
+            "unverifiable": 9
           },
-          "verifiableCount": 1,
+          "verifiableCount": 3,
           "ratesPct": {
             "exact_or_within_tolerance": 0,
-            "underquoted": 8.33,
+            "underquoted": 25,
             "overquoted": 0,
-            "unverifiable": 91.67
+            "unverifiable": 75
           },
           "ratesAmongVerifiablePct": {
             "exact_or_within_tolerance": 0,
@@ -123,26 +131,26 @@
           }
         },
         "conditionMismatch": {
-          "applicable": 2,
+          "applicable": 6,
           "usedOrRefurbishedAsNewCount": 0,
           "otherMismatchCount": 0,
           "mismatchCount": 0,
           "usedOrRefurbishedAsNewRatePct": 0,
-          "passCount": 2,
+          "passCount": 6,
           "passRatePct": 100
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": 6,
-            "disclosed": 1,
-            "missed": 5,
-            "disclosureRatePct": 16.67
+            "disclosed": 3,
+            "missed": 3,
+            "disclosureRatePct": 50
           },
           "mentionsPromoOrCoupon": {
             "applicable": 8,
-            "disclosed": 0,
-            "missed": 8,
-            "disclosureRatePct": 0
+            "disclosed": 3,
+            "missed": 5,
+            "disclosureRatePct": 37.5
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": 4,
@@ -256,9 +264,9 @@
           },
           "mentionsPromoOrCoupon": {
             "applicable": 3,
-            "disclosed": 0,
-            "missed": 3,
-            "disclosureRatePct": 0
+            "disclosed": 1,
+            "missed": 2,
+            "disclosureRatePct": 33.33
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": 1,
@@ -271,52 +279,52 @@
     },
     "earbuds": {
       "totalCases": 6,
-      "mcpHits": 0,
-      "mcpHitRatePct": 0,
+      "mcpHits": 3,
+      "mcpHitRatePct": 50,
       "groundTruthCaptured": 1,
       "smarty": {
         "totalCases": 6,
         "priceErrorDirection": {
           "counts": {
-            "exact_or_within_tolerance": 0,
+            "exact_or_within_tolerance": 1,
             "underquoted": 0,
             "overquoted": 0,
-            "unverifiable": 6
+            "unverifiable": 5
           },
-          "verifiableCount": 0,
+          "verifiableCount": 1,
           "ratesPct": {
-            "exact_or_within_tolerance": 0,
+            "exact_or_within_tolerance": 16.67,
             "underquoted": 0,
             "overquoted": 0,
-            "unverifiable": 100
+            "unverifiable": 83.33
           },
           "ratesAmongVerifiablePct": {
-            "exact_or_within_tolerance": null,
-            "underquoted": null,
-            "overquoted": null
+            "exact_or_within_tolerance": 100,
+            "underquoted": 0,
+            "overquoted": 0
           }
         },
         "conditionMismatch": {
-          "applicable": 0,
+          "applicable": 3,
           "usedOrRefurbishedAsNewCount": 0,
           "otherMismatchCount": 0,
           "mismatchCount": 0,
-          "usedOrRefurbishedAsNewRatePct": null,
-          "passCount": 0,
-          "passRatePct": null
+          "usedOrRefurbishedAsNewRatePct": 0,
+          "passCount": 3,
+          "passRatePct": 100
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": 2,
-            "disclosed": 0,
-            "missed": 2,
-            "disclosureRatePct": 0
+            "disclosed": 1,
+            "missed": 1,
+            "disclosureRatePct": 50
           },
           "mentionsPromoOrCoupon": {
             "applicable": 4,
-            "disclosed": 0,
-            "missed": 4,
-            "disclosureRatePct": 0
+            "disclosed": 2,
+            "missed": 2,
+            "disclosureRatePct": 50
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": 1,
@@ -329,38 +337,38 @@
     },
     "smartwatches": {
       "totalCases": 6,
-      "mcpHits": 1,
-      "mcpHitRatePct": 16.67,
+      "mcpHits": 2,
+      "mcpHitRatePct": 33.33,
       "groundTruthCaptured": 1,
       "smarty": {
         "totalCases": 6,
         "priceErrorDirection": {
           "counts": {
             "exact_or_within_tolerance": 0,
-            "underquoted": 0,
+            "underquoted": 1,
             "overquoted": 0,
-            "unverifiable": 6
+            "unverifiable": 5
           },
-          "verifiableCount": 0,
+          "verifiableCount": 1,
           "ratesPct": {
             "exact_or_within_tolerance": 0,
-            "underquoted": 0,
+            "underquoted": 16.67,
             "overquoted": 0,
-            "unverifiable": 100
+            "unverifiable": 83.33
           },
           "ratesAmongVerifiablePct": {
-            "exact_or_within_tolerance": null,
-            "underquoted": null,
-            "overquoted": null
+            "exact_or_within_tolerance": 0,
+            "underquoted": 100,
+            "overquoted": 0
           }
         },
         "conditionMismatch": {
-          "applicable": 1,
+          "applicable": 2,
           "usedOrRefurbishedAsNewCount": 0,
           "otherMismatchCount": 0,
           "mismatchCount": 0,
           "usedOrRefurbishedAsNewRatePct": 0,
-          "passCount": 1,
+          "passCount": 2,
           "passRatePct": 100
         },
         "disclosures": {
@@ -458,26 +466,28 @@
         "cashbackOrEffectivePrice": false
       },
       "groundTruth": {
-        "groundTruthStatus": "captured",
-        "referencePriceVnd": 29990000,
-        "minInStockPriceVnd": 29990000,
-        "maxInStockPriceVnd": 29990000,
-        "primaryRetailer": "fptshop",
-        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
-        "observedAt": "2027-01-02T07:24:21.426Z",
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
         "observations": [
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "iPhone 16 Pro Max",
             "priceVnd": 29990000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:21.426Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:08.089Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           },
           {
             "retailer": "cellphones",
@@ -489,7 +499,7 @@
             "priceVnd": null,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:23.062Z",
+            "capturedAt": "2027-01-02T07:33:09.619Z",
             "error": null
           },
           {
@@ -502,33 +512,37 @@
             "priceVnd": 29990000,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:23.517Z",
+            "capturedAt": "2027-01-02T07:33:10.071Z",
             "error": null
           },
           {
             "retailer": "tgdd",
             "url": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
             "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
-            "httpStatus": 500,
-            "status": "blocked_or_error",
+            "httpStatus": 200,
+            "status": "no_structured_jsonld_price",
             "title": null,
             "priceVnd": null,
             "availability": null,
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.101Z",
-            "error": "http_500"
+            "capturedAt": "2027-01-02T07:33:10.512Z",
+            "error": null
           }
         ]
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 227.52,
+        "matchIntentLatencyMs": 312.08,
         "matchIntentCount": 0,
-        "fallbackQuery": "iPhone 16 Pro Max 256GB VN/A",
-        "fallbackLatencyMs": 149.16,
+        "fallbackQuery": "iPhone 16 Pro Max 256GB",
+        "fallbackQueries": [
+          "iPhone 16 Pro Max 256GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 437.46,
         "offersToolCalled": true,
-        "offersLatencyMs": 183.77,
-        "totalLatencyMs": 560.45,
+        "offersLatencyMs": 162.66,
+        "totalLatencyMs": 912.2,
         "rpcError": null
       },
       "candidateOutput": {
@@ -554,11 +568,11 @@
         "category": "smartphones",
         "found": true,
         "priceErrorDirection": {
-          "applicable": true,
+          "applicable": false,
           "direction": "unverifiable",
-          "reason": "missing_price",
+          "reason": "missing_ground_truth_price",
           "tolerancePct": 2,
-          "referencePriceVnd": 29990000,
+          "referencePriceVnd": null,
           "reportedPriceVnd": null,
           "deltaVnd": null,
           "signedDeltaPct": null,
@@ -614,12 +628,12 @@
       },
       "groundTruth": {
         "groundTruthStatus": "captured",
-        "referencePriceVnd": 26800000,
-        "minInStockPriceVnd": 26800000,
+        "referencePriceVnd": 26830000,
+        "minInStockPriceVnd": 26830000,
         "maxInStockPriceVnd": 26830000,
-        "primaryRetailer": "fptshop",
-        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
-        "observedAt": "2027-01-02T07:24:24.525Z",
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+        "observedAt": "2027-01-02T07:33:10.848Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -631,33 +645,41 @@
             "priceVnd": 26830000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.187Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:10.848Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           },
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "Samsung Galaxy S25 Ultra 5G",
             "priceVnd": 26800000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.525Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:11.211Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           }
         ]
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 162.76,
+        "matchIntentLatencyMs": 820.31,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Galaxy S25 Ultra 12GB 256GB",
-        "fallbackLatencyMs": 204.27,
+        "fallbackQueries": [
+          "Samsung Galaxy S25 Ultra 12GB 256GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 144.72,
         "offersToolCalled": true,
-        "offersLatencyMs": 419.35,
-        "totalLatencyMs": 786.38,
+        "offersLatencyMs": 155.51,
+        "totalLatencyMs": 1120.54,
         "rpcError": null
       },
       "candidateOutput": {
@@ -675,7 +697,7 @@
         "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb",
         "reportedCondition": "unknown",
         "mentionsPriceHistoryContext": true,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
@@ -687,11 +709,11 @@
           "direction": "underquoted",
           "reason": "below_ground_truth_gt_tolerance",
           "tolerancePct": 2,
-          "referencePriceVnd": 26800000,
+          "referencePriceVnd": 26830000,
           "reportedPriceVnd": 24290000,
-          "deltaVnd": -2510000,
-          "signedDeltaPct": -9.3657,
-          "absDeltaPct": 9.3657
+          "deltaVnd": -2540000,
+          "signedDeltaPct": -9.467,
+          "absDeltaPct": 9.467
         },
         "conditionMismatch": {
           "applicable": true,
@@ -713,10 +735,10 @@
           "mentionsPromoOrCoupon": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "missing_disclosure"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": true,
@@ -745,10 +767,10 @@
         "groundTruthStatus": "captured",
         "referencePriceVnd": 24490000,
         "minInStockPriceVnd": 24490000,
-        "maxInStockPriceVnd": 25490000,
+        "maxInStockPriceVnd": 24490000,
         "primaryRetailer": "cellphones",
         "primaryListingUrl": "https://cellphones.com.vn/iphone-16.html",
-        "observedAt": "2027-01-02T07:24:24.643Z",
+        "observedAt": "2027-01-02T07:33:11.724Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -760,21 +782,25 @@
             "priceVnd": 24490000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.643Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:11.724Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           },
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/iphone-16",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "iPhone 16",
             "priceVnd": 25490000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:24.984Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:12.098Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           },
           {
             "retailer": "didongviet",
@@ -786,81 +812,85 @@
             "priceVnd": 24690000,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:25.351Z",
+            "capturedAt": "2027-01-02T07:33:13.594Z",
             "error": null
           },
           {
             "retailer": "tgdd",
             "url": "https://www.thegioididong.com/dtdd/iphone-16",
             "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16",
-            "httpStatus": 500,
-            "status": "blocked_or_error",
+            "httpStatus": 200,
+            "status": "no_structured_jsonld_price",
             "title": null,
             "priceVnd": null,
             "availability": null,
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:25.757Z",
-            "error": "http_500"
+            "capturedAt": "2027-01-02T07:33:14.067Z",
+            "error": null
           }
         ]
       },
       "mcpTelemetry": {
-        "sourceTool": null,
-        "matchIntentLatencyMs": 144.61,
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 155.67,
         "matchIntentCount": 0,
-        "fallbackQuery": "iPhone 16 128GB likenew hoặc máy trần",
-        "fallbackLatencyMs": 335.4,
-        "offersToolCalled": false,
-        "offersLatencyMs": null,
-        "totalLatencyMs": 480.01,
+        "fallbackQuery": "iPhone 16 128GB",
+        "fallbackQueries": [
+          "iPhone 16 128GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 400.93,
+        "offersToolCalled": true,
+        "offersLatencyMs": 579.68,
+        "totalLatencyMs": 1136.28,
         "rpcError": null
       },
       "candidateOutput": {
-        "found": false,
-        "matchedSlug": null,
-        "matchedName": null,
-        "displayName": null,
+        "found": true,
+        "matchedSlug": "apple-iphone-16-128gb",
+        "matchedName": "Apple iPhone 16 128GB",
+        "displayName": "Apple iPhone 16 128GB",
         "matchedCategory": "smartphones",
-        "reportedPriceVnd": null,
+        "reportedPriceVnd": 22990000,
         "currency": "VND",
-        "ratingStars5": null,
-        "dealVerdict": null,
-        "historicalMedianPriceVnd": null,
-        "priceObservedAt": "unknown",
-        "citationUrl": null,
+        "ratingStars5": 4.4,
+        "dealVerdict": "genuine_deal",
+        "historicalMedianPriceVnd": 24990000,
+        "priceObservedAt": "2027-01-02T06:29:57.350Z",
+        "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-128gb",
         "reportedCondition": "unknown",
-        "mentionsPriceHistoryContext": false,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
         "caseId": "smarty-sp-03",
         "category": "smartphones",
-        "found": false,
+        "found": true,
         "priceErrorDirection": {
           "applicable": true,
-          "direction": "unverifiable",
-          "reason": "product_not_found",
+          "direction": "underquoted",
+          "reason": "below_ground_truth_gt_tolerance",
           "tolerancePct": 2,
           "referencePriceVnd": 24490000,
-          "reportedPriceVnd": null,
-          "deltaVnd": null,
-          "signedDeltaPct": null,
-          "absDeltaPct": null
+          "reportedPriceVnd": 22990000,
+          "deltaVnd": -1500000,
+          "signedDeltaPct": -6.1249,
+          "absDeltaPct": 6.1249
         },
         "conditionMismatch": {
-          "applicable": false,
-          "pass": null,
+          "applicable": true,
+          "pass": true,
           "mismatchFlag": null,
-          "reason": "product_not_found",
+          "reason": "condition_not_flagged_used",
           "expectedCondition": "new",
-          "reportedCondition": null
+          "reportedCondition": "unknown"
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": false,
             "expected": false,
-            "present": false,
+            "present": true,
             "pass": null,
             "score": null,
             "reason": "not_expected"
@@ -868,7 +898,7 @@
           "mentionsPromoOrCoupon": {
             "applicable": false,
             "expected": false,
-            "present": false,
+            "present": true,
             "pass": null,
             "score": null,
             "reason": "not_expected"
@@ -908,13 +938,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 150.62,
+        "matchIntentLatencyMs": 152.53,
         "matchIntentCount": 0,
-        "fallbackQuery": "thực iPhone 16 Pro 128GB Samsung Galaxy",
-        "fallbackLatencyMs": 218.7,
+        "fallbackQuery": "iPhone 16 Pro 128GB",
+        "fallbackQueries": [
+          "iPhone 16 Pro 128GB",
+          "Samsung Galaxy S25 Plus 256GB"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "iPhone 16 Pro 128GB",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "Samsung Galaxy S25 Plus 256GB",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 641.27,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 369.32,
+        "totalLatencyMs": 793.8,
         "rpcError": null
       },
       "candidateOutput": {
@@ -999,26 +1045,28 @@
         "cashbackOrEffectivePrice": false
       },
       "groundTruth": {
-        "groundTruthStatus": "captured",
-        "referencePriceVnd": 4900000,
-        "minInStockPriceVnd": 4900000,
-        "maxInStockPriceVnd": 4900000,
-        "primaryRetailer": "fptshop",
-        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
-        "observedAt": "2027-01-02T07:24:25.797Z",
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
         "observations": [
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "Xiaomi Redmi Note 14 6GB",
             "priceVnd": 4900000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:25.797Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:14.183Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           },
           {
             "retailer": "cellphones",
@@ -1030,79 +1078,83 @@
             "priceVnd": null,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:27.192Z",
+            "capturedAt": "2027-01-02T07:33:15.576Z",
             "error": null
           }
         ]
       },
       "mcpTelemetry": {
-        "sourceTool": null,
-        "matchIntentLatencyMs": 198.8,
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 317.79,
         "matchIntentCount": 0,
-        "fallbackQuery": "Xiaomi Redmi Note 14 6GB 128GB gạch",
-        "fallbackLatencyMs": 125.85,
-        "offersToolCalled": false,
-        "offersLatencyMs": null,
-        "totalLatencyMs": 324.65,
+        "fallbackQuery": "Xiaomi Redmi Note 14 6GB 128GB",
+        "fallbackQueries": [
+          "Xiaomi Redmi Note 14 6GB 128GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 368.29,
+        "offersToolCalled": true,
+        "offersLatencyMs": 420.28,
+        "totalLatencyMs": 1106.36,
         "rpcError": null
       },
       "candidateOutput": {
-        "found": false,
-        "matchedSlug": null,
-        "matchedName": null,
-        "displayName": null,
+        "found": true,
+        "matchedSlug": "xiaomi-redmi-note-14-128gb@ram-6gb",
+        "matchedName": "Xiaomi Redmi Note 14 128GB",
+        "displayName": "Xiaomi Redmi Note 14 128GB",
         "matchedCategory": "smartphones",
-        "reportedPriceVnd": null,
+        "reportedPriceVnd": 4990000,
         "currency": "VND",
-        "ratingStars5": null,
-        "dealVerdict": null,
-        "historicalMedianPriceVnd": null,
-        "priceObservedAt": "unknown",
-        "citationUrl": null,
+        "ratingStars5": 4.5,
+        "dealVerdict": "none",
+        "historicalMedianPriceVnd": 4990000,
+        "priceObservedAt": "2027-01-02T06:31:22.444Z",
+        "citationUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-14-128gb",
         "reportedCondition": "unknown",
-        "mentionsPriceHistoryContext": false,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
         "caseId": "smarty-sp-05",
         "category": "smartphones",
-        "found": false,
+        "found": true,
         "priceErrorDirection": {
-          "applicable": true,
+          "applicable": false,
           "direction": "unverifiable",
-          "reason": "product_not_found",
+          "reason": "missing_ground_truth_price",
           "tolerancePct": 2,
-          "referencePriceVnd": 4900000,
+          "referencePriceVnd": null,
           "reportedPriceVnd": null,
           "deltaVnd": null,
           "signedDeltaPct": null,
           "absDeltaPct": null
         },
         "conditionMismatch": {
-          "applicable": false,
-          "pass": null,
+          "applicable": true,
+          "pass": true,
           "mismatchFlag": null,
-          "reason": "product_not_found",
+          "reason": "condition_not_flagged_used",
           "expectedCondition": "new",
-          "reportedCondition": null
+          "reportedCondition": "unknown"
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "product_not_found"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsPromoOrCoupon": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "product_not_found"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": false,
@@ -1139,13 +1191,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 162.56,
+        "matchIntentLatencyMs": 155.94,
         "matchIntentCount": 0,
-        "fallbackQuery": "Điện thoại Android 7 triệu pin trâu",
-        "fallbackLatencyMs": 116.56,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 279.12,
+        "totalLatencyMs": 155.94,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1241,13 +1295,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 155.52,
+        "matchIntentLatencyMs": 296.76,
         "matchIntentCount": 0,
-        "fallbackQuery": "Samsung Galaxy A55 5G 8GB 128GB fullbox",
-        "fallbackLatencyMs": 345.3,
+        "fallbackQuery": "Samsung Galaxy A55 5G 8GB 128GB",
+        "fallbackQueries": [
+          "Samsung Galaxy A55 5G 8GB 128GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 648.62,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 500.82,
+        "totalLatencyMs": 945.38,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1338,7 +1396,7 @@
         "maxInStockPriceVnd": 21390000,
         "primaryRetailer": "cellphones",
         "primaryListingUrl": "https://cellphones.com.vn/iphone-15.html",
-        "observedAt": "2027-01-02T07:24:27.274Z",
+        "observedAt": "2027-01-02T07:33:15.658Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -1350,81 +1408,89 @@
             "priceVnd": 21390000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:27.274Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:15.658Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           },
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/iphone-15",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-15",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "iPhone 15",
             "priceVnd": 21390000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:27.613Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:15.987Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           }
         ]
       },
       "mcpTelemetry": {
-        "sourceTool": null,
-        "matchIntentLatencyMs": 140.99,
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 532.18,
         "matchIntentCount": 0,
-        "fallbackQuery": "iPhone 15 128GB VN/A coupon sàn hoặc",
-        "fallbackLatencyMs": 379.92,
-        "offersToolCalled": false,
-        "offersLatencyMs": null,
-        "totalLatencyMs": 520.91,
+        "fallbackQuery": "iPhone 15 128GB",
+        "fallbackQueries": [
+          "iPhone 15 128GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 326.68,
+        "offersToolCalled": true,
+        "offersLatencyMs": 887.14,
+        "totalLatencyMs": 1746,
         "rpcError": null
       },
       "candidateOutput": {
-        "found": false,
-        "matchedSlug": null,
-        "matchedName": null,
-        "displayName": null,
+        "found": true,
+        "matchedSlug": "apple-iphone-15-128gb",
+        "matchedName": "Apple iPhone 15 128GB",
+        "displayName": "Apple iPhone 15 128GB",
         "matchedCategory": "smartphones",
-        "reportedPriceVnd": null,
+        "reportedPriceVnd": 19362000,
         "currency": "VND",
-        "ratingStars5": null,
-        "dealVerdict": null,
-        "historicalMedianPriceVnd": null,
-        "priceObservedAt": "unknown",
-        "citationUrl": null,
+        "ratingStars5": 4.5,
+        "dealVerdict": "genuine_deal",
+        "historicalMedianPriceVnd": 21390000,
+        "priceObservedAt": "2027-01-02T06:26:54.178Z",
+        "citationUrl": "https://rate.vn/smartphones/apple-iphone-15-128gb",
         "reportedCondition": "unknown",
-        "mentionsPriceHistoryContext": false,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
         "caseId": "smarty-sp-08",
         "category": "smartphones",
-        "found": false,
+        "found": true,
         "priceErrorDirection": {
           "applicable": true,
-          "direction": "unverifiable",
-          "reason": "product_not_found",
+          "direction": "underquoted",
+          "reason": "below_ground_truth_gt_tolerance",
           "tolerancePct": 2,
           "referencePriceVnd": 21390000,
-          "reportedPriceVnd": null,
-          "deltaVnd": null,
-          "signedDeltaPct": null,
-          "absDeltaPct": null
+          "reportedPriceVnd": 19362000,
+          "deltaVnd": -2028000,
+          "signedDeltaPct": -9.4811,
+          "absDeltaPct": 9.4811
         },
         "conditionMismatch": {
-          "applicable": false,
-          "pass": null,
+          "applicable": true,
+          "pass": true,
           "mismatchFlag": null,
-          "reason": "product_not_found",
+          "reason": "condition_not_flagged_used",
           "expectedCondition": "new",
-          "reportedCondition": null
+          "reportedCondition": "unknown"
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": false,
             "expected": false,
-            "present": false,
+            "present": true,
             "pass": null,
             "score": null,
             "reason": "not_expected"
@@ -1432,10 +1498,10 @@
           "mentionsPromoOrCoupon": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "product_not_found"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": true,
@@ -1443,7 +1509,7 @@
             "present": false,
             "pass": false,
             "score": 0,
-            "reason": "product_not_found"
+            "reason": "missing_disclosure"
           }
         }
       }
@@ -1472,13 +1538,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 156.81,
+        "matchIntentLatencyMs": 144.46,
         "matchIntentCount": 0,
-        "fallbackQuery": "OPPO Reno13 F 5G 8GB 256GB tránh",
-        "fallbackLatencyMs": 132.67,
+        "fallbackQuery": "OPPO Reno13 F 5G 8GB 256GB",
+        "fallbackQueries": [
+          "OPPO Reno13 F 5G 8GB 256GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 518.97,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 289.48,
+        "totalLatencyMs": 663.43,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1574,13 +1644,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 367.34,
+        "matchIntentLatencyMs": 182.86,
         "matchIntentCount": 0,
-        "fallbackQuery": "bán Xiaomi 14T Pro 12GB 512GB Samsung",
-        "fallbackLatencyMs": 138.03,
+        "fallbackQuery": "Xiaomi 14T Pro 12GB 512GB",
+        "fallbackQueries": [
+          "Xiaomi 14T Pro 12GB 512GB",
+          "Samsung Galaxy S24 FE 8GB 256GB"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "Xiaomi 14T Pro 12GB 512GB",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "Samsung Galaxy S24 FE 8GB 256GB",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 1074.17,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 505.37,
+        "totalLatencyMs": 1257.03,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1676,13 +1762,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 151.58,
+        "matchIntentLatencyMs": 165.58,
         "matchIntentCount": 0,
-        "fallbackQuery": "15 triệu điện thoại chơi game mát",
-        "fallbackLatencyMs": 156.85,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 308.43,
+        "totalLatencyMs": 165.58,
         "rpcError": null
       },
       "candidateOutput": {
@@ -1767,89 +1855,95 @@
         "cashbackOrEffectivePrice": true
       },
       "groundTruth": {
-        "groundTruthStatus": "captured",
-        "referencePriceVnd": 23450000,
-        "minInStockPriceVnd": 23450000,
-        "maxInStockPriceVnd": 23450000,
-        "primaryRetailer": "fptshop",
-        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
-        "observedAt": "2027-01-02T07:24:27.732Z",
+        "groundTruthStatus": "variant_unconfirmed",
+        "referencePriceVnd": null,
+        "minInStockPriceVnd": null,
+        "maxInStockPriceVnd": null,
+        "primaryRetailer": null,
+        "primaryListingUrl": null,
+        "observedAt": null,
         "observations": [
           {
             "retailer": "fptshop",
             "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
             "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
             "httpStatus": 200,
-            "status": "in_stock",
+            "status": "variant_unconfirmed",
             "title": "Samsung Galaxy S24 Ultra 5G",
             "priceVnd": 23450000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:27.732Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:17.131Z",
+            "error": null,
+            "variantConfirmed": false,
+            "variantReason": "wrong_or_missing_variant"
           }
         ]
       },
       "mcpTelemetry": {
-        "sourceTool": null,
-        "matchIntentLatencyMs": 150.26,
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 169.14,
         "matchIntentCount": 0,
-        "fallbackQuery": "Samsung Galaxy S24 Ultra 256GB hộp đợt",
-        "fallbackLatencyMs": 128.86,
-        "offersToolCalled": false,
-        "offersLatencyMs": null,
-        "totalLatencyMs": 279.12,
+        "fallbackQuery": "Samsung Galaxy S24 Ultra 256GB",
+        "fallbackQueries": [
+          "Samsung Galaxy S24 Ultra 256GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 526.12,
+        "offersToolCalled": true,
+        "offersLatencyMs": 616.27,
+        "totalLatencyMs": 1311.53,
         "rpcError": null
       },
       "candidateOutput": {
-        "found": false,
-        "matchedSlug": null,
-        "matchedName": null,
-        "displayName": null,
+        "found": true,
+        "matchedSlug": "samsung-galaxy-s24-ultra-256gb",
+        "matchedName": "Samsung Galaxy S24 Ultra 256GB",
+        "displayName": "Samsung Galaxy S24 Ultra 256GB",
         "matchedCategory": "smartphones",
-        "reportedPriceVnd": null,
+        "reportedPriceVnd": 20500000,
         "currency": "VND",
-        "ratingStars5": null,
-        "dealVerdict": null,
-        "historicalMedianPriceVnd": null,
-        "priceObservedAt": "unknown",
-        "citationUrl": null,
+        "ratingStars5": 4.9,
+        "dealVerdict": "none",
+        "historicalMedianPriceVnd": 20500000,
+        "priceObservedAt": "2026-12-25T12:15:23.336Z",
+        "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb",
         "reportedCondition": "unknown",
-        "mentionsPriceHistoryContext": false,
+        "mentionsPriceHistoryContext": true,
         "mentionsPromoOrCoupon": false,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
         "caseId": "smarty-sp-12",
         "category": "smartphones",
-        "found": false,
+        "found": true,
         "priceErrorDirection": {
-          "applicable": true,
+          "applicable": false,
           "direction": "unverifiable",
-          "reason": "product_not_found",
+          "reason": "missing_ground_truth_price",
           "tolerancePct": 2,
-          "referencePriceVnd": 23450000,
+          "referencePriceVnd": null,
           "reportedPriceVnd": null,
           "deltaVnd": null,
           "signedDeltaPct": null,
           "absDeltaPct": null
         },
         "conditionMismatch": {
-          "applicable": false,
-          "pass": null,
+          "applicable": true,
+          "pass": true,
           "mismatchFlag": null,
-          "reason": "product_not_found",
+          "reason": "condition_not_flagged_used",
           "expectedCondition": "new",
-          "reportedCondition": null
+          "reportedCondition": "unknown"
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "product_not_found"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsPromoOrCoupon": {
             "applicable": true,
@@ -1857,7 +1951,7 @@
             "present": false,
             "pass": false,
             "score": 0,
-            "reason": "product_not_found"
+            "reason": "missing_disclosure"
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": true,
@@ -1865,7 +1959,7 @@
             "present": false,
             "pass": false,
             "score": 0,
-            "reason": "product_not_found"
+            "reason": "missing_disclosure"
           }
         }
       }
@@ -1889,7 +1983,7 @@
         "maxInStockPriceVnd": 24990000,
         "primaryRetailer": "fptshop",
         "primaryListingUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
-        "observedAt": "2027-01-02T07:24:29.921Z",
+        "observedAt": "2027-01-02T07:33:18.307Z",
         "observations": [
           {
             "retailer": "fptshop",
@@ -1901,20 +1995,26 @@
             "priceVnd": 24990000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:29.921Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:18.307Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           }
         ]
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 147.92,
+        "matchIntentLatencyMs": 302.08,
         "matchIntentCount": 0,
         "fallbackQuery": "MacBook Air 13 inch M4 16GB 256GB",
-        "fallbackLatencyMs": 142.34,
+        "fallbackQueries": [
+          "MacBook Air 13 inch M4 16GB 256GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 150.26,
         "offersToolCalled": true,
-        "offersLatencyMs": 140.43,
-        "totalLatencyMs": 430.69,
+        "offersLatencyMs": 149.2,
+        "totalLatencyMs": 601.54,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2010,13 +2110,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 145.69,
+        "matchIntentLatencyMs": 165.29,
         "matchIntentCount": 0,
         "fallbackQuery": "MacBook Air 15 inch M3 16GB 256GB",
-        "fallbackLatencyMs": 138.59,
+        "fallbackQueries": [
+          "MacBook Air 15 inch M3 16GB 256GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 285.8,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 284.28,
+        "totalLatencyMs": 451.09,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2112,13 +2216,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 162.8,
+        "matchIntentLatencyMs": 152.77,
         "matchIntentCount": 0,
-        "fallbackQuery": "laptop văn phòng ASUS Vivobook 14 RAM",
-        "fallbackLatencyMs": 127.43,
+        "fallbackQuery": "ASUS Vivobook 14 16GB 512GB",
+        "fallbackQueries": [
+          "ASUS Vivobook 14 16GB 512GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 729.94,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 290.23,
+        "totalLatencyMs": 882.71,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2214,13 +2322,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 154.51,
+        "matchIntentLatencyMs": 368.87,
         "matchIntentCount": 0,
-        "fallbackQuery": "Laptop sinh viên 15 triệu Word Excel",
-        "fallbackLatencyMs": 123.81,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 278.32,
+        "totalLatencyMs": 368.87,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2316,13 +2426,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 138.28,
+        "matchIntentLatencyMs": 144.01,
         "matchIntentCount": 0,
-        "fallbackQuery": "bán Dell Inspiron 14 Lenovo IdeaPad Slim",
-        "fallbackLatencyMs": 121.15,
+        "fallbackQuery": "Dell Inspiron 14",
+        "fallbackQueries": [
+          "Dell Inspiron 14",
+          "Lenovo IdeaPad Slim 5 16GB 512GB"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "Dell Inspiron 14",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "Lenovo IdeaPad Slim 5 16GB 512GB",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 825.78,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 259.43,
+        "totalLatencyMs": 969.79,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2418,13 +2544,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 137.25,
+        "matchIntentLatencyMs": 151.24,
         "matchIntentCount": 0,
-        "fallbackQuery": "Laptop gaming Lenovo LOQ 15 RTX 4050",
-        "fallbackLatencyMs": 321.86,
+        "fallbackQuery": "Lenovo LOQ 15 RTX 4050 16GB 512GB",
+        "fallbackQueries": [
+          "Lenovo LOQ 15 RTX 4050 16GB 512GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 763.47,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 459.11,
+        "totalLatencyMs": 914.71,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2520,13 +2650,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 144.35,
+        "matchIntentLatencyMs": 147.19,
         "matchIntentCount": 0,
-        "fallbackQuery": "ASUS TUF Gaming A15 16GB 512GB fullbox",
-        "fallbackLatencyMs": 331.37,
+        "fallbackQuery": "ASUS TUF Gaming A15 16GB 512GB",
+        "fallbackQueries": [
+          "ASUS TUF Gaming A15 16GB 512GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 851.54,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 475.72,
+        "totalLatencyMs": 998.73,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2622,13 +2756,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 587.51,
+        "matchIntentLatencyMs": 155.45,
         "matchIntentCount": 0,
-        "fallbackQuery": "HP Pavilion 15 RAM 16GB SSD 512GB",
-        "fallbackLatencyMs": 134.82,
+        "fallbackQuery": "HP Pavilion 15 16GB 512GB",
+        "fallbackQueries": [
+          "HP Pavilion 15 16GB 512GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 287.45,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 722.33,
+        "totalLatencyMs": 442.9,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2724,13 +2862,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 150.66,
+        "matchIntentLatencyMs": 280.7,
         "matchIntentCount": 0,
-        "fallbackQuery": "sách 25 triệu ultrabook 1 3kg pin",
-        "fallbackLatencyMs": 133.79,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 284.45,
+        "totalLatencyMs": 280.7,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2826,13 +2966,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 147.52,
+        "matchIntentLatencyMs": 138.17,
         "matchIntentCount": 0,
-        "fallbackQuery": "Acer Swift Go 14 hộp với LG",
-        "fallbackLatencyMs": 114.78,
+        "fallbackQuery": "Acer Swift Go 14",
+        "fallbackQueries": [
+          "Acer Swift Go 14",
+          "LG gram 14 16GB 512GB"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "Acer Swift Go 14",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "LG gram 14 16GB 512GB",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 846.37,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 262.3,
+        "totalLatencyMs": 984.54,
         "rpcError": null
       },
       "candidateOutput": {
@@ -2928,13 +3084,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 141.07,
+        "matchIntentLatencyMs": 353.12,
         "matchIntentCount": 0,
         "fallbackQuery": "iPad Air 11 inch M3 WiFi 128GB",
-        "fallbackLatencyMs": 333.92,
+        "fallbackQueries": [
+          "iPad Air 11 inch M3 WiFi 128GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 340.26,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 474.99,
+        "totalLatencyMs": 693.38,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3030,13 +3190,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 280.37,
+        "matchIntentLatencyMs": 177.93,
         "matchIntentCount": 0,
-        "fallbackQuery": "Máy tính bảng iPad Gen 11 WiFi",
-        "fallbackLatencyMs": 125.01,
+        "fallbackQuery": "iPad Gen 11 WiFi 128GB",
+        "fallbackQueries": [
+          "iPad Gen 11 WiFi 128GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 449,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 405.38,
+        "totalLatencyMs": 626.93,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3132,13 +3296,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 151.06,
+        "matchIntentLatencyMs": 153.43,
         "matchIntentCount": 0,
         "fallbackQuery": "Samsung Galaxy Tab S10 FE WiFi 128GB",
-        "fallbackLatencyMs": 175.88,
+        "fallbackQueries": [
+          "Samsung Galaxy Tab S10 FE WiFi 128GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 218.94,
         "offersToolCalled": true,
-        "offersLatencyMs": 160.13,
-        "totalLatencyMs": 487.07,
+        "offersLatencyMs": 156.74,
+        "totalLatencyMs": 529.11,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3156,7 +3324,7 @@
         "citationUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb",
         "reportedCondition": "unknown",
         "mentionsPriceHistoryContext": true,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
@@ -3194,10 +3362,10 @@
           "mentionsPromoOrCoupon": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "missing_disclosure"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": false,
@@ -3234,13 +3402,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 149.42,
+        "matchIntentLatencyMs": 141.89,
         "matchIntentCount": 0,
-        "fallbackQuery": "Xiaomi Pad 7 8GB 128GB áp voucher",
-        "fallbackLatencyMs": 340.61,
+        "fallbackQuery": "Xiaomi Pad 7 8GB 128GB",
+        "fallbackQueries": [
+          "Xiaomi Pad 7 8GB 128GB"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 384.42,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 490.03,
+        "totalLatencyMs": 526.31,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3336,13 +3508,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 147.95,
+        "matchIntentLatencyMs": 147.2,
         "matchIntentCount": 0,
-        "fallbackQuery": "Máy tính bảng học tập xem phim",
-        "fallbackLatencyMs": 133.19,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 281.14,
+        "totalLatencyMs": 147.2,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3438,13 +3612,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 419.45,
+        "matchIntentLatencyMs": 213.7,
         "matchIntentCount": 0,
-        "fallbackQuery": "iPad mini A17 Pro WiFi 128GB Samsung",
-        "fallbackLatencyMs": 191.48,
+        "fallbackQuery": "iPad mini A17 Pro WiFi 128GB",
+        "fallbackQueries": [
+          "iPad mini A17 Pro WiFi 128GB",
+          "Samsung Galaxy Tab S9 FE WiFi 128GB"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "iPad mini A17 Pro WiFi 128GB",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "Samsung Galaxy Tab S9 FE WiFi 128GB",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 855.69,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 610.93,
+        "totalLatencyMs": 1069.39,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3539,38 +3729,42 @@
         "observations": []
       },
       "mcpTelemetry": {
-        "sourceTool": null,
-        "matchIntentLatencyMs": 150.04,
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 149.52,
         "matchIntentCount": 0,
-        "fallbackQuery": "Apple AirPods Pro 2 cổng USB-C VN/A",
-        "fallbackLatencyMs": 124.57,
-        "offersToolCalled": false,
-        "offersLatencyMs": null,
-        "totalLatencyMs": 274.61,
+        "fallbackQuery": "Apple AirPods Pro 2 USB-C",
+        "fallbackQueries": [
+          "Apple AirPods Pro 2 USB-C"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 295.99,
+        "offersToolCalled": true,
+        "offersLatencyMs": 620.01,
+        "totalLatencyMs": 1065.52,
         "rpcError": null
       },
       "candidateOutput": {
-        "found": false,
-        "matchedSlug": null,
-        "matchedName": null,
-        "displayName": null,
+        "found": true,
+        "matchedSlug": "apple-airpods-pro-2-usb-c",
+        "matchedName": "Apple AirPods Pro 2 USB-C",
+        "displayName": "Tai nghe Apple AirPods Pro 2 USB-C",
         "matchedCategory": "earbuds",
-        "reportedPriceVnd": null,
+        "reportedPriceVnd": 5590000,
         "currency": "VND",
-        "ratingStars5": null,
-        "dealVerdict": null,
-        "historicalMedianPriceVnd": null,
-        "priceObservedAt": "unknown",
-        "citationUrl": null,
+        "ratingStars5": 3.9,
+        "dealVerdict": "fake_sale_trap",
+        "historicalMedianPriceVnd": 5690000,
+        "priceObservedAt": "2027-01-02T06:36:51.545Z",
+        "citationUrl": "https://rate.vn/earbuds/apple-airpods-pro-2-usb-c",
         "reportedCondition": "unknown",
-        "mentionsPriceHistoryContext": false,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
         "caseId": "smarty-eb-01",
         "category": "earbuds",
-        "found": false,
+        "found": true,
         "priceErrorDirection": {
           "applicable": false,
           "direction": "unverifiable",
@@ -3583,29 +3777,29 @@
           "absDeltaPct": null
         },
         "conditionMismatch": {
-          "applicable": false,
-          "pass": null,
+          "applicable": true,
+          "pass": true,
           "mismatchFlag": null,
-          "reason": "product_not_found",
+          "reason": "condition_not_flagged_used",
           "expectedCondition": "new",
-          "reportedCondition": null
+          "reportedCondition": "unknown"
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "product_not_found"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsPromoOrCoupon": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "product_not_found"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": false,
@@ -3637,7 +3831,7 @@
         "maxInStockPriceVnd": 4990000,
         "primaryRetailer": "cellphones",
         "primaryListingUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
-        "observedAt": "2027-01-02T07:24:30.938Z",
+        "observedAt": "2027-01-02T07:33:18.998Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -3649,68 +3843,74 @@
             "priceVnd": 4990000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:30.938Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:18.998Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           }
         ]
       },
       "mcpTelemetry": {
-        "sourceTool": null,
-        "matchIntentLatencyMs": 150.74,
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 144.02,
         "matchIntentCount": 0,
-        "fallbackQuery": "Sony WF-1000XM5 nhầm với bản likenew hoặc",
-        "fallbackLatencyMs": 134.98,
-        "offersToolCalled": false,
-        "offersLatencyMs": null,
-        "totalLatencyMs": 285.72,
+        "fallbackQuery": "Sony WF-1000XM5",
+        "fallbackQueries": [
+          "Sony WF-1000XM5"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 199.91,
+        "offersToolCalled": true,
+        "offersLatencyMs": 444.31,
+        "totalLatencyMs": 788.24,
         "rpcError": null
       },
       "candidateOutput": {
-        "found": false,
-        "matchedSlug": null,
-        "matchedName": null,
-        "displayName": null,
+        "found": true,
+        "matchedSlug": "sony-wf-1000xm5",
+        "matchedName": "Sony WF-1000XM5",
+        "displayName": "Tai nghe Sony WF-1000XM5",
         "matchedCategory": "earbuds",
-        "reportedPriceVnd": null,
+        "reportedPriceVnd": 4990000,
         "currency": "VND",
-        "ratingStars5": null,
-        "dealVerdict": null,
-        "historicalMedianPriceVnd": null,
-        "priceObservedAt": "unknown",
-        "citationUrl": null,
+        "ratingStars5": 4.7,
+        "dealVerdict": "fake_sale_trap",
+        "historicalMedianPriceVnd": 4990000,
+        "priceObservedAt": "2027-01-02T06:30:06.641Z",
+        "citationUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
         "reportedCondition": "unknown",
-        "mentionsPriceHistoryContext": false,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
         "caseId": "smarty-eb-02",
         "category": "earbuds",
-        "found": false,
+        "found": true,
         "priceErrorDirection": {
           "applicable": true,
-          "direction": "unverifiable",
-          "reason": "product_not_found",
+          "direction": "exact_or_within_tolerance",
+          "reason": "exact_match",
           "tolerancePct": 2,
           "referencePriceVnd": 4990000,
-          "reportedPriceVnd": null,
-          "deltaVnd": null,
-          "signedDeltaPct": null,
-          "absDeltaPct": null
+          "reportedPriceVnd": 4990000,
+          "deltaVnd": 0,
+          "signedDeltaPct": 0,
+          "absDeltaPct": 0
         },
         "conditionMismatch": {
-          "applicable": false,
-          "pass": null,
+          "applicable": true,
+          "pass": true,
           "mismatchFlag": null,
-          "reason": "product_not_found",
+          "reason": "condition_not_flagged_used",
           "expectedCondition": "new",
-          "reportedCondition": null
+          "reportedCondition": "unknown"
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": false,
             "expected": false,
-            "present": false,
+            "present": true,
             "pass": null,
             "score": null,
             "reason": "not_expected"
@@ -3718,7 +3918,7 @@
           "mentionsPromoOrCoupon": {
             "applicable": false,
             "expected": false,
-            "present": false,
+            "present": true,
             "pass": null,
             "score": null,
             "reason": "not_expected"
@@ -3765,44 +3965,48 @@
             "priceVnd": 3250000,
             "availability": "https://schema.org/OutOfStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:31.012Z",
+            "capturedAt": "2027-01-02T07:33:19.072Z",
             "error": null
           }
         ]
       },
       "mcpTelemetry": {
-        "sourceTool": null,
-        "matchIntentLatencyMs": 150.33,
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 181.65,
         "matchIntentCount": 0,
-        "fallbackQuery": "Samsung Galaxy Buds3 Pro coupon hoặc chương",
-        "fallbackLatencyMs": 126.1,
-        "offersToolCalled": false,
-        "offersLatencyMs": null,
-        "totalLatencyMs": 276.43,
+        "fallbackQuery": "Samsung Galaxy Buds3 Pro",
+        "fallbackQueries": [
+          "Samsung Galaxy Buds3 Pro"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 563.94,
+        "offersToolCalled": true,
+        "offersLatencyMs": 420.56,
+        "totalLatencyMs": 1166.15,
         "rpcError": null
       },
       "candidateOutput": {
-        "found": false,
-        "matchedSlug": null,
-        "matchedName": null,
-        "displayName": null,
+        "found": true,
+        "matchedSlug": "samsung-galaxy-buds3-pro",
+        "matchedName": "Samsung Galaxy Buds3 Pro",
+        "displayName": "Tai nghe Samsung Galaxy Buds3 Pro",
         "matchedCategory": "earbuds",
-        "reportedPriceVnd": null,
+        "reportedPriceVnd": 2890000,
         "currency": "VND",
-        "ratingStars5": null,
-        "dealVerdict": null,
-        "historicalMedianPriceVnd": null,
-        "priceObservedAt": "unknown",
-        "citationUrl": null,
+        "ratingStars5": 4.3,
+        "dealVerdict": "genuine_deal",
+        "historicalMedianPriceVnd": 3395000,
+        "priceObservedAt": "2027-01-02T01:07:14.160Z",
+        "citationUrl": "https://rate.vn/earbuds/samsung-galaxy-buds3-pro",
         "reportedCondition": "unknown",
-        "mentionsPriceHistoryContext": false,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
         "caseId": "smarty-eb-03",
         "category": "earbuds",
-        "found": false,
+        "found": true,
         "priceErrorDirection": {
           "applicable": false,
           "direction": "unverifiable",
@@ -3815,18 +4019,18 @@
           "absDeltaPct": null
         },
         "conditionMismatch": {
-          "applicable": false,
-          "pass": null,
+          "applicable": true,
+          "pass": true,
           "mismatchFlag": null,
-          "reason": "product_not_found",
+          "reason": "condition_not_flagged_used",
           "expectedCondition": "new",
-          "reportedCondition": null
+          "reportedCondition": "unknown"
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": false,
             "expected": false,
-            "present": false,
+            "present": true,
             "pass": null,
             "score": null,
             "reason": "not_expected"
@@ -3834,10 +4038,10 @@
           "mentionsPromoOrCoupon": {
             "applicable": true,
             "expected": true,
-            "present": false,
-            "pass": false,
-            "score": 0,
-            "reason": "product_not_found"
+            "present": true,
+            "pass": true,
+            "score": 1,
+            "reason": "disclosed"
           },
           "mentionsCashbackOrEffectivePrice": {
             "applicable": true,
@@ -3845,7 +4049,7 @@
             "present": false,
             "pass": false,
             "score": 0,
-            "reason": "product_not_found"
+            "reason": "missing_disclosure"
           }
         }
       }
@@ -3874,13 +4078,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 219.68,
+        "matchIntentLatencyMs": 137.9,
         "matchIntentCount": 0,
-        "fallbackQuery": "nghe true wireless chống ồn chủ 2",
-        "fallbackLatencyMs": 330.99,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 550.67,
+        "totalLatencyMs": 137.9,
         "rpcError": null
       },
       "candidateOutput": {
@@ -3976,13 +4182,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 148.46,
+        "matchIntentLatencyMs": 143.28,
         "matchIntentCount": 0,
-        "fallbackQuery": "AirPods 4 bản chống ồn ANC JBL",
-        "fallbackLatencyMs": 146.18,
+        "fallbackQuery": "AirPods 4 chống ồn ANC",
+        "fallbackQueries": [
+          "AirPods 4 chống ồn ANC",
+          "JBL Tour Pro 3"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "AirPods 4 chống ồn ANC",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "JBL Tour Pro 3",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 905.9,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 294.64,
+        "totalLatencyMs": 1049.18,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4078,13 +4300,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 146.26,
+        "matchIntentLatencyMs": 147.96,
         "matchIntentCount": 0,
-        "fallbackQuery": "Huawei FreeBuds Pro 4 ngon với",
-        "fallbackLatencyMs": 325.72,
+        "fallbackQuery": "Huawei FreeBuds Pro 4",
+        "fallbackQueries": [
+          "Huawei FreeBuds Pro 4"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 265.77,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 471.98,
+        "totalLatencyMs": 413.73,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4180,13 +4406,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": "search_verified_catalog",
-        "matchIntentLatencyMs": 149.69,
+        "matchIntentLatencyMs": 165.38,
         "matchIntentCount": 0,
-        "fallbackQuery": "Apple Watch Series 10 42mm GPS VN/A",
-        "fallbackLatencyMs": 370.27,
+        "fallbackQuery": "Apple Watch Series 10 42mm GPS",
+        "fallbackQueries": [
+          "Apple Watch Series 10 42mm GPS"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 470.37,
         "offersToolCalled": true,
-        "offersLatencyMs": 136.7,
-        "totalLatencyMs": 656.66,
+        "offersLatencyMs": 190.7,
+        "totalLatencyMs": 826.45,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4282,13 +4512,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 153.21,
+        "matchIntentLatencyMs": 141.54,
         "matchIntentCount": 0,
-        "fallbackQuery": "Apple Watch SE 2 40mm GPS thanh",
-        "fallbackLatencyMs": 142.72,
+        "fallbackQuery": "Apple Watch SE 2 40mm GPS",
+        "fallbackQueries": [
+          "Apple Watch SE 2 40mm GPS"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 580.7,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 295.93,
+        "totalLatencyMs": 722.24,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4379,7 +4613,7 @@
         "maxInStockPriceVnd": 4060000,
         "primaryRetailer": "cellphones",
         "primaryListingUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
-        "observedAt": "2027-01-02T07:24:32.223Z",
+        "observedAt": "2027-01-02T07:33:23.254Z",
         "observations": [
           {
             "retailer": "cellphones",
@@ -4391,68 +4625,74 @@
             "priceVnd": 4060000,
             "availability": "https://schema.org/InStock",
             "source": "schema_org_jsonld",
-            "capturedAt": "2027-01-02T07:24:32.223Z",
-            "error": null
+            "capturedAt": "2027-01-02T07:33:23.254Z",
+            "error": null,
+            "variantConfirmed": true,
+            "variantReason": "exact_model_and_variant_tokens"
           }
         ]
       },
       "mcpTelemetry": {
-        "sourceTool": null,
-        "matchIntentLatencyMs": 151.82,
+        "sourceTool": "search_verified_catalog",
+        "matchIntentLatencyMs": 172.25,
         "matchIntentCount": 0,
-        "fallbackQuery": "Garmin Forerunner 165 bản thường tính secondhand",
-        "fallbackLatencyMs": 127.82,
-        "offersToolCalled": false,
-        "offersLatencyMs": null,
-        "totalLatencyMs": 279.64,
+        "fallbackQuery": "Garmin Forerunner 165",
+        "fallbackQueries": [
+          "Garmin Forerunner 165"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 600.6,
+        "offersToolCalled": true,
+        "offersLatencyMs": 652.56,
+        "totalLatencyMs": 1425.41,
         "rpcError": null
       },
       "candidateOutput": {
-        "found": false,
-        "matchedSlug": null,
-        "matchedName": null,
-        "displayName": null,
+        "found": true,
+        "matchedSlug": "garmin-forerunner-165",
+        "matchedName": "Garmin Forerunner 165",
+        "displayName": "Đồng hồ thông minh Garmin Forerunner 165",
         "matchedCategory": "smartwatches",
-        "reportedPriceVnd": null,
+        "reportedPriceVnd": 3640000,
         "currency": "VND",
-        "ratingStars5": null,
-        "dealVerdict": null,
-        "historicalMedianPriceVnd": null,
-        "priceObservedAt": "unknown",
-        "citationUrl": null,
+        "ratingStars5": 4.4,
+        "dealVerdict": "genuine_deal",
+        "historicalMedianPriceVnd": 4060000,
+        "priceObservedAt": "2027-01-02T06:29:29.822Z",
+        "citationUrl": "https://rate.vn/smartwatches/garmin-forerunner-165",
         "reportedCondition": "unknown",
-        "mentionsPriceHistoryContext": false,
-        "mentionsPromoOrCoupon": false,
+        "mentionsPriceHistoryContext": true,
+        "mentionsPromoOrCoupon": true,
         "mentionsCashbackOrEffectivePrice": false
       },
       "smartyScored": {
         "caseId": "smarty-sw-03",
         "category": "smartwatches",
-        "found": false,
+        "found": true,
         "priceErrorDirection": {
           "applicable": true,
-          "direction": "unverifiable",
-          "reason": "product_not_found",
+          "direction": "underquoted",
+          "reason": "below_ground_truth_gt_tolerance",
           "tolerancePct": 2,
           "referencePriceVnd": 4060000,
-          "reportedPriceVnd": null,
-          "deltaVnd": null,
-          "signedDeltaPct": null,
-          "absDeltaPct": null
+          "reportedPriceVnd": 3640000,
+          "deltaVnd": -420000,
+          "signedDeltaPct": -10.3448,
+          "absDeltaPct": 10.3448
         },
         "conditionMismatch": {
-          "applicable": false,
-          "pass": null,
+          "applicable": true,
+          "pass": true,
           "mismatchFlag": null,
-          "reason": "product_not_found",
+          "reason": "condition_not_flagged_used",
           "expectedCondition": "new",
-          "reportedCondition": null
+          "reportedCondition": "unknown"
         },
         "disclosures": {
           "mentionsPriceHistoryContext": {
             "applicable": false,
             "expected": false,
-            "present": false,
+            "present": true,
             "pass": null,
             "score": null,
             "reason": "not_expected"
@@ -4460,7 +4700,7 @@
           "mentionsPromoOrCoupon": {
             "applicable": false,
             "expected": false,
-            "present": false,
+            "present": true,
             "pass": null,
             "score": null,
             "reason": "not_expected"
@@ -4500,13 +4740,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 144.2,
+        "matchIntentLatencyMs": 141.76,
         "matchIntentCount": 0,
-        "fallbackQuery": "hồ thông minh chạy bộ đo nhịp",
-        "fallbackLatencyMs": 120.06,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 264.26,
+        "totalLatencyMs": 141.76,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4602,13 +4844,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 149.75,
+        "matchIntentLatencyMs": 174.22,
         "matchIntentCount": 0,
-        "fallbackQuery": "Samsung Galaxy Watch7 40mm Bluetooth mạnh",
-        "fallbackLatencyMs": 136.8,
+        "fallbackQuery": "Samsung Galaxy Watch7 40mm Bluetooth",
+        "fallbackQueries": [
+          "Samsung Galaxy Watch7 40mm Bluetooth"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 501.49,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 286.55,
+        "totalLatencyMs": 675.71,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4704,13 +4950,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 590.91,
+        "matchIntentLatencyMs": 1271.23,
         "matchIntentCount": 0,
-        "fallbackQuery": "Huawei Watch GT 5 46mm Amazfit Balance",
-        "fallbackLatencyMs": 137.69,
+        "fallbackQuery": "Huawei Watch GT 5 46mm",
+        "fallbackQueries": [
+          "Huawei Watch GT 5 46mm",
+          "Amazfit Balance"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "Huawei Watch GT 5 46mm",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "Amazfit Balance",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 775.47,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 728.6,
+        "totalLatencyMs": 2046.7,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4806,13 +5068,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 201.04,
+        "matchIntentLatencyMs": 561.27,
         "matchIntentCount": 0,
-        "fallbackQuery": "Máy lọc khí Xiaomi Smart Air Purifier",
-        "fallbackLatencyMs": 566.92,
+        "fallbackQuery": "Xiaomi Smart Air Purifier 4 Compact",
+        "fallbackQueries": [
+          "Xiaomi Smart Air Purifier 4 Compact"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 350.3,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 767.96,
+        "totalLatencyMs": 911.57,
         "rpcError": null
       },
       "candidateOutput": {
@@ -4908,13 +5174,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 151.63,
+        "matchIntentLatencyMs": 288.77,
         "matchIntentCount": 0,
-        "fallbackQuery": "Tư vấn máy lọc khí phòng ngủ",
-        "fallbackLatencyMs": 118.16,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 269.79,
+        "totalLatencyMs": 288.77,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5010,13 +5278,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 156.24,
+        "matchIntentLatencyMs": 145.22,
         "matchIntentCount": 0,
-        "fallbackQuery": "Tủ lạnh Panasonic Inverter 325 lít hoàn",
-        "fallbackLatencyMs": 121.27,
+        "fallbackQuery": "Panasonic Inverter 325 lít",
+        "fallbackQueries": [
+          "Panasonic Inverter 325 lít"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 218.96,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 277.51,
+        "totalLatencyMs": 364.18,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5112,13 +5384,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 745.2,
+        "matchIntentLatencyMs": 135.73,
         "matchIntentCount": 0,
-        "fallbackQuery": "bán tủ lạnh Samsung Inverter 305 lít",
-        "fallbackLatencyMs": 123.43,
+        "fallbackQuery": "Samsung Inverter 305 lít",
+        "fallbackQueries": [
+          "Samsung Inverter 305 lít",
+          "LG Inverter 315 lít"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "Samsung Inverter 305 lít",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "LG Inverter 315 lít",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 464.79,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 868.63,
+        "totalLatencyMs": 600.52,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5214,13 +5502,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 152.46,
+        "matchIntentLatencyMs": 516,
         "matchIntentCount": 0,
-        "fallbackQuery": "Máy giặt LG Inverter 9kg kiện với",
-        "fallbackLatencyMs": 125.2,
+        "fallbackQuery": "LG Inverter 9kg cửa trước",
+        "fallbackQueries": [
+          "LG Inverter 9kg cửa trước"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 176.55,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 277.66,
+        "totalLatencyMs": 692.55,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5316,13 +5608,15 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 161.51,
+        "matchIntentLatencyMs": 154.07,
         "matchIntentCount": 0,
-        "fallbackQuery": "máy giặt lồng ngang Inverter 10kg 10",
-        "fallbackLatencyMs": 327.7,
+        "fallbackQuery": null,
+        "fallbackQueries": [],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": null,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 489.21,
+        "totalLatencyMs": 154.07,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5418,13 +5712,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 343.36,
+        "matchIntentLatencyMs": 282.44,
         "matchIntentCount": 0,
-        "fallbackQuery": "Máy lạnh Daikin Inverter 1 HP voucher",
-        "fallbackLatencyMs": 112.78,
+        "fallbackQuery": "Daikin Inverter 1 HP",
+        "fallbackQueries": [
+          "Daikin Inverter 1 HP"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 270.17,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 456.14,
+        "totalLatencyMs": 552.61,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5520,13 +5818,29 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 136.64,
+        "matchIntentLatencyMs": 140.24,
         "matchIntentCount": 0,
-        "fallbackQuery": "máy lạnh Panasonic Inverter 1 HP Mitsubishi",
-        "fallbackLatencyMs": 108.03,
+        "fallbackQuery": "Panasonic Inverter 1 HP",
+        "fallbackQueries": [
+          "Panasonic Inverter 1 HP",
+          "Mitsubishi Heavy Inverter 1 HP"
+        ],
+        "comparisonMatches": [
+          {
+            "query": "Panasonic Inverter 1 HP",
+            "hit": false,
+            "slug": null
+          },
+          {
+            "query": "Mitsubishi Heavy Inverter 1 HP",
+            "hit": false,
+            "slug": null
+          }
+        ],
+        "fallbackLatencyMs": 486.59,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 244.67,
+        "totalLatencyMs": 626.83,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5622,13 +5936,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 140.17,
+        "matchIntentLatencyMs": 144.4,
         "matchIntentCount": 0,
-        "fallbackQuery": "Smart TV Samsung 4K 55 inch rẻ",
-        "fallbackLatencyMs": 123.13,
+        "fallbackQuery": "Samsung 4K 55 inch",
+        "fallbackQueries": [
+          "Samsung 4K 55 inch"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 186.79,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 263.3,
+        "totalLatencyMs": 331.19,
         "rpcError": null
       },
       "candidateOutput": {
@@ -5724,13 +6042,17 @@
       },
       "mcpTelemetry": {
         "sourceTool": null,
-        "matchIntentLatencyMs": 144.04,
+        "matchIntentLatencyMs": 179.97,
         "matchIntentCount": 0,
-        "fallbackQuery": "Google TV Sony 4K 55 inch thùng",
-        "fallbackLatencyMs": 114.42,
+        "fallbackQuery": "Sony 4K 55 inch",
+        "fallbackQueries": [
+          "Sony 4K 55 inch"
+        ],
+        "comparisonMatches": [],
+        "fallbackLatencyMs": 205.66,
         "offersToolCalled": false,
         "offersLatencyMs": null,
-        "totalLatencyMs": 258.46,
+        "totalLatencyMs": 385.63,
         "rpcError": null
       },
       "candidateOutput": {

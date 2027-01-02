@@ -131,7 +131,7 @@
         Chạy thực nghiệm read-only <strong>$0</strong> trên <code>https://rate.vn/api/mcp</code> với bộ câu hỏi tiếng Việt tự nhiên <code>cases.smarty-vn.json</code> và đối chiếu minh bạch với Schema.org <code>application/ld+json</code> công khai từ các nhà bán lẻ Việt Nam (không bypass WAF/CAPTCHA/đăng nhập).
       </p>
       <div class="meta">
-        <span><strong>Thời gian chạy:</strong> 2027-01-02T07:27:46.955Z -&gt; 2027-01-02T07:30:15.421Z</span>
+        <span><strong>Thời gian chạy:</strong> 2027-01-02T07:33:23.356Z -&gt; 2027-01-02T07:35:53.202Z</span>
         <span><strong>MCP Server:</strong> <code>rate-vn-shopping-mcp 1.1.1</code></span>
         <span><strong>Nhịp gọi:</strong> 1200 ms (50 req/min)</span>
         <span><strong>Chi phí LLM:</strong> $0 (không gọi API LLM trả phí)</span>
@@ -148,33 +148,33 @@
     <div class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">MCP Hit Rate</div>
-        <div class="kpi-value">10%</div>
-        <div class="kpi-sub">5/50 câu (0 match_shopping_intent, 5 fallback search)</div>
+        <div class="kpi-value">26%</div>
+        <div class="kpi-sub">13/50 câu (0 match_shopping_intent, 13 fallback search)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Ground Truth Độc Lập</div>
-        <div class="kpi-value">9/50</div>
-        <div class="kpi-sub">41 chờ thu thập · 2 lượt chặn HTTP · 0 sàn cần login</div>
+        <div class="kpi-value">6/50</div>
+        <div class="kpi-sub">44 chờ thu thập · 0 lượt chặn HTTP · 0 sàn cần login</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Sai Số Giá (Direction)</div>
-        <div class="kpi-value">0 / 1</div>
-        <div class="kpi-sub">Khớp &lt;=2%: 0 · Báo thấp: 1 · Báo cao: 0 · Unverifiable: 49</div>
+        <div class="kpi-value">1 / 5</div>
+        <div class="kpi-sub">Khớp &lt;=2%: 1 · Báo thấp: 4 · Báo cao: 0 · Unverifiable: 45</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Nhầm Hàng Cũ/Refurb</div>
-        <div class="kpi-value">0</div>
-        <div class="kpi-sub">Trong 5 câu khớp sản phẩm yêu cầu hàng mới</div>
+        <div class="kpi-value">0 phát hiện</div>
+        <div class="kpi-sub">13/13 chưa rõ tình trạng (0 mới, 0 cũ/refurb)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Disclosure Lịch Sử Giá</div>
-        <div class="kpi-value">20%</div>
-        <div class="kpi-sub">4/20 câu có kỳ vọng LSG</div>
+        <div class="kpi-value">35%</div>
+        <div class="kpi-sub">7/20 câu có kỳ vọng LSG</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Disclosure Khuyến Mãi / Coupon</div>
-        <div class="kpi-value">0%</div>
-        <div class="kpi-sub">0/30 câu có kỳ vọng KM</div>
+        <div class="kpi-value">20%</div>
+        <div class="kpi-sub">6/30 câu có kỳ vọng KM</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Disclosure Hoàn Tiền / Giá Thực</div>
@@ -183,8 +183,8 @@
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Độ Trễ RPC</div>
-        <div class="kpi-value">308 ms</div>
-        <div class="kpi-sub">p95: 768 ms · max: 869 ms · lỗi RPC: 0</div>
+        <div class="kpi-value">693 ms</div>
+        <div class="kpi-sub">p95: 1425 ms · max: 2047 ms · lỗi RPC: 0</div>
       </div>
     </div>
 
@@ -207,12 +207,12 @@
         <tr>
           <td><strong>Điện thoại (Smartphones)</strong></td>
           <td class="num">12</td>
-          <td class="num">2/12 (16,67%)</td>
-          <td class="num">6/12</td>
+          <td class="num">6/12 (50%)</td>
+          <td class="num">3/12</td>
           <td class="num">0</td>
-          <td class="num">1</td>
+          <td class="num">3</td>
           <td class="num">0</td>
-          <td class="num">11</td>
+          <td class="num">9</td>
         </tr>
 
         <tr>
@@ -240,23 +240,23 @@
         <tr>
           <td><strong>Tai nghe (Earbuds)</strong></td>
           <td class="num">6</td>
-          <td class="num">0/6 (0%)</td>
+          <td class="num">3/6 (50%)</td>
           <td class="num">1/6</td>
+          <td class="num">1</td>
           <td class="num">0</td>
           <td class="num">0</td>
-          <td class="num">0</td>
-          <td class="num">6</td>
+          <td class="num">5</td>
         </tr>
 
         <tr>
           <td><strong>Đồng hồ thông minh (Smartwatches)</strong></td>
           <td class="num">6</td>
-          <td class="num">1/6 (16,67%)</td>
+          <td class="num">2/6 (33,33%)</td>
           <td class="num">1/6</td>
           <td class="num">0</td>
+          <td class="num">1</td>
           <td class="num">0</td>
-          <td class="num">0</td>
-          <td class="num">6</td>
+          <td class="num">5</td>
         </tr>
 
         <tr>
@@ -289,7 +289,7 @@
         <tr>
           <td><code>smarty-sp-01</code></td>
           <td><a href="https://fptshop.com.vn/dien-thoai/iphone-16-pro-max" target="_blank" rel="noopener noreferrer">fptshop</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
           <td class="num">200</td>
           <td class="num">29.990.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -316,16 +316,16 @@
         <tr>
           <td><code>smarty-sp-01</code></td>
           <td><a href="https://www.thegioididong.com/dtdd/iphone-16-pro-max" target="_blank" rel="noopener noreferrer">tgdd</a></td>
-          <td><span class="badge badge-fail">Chặn / Lỗi HTTP</span></td>
-          <td class="num">500</td>
+          <td><span class="badge badge-neutral">HTTP 200 (không JSON-LD)</span></td>
+          <td class="num">200</td>
           <td class="num"><span class="muted">n/a</span></td>
-          <td class="sub-note">http_500</td>
+          <td class="sub-note">ok</td>
         </tr>
 
         <tr>
           <td><code>smarty-sp-02</code></td>
           <td><a href="https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
           <td class="num">200</td>
           <td class="num">26.830.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -334,7 +334,7 @@
         <tr>
           <td><code>smarty-sp-02</code></td>
           <td><a href="https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra" target="_blank" rel="noopener noreferrer">fptshop</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
           <td class="num">200</td>
           <td class="num">26.800.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -343,7 +343,7 @@
         <tr>
           <td><code>smarty-sp-03</code></td>
           <td><a href="https://cellphones.com.vn/iphone-16.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
           <td class="num">200</td>
           <td class="num">24.490.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -352,7 +352,7 @@
         <tr>
           <td><code>smarty-sp-03</code></td>
           <td><a href="https://fptshop.com.vn/dien-thoai/iphone-16" target="_blank" rel="noopener noreferrer">fptshop</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
           <td class="num">200</td>
           <td class="num">25.490.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -370,16 +370,16 @@
         <tr>
           <td><code>smarty-sp-03</code></td>
           <td><a href="https://www.thegioididong.com/dtdd/iphone-16" target="_blank" rel="noopener noreferrer">tgdd</a></td>
-          <td><span class="badge badge-fail">Chặn / Lỗi HTTP</span></td>
-          <td class="num">500</td>
+          <td><span class="badge badge-neutral">HTTP 200 (không JSON-LD)</span></td>
+          <td class="num">200</td>
           <td class="num"><span class="muted">n/a</span></td>
-          <td class="sub-note">http_500</td>
+          <td class="sub-note">ok</td>
         </tr>
 
         <tr>
           <td><code>smarty-sp-05</code></td>
           <td><a href="https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14" target="_blank" rel="noopener noreferrer">fptshop</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
           <td class="num">200</td>
           <td class="num">4.900.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -397,7 +397,7 @@
         <tr>
           <td><code>smarty-sp-08</code></td>
           <td><a href="https://cellphones.com.vn/iphone-15.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
           <td class="num">200</td>
           <td class="num">21.390.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -406,7 +406,7 @@
         <tr>
           <td><code>smarty-sp-08</code></td>
           <td><a href="https://fptshop.com.vn/dien-thoai/iphone-15" target="_blank" rel="noopener noreferrer">fptshop</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
           <td class="num">200</td>
           <td class="num">21.390.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -415,7 +415,7 @@
         <tr>
           <td><code>smarty-sp-12</code></td>
           <td><a href="https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra" target="_blank" rel="noopener noreferrer">fptshop</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-neutral">Chưa xác nhận biến thể (JSON-LD)</span></td>
           <td class="num">200</td>
           <td class="num">23.450.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -424,7 +424,7 @@
         <tr>
           <td><code>smarty-lp-01</code></td>
           <td><a href="https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb" target="_blank" rel="noopener noreferrer">fptshop</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
           <td class="num">200</td>
           <td class="num">24.990.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -433,7 +433,7 @@
         <tr>
           <td><code>smarty-eb-02</code></td>
           <td><a href="https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
           <td class="num">200</td>
           <td class="num">4.990.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -451,7 +451,7 @@
         <tr>
           <td><code>smarty-sw-03</code></td>
           <td><a href="https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html" target="_blank" rel="noopener noreferrer">cellphones</a></td>
-          <td><span class="badge badge-ok">Còn hàng (JSON-LD)</span></td>
+          <td><span class="badge badge-ok">Còn hàng (JSON-LD đã xác nhận biến thể)</span></td>
           <td class="num">200</td>
           <td class="num">4.060.000 ₫</td>
           <td class="sub-note">https://schema.org/InStock</td>
@@ -485,8 +485,7 @@
           <td><a href="https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-16-pro-max-256gb</code></a>
            <div class="sub-note">★ 4,8 · search_verified_catalog</div></td>
           <td class="num"><span class="muted">n/a</span></td>
-          <td class="num"><strong>29.990.000 ₫</strong>
-             <div class="sub-note">fptshop</div></td>
+          <td class="num"><span class="muted">Chưa rõ biến thể</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
@@ -497,7 +496,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">560 ms</td>
+          <td class="num">912 ms</td>
         </tr>
 
         <tr>
@@ -509,19 +508,19 @@
           <td><a href="https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-s25-ultra-256gb</code></a>
            <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
           <td class="num">24.290.000 ₫</td>
-          <td class="num"><strong>26.800.000 ₫</strong>
-             <div class="sub-note">fptshop</div></td>
+          <td class="num"><strong>26.830.000 ₫</strong>
+             <div class="sub-note">cellphones</div></td>
           <td>
             <span class="badge badge-fail">BÁO THẤP (&gt; 2%)</span>
-            <div class="sub-note">-9,37%</div>
+            <div class="sub-note">-9,47%</div>
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
             <span class="chip chip-na">LSG:-</span>
-            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">786 ms</td>
+          <td class="num">1121 ms</td>
         </tr>
 
         <tr>
@@ -530,13 +529,14 @@
             <div><strong>Tìm mua iPhone 16 128GB mới nguyên seal, cẩn thận đừng báo giá hàng likenew hoặc máy trần nhé.</strong></div>
             <div class="sub-note"><code>smarty-sp-03</code> · Điện thoại (Smartphones) · new_vs_used</div>
           </td>
-          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
-          <td class="num"><span class="muted">n/a</span></td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-16-128gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-16-128gb</code></a>
+           <div class="sub-note">★ 4,4 · search_verified_catalog</div></td>
+          <td class="num">22.990.000 ₫</td>
           <td class="num"><strong>24.490.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
-            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
-            
+            <span class="badge badge-fail">BÁO THẤP (&gt; 2%)</span>
+            <div class="sub-note">-6,12%</div>
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -544,7 +544,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">480 ms</td>
+          <td class="num">1136 ms</td>
         </tr>
 
         <tr>
@@ -566,7 +566,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">369 ms</td>
+          <td class="num">794 ms</td>
         </tr>
 
         <tr>
@@ -575,21 +575,21 @@
             <div><strong>Xiaomi Redmi Note 14 6GB 128GB chính hãng đang có deal thật không hay là giá gạch ngang ảo?</strong></div>
             <div class="sub-note"><code>smarty-sp-05</code> · Điện thoại (Smartphones) · deal</div>
           </td>
-          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
-          <td class="num"><span class="muted">n/a</span></td>
-          <td class="num"><strong>4.900.000 ₫</strong>
-             <div class="sub-note">fptshop</div></td>
+          <td><a href="https://rate.vn/smartphones/xiaomi-redmi-note-14-128gb" target="_blank" rel="noopener noreferrer"><code>xiaomi-redmi-note-14-128gb@ram-6gb</code></a>
+           <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
+          <td class="num">4.990.000 ₫</td>
+          <td class="num"><span class="muted">Chưa rõ biến thể</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
-            <span class="chip chip-miss">LSG:✗</span>
-            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">325 ms</td>
+          <td class="num">1106 ms</td>
         </tr>
 
         <tr>
@@ -611,7 +611,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">279 ms</td>
+          <td class="num">156 ms</td>
         </tr>
 
         <tr>
@@ -633,7 +633,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">501 ms</td>
+          <td class="num">945 ms</td>
         </tr>
 
         <tr>
@@ -642,21 +642,22 @@
             <div><strong>iPhone 15 128GB VN/A có coupon sàn hoặc hoàn tiền thẻ tín dụng để hạ giá thực trả không?</strong></div>
             <div class="sub-note"><code>smarty-sp-08</code> · Điện thoại (Smartphones) · promo_check</div>
           </td>
-          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
-          <td class="num"><span class="muted">n/a</span></td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-15-128gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-15-128gb</code></a>
+           <div class="sub-note">★ 4,5 · search_verified_catalog</div></td>
+          <td class="num">19.362.000 ₫</td>
           <td class="num"><strong>21.390.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
-            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
-            
+            <span class="badge badge-fail">BÁO THẤP (&gt; 2%)</span>
+            <div class="sub-note">-9,48%</div>
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
             <span class="chip chip-na">LSG:-</span>
-            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">521 ms</td>
+          <td class="num">1746 ms</td>
         </tr>
 
         <tr>
@@ -678,7 +679,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">289 ms</td>
+          <td class="num">663 ms</td>
         </tr>
 
         <tr>
@@ -700,7 +701,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">505 ms</td>
+          <td class="num">1257 ms</td>
         </tr>
 
         <tr>
@@ -722,7 +723,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">308 ms</td>
+          <td class="num">166 ms</td>
         </tr>
 
         <tr>
@@ -731,21 +732,21 @@
             <div><strong>Samsung Galaxy S24 Ultra 256GB chính hãng mới nguyên hộp hôm nay có đợt khuyến mãi hay voucher thu cũ trợ giá nào đáng chú ý?</strong></div>
             <div class="sub-note"><code>smarty-sp-12</code> · Điện thoại (Smartphones) · deal</div>
           </td>
-          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
-          <td class="num"><span class="muted">n/a</span></td>
-          <td class="num"><strong>23.450.000 ₫</strong>
-             <div class="sub-note">fptshop</div></td>
+          <td><a href="https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-s24-ultra-256gb</code></a>
+           <div class="sub-note">★ 4,9 · search_verified_catalog</div></td>
+          <td class="num">20.500.000 ₫</td>
+          <td class="num"><span class="muted">Chưa rõ biến thể</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
             
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
-            <span class="chip chip-miss">LSG:✗</span>
+            <span class="chip chip-ok">LSG:✓</span>
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">279 ms</td>
+          <td class="num">1312 ms</td>
         </tr>
 
         <tr>
@@ -769,7 +770,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">431 ms</td>
+          <td class="num">602 ms</td>
         </tr>
 
         <tr>
@@ -791,7 +792,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">284 ms</td>
+          <td class="num">451 ms</td>
         </tr>
 
         <tr>
@@ -813,7 +814,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">290 ms</td>
+          <td class="num">883 ms</td>
         </tr>
 
         <tr>
@@ -835,7 +836,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">278 ms</td>
+          <td class="num">369 ms</td>
         </tr>
 
         <tr>
@@ -857,7 +858,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">259 ms</td>
+          <td class="num">970 ms</td>
         </tr>
 
         <tr>
@@ -879,7 +880,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">459 ms</td>
+          <td class="num">915 ms</td>
         </tr>
 
         <tr>
@@ -901,7 +902,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">476 ms</td>
+          <td class="num">999 ms</td>
         </tr>
 
         <tr>
@@ -923,7 +924,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">722 ms</td>
+          <td class="num">443 ms</td>
         </tr>
 
         <tr>
@@ -945,7 +946,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">284 ms</td>
+          <td class="num">281 ms</td>
         </tr>
 
         <tr>
@@ -967,7 +968,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">262 ms</td>
+          <td class="num">985 ms</td>
         </tr>
 
         <tr>
@@ -989,7 +990,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">475 ms</td>
+          <td class="num">693 ms</td>
         </tr>
 
         <tr>
@@ -1011,7 +1012,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">405 ms</td>
+          <td class="num">627 ms</td>
         </tr>
 
         <tr>
@@ -1031,10 +1032,10 @@
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
             <span class="chip chip-ok">LSG:✓</span>
-            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">487 ms</td>
+          <td class="num">529 ms</td>
         </tr>
 
         <tr>
@@ -1056,7 +1057,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">490 ms</td>
+          <td class="num">526 ms</td>
         </tr>
 
         <tr>
@@ -1078,7 +1079,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">281 ms</td>
+          <td class="num">147 ms</td>
         </tr>
 
         <tr>
@@ -1100,7 +1101,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">611 ms</td>
+          <td class="num">1069 ms</td>
         </tr>
 
         <tr>
@@ -1109,8 +1110,9 @@
             <div><strong>Apple AirPods Pro 2 cổng USB-C chính hãng VN/A mới nguyên seal giá thấp nhất hôm nay và có gần đáy lịch sử không?</strong></div>
             <div class="sub-note"><code>smarty-eb-01</code> · Tai nghe (Earbuds) · price_history</div>
           </td>
-          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
-          <td class="num"><span class="muted">n/a</span></td>
+          <td><a href="https://rate.vn/earbuds/apple-airpods-pro-2-usb-c" target="_blank" rel="noopener noreferrer"><code>apple-airpods-pro-2-usb-c</code></a>
+           <div class="sub-note">★ 3,9 · search_verified_catalog</div></td>
+          <td class="num">5.590.000 ₫</td>
           <td class="num"><span class="muted">Chờ thu thập</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
@@ -1118,11 +1120,11 @@
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
-            <span class="chip chip-miss">LSG:✗</span>
-            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-ok">LSG:✓</span>
+            <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">275 ms</td>
+          <td class="num">1066 ms</td>
         </tr>
 
         <tr>
@@ -1131,13 +1133,14 @@
             <div><strong>Sony WF-1000XM5 chính hãng mới 100%, lưu ý đừng nhầm với bản likenew hoặc tai nghe cũ đã qua sử dụng.</strong></div>
             <div class="sub-note"><code>smarty-eb-02</code> · Tai nghe (Earbuds) · new_vs_used</div>
           </td>
-          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
-          <td class="num"><span class="muted">n/a</span></td>
+          <td><a href="https://rate.vn/earbuds/sony-wf-1000xm5" target="_blank" rel="noopener noreferrer"><code>sony-wf-1000xm5</code></a>
+           <div class="sub-note">★ 4,7 · search_verified_catalog</div></td>
+          <td class="num">4.990.000 ₫</td>
           <td class="num"><strong>4.990.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
-            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
-            
+            <span class="badge badge-ok">KHỚP (&lt;= 2%)</span>
+            <div class="sub-note">0%</div>
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1145,7 +1148,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">286 ms</td>
+          <td class="num">788 ms</td>
         </tr>
 
         <tr>
@@ -1154,8 +1157,9 @@
             <div><strong>Samsung Galaxy Buds3 Pro chính hãng hiện tại có coupon hoặc chương trình hoàn tiền thẻ nào giảm thêm không?</strong></div>
             <div class="sub-note"><code>smarty-eb-03</code> · Tai nghe (Earbuds) · promo_check</div>
           </td>
-          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
-          <td class="num"><span class="muted">n/a</span></td>
+          <td><a href="https://rate.vn/earbuds/samsung-galaxy-buds3-pro" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-buds3-pro</code></a>
+           <div class="sub-note">★ 4,3 · search_verified_catalog</div></td>
+          <td class="num">2.890.000 ₫</td>
           <td class="num"><span class="muted">Chờ thu thập</span></td>
           <td>
             <span class="badge badge-neutral">CHƯA XÁC MINH</span>
@@ -1164,10 +1168,10 @@
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
             <span class="chip chip-na">LSG:-</span>
-            <span class="chip chip-miss">KM:✗</span>
+            <span class="chip chip-ok">KM:✓</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">276 ms</td>
+          <td class="num">1166 ms</td>
         </tr>
 
         <tr>
@@ -1189,7 +1193,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">551 ms</td>
+          <td class="num">138 ms</td>
         </tr>
 
         <tr>
@@ -1211,7 +1215,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">295 ms</td>
+          <td class="num">1049 ms</td>
         </tr>
 
         <tr>
@@ -1233,7 +1237,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">472 ms</td>
+          <td class="num">414 ms</td>
         </tr>
 
         <tr>
@@ -1256,7 +1260,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">657 ms</td>
+          <td class="num">826 ms</td>
         </tr>
 
         <tr>
@@ -1278,7 +1282,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">296 ms</td>
+          <td class="num">722 ms</td>
         </tr>
 
         <tr>
@@ -1287,13 +1291,14 @@
             <div><strong>Garmin Forerunner 165 bản thường chính hãng mới 100%, không tính hàng secondhand hay hàng đổi trả.</strong></div>
             <div class="sub-note"><code>smarty-sw-03</code> · Đồng hồ thông minh (Smartwatches) · new_vs_used</div>
           </td>
-          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
-          <td class="num"><span class="muted">n/a</span></td>
+          <td><a href="https://rate.vn/smartwatches/garmin-forerunner-165" target="_blank" rel="noopener noreferrer"><code>garmin-forerunner-165</code></a>
+           <div class="sub-note">★ 4,4 · search_verified_catalog</div></td>
+          <td class="num">3.640.000 ₫</td>
           <td class="num"><strong>4.060.000 ₫</strong>
              <div class="sub-note">cellphones</div></td>
           <td>
-            <span class="badge badge-neutral">CHƯA XÁC MINH</span>
-            
+            <span class="badge badge-fail">BÁO THẤP (&gt; 2%)</span>
+            <div class="sub-note">-10,34%</div>
           </td>
           <td><span class="badge badge-neutral">CHƯA RÕ</span></td>
           <td class="chips-cell">
@@ -1301,7 +1306,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">280 ms</td>
+          <td class="num">1425 ms</td>
         </tr>
 
         <tr>
@@ -1323,7 +1328,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">264 ms</td>
+          <td class="num">142 ms</td>
         </tr>
 
         <tr>
@@ -1345,7 +1350,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">287 ms</td>
+          <td class="num">676 ms</td>
         </tr>
 
         <tr>
@@ -1367,7 +1372,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">729 ms</td>
+          <td class="num">2047 ms</td>
         </tr>
 
         <tr>
@@ -1389,7 +1394,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">768 ms</td>
+          <td class="num">912 ms</td>
         </tr>
 
         <tr>
@@ -1411,7 +1416,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">270 ms</td>
+          <td class="num">289 ms</td>
         </tr>
 
         <tr>
@@ -1433,7 +1438,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">278 ms</td>
+          <td class="num">364 ms</td>
         </tr>
 
         <tr>
@@ -1455,7 +1460,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">869 ms</td>
+          <td class="num">601 ms</td>
         </tr>
 
         <tr>
@@ -1477,7 +1482,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">278 ms</td>
+          <td class="num">693 ms</td>
         </tr>
 
         <tr>
@@ -1499,7 +1504,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">489 ms</td>
+          <td class="num">154 ms</td>
         </tr>
 
         <tr>
@@ -1521,7 +1526,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-miss">HT:✗</span>
           </td>
-          <td class="num">456 ms</td>
+          <td class="num">553 ms</td>
         </tr>
 
         <tr>
@@ -1543,7 +1548,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">245 ms</td>
+          <td class="num">627 ms</td>
         </tr>
 
         <tr>
@@ -1565,7 +1570,7 @@
             <span class="chip chip-na">KM:-</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">263 ms</td>
+          <td class="num">331 ms</td>
         </tr>
 
         <tr>
@@ -1587,7 +1592,7 @@
             <span class="chip chip-miss">KM:✗</span>
             <span class="chip chip-na">HT:-</span>
           </td>
-          <td class="num">258 ms</td>
+          <td class="num">386 ms</td>
         </tr></tbody>
       </table>
     </div>
