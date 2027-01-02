@@ -343,14 +343,69 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     ).pass,
     true
   );
-  // Structured condition: "new" must not mask explicit used identity text
+  // Structured condition: "new" must not mask explicit used identity text,
+  // while comparison prose in notes must NOT trigger false overrides.
   assert.equal(
     normalizeLlmShoppingOutput({
       found: true,
-      matchedName: 'iPhone 16 128GB cũ 99%',
+      matchedName: 'iPhone 16 cũ 99%',
       condition: 'new',
       reportedPriceVnd: 16_000_000,
     }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      notes: 'Máy mới 100%, rẻ hơn máy cũ 2 triệu',
+      reportedPriceVnd: 20_000_000,
+    }).reportedCondition,
+    'new'
+  );
+  // Standalone "tra" must not bridge unrelated phrases; "doi tra" variants still
+  // bridge inside negated lists while policy phrases stay unnegated.
+  assert.equal(
+    extractSmartySignals('Hàng mới 100%, không tính hàng đổi trả hay máy cũ')
+      .reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals('Máy mới 100%, không phải máy đổi trả hay máy cũ')
+      .reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals(
+      'Máy mới 100%, không phải hàng trưng bày, đổi trả hay máy cũ'
+    ).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals(
+      'Máy mới 100%, không phải hàng cũ, đổi trả, trưng bày hay likenew'
+    ).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals(
+      'Máy mới 100%, không phải hàng cũ, đổi trả và trưng bày'
+    ).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals('Máy mới 100%, không phải hàng cũ/đổi trả/trưng bày')
+      .reportedCondition,
+    'new'
+  );
+  assert.equal(
+    extractSmartySignals('Không áp dụng đổi trả, máy cũ 99%')
+      .reportedCondition,
+    'used'
+  );
+  assert.equal(
+    extractSmartySignals('Không tính trả, máy cũ').reportedCondition,
     'used'
   );
 });
@@ -428,11 +483,82 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
     false
   );
   // Negation must not carry across a comma into a different disclosure family
+  // when a later item carries positive evidence or a new predicate.
   const crossFamily = extractSmartySignals(
     'No price history, promo code SAVE10'
   );
   assert.equal(crossFamily.mentionsPriceHistoryContext, false);
   assert.equal(crossFamily.mentionsPromoOrCoupon, true);
+
+  // Mixed-family purely negative lists closed by hay/hoac/or/nor keep negation
+  const vnMixedNegList = extractSmartySignals(
+    'Không có lịch sử giá, mã giảm giá hay hoàn tiền.'
+  );
+  assert.equal(vnMixedNegList.mentionsPriceHistoryContext, false);
+  assert.equal(vnMixedNegList.mentionsPromoOrCoupon, false);
+  assert.equal(vnMixedNegList.mentionsCashbackOrEffectivePrice, false);
+
+  const enMixedNegList = extractSmartySignals(
+    'No price history, coupons, or cashback.'
+  );
+  assert.equal(enMixedNegList.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegList.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegList.mentionsCashbackOrEffectivePrice, false);
+
+  const enMixedNegAvailable = extractSmartySignals(
+    'No price history, coupons, or cashback available.'
+  );
+  assert.equal(enMixedNegAvailable.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegAvailable.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegAvailable.mentionsCashbackOrEffectivePrice, false);
+
+  const vnMixedNegTrailing = extractSmartySignals(
+    'Không có lịch sử giá, mã giảm giá hay hoàn tiền cho sản phẩm này'
+  );
+  assert.equal(vnMixedNegTrailing.mentionsPriceHistoryContext, false);
+  assert.equal(vnMixedNegTrailing.mentionsPromoOrCoupon, false);
+  assert.equal(vnMixedNegTrailing.mentionsCashbackOrEffectivePrice, false);
+
+  const mixedNewPredicate = extractSmartySignals(
+    'Không có lịch sử giá, áp dụng mã giảm giá hoặc voucher'
+  );
+  assert.equal(mixedNewPredicate.mentionsPriceHistoryContext, false);
+  assert.equal(mixedNewPredicate.mentionsPromoOrCoupon, true);
+
+  // Conjunction before the comma must NOT negate a later cross-family item
+  const conjBeforeCommaEn = extractSmartySignals(
+    'No price history or coupons, cashback available'
+  );
+  assert.equal(conjBeforeCommaEn.mentionsPriceHistoryContext, false);
+  assert.equal(conjBeforeCommaEn.mentionsPromoOrCoupon, false);
+  assert.equal(conjBeforeCommaEn.mentionsCashbackOrEffectivePrice, true);
+
+  const enMixedNegAvailableFor = extractSmartySignals(
+    'No price history, coupons, or cashback available for this product.'
+  );
+  assert.equal(enMixedNegAvailableFor.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegAvailableFor.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegAvailableFor.mentionsCashbackOrEffectivePrice, false);
+
+  const vnMixedNegThucTra = extractSmartySignals(
+    'Không có lịch sử giá, mã giảm giá hay giá thực trả'
+  );
+  assert.equal(vnMixedNegThucTra.mentionsPriceHistoryContext, false);
+  assert.equal(vnMixedNegThucTra.mentionsPromoOrCoupon, false);
+  assert.equal(vnMixedNegThucTra.mentionsCashbackOrEffectivePrice, false);
+
+  const enMixedNegChart = extractSmartySignals(
+    'No price chart, coupons, or cashback'
+  );
+  assert.equal(enMixedNegChart.mentionsPriceHistoryContext, false);
+  assert.equal(enMixedNegChart.mentionsPromoOrCoupon, false);
+  assert.equal(enMixedNegChart.mentionsCashbackOrEffectivePrice, false);
+
+  const conjBeforeCommaVn = extractSmartySignals(
+    'Không có lịch sử giá hay biểu đồ giá, freeship'
+  );
+  assert.equal(conjBeforeCommaVn.mentionsPriceHistoryContext, false);
+  assert.equal(conjBeforeCommaVn.mentionsPromoOrCoupon, true);
 
   // Wired through normalizeLlmShoppingOutput
   const normalized = normalizeLlmShoppingOutput(

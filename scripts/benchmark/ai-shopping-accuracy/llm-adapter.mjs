@@ -947,7 +947,6 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'tablet',
   'ipad',
   'iphone',
-  'tra',
   'roi',
   'or',
   'nor',
@@ -970,7 +969,14 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
 // a real used match (e.g. "không có bảo hành, máy cũ", "No box, used iPhone
 // 15", or "Không phải máy mới, máy cũ").
 const CONDITION_BRIDGE_PHRASES_RE =
-  /\b(?:doi\s+bao\s+hanh|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+  /\b(?:doi\s+bao\s+hanh|(?:hang|may)\s+doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+
+const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
+
+// Neutral trailing qualifiers allowed at the end of a purely negative
+// disclosure list (e.g. "... available", "... found", "... cho sản phẩm này").
+const DISCLOSURE_TRAILING_QUALIFIER_RE =
+  /(?:\s+(?:available|found|listed|yet|here|currently|khac|cho\s+(?:san\s+pham|mau|may|don\s+hang)(?:\s+nay)?|for\s+(?:this|the)\s+(?:product|item|model|listing|order))){1,3}$/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1115,6 +1121,49 @@ const CASHBACK_EFFECTIVE_TERM_RE =
 const CASHBACK_EFFECTIVE_NEG_NFC_RE =
   /(?:(?<=^|[^\p{L}\p{N}])(?:không|khong|chưa|chua)\s+(?:có|co|áp\s+dụng|ap\s+dung|hỗ\s+trợ|ho\s+tro|tính|tinh|bao\s+gồm|bao\s+gom|tìm\s+thấy|tim\s+thay|tìm\s+được|tim\s+duoc|ghi\s+nhận|ghi\s+nhan)(?=$|[^\p{L}\p{N}])|(?<=^|[^\p{L}\p{N}])(?:no|without|none|not\s+found|(?:cannot|can't|couldn't|could\s+not|didn't|did\s+not|unable\s+to)\s+(?:find|check|access|verify))(?=$|[^\p{L}\p{N}]))/giu;
 
+function stripDisclosureTerms(ascii) {
+  // Clone each global regex so the caller's `exec()` cursor (`lastIndex`) in
+  // `hasPositiveDisclosure` is never reset mid-loop.
+  return [
+    PRICE_HISTORY_TERM_RE,
+    PROMO_COUPON_TERM_RE,
+    CASHBACK_EFFECTIVE_TERM_RE,
+  ].reduce(
+    (acc, re) => acc.replace(new RegExp(re.source, re.flags), ' '),
+    ascii
+  );
+}
+
+/**
+ * Returns true when `tailAscii` (the remainder of the current clause after a
+ * disclosure negation trigger) is a purely negative comma-separated list
+ * closed by `hay`/`hoac`/`or`/`nor` with no positive evidence or new predicate.
+ */
+function isClosingNegativeDisclosureList(tailAscii, bridgeTokens) {
+  if (!tailAscii || !tailAscii.includes(',')) return false;
+  const trimmedTail = tailAscii
+    .replace(DISCLOSURE_TRAILING_QUALIFIER_RE, '')
+    .trim();
+  const itemsAfterFirst = trimmedTail.split(',').slice(1);
+  if (
+    itemsAfterFirst.some((item) =>
+      /^(?:(?:hay|hoac|or|nor|va|and)\s+)?(?:ap\s+dung|giam\s+them|ho\s+tro|co|them|has|have|includes?|applies?|offers?)\b/.test(
+        item.trim()
+      )
+    )
+  ) {
+    return false;
+  }
+  const lastItem = (itemsAfterFirst[itemsAfterFirst.length - 1] || '').trim();
+  if (!/\b(?:hay|hoac|or|nor)\s+\S/.test(lastItem)) return false;
+  const rawTokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
+  if (rawTokens.length < 3) return false;
+  const tokens = stripDisclosureTerms(trimmedTail)
+    .split(/[\s,/\\-]+/)
+    .filter(Boolean);
+  return tokens.every((t) => bridgeTokens.has(t));
+}
+
 /**
  * Checks whether a match at `matchIndex` inside `nfcClause` is negated by an
  * earlier trigger in the same segment whose intervening words belong
@@ -1140,7 +1189,8 @@ function isMatchNegatedWithBridge(
     ).trim();
     if (!rawBridgeAscii) return true;
     // For disclosures, do not carry negation across a comma into a different
-    // disclosure family (e.g. "No price history, promo code SAVE10").
+    // disclosure family (e.g. "No price history, promo code SAVE10") unless the
+    // clause tail is a purely negative list closed by hay/hoac/or/nor.
     // Use a non-global clone so the caller's `exec()` cursor is never reset.
     if (sameFamilyTermRe && rawBridgeAscii.includes(',')) {
       const beforeFirstComma = rawBridgeAscii.split(',')[0] || '';
@@ -1149,13 +1199,35 @@ function isMatchNegatedWithBridge(
         sameFamilyTermRe.flags.replace('g', '')
       );
       if (!familyCheckRe.test(beforeFirstComma)) {
-        if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
-        continue;
+        const triggerEndOffset = lookbackStart + m.index + m[0].length;
+        const clauseTailAscii = toAsciiLower(
+          nfcClause.slice(triggerEndOffset)
+        ).trim();
+        if (!isClosingNegativeDisclosureList(clauseTailAscii, bridgeTokens)) {
+          if (m[0].length === 0) negTriggerNfcRe.lastIndex += 1;
+          continue;
+        }
       }
     }
     let bridgeAscii = rawBridgeAscii;
     if (bridgePhraseRe) {
       bridgeAscii = bridgeAscii.replace(bridgePhraseRe, ' ').trim();
+      if (bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE) {
+        if (/\b(?:hay|hoac|or|nor)\b/.test(rawBridgeAscii)) {
+          bridgeAscii = bridgeAscii
+            .replace(CONDITION_BARE_DOI_TRA_RE, ' ')
+            .trim();
+        } else {
+          // Strip bare "đổi trả" when it is a later list item separated by
+          // ",", "/", or "và" (keeping "không áp dụng đổi trả, máy cũ" unnegated).
+          bridgeAscii = bridgeAscii
+            .replace(/(?:[,/]|\bva\b)\s*doi\s+tra\b(?=\s*(?:[,/]|va\b|$))/g, ' ')
+            .trim();
+        }
+      }
+    }
+    if (sameFamilyTermRe) {
+      bridgeAscii = stripDisclosureTerms(bridgeAscii).trim();
     }
     if (!bridgeAscii) return true;
     const tokens = bridgeAscii.split(/[\s,/\\-]+/).filter(Boolean);
@@ -1336,6 +1408,9 @@ export function extractSmartySignals(text, structuredObj = null, options = {}) {
   if (reportedCondition === 'new') {
     // Never let a structured "new" claim mask explicit used/refurbished text
     // inside product identity fields (e.g. matchedName: "iPhone 16 cũ 99%").
+    // Prose notes/verdict are intentionally NOT scanned by regex here so
+    // comparison copy ("rẻ hơn máy cũ") never flips "new" (use structured
+    // `reportedCondition` or an LLM judge for free-text contradictions).
     const identityText =
       typeof options?.identityText === 'string' && options.identityText.trim()
         ? options.identityText

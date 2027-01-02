@@ -752,6 +752,7 @@
     "fullTableTitle": "Complete category leaderboard",
     "blockedSpamCount": "{count, plural, one {# fake/spam review blocked} other {# fake/spam reviews blocked}}",
     "storesTrackedSuffix": "stores compared",
+    "sourcesTrackedSuffix": "sources tracked",
     "viewAuditDetailBtn": "Reviews & specs →",
     "viewAuditDetailAria": "Reviews & specs for {name}",
     "inspectBtn": "Check price",
