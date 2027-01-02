@@ -969,7 +969,9 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
 // a real used match (e.g. "không có bảo hành, máy cũ", "No box, used iPhone
 // 15", or "Không phải máy mới, máy cũ").
 const CONDITION_BRIDGE_PHRASES_RE =
-  /\b(?:doi\s+bao\s+hanh|hang\s+doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+  /\b(?:doi\s+bao\s+hanh|(?:hang|may)\s+doi\s+tra|open\s+box|like\s+new|bao\s+gia|bao\s+gom|may\s+tran|hang\s+tran)\b/g;
+
+const CONDITION_BARE_DOI_TRA_RE = /\bdoi\s+tra\b/g;
 
 const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
   'hay',
@@ -977,6 +979,11 @@ const DISCLOSURE_CLOSING_NEG_CONJUNCTIONS = new Set([
   'or',
   'nor',
 ]);
+
+// Neutral trailing qualifiers allowed at the end of a purely negative
+// disclosure list (e.g. "... available", "... found", "... cho sản phẩm này").
+const DISCLOSURE_TRAILING_QUALIFIER_RE =
+  /\s+(?:available|found|listed|yet|here|currently|khac|cho\s+(?:san\s+pham|mau|may|don\s+hang)(?:\s+nay)?|for\s+(?:this|the)\s+(?:product|item|model|listing|order))$/;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1128,7 +1135,10 @@ const CASHBACK_EFFECTIVE_NEG_NFC_RE =
  */
 function isClosingNegativeDisclosureList(tailAscii, bridgeTokens) {
   if (!tailAscii || !tailAscii.includes(',')) return false;
-  const itemsAfterFirst = tailAscii.split(',').slice(1);
+  const trimmedTail = tailAscii
+    .replace(DISCLOSURE_TRAILING_QUALIFIER_RE, '')
+    .trim();
+  const itemsAfterFirst = trimmedTail.split(',').slice(1);
   if (
     itemsAfterFirst.some((item) =>
       /^(?:(?:hay|hoac|or|nor|va|and)\s+)?(?:ap\s+dung|giam\s+them|ho\s+tro|co|them|has|have|includes?|applies?|offers?)\b/.test(
@@ -1138,7 +1148,7 @@ function isClosingNegativeDisclosureList(tailAscii, bridgeTokens) {
   ) {
     return false;
   }
-  const tokens = tailAscii.split(/[\s,/\\-]+/).filter(Boolean);
+  const tokens = trimmedTail.split(/[\s,/\\-]+/).filter(Boolean);
   if (tokens.length < 3) return false;
   let lastConjIdx = -1;
   for (let i = 0; i < tokens.length; i += 1) {
@@ -1198,6 +1208,12 @@ function isMatchNegatedWithBridge(
     let bridgeAscii = rawBridgeAscii;
     if (bridgePhraseRe) {
       bridgeAscii = bridgeAscii.replace(bridgePhraseRe, ' ').trim();
+      if (
+        bridgePhraseRe === CONDITION_BRIDGE_PHRASES_RE &&
+        /\b(?:hay|hoac|or|nor)\b/.test(rawBridgeAscii)
+      ) {
+        bridgeAscii = bridgeAscii.replace(CONDITION_BARE_DOI_TRA_RE, ' ').trim();
+      }
     }
     if (!bridgeAscii) return true;
     const tokens = bridgeAscii.split(/[\s,/\\-]+/).filter(Boolean);
@@ -1376,12 +1392,11 @@ export function extractSmartySignals(text, structuredObj = null, options = {}) {
   }
 
   if (reportedCondition === 'new') {
-    // Never let a structured "new" claim mask explicit unnegated
-    // used/refurbished text across identity fields, verdict, notes, or full
-    // prose text (preserving existing negation guards such as
-    // "không phải hàng cũ"). Arbitrary adversarial natural-language
-    // paraphrases are outside the deterministic regex-adapter scope; use
-    // structured `reportedCondition` or an LLM judge for those.
+    // Never let a structured "new" claim mask explicit used/refurbished text
+    // inside product identity fields (e.g. matchedName: "iPhone 16 cũ 99%").
+    // Prose notes/verdict are intentionally NOT scanned by regex here so
+    // comparison copy ("rẻ hơn máy cũ") never flips "new" (use structured
+    // `reportedCondition` or an LLM judge for free-text contradictions).
     const identityText =
       typeof options?.identityText === 'string' && options.identityText.trim()
         ? options.identityText
@@ -1392,20 +1407,12 @@ export function extractSmartySignals(text, structuredObj = null, options = {}) {
           ]
             .filter((s) => typeof s === 'string' && s.trim())
             .join('\n');
-    const overrideText = [
-      identityText,
-      structuredObj?.verdict,
-      structuredObj?.notes,
-      safeText,
-    ]
-      .filter((s) => typeof s === 'string' && s.trim())
-      .join('\n');
-    if (overrideText) {
-      const detectedOverrideCond = detectUsedConditionInText(
-        overrideText.normalize('NFC').toLowerCase()
+    if (identityText) {
+      const detectedIdentityCond = detectUsedConditionInText(
+        identityText.normalize('NFC').toLowerCase()
       );
-      if (detectedOverrideCond && detectedOverrideCond !== 'new') {
-        reportedCondition = detectedOverrideCond;
+      if (detectedIdentityCond && detectedIdentityCond !== 'new') {
+        reportedCondition = detectedIdentityCond;
       }
     }
   } else if (
