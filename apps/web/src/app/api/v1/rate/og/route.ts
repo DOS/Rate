@@ -1030,7 +1030,7 @@ async function defaultResolveProductTruthCardWithStatus(
           const savingsPick = await pickSavingsItemVariantProduct(
             variants,
             resolution.item.default_variant_id,
-            readItemSize
+            readItemSizeFromCache
           );
           product = savingsPick.product;
           savingsReadFailed = savingsPick.readFailed;
@@ -1078,7 +1078,7 @@ async function defaultResolveProductTruthCardWithStatus(
           const savingsPick = await pickSavingsItemVariantProduct(
             variants,
             resolution.item.default_variant_id,
-            readItemSize
+            readItemSizeFromCache
           );
           product = savingsPick.product;
           savingsReadFailed = savingsPick.readFailed;
@@ -1134,7 +1134,7 @@ async function defaultResolveProductTruthCardWithStatus(
   }
 
   if (!product) {
-    return { card: null, degraded: false };
+    return { card: null, degraded: savingsReadFailed };
   }
 
   let degraded = savingsReadFailed;
