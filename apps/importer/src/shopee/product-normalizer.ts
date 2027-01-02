@@ -1145,6 +1145,50 @@ function stripMonitorCompatibilityClause(text: string): string {
   return PORTABLE_MONITOR_CUE_RE.test(before) ? before : text;
 }
 
+// Accessories named with a qualifier, so the noun does not follow "monitor" directly: "Portable
+// Monitor protective case", "ZenScreen carrying sleeve", "Portable Monitor tempered glass"
+// (DOS/Rate#4978). "Smart", "magnetic" and "foldable" are left out: portable monitors ship with
+// a smart cover and list it as a feature.
+const QUALIFIED_MONITOR_ACCESSORY = String.raw`(?:(?:(?:protective|protection|carrying|carry|travel|storage|shockproof|waterproof|padded|hard|shell|soft|leather|neoprene|silicone|nylon|felt|eva|tpu)[\s-]{1,2}){1,3}(?:cases?|covers?|sleeves?|bags?|pouch(?:es)?)(?:[\s-]{1,2}(?:cases?|bags?|pouch(?:es)?))?|(?:screen|protective|privacy|matte|anti[\s-]{0,2}glare)[\s-]{1,2}(?:films?|guards?|protectors?)(?:[\s-]{1,2}films?)?|(?<=(?<![\p{L}\d])monitors?[\s-]{1,2})(?:cases?|covers?|sleeves?|bags?|pouch(?:es)?|protectors?|films?)|tempered[\s-]{1,2}glass(?:[\s-]{1,2}(?:screen[\s-]{1,2})?(?:protectors?|films?))?)(?![\p{L}\d])`;
+const MONITOR_ACCESSORY_FOR = String.raw`[\s-]{1,2}(?:for|fits?|cho|dùng|dung|dành|danh|compatible|tương[\s-]{0,2}thích|tuong[\s-]{0,2}thich)(?![\p{L}\d])`;
+// Colour, size and shop words that may follow the accessory: "protective case - black".
+const MONITOR_ACCESSORY_TAIL = String.raw`(?:[\s(|,-]{1,4}(?:black|white|gr[ae]y|đen|trắng|xám|chính[\s-]{0,2}hãng|cao[\s-]{0,2}cấp|9h|\d{2}(?:[.,]\d)?[\s-]{0,2}inch)\)?){0,3}\s{0,4}$`;
+// After the monitor, the accessory must end the title or say what it is for: in "Portable Monitor
+// tempered glass touchscreen" or "leather cover stand" it describes the monitor.
+const QUALIFIED_MONITOR_ACCESSORY_RE = new RegExp(
+  `(?<![\\p{L}\\d])${QUALIFIED_MONITOR_ACCESSORY}(?=${MONITOR_ACCESSORY_TAIL}|${MONITOR_ACCESSORY_FOR})`,
+  'iu'
+);
+const MONITOR_ACCESSORY_BRACKETS = String.raw`^\s{0,4}(?:(?:\[[^\]]{0,40}\]|\([^)]{0,40}\)|【[^】]{0,40}】)\s{0,4}){0,3}`;
+// "Protective case ASUS ZenScreen", or one brand word first when a fit word follows: "ASUS
+// protective case for ZenScreen".
+const QUALIFIED_MONITOR_ACCESSORY_OPENER_RE = new RegExp(
+  `${MONITOR_ACCESSORY_BRACKETS}(?:${QUALIFIED_MONITOR_ACCESSORY}|(?!(?:free|gift|bonus|with|plus|tặng|tang|kèm|kem)\\s)[\\p{L}\\d-]{2,20}\\s${QUALIFIED_MONITOR_ACCESSORY}${MONITOR_ACCESSORY_FOR})`,
+  'iu'
+);
+const MONITOR_NAME_CUE_RE =
+  /(?<![\p{L}\d])(?:monitors?|zenscreen|màn[\s-]{0,2}hình|man[\s-]{0,2}hinh|gram[\s-]{0,2}\+view)(?![\p{L}\d])/iu;
+/** What makes an accessory after the monitor a bundled extra or a feature, not the item sold. */
+const MONITOR_BUNDLE_JOINER_RE =
+  /[;+|/&([【]|,(?!\d)|\s[-–—]\s|(?<![\p{L}\d])(?:with|includ(?:es?|ed|ing)|comes|bundled?|plus|and|free|gift|bonus|combo|built[\s-]{0,2}in|featur(?:es?|ing)|kickstand|smart|magnetic|foldable|touch|incl|w|full|sẵn|san|bao[\s-]{0,2}da|phủ|miễn[\s-]{0,2}phí|mien[\s-]{0,2}phi|kèm|kem|tặng|tang|có|co|và|va|với|voi|cùng|cung|gồm|gom|quà|qua)(?![\p{L}\d])/iu;
+/** Panel specs: a title that lists them before the accessory words is selling the monitor. */
+const MONITOR_PANEL_SPEC_RE =
+  /(?<![\p{L}\d])(?:ips|oled|full[\s-]{0,2}hd|fhd|w?qhd|uhd|hdr\d{0,4}|[24]k|\d{3,4}p|\d{2,3}[\s-]{0,2}hz|hdmi|usb[\s-]{0,2}c|type[\s-]{0,2}c)(?![\p{L}\d])/iu;
+
+function sellsQualifiedMonitorAccessory(text: string): boolean {
+  if (QUALIFIED_MONITOR_ACCESSORY_OPENER_RE.test(text)) return true;
+  const accessory = QUALIFIED_MONITOR_ACCESSORY_RE.exec(text);
+  if (!accessory) return false;
+  const before = text.slice(0, accessory.index);
+  const cue = MONITOR_NAME_CUE_RE.exec(before);
+  if (!cue || MONITOR_PANEL_SPEC_RE.test(before)) return false;
+  // A closed bracket between the two ("Portable Monitor (15.6 inch) protective case") is a size.
+  const between = before
+    .slice(cue.index + cue[0].length)
+    .replace(/\([^()]{0,40}\)|\[[^[\]]{0,40}\]|【[^【】]{0,40}】/gu, ' ');
+  return !MONITOR_BUNDLE_JOINER_RE.test(between);
+}
+
 function hasNonMonitorLaptopMention(text: string): boolean {
   LAPTOP_WORD_RE.lastIndex = 0;
   let match = LAPTOP_WORD_RE.exec(text);
@@ -1193,10 +1237,21 @@ export function isAccessoryTitle(
     if (
       /(?<![\p{L}\d])(?:giá[\s-]{0,2}treo[\s-]{0,2}màn[\s-]{0,2}hình|gia[\s-]{0,2}treo[\s-]{0,2}man[\s-]{0,2}hinh|tay[\s-]{0,2}(?:đỡ|do|nâng|nang)[\s-]{0,2}(?:màn[\s-]{0,2}hình|man[\s-]{0,2}hinh)|arm[\s-]{0,2}(?:màn[\s-]{0,2}hình|man[\s-]{0,2}hinh)|chân[\s-]{0,2}đế[\s-]{0,2}rời|chan[\s-]{0,2}de[\s-]{0,2}roi|dán[\s-]{0,2}màn[\s-]{0,2}hình|dan[\s-]{0,2}man[\s-]{0,2}hinh|kính[\s-]{0,2}cường[\s-]{0,2}lực|kinh[\s-]{0,2}cuong[\s-]{0,2}luc|miếng[\s-]{0,2}dán[\s-]{0,2}(?:màn[\s-]{0,2}hình|man[\s-]{0,2}hinh)|mieng[\s-]{0,2}dan[\s-]{0,2}man[\s-]{0,2}hinh|đèn[\s-]{0,2}treo[\s-]{0,2}màn[\s-]{0,2}hình|den[\s-]{0,2}treo[\s-]{0,2}man[\s-]{0,2}hinh|monitor[\s-]{0,2}(?:arm|mount|stand|light[\s-]{0,2}bar|riser|hood|protector|case|cover|sleeve|bag|pouch|film|glass)|screen[\s-]{0,2}protectors?)(?![\p{L}\d])/iu.test(
         ownPart
-      )
+      ) ||
+      sellsQualifiedMonitorAccessory(stripMonitorCompatibilityClause(ownPart))
     ) {
       return true;
     }
+  }
+  // detectCategorySlug keeps "Portable Monitor case" and "screen protector" titles out of monitors,
+  // so they land on the phone default (or on the tablet or laptop they are for) and must not be
+  // keyed there. The other accessories stay in monitors and are refused above (DOS/Rate#4978).
+  if (
+    (categorySlug === 'smartphones' || categorySlug === 'tablets' || categorySlug === 'laptops') &&
+    PORTABLE_MONITOR_CUE_RE.test(ownPart) &&
+    sellsQualifiedMonitorAccessory(stripMonitorCompatibilityClause(ownPart))
+  ) {
+    return true;
   }
   if (categorySlug === 'cameras') {
     if (hasCameraAccessoryCompatibility(ownPart)) {
