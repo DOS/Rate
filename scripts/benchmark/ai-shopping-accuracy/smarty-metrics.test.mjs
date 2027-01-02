@@ -551,6 +551,59 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'new'
   );
+  // Buyer warnings using "đừng mua" / "tránh mua" must NOT override "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Đừng mua máy cũ được rao như mới',
+    }).reportedCondition,
+    'new'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Tránh mua hàng tân trang được bán như mới',
+    }).reportedCondition,
+    'new'
+  );
+  // "không phải mọi" ("not every") must not fold into "không phải mới"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 20_000_000,
+      notes: 'Không phải mọi shop đều có hàng, máy cũ khoảng 16 triệu',
+    }).reportedCondition,
+    'new'
+  );
+  // Predicate-final English "used" inside offer-cue / correction segments overrides "new"
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This listing is not new but used.',
+    }).reportedCondition,
+    'used'
+  );
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB',
+      condition: 'new',
+      reportedPriceVnd: 16_000_000,
+      notes: 'This item is used.',
+    }).reportedCondition,
+    'used'
+  );
   // Standalone "tra" must not bridge unrelated phrases, while doi tra variants
   // still do after condition-type triggers (and NOT after policy triggers).
   assert.equal(

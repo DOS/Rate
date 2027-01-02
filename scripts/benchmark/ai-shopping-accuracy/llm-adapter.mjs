@@ -965,6 +965,7 @@ const CONDITION_LIST_BRIDGE_TOKENS = new Set([
   'neither',
   'buy',
   'buying',
+  'mua',
   'mistake',
   'for',
   'of',
@@ -1019,8 +1020,14 @@ const QUOTED_OFFER_DAY_LA_NFC_RE =
 const OFFER_SEGMENT_SPLIT_NFC_RE =
   /(?:(?:(?<!\d),|,(?!\d))|\s[-\u2013\u2014]\s|(?<=^|[^\p{L}\p{N}])(?:(?<!(?:chỉ|chi)\s)còn|trong\s+khi|so\s+với|cao\s+hơn|thấp\s+hơn|rẻ\s+hơn|đắt\s+hơn|mắc\s+hơn|hơn|while|whereas|compared\s+to|than)(?=$|[^\p{L}\p{N}]))/giu;
 
-const NEGATED_NEW_CLAUSE_ASCII_RE =
-  /\b(?:khong\s+phai(?:\s+la)?\s+(?:hang|may|san\s+pham|ban)?\s*moi|not\s+(?:an?\s+)?(?:brand[\s-]*)?new)\b/;
+// Matched on NFC text so Vietnamese "mọi" ("every") never folds into "mới"
+// ("new"), while still supporting unaccented "khong phai ... moi".
+const NEGATED_NEW_CLAUSE_NFC_RE =
+  /(?<=^|[^\p{L}\p{N}])(?:(?:không\s+phải(?:\s+là)?|khong\s+phai(?:\s+la)?)\s+(?:(?:hàng|hang|máy|may|sản\s+phẩm|san\s+pham|bản|ban)\s+)?(?:mới|moi)|not\s+(?:an?\s+)?(?:brand[\s-]*)?new)(?=$|[^\p{L}\p{N}])/iu;
+
+// Predicate-final English "used" used exclusively inside
+// detectQuotedOfferConditionOverride so prose like "used for gaming" stays ignored.
+const CONDITION_USED_PREDICATE_RE = /\bused(?=$|[.!?,;:])/g;
 
 // Tokens permitted between a disclosure negation trigger and a disclosure match
 // inside a comma-separated list (e.g. "không có mã giảm giá, voucher hay khuyến
@@ -1480,7 +1487,7 @@ function detectQuotedOfferConditionOverride(narrativeText) {
       ) {
         selectedRanges.push([seg.start, seg.end]);
       }
-      prevSegNegatedNew = NEGATED_NEW_CLAUSE_ASCII_RE.test(segAscii);
+      prevSegNegatedNew = NEGATED_NEW_CLAUSE_NFC_RE.test(seg.text);
     }
 
     if (selectedRanges.length > 0) {
@@ -1545,6 +1552,13 @@ function detectQuotedOfferConditionOverride(narrativeText) {
           selectedRanges
         ) ||
         hasUnnegatedConditionMatch(
+          ac,
+          rawClause,
+          CONDITION_USED_PREDICATE_RE,
+          null,
+          selectedRanges
+        ) ||
+        hasUnnegatedConditionMatch(
           rawClause,
           rawClause,
           CONDITION_USED_NFC_RE,
@@ -1556,11 +1570,9 @@ function detectQuotedOfferConditionOverride(narrativeText) {
       }
     }
 
-    const lastSegAscii =
-      segments.length > 0
-        ? toAsciiLower(segments[segments.length - 1].text)
-        : '';
-    prevClauseNegatedNew = NEGATED_NEW_CLAUSE_ASCII_RE.test(lastSegAscii);
+    const lastSegText =
+      segments.length > 0 ? segments[segments.length - 1].text : '';
+    prevClauseNegatedNew = NEGATED_NEW_CLAUSE_NFC_RE.test(lastSegText);
   }
 
   if (sawRefurbished) return 'refurbished';
