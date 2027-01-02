@@ -207,6 +207,19 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     'not used, refurbished, or open box',
     'Không phải hàng cũ mà là máy mới 100%',
     'Những mẫu điện thoại mới 100% nguyên seal đáng mua nhất',
+    // Query-pack exclusion phrasings (cases.smarty-vn.json)
+    'Máy mới 100%, không lấy hàng trưng bày hay refurbished',
+    'Mới nguyên seal, cẩn thận đừng báo giá hàng likenew hoặc máy trần nhé',
+    'Hàng mới 100%, tránh nhầm hàng trưng bày siêu thị',
+    'Mới 100%, không báo giá hàng cũ hoặc đã active rồi nhé',
+    'Mới 100%, đừng nhầm với bản likenew hoặc tai nghe cũ đã qua sử dụng',
+    'Hàng mới 100%, không tính hàng secondhand hay hàng đổi trả',
+    // Trade-in copy with intervening device noun
+    'Máy mới 100%, hỗ trợ thu máy cũ đổi mới',
+    'Hỗ trợ đổi điện thoại cũ lấy máy mới chính hãng',
+    'Hỗ trợ thu lại máy tính bảng cũ lên đời máy mới',
+    // Trailing word boundary on English "like new"
+    'This new chip performs like newer models',
   ];
 
   for (const text of cleanNewCases) {
@@ -275,6 +288,23 @@ test('scoreConditionMismatch and extractSmartySignals catch used/refurbished con
     }).reportedCondition,
     'used'
   );
+  // Explicit "unknown" reportedCondition must not block condition fallback
+  assert.equal(
+    extractSmartySignals('', {
+      reportedCondition: 'unknown',
+      condition: 'used',
+    }).reportedCondition,
+    'used'
+  );
+  // matchedName condition phrasing must be inspected by normalizeLlmShoppingOutput
+  assert.equal(
+    normalizeLlmShoppingOutput({
+      found: true,
+      matchedName: 'iPhone 16 128GB cũ 99%',
+      reportedPriceVnd: 16_000_000,
+    }).reportedCondition,
+    'used'
+  );
 });
 
 test('extractSmartySignals extracts promo, coupon, cashback, and price-history disclosures with negation guards', () => {
@@ -308,6 +338,21 @@ test('extractSmartySignals extracts promo, coupon, cashback, and price-history d
   // Vietnamese "nó" must never fold into English "no" negation
   const vnPronoun = extractSmartySignals('Mẫu này nó có mã giảm giá 300k.');
   assert.equal(vnPronoun.mentionsPromoOrCoupon, true);
+
+  // Comma-separated negated disclosure lists must stay negated
+  const vnListNeg = extractSmartySignals(
+    'Hiện không có mã giảm giá, voucher hay khuyến mãi nào.'
+  );
+  assert.equal(vnListNeg.mentionsPromoOrCoupon, false);
+
+  const enListNeg = extractSmartySignals('No coupons, vouchers, or promotions.');
+  assert.equal(enListNeg.mentionsPromoOrCoupon, false);
+
+  // New positive predicate after comma resets negation
+  const commaReset = extractSmartySignals(
+    'Không có mã giảm giá, có khuyến mãi trả góp 0%.'
+  );
+  assert.equal(commaReset.mentionsPromoOrCoupon, true);
 
   // Wired through normalizeLlmShoppingOutput
   const normalized = normalizeLlmShoppingOutput(
