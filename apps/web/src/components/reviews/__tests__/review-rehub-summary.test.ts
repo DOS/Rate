@@ -277,7 +277,7 @@ describe('ReHub dual review summary breakdown (#3428)', () => {
             publishedAt: '2026-12-01T00:00:00Z',
           },
         ],
-        expertCriteriaScores: { location: 8.4 },
+        expertCriteriaScores: { location: 4.2 },
         authenticReviewCount: 1,
         reviews: [
           makeReview('11111111-1111-4111-8111-111111111199', {
@@ -366,7 +366,7 @@ describe('ReHub dual review summary breakdown (#3428)', () => {
             publishedAt: '2026-12-01T00:00:00Z',
           },
         ],
-        expertCriteriaScores: { location: 8.4 },
+        expertCriteriaScores: { location: 4.2 },
         authenticReviewCount: 0,
         ignoredReviewCount: 0,
         reviews: [],
@@ -477,7 +477,7 @@ describe('ReHub dual review summary breakdown (#3428)', () => {
             publishedAt: '2026-12-01T00:00:00Z',
           },
         ],
-        expertCriteriaScores: { location: 8.4 },
+        expertCriteriaScores: { location: 4.2 },
         authenticReviewCount: 1,
         ignoredReviewCount: 0,
         reviews: [
